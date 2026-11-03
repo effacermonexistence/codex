@@ -935,5 +935,64 @@ func runLocalRequestClassifierFixtures() throws {
     let thinkHard = combined("추론을 최대로 해서 LRU 캐시를 O(1)로 구현하는 방법을 설계해줘", read(.design, .deep, .none, .coding))
     try check(!thinkHard.signals.contains("quality_request") && !P.asksForStrongest("추론을 최대로 해서 설계해줘"),
               "the wider reading never enters the profile (graded routing unchanged)")
+
+    // ---- Ship review of 449: the reading queue (one turn on the local model).
+    let fm = FileManager.default
+    let queueRoot = fm.temporaryDirectory.appendingPathComponent("os1-reading-queue-\(UUID().uuidString)")
+    try fm.createDirectory(at: queueRoot, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    defer { try? fm.removeItem(at: queueRoot) }
+    let queue = LocalReadingQueue(lockFile: queueRoot.appendingPathComponent("reading.lock"))
+    func turnOf(_ q: LocalReadingQueue, bound: TimeInterval) -> LocalReadingQueue.Turn? {
+        final class Box: @unchecked Sendable { var value: LocalReadingQueue.Turn? }
+        let box = Box(), done = DispatchSemaphore(value: 0)
+        Task.detached { box.value = await q.turn(holderBound: bound, poll: 0.01); done.signal() }
+        done.wait()
+        return box.value
+    }
+    guard let first = turnOf(queue, bound: 5) else { throw NSError(domain: "LocalRequestClassifierFixture", code: 1,
+        userInfo: [NSLocalizedDescriptionKey: "a free private queue gives a turn"]) }
+    try check(first.waitedMS < 1_000, "a free queue gives the turn at once")
+    // A second reading waits for the first and gets its turn when it ends.
+    final class Second: @unchecked Sendable { var turn: LocalReadingQueue.Turn?; var at = Date() }
+    let second = Second(), secondDone = DispatchSemaphore(value: 0)
+    Task.detached { second.turn = await queue.turn(holderBound: 5, poll: 0.01); second.at = Date(); secondDone.signal() }
+    Thread.sleep(forTimeInterval: 0.3)
+    let released = Date()
+    first.release()
+    secondDone.wait()
+    try check(second.turn != nil && second.at >= released && (second.turn?.waitedMS ?? 0) >= 250,
+              "a queued reading waits for the holder, then holds its own turn: waited \(second.turn?.waitedMS ?? -1) ms")
+    // A holder that keeps the turn past one reading's bound is stuck: the
+    // next reading proceeds unqueued (nil) after that bound, never forever.
+    let stuckStart = Date()
+    try check(turnOf(queue, bound: 0.2) == nil && Date().timeIntervalSince(stuckStart) >= 0.2 &&
+              Date().timeIntervalSince(stuckStart) < 3, "a stuck holder is skipped after one holder bound")
+    second.turn?.release()
+    // A directory that is not private is never used: unqueued.
+    let open = queueRoot.appendingPathComponent("open")
+    try fm.createDirectory(at: open, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+    try check(turnOf(LocalReadingQueue(lockFile: open.appendingPathComponent("reading.lock")), bound: 1) == nil,
+              "a shared directory's lock is never used")
+    // classify: the bound starts at the turn. A holder keeps the model busy
+    // 0.3 s; the reading's own bound is 0.25 s and its answer takes 0.1 s:
+    // queued, it is adopted (late, not cut), and the receipt says it queued.
+    guard let holder = turnOf(queue, bound: 5) else { throw NSError(domain: "LocalRequestClassifierFixture", code: 1,
+        userInfo: [NSLocalizedDescriptionKey: "the holder's turn"]) }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { holder.release() }
+    @Sendable func slowReading(_ json: String) -> L.AskFor { { _ in { _, _ in try await Task.sleep(nanoseconds: 100_000_000); return json } } }
+    let queuedRead = run {
+        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 0.25, inventory: installed, readsIntent: true, readsSkills: true,
+                         askReading: slowReading(#"{"task_type":"explain","difficulty":"standard","needs_tools":"none","skills":["science"],"intent":"other"}"#),
+                         queue: queue)
+    }
+    try check(queuedRead.outcome == "adopted" && (queuedRead.queueMS ?? 0) >= 200 && queuedRead.latencyMS < 250 &&
+              queuedRead.publicLine.contains("queued"),
+              "a queued reading keeps its whole bound: \(queuedRead.publicLine)")
+    let unqueued = run {
+        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 5, inventory: installed, readsIntent: true, readsSkills: true,
+                         askReading: slowReading(#"{"task_type":"explain","difficulty":"standard","needs_tools":"none","skills":["science"],"intent":"other"}"#))
+    }
+    try check(unqueued.outcome == "adopted" && unqueued.queueMS == nil && !unqueued.publicLine.contains("queued"),
+              "no queue: no queue receipt (the host's tests and fixtures never touch HOME)")
     print("Local request classifier fixtures: \(checks) checks OK; model calls 0")
 }

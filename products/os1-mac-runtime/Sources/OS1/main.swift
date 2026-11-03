@@ -20360,9 +20360,12 @@ func rccLocalClassification(taskID: String, requestSHA256: String, request: Stri
     // the host's lawReads) the local LLM names the request's skills (review of
     // 449: the skills call replaces the domain call; the intent call runs
     // first), for every reading but a light tool-free chat or a self-test.
+    // Ship review of 449: concurrent requests' readings take the local model
+    // one at a time (LocalReadingQueue: a queued reading is late, never cut).
     let receipt = await LocalRequestClassifier.classify(request, inventory: { LocalRouterBridge.installedModelNames() },
                                                         hints: hints.hints, statusHeard: statusHeard,
-                                                        readsIntent: readsIntent, readsSkills: readsIntent)
+                                                        readsIntent: readsIntent, readsSkills: readsIntent,
+                                                        queue: .shared(home: home))
     LocalRequestClassifier.store(receipt, key: key, directory: directory)
     return receipt
 }

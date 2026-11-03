@@ -931,7 +931,7 @@ check('public static let promptVersion = "local_cls_v5_read1_sub2"' in classifie
       "} else if !needsDomain(answer, request: text, readsSkills: readsSkills) {" in classifier_source and
       "let hints = LocalClassifierHints.load(home: home)" in MAIN and "hints: hints.hints, statusHeard: statusHeard," in MAIN and
       # Build 447: the intent call under the routing law only.
-      "readsIntent: readsIntent, readsSkills: readsIntent)" in MAIN and "if needsIntent(answer, readsIntent: readsIntent) {" in classifier_source and
+      "readsIntent: readsIntent, readsSkills: readsIntent," in MAIN and "if needsIntent(answer, readsIntent: readsIntent) {" in classifier_source and
       # Ship round of 449: under the law the reading is ONE call (task, band, tools, skills, intent), before
       # the non-law enum path; a read self-test is confirmed by the dedicated intent call.
       classifier_source.index("if readsSkills {") < classifier_source.index("let call = ask(model)") and
@@ -1621,5 +1621,14 @@ core_reading_keys = re.search(r"^const LAW_READING_KEYS = \[([^\]]*)\];", RUNTIM
 check(swift_reading_keys is not None and core_reading_keys is not None and
       sorted(re.findall(r'"([a-z_]+)"', swift_reading_keys.group(1))) == sorted(re.findall(r"'([a-z_]+)'", core_reading_keys.group(1))),
       "the Swift contract's routing_law reading keys are Core's LAW_READING_KEYS (a 9B reading names skills)")
+
+# Ship review of 449 (majors 4 and 6): the host's reading takes the shared reading queue (one turn on the local
+# model; a queued reading keeps its whole bound), and the queue is derived from the classifier's own bounds.
+QUEUE = (ROOT / "Sources/OS1Context/LocalReadingQueue.swift").read_text()
+check("readsIntent: readsIntent, readsSkills: readsIntent,\n                                                        queue: .shared(home: home))" in MAIN and
+      "let turn = await queue?.turn(holderBound: timeout + inventoryTimeout)" in classifier_source and
+      "if let turn { waitedMS = turn.waitedMS; started = Date() }" in classifier_source and
+      "flock(descriptor, LOCK_EX | LOCK_NB)" in QUEUE and ".os1/local-router/reading.lock" in QUEUE,
+      "the host's reading waits for its turn on the local model and its bound starts at the turn")
 
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

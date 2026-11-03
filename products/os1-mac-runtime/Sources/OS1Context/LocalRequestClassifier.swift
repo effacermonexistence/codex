@@ -430,6 +430,10 @@ public enum LocalRequestClassifier {
         /// Review of 449: the skills call ("adopted" or why not; nil when not asked).
         public var skillsOutcome: String?
         public var skillsLatencyMS: Int?
+        /// Ship review of 449: how long the reading waited for its turn on the
+        /// local model (`LocalReadingQueue`), nil when it ran unqueued; its
+        /// bound and `latencyMS` start at its turn.
+        public var queueMS: Int?
         public init(model: String?, answer: Answer?, outcome: String, latencyMS: Int,
                     promptVersion: String = LocalRequestClassifier.promptVersion, domainOutcome: String? = nil,
                     domainLatencyMS: Int? = nil, hintCount: Int? = nil, subjectOutcome: String? = nil,
@@ -447,6 +451,7 @@ public enum LocalRequestClassifier {
             case subjectOutcome = "subject_outcome", subjectLatencyMS = "subject_latency_ms"
             case intentOutcome = "intent_outcome", intentLatencyMS = "intent_latency_ms"
             case skillsOutcome = "skills_outcome", skillsLatencyMS = "skills_latency_ms"
+            case queueMS = "queue_ms"
         }
         /// The adopted reading, or nil.
         public var adopted: (answer: Answer, model: String)? {
@@ -464,7 +469,8 @@ public enum LocalRequestClassifier {
                 (intentOutcome.map { ", intent \($0)" + (answer?.intent.map { " \($0.rawValue)" } ?? "") +
                     (intentLatencyMS.map { " \($0) ms" } ?? "") } ?? "") +
                 (skillsOutcome.map { ", skills \($0)" + (answer?.skills.map { " " + $0.map(\.rawValue).joined(separator: "+") } ?? "") +
-                    (skillsLatencyMS.map { " \($0) ms" } ?? "") } ?? "") + " (\(promptVersion))"
+                    (skillsLatencyMS.map { " \($0) ms" } ?? "") } ?? "") +
+                (queueMS.map { ", queued \($0) ms" } ?? "") + " (\(promptVersion))"
         }
     }
 
@@ -553,8 +559,9 @@ public enum LocalRequestClassifier {
                                 readsSkills: Bool = false,
                                 askSkills: @escaping AskFor = ollamaSkillsAsk(),
                                 askReading: @escaping AskFor = ollamaReadingAsk(),
-                                active: LocalModelSelection.Candidate = LocalModelSelection.active) async -> Receipt {
-        let started = Date()
+                                active: LocalModelSelection.Candidate = LocalModelSelection.active,
+                                queue: LocalReadingQueue? = nil) async -> Receipt {
+        var started = Date()
         func elapsed() -> Int { max(0, Int(Date().timeIntervalSince(started) * 1000)) }
         func failure(_ error: Error) -> String {
             switch error as? RoutingOrderInterpreter.Failure {
@@ -572,8 +579,15 @@ public enum LocalRequestClassifier {
         guard let model = choose(installed: installed, active: active) else {
             return Receipt(model: nil, answer: nil, outcome: "model_absent", latencyMS: elapsed())
         }
+        // Ship review of 449: the reading's turn on the local model (one slot);
+        // its bound starts when it holds the turn.
+        var waitedMS: Int? = nil
+        let turn = await queue?.turn(holderBound: timeout + inventoryTimeout)
+        defer { turn?.release() }
+        if let turn { waitedMS = turn.waitedMS; started = Date() }
+        func queued(_ receipt: Receipt) -> Receipt { var copy = receipt; copy.queueMS = waitedMS; return copy }
         let remaining = timeout - Date().timeIntervalSince(started)
-        guard remaining > 0 else { return Receipt(model: model, answer: nil, outcome: "model_timeout", latencyMS: elapsed()) }
+        guard remaining > 0 else { return queued(Receipt(model: model, answer: nil, outcome: "model_timeout", latencyMS: elapsed())) }
         // Ship round of 449: under the routing law (`readsSkills`) the reading
         // is ONE call (task type, band, tool need, skills, intent), then the
         // subject call when the host heard a status shape.
@@ -581,9 +595,9 @@ public enum LocalRequestClassifier {
             let matched = LocalClassifierHints.matching(text, hints: hints)
             let raw: String
             do { raw = try await RoutingOrderInterpreter.bounded(remaining) { try await askReading(model)(readingSystemPrompt, domainMessage(text, hints: hints)) } }
-            catch { return Receipt(model: model, answer: nil, outcome: failure(error), latencyMS: elapsed()) }
+            catch { return queued(Receipt(model: model, answer: nil, outcome: failure(error), latencyMS: elapsed())) }
             guard let read = decodeReading(raw) else {
-                return Receipt(model: model, answer: nil, outcome: "schema_mismatch", latencyMS: elapsed())
+                return queued(Receipt(model: model, answer: nil, outcome: "schema_mismatch", latencyMS: elapsed()))
             }
             var answer = read.answer
             var receipt = Receipt(model: model, answer: answer, outcome: "adopted", latencyMS: elapsed(), domainOutcome: "not_needed",
@@ -635,15 +649,15 @@ public enum LocalRequestClassifier {
                 }
             } else if statusHeard { receipt.subjectOutcome = "not_needed" }
             receipt.latencyMS = elapsed()
-            return receipt
+            return queued(receipt)
         }
         let call = ask(model)
         let message = userMessage(text)
         let raw: String
         do { raw = try await RoutingOrderInterpreter.bounded(remaining) { try await call(systemPrompt, message) } }
-        catch { return Receipt(model: model, answer: nil, outcome: failure(error), latencyMS: elapsed()) }
+        catch { return queued(Receipt(model: model, answer: nil, outcome: failure(error), latencyMS: elapsed())) }
         guard var answer = decode(raw) else {
-            return Receipt(model: model, answer: nil, outcome: "schema_mismatch", latencyMS: elapsed())
+            return queued(Receipt(model: model, answer: nil, outcome: "schema_mismatch", latencyMS: elapsed()))
         }
         var receipt = Receipt(model: model, answer: answer, outcome: "adopted", latencyMS: elapsed())
         // Review of 449: the intent of a light, tool-free chat or explanation
@@ -734,7 +748,7 @@ public enum LocalRequestClassifier {
             }
             receipt.latencyMS = elapsed()
         } else if statusHeard { receipt.subjectOutcome = "not_needed" }
-        return receipt
+        return queued(receipt)
     }
 
     // MARK: Kept warm (build 441 part 3, lead decision 2026-10-27)
