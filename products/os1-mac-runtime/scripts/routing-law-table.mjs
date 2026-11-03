@@ -102,8 +102,8 @@ export const INPUTS = Object.freeze({
   // Ship round of 449 (DESIGN-9 sections 2 and 4.1, quality first): the
   // local reader's frozen prompt read once on held-out labeled sets never used
   // to tune it (per reader model): what it read and the DESIGN-9 label of
-  // every request. Core holds the success constraint over every material
-  // hypothesis of a reading (lawReaderHypotheses).
+  // every request. Core holds the success constraint in expectation over
+  // the hypotheses of a reading (round 5: lawReaderHypotheses, lawReadEvidence).
   reader: 'scripts/routing-law-reader-20261103.json',
 });
 export const TABLE_PATH = 'Resources/routing-law-table.json';
@@ -698,8 +698,11 @@ export function compileReader(reader, policy) {
   if (!plain(reader) || reader.schema !== 2 || !plain(reader.models)) throw new Error('reader confusion schema 2 required');
   const skills = new Set(LAW_READ_SKILLS), bands = ['light', 'standard', 'deep'];
   const tasks = ['chat', 'explain', 'design', 'write', 'action'], needs = ['none', 'current_facts', 'workspace', 'execution'];
+  // Round 5 of 449 (lead decision D1): the reading's uncertainty enters the
+  // constraint as an expectation only (the ship rounds' every-material form
+  // and its materiality threshold are withdrawn).
   const form = policy.reader_uncertainty?.form;
-  if (!['every_material_and_expected', 'expected'].includes(form)) throw new Error('reader_uncertainty.form required');
+  if (form !== 'expected') throw new Error('reader_uncertainty.form expected required');
   const models = {};
   for (const [model, entry] of Object.entries(reader.models)) {
     if (!/^[a-z0-9][a-z0-9._:-]{0,63}$/.test(model) || !plain(entry) || typeof entry.prompt_version !== 'string' ||
@@ -821,9 +824,8 @@ export function compileReader(reader, policy) {
     }
     models[model] = out;
   }
-  const materiality = policy.reader_uncertainty?.materiality;
-  if (!['joint', 'any_level'].includes(materiality)) throw new Error('reader_uncertainty.materiality required');
-  return {models, form, materiality, weight: policy.laplace.runs, prior: {failures: policy.laplace.failures, runs: policy.laplace.runs},
+  if (Object.hasOwn(policy.reader_uncertainty ?? {}, 'materiality')) throw new Error('reader_uncertainty.materiality is withdrawn (round 5 of 449)');
+  return {models, form, weight: policy.laplace.runs, prior: {failures: policy.laplace.failures, runs: policy.laplace.runs},
     rule: policy.reader_uncertainty?.rule ?? null, source: policy.reader_uncertainty?.source ?? null};
 }
 export function compileAnchors(ledger, policy) {

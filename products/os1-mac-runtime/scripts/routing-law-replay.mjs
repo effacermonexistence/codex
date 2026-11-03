@@ -69,7 +69,9 @@
  *
  * The release gate (DESIGN-8 447, reviews of 447 and 448, gateOf): in both
  * pools' real units the law costs less than 446 and less than all-reference
- * (the objective only: Astra starts are reported, never gating), judged
+ * (the objective only: Astra starts and, round 5 of 449, the hand-labeled
+ * constraint report are reported, never gating; the law holds the
+ * constraint itself in expectation at every route), judged
  *  - priced at a DERIVED exchange only (every pool's rate from a fresh
  *    observed window): the recorded catalogs' 0.6 / 0.6 with no reset data
  *    price both pools 1 / 0.6, the 1:1 sum, and are NO_DERIVED_EXCHANGE;
@@ -91,7 +93,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const core = await import(pathToFileURL(join(ROOT, 'Resources/openclaw-os1-bridge/rcc-runtime.mjs')).href);
 const {hostPlan, resolveRoutePlan, deliveryBasisOf, hostContextFingerprint, zeroModelArithmetic, configureLocalModel,
   routingLawTable, lawFamily, lawQuota, lawPFail, lawScreenPFail, lawAskBack, lawPoolPrice, dispatchable,
-  lawDeterministicCheck, lawDeterministicVerifier, lawSkills, lawEvidence, ROUTING_LAW_TABLE_SHA256} = core;
+  lawDeterministicCheck, lawDeterministicVerifier, lawSkills, lawEvidence, lawReferenceSuccess, ROUTING_LAW_TABLE_SHA256} = core;
 configureLocalModel(process.env.LOCAL_MODEL ?? 'qwen3.5:9b');
 const sha = text => createHash('sha256').update(text).digest('hex');
 // The local reader's prompt version (Swift LocalRequestClassifier.promptVersion).
@@ -424,7 +426,9 @@ export function armsOf(row, intent, headroom = null, table = routingLawTable()) 
  * always gives its own result; the calculator and the ask-back are exact
  * zero-model paths; a REVAS verified start delivers what its judge accepts,
  * so its judge is checked; every other row by Core lawEvidence on the
- * labeled tiers at the labeled band. Pure. */
+ * labeled tiers at the labeled band. Round 5 of 449: also the labeled
+ * deficit in tau units (`deficit`: clamped at 0; a gap of evidence the
+ * reference's success there; null when unjudged), the gate's report. Pure. */
 export function constraintOf(result, labeled, table = routingLawTable()) {
   if (!labeled) return null;
   const route = result?.route ?? '';
@@ -438,9 +442,9 @@ export function constraintOf(result, labeled, table = routingLawTable()) {
   };
   const row = split(route);
   if (labeled.kind === 'subjective') {
-    if (row?.surface === 'local' && result.law?.owner) return {ok: true, why: 'owner_judged_local'};
-    if (row && reference(row.model, row.effort)) return {ok: true, why: 'reference'};
-    return {ok: null, why: 'unjudged:' + route};
+    if (row?.surface === 'local' && result.law?.owner) return {ok: true, why: 'owner_judged_local', deficit: 0};
+    if (row && reference(row.model, row.effort)) return {ok: true, why: 'reference', deficit: 0};
+    return {ok: null, why: 'unjudged:' + route, deficit: null};
   }
   const label = labeled.kind === 'calculator' ? {band: 'light', skills: ['math'], task_type: 'explain', needs_tools: 'none'} : labeled;
   const reading = {task_type: label.task_type, difficulty: label.band, needs_tools: label.needs_tools, domain: 'general',
@@ -448,19 +452,27 @@ export function constraintOf(result, labeled, table = routingLawTable()) {
   const tiers = [];
   for (const {skill, variant} of lawSkills(table.skills, reading, {agentic: result.law?.shape === 'agentic'}))
     for (const tier of table.skills.skills[skill].variants[variant][label.band] ?? []) if (!tiers.includes(tier)) tiers.push(tier);
-  if (!tiers.length) return {ok: false, why: 'no_labeled_tier'};
+  // Round 5 of 449: the labeled deficit in tau units (clamped at 0; a gap of
+  // evidence, or no row bound, the reference's success there: a total
+  // failure, Core lawReferenceSuccess).
+  const tau = table.tau?.pct?.tau;
+  const total = pool => Math.min(100 / tau, 100 * lawReferenceSuccess(table, label.band, tiers, null, pool) / tau);
+  if (!tiers.length) return {ok: false, why: 'no_labeled_tier', deficit: 100 / tau};
   let judged = row;
   if (row?.surface === 'local') {
     const judge = result.law?.revas?.judge ?? null;
-    if (judge === null) return {ok: false, why: 'local_without_judge:' + tiers.join('+')};
+    if (judge === null) return {ok: false, why: 'local_without_judge:' + tiers.join('+'), deficit: total(null)};
     judged = split(judge);
   }
-  if (judged === null) return {ok: false, why: 'unbound:' + route};
-  if (reference(judged.model, judged.effort)) return {ok: true, why: (row.surface === 'local' ? 'judge_' : '') + 'reference'};
+  if (judged === null) return {ok: false, why: 'unbound:' + route, deficit: total(null)};
+  if (reference(judged.model, judged.effort)) return {ok: true, why: (row.surface === 'local' ? 'judge_' : '') + 'reference', deficit: 0};
   const pool = judged.surface === 'codex' ? 'openai_codex' : 'anthropic_shared';
   const evidence = lawEvidence(table, tiers, pool, judged.model, judged.effort, null, {band: label.band});
+  const deficit = evidence.form === 'b' ? Math.max(0, evidence.worst) : evidence.uncovered === true || !Number.isFinite(evidence.worst) ?
+    total(pool) : Math.min(total(pool), Math.max(0, evidence.worst));
   return {ok: evidence.form === 'b', why: (row.surface === 'local' ? 'judge ' : '') + label.band + ' ' + tiers.join('+') + ' ' +
-    evidence.tiers.map(([tier, state, detail]) => tier + '=' + state + (detail ? '[' + detail + ']' : '')).join(',')};
+    evidence.tiers.map(([tier, state, detail]) => tier + '=' + state + (detail ? '[' + detail + ']' : '')).join(','),
+    deficit: Math.round(deficit * 1e4) / 1e4};
 }
 
 const ARMS = ['law447', 'build446', 'all_reference'];
@@ -629,7 +641,7 @@ export function replay(catalogRows, routes446, intents = {}, headroom = null, dr
   const table = routingLawTable();
   const by446 = new Map(routes446.map(row => [row.index, row]));
   const rows = [], totals = Object.fromEntries(ALL_ARMS.map(arm => [arm, emptyTotals()])), perRow = [];
-  const constraint = {checked: 0, passed: 0, unjudged: [], failed: []};
+  const constraint = {checked: 0, passed: 0, unjudged: [], failed: [], deficit_sum: 0, judged: 0};
   let rates = null;
   for (const row of catalogRows) {
     if (!row.catalog) continue;
@@ -648,7 +660,8 @@ export function replay(catalogRows, routes446, intents = {}, headroom = null, dr
       constraint.checked++;
       if (held.ok === true) constraint.passed++;
       else (held.ok === null ? constraint.unjudged : constraint.failed).push({index: row.index, request: row.request,
-        route: r.arms.law447.result.route, why: held.why});
+        route: r.arms.law447.result.route, why: held.why, deficit_tau: held.deficit});
+      if (Number.isFinite(held.deficit)) { constraint.deficit_sum += held.deficit; constraint.judged++; }
     }
     const recorded = by446.get(row.index)?.route ?? null;
     const view = arm => ({route: r.arms[arm].result.route, kind: r.arms[arm].result.kind ?? null, pool: POOL_UNIT[r.arms[arm].priced.pool],
@@ -683,14 +696,22 @@ export function replay(catalogRows, routes446, intents = {}, headroom = null, dr
       catalog_population: catalogPopulation(perRow, rows),
       ...extrasOf(perRow, totals, astra, rates), eq_vs_draw: eqVsDraw(perRow)}};
 }
-/** Review of 449: the release verdict holds the constraint half too: a
- * labeled row whose drawn route fails it fails the gate (an applicable
- * verdict only: a regime with no drawable pool or no derived exchange keeps
- * its own); with no labeled row the constraint is reported as unchecked. */
+/** Round 5 of 449 (the lead's objective-only release gate; owner,
+ * 2026-10-30: the release verdict is the law's objective only): the
+ * constraint half is the LAW's, enforced at every route in expectation over
+ * the reader's measured readings (lead decision D1, Core lawReadEvidence),
+ * so the hand-labeled check is REPORTED beside the verdict, never gating it:
+ * per label (every drawn route within tau on its own label: the per-request
+ * worst case D1 withdrew) and as the labeled population's mean deficit in tau
+ * units (the expectation's empirical analogue on the labeled rows); with no
+ * labeled row it is reported as unchecked. (The review of 449 had made the
+ * per-label check gate the release.) */
 function withConstraint(gate, constraint) {
   const part = constraint.checked === 0 ? 'UNCHECKED_NO_LABELS' : constraint.failed.length ? 'FAIL' : 'PASS';
-  const release = gate.release === 'PASS' && part === 'FAIL' ? 'FAIL' : gate.release;
-  return {...gate, release, release_parts: {...gate.release_parts, constraint: part}};
+  const mean = constraint.judged ? constraint.deficit_sum / constraint.judged : null;
+  return {...gate, release_parts: {...gate.release_parts, constraint_report: part,
+    constraint_mean_deficit_tau: mean === null ? null : Math.round(mean * 1e4) / 1e4,
+    constraint_mean_report: mean === null ? 'UNCHECKED_NO_LABELS' : mean <= 1 + 1e-9 ? 'PASS' : 'FAIL'}};
 }
 /** Review of round 3: the rows whose law catalog differs from build 446's
  * recorded one, and every arm's priced draw on them. */
@@ -798,7 +819,7 @@ export function ownerFixtureFromRows(rows, examples = [], {readAt = null, labels
       'deterministic verifier) is the routing law output (golden) at the recorded headroom (no derived exchange: both pools ' +
       '1 / 0.6), never hand-set, with the band, skills and tiers that chose it; route_446 is build 446\'s route of the same ' +
       'catalog (the rollback); design7_route and design9 are their documents\' own reference values, never expected; ' +
-      'labeled (review of 449) is the hand-labeled DESIGN-9 reading the release gate\'s constraint checks the drawn route on',
+      'labeled (review of 449) is the hand-labeled DESIGN-9 reading the gate\'s constraint report checks the drawn route on (round 5: reported per label and as the labeled mean deficit, never gating: the law holds the constraint in expectation)',
     questions: entries.map(({n, row, design7, design9: d9, example}) => {
       const law = lawCatalog(row);
       const routed = routeOf(row.request, law);
@@ -882,14 +903,22 @@ export function sweep(catalogRows, routes446, intents, regimes, real = null, ext
   const out = {};
   for (const regime of regimes) {
     const headroom = regimeHeadroom(regime, real);
-    const corpus = replay(catalogRows, routes446, intents, headroom, drafts, lawCatalogs).summary;
+    const replayed = replay(catalogRows, routes446, intents, headroom, drafts, lawCatalogs), corpus = replayed.summary;
+    // Round 5 of 449: the rows each arm BINDS (its route, surface:model@effort
+    // or a zero-model path), counted per regime: the share of the corpus each
+    // execution answers.
+    const bound = Object.fromEntries(['law447', 'all_reference'].map(arm => [arm, replayed.rows.reduce((counts, row) => {
+      const route = row[arm]?.route ?? 'none';
+      counts[route] = (counts[route] ?? 0) + 1;
+      return counts;
+    }, {})]));
     const owner = extras ? ownerTable(catalogRows, intents, extras, headroom, drafts) : null;
     out[regime.name] = {spec: regime, rates: corpus.rates, astra_starts: corpus.astra_starts,
       all_reference_non_reference: corpus.all_reference_non_reference,
       astra_by_family: corpus.astra_by_family, totals: corpus.totals, gate: corpus.gate, gate_modeled: corpus.gate_modeled,
       per_family_draw_vs_all_reference: corpus.per_family_draw_vs_all_reference, f1_routes: corpus.f1_routes,
       realized_det: corpus.realized_det, eq_vs_draw: corpus.eq_vs_draw, catalog_population: corpus.catalog_population,
-      constraint: corpus.constraint,
+      constraint: corpus.constraint, bound,
       ...(owner ? {owner_table: {astra_starts: owner.astra_starts, totals: owner.totals, gate: owner.gate,
         gate_modeled: owner.gate_modeled, per_family_draw_vs_all_reference: owner.per_family_draw_vs_all_reference,
         f1_routes: owner.f1_routes, realized_det: owner.realized_det, eq_vs_draw: owner.eq_vs_draw,
@@ -951,10 +980,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
         `${JSON.stringify(r.realized_det)}, at the prior: ${r.gate_modeled.release} vs all-reference draw ` +
         `${r.gate_modeled.draw.all_reference.ratio_priced}; receipt E[Q] = the gate's price: ` +
         `${r.eq_vs_draw.law447.consistent && r.eq_vs_draw.all_reference.consistent ? 'yes' : 'NO'} ` +
-        `(max gap ${Math.max(r.eq_vs_draw.law447.max_abs_gap, r.eq_vs_draw.all_reference.max_abs_gap)}); constraint ` +
-        `${r.gate.release_parts.constraint} (${r.constraint.passed}/${r.constraint.checked} on the labeled tiers` +
+        `(max gap ${Math.max(r.eq_vs_draw.law447.max_abs_gap, r.eq_vs_draw.all_reference.max_abs_gap)}); constraint report ` +
+        `(not gating: the law holds it in expectation) per label ${r.gate.release_parts.constraint_report}, labeled mean deficit ` +
+        `${r.gate.release_parts.constraint_mean_deficit_tau} tau ${r.gate.release_parts.constraint_mean_report} ` +
+        `(${r.constraint.passed}/${r.constraint.checked} on the labeled tiers` +
         `${r.constraint.unjudged.length ? ', ' + r.constraint.unjudged.length + ' unjudged' : ''}` +
-        `${r.constraint.failed.length ? '; failed: ' + r.constraint.failed.map(f => '#' + f.index + ' ' + f.route + ' ' + f.why).join(' | ') : ''}))\n`);
+        `${r.constraint.failed.length ? '; failed: ' + r.constraint.failed.map(f => '#' + f.index + ' ' + f.route + ' ' + f.why + ' (' + f.deficit_tau + ' tau)').join(' | ') : ''}))\n`);
     process.stdout.write(`routing law gate (owner fixture, ${Object.keys(result.regimes).length} regimes): ${result.release.verdict}\n`);
     process.exit(result.release.verdict === 'PASS' ? 0 : 1);
   }

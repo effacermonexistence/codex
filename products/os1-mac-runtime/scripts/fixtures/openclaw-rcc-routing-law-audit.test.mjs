@@ -111,15 +111,17 @@ test('value of information: gap cells only, never P; parity n, P(pass), the pric
   // a verified start like F2's and its paired family audit (no request scope:
   // measured on F1's own population, symptoms read as chat included) is
   // priced by VOI like F2's.
-  // Ship review 3 of 449 (blocker 1): the tool-free local row is a candidate
-  // only where the reading leaves no MATERIAL tool-need hypothesis (Core
-  // lawToolNeedMaterial). On the shipped confusion every reading of the
-  // fixture the local row could answer is a knowledge or writing reading
-  // whose 'none' may need the workspace or current facts past tau (small
-  // talk is unmeasured): no local audit is planned (no audit gives a
-  // tool-less row a tool). Read as science (a skill whose 'none' readings
-  // the reader never confused with a tool need), list vs tuple keeps the
-  // local verified start, and its paired audit is planned and priced.
+  // Round 5 of 449 (lead decision D1): the tool-free local row is a
+  // candidate only while its expected tool deficit (Core lawToolDeficit: the
+  // measured tool-need hypotheses at P(need) x the reference's success) is
+  // within tau. On the shipped confusion every reading of the fixture the
+  // local row could answer is a knowledge or writing reading whose 'none'
+  // needs the workspace or current facts often enough to pass tau (small
+  // talk's misread expectation is the prior's): no local audit is planned (no
+  // audit gives a tool-less row a tool). Read as science (a skill whose
+  // 'none' readings the reader never confused with a tool need), list vs
+  // tuple keeps the local verified start, and its paired audit is planned and
+  // priced.
   assert.ok(!result.audits.some(a => a.cell === 'qwen3.5:9b@none'), 'a material tool need: no local audit');
   const f1 = result.audits.filter(a => a.family === 'F1');
   assert.ok(f1.length > 0, 'F1 pool rows are gaps of evidence: audited by VOI');
@@ -131,13 +133,14 @@ test('value of information: gap cells only, never P; parity n, P(pass), the pric
   assert.ok(localF2.n > 0 && localF2.tau_excess_rate > 0);
   assert.equal(localF2.tau_excess_rate, TABLE.tau.pct.tau / 100, 'DESIGN-9: one percentage tau, 1.2 points');
   assert.equal(localF2.cost.Cw + localF2.cost.Px > 0, true, 'its reference answers are paid; the local answers draw nothing');
-  // Ship round of 449: under the reader's measured knowledge confusion only a
-  // reference gives the reference's result on every material hypothesis of a
-  // light knowledge reading, so the verified start's check runs at the
-  // reference; a (c) admission of the local row would save quota on this
-  // fixture, but its value of information is still below the audit's cost.
-  assert.ok(localF2.saving_path > 0, String(localF2.saving_path));
-  assert.equal(localF2.decision, 'voi_below_cost');
+  // Round 5 of 449 (D1): read as science the light explanation's hypotheses
+  // are weighed in expectation, so a chat row below the reference (Sonnet 5.5
+  // at xhigh) judges the verified start; a (c) admission of the local row,
+  // priced on its structural screen's escalation to the reference, would save
+  // nothing against that check: no audit is worth running.
+  assert.deepEqual(localF2.evidence_now, ['v:claude-chat:claude-sonnet-5-5@xhigh']);
+  assert.equal(localF2.saving_path, 0);
+  assert.equal(localF2.decision, 'no_saving');
   // The horizon is the evidence's measured lifetime: the local cell's one
   // model change in 20 days; a pool cell with no change seen, the span.
   assert.equal(localF2.lifetime_days, 20);

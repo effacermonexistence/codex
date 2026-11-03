@@ -1271,8 +1271,9 @@ check("export const ROUTING_POLICIES = Object.freeze(['law_446', 'law_447']);" i
       "!validRoutingLaw(catalog?.routing_law))\n    return {class: 'certified'" in RUNTIME and
       "certifiedTupleRuns" not in RUNTIME and
       'node "$script_dir/routing-law-replay.mjs" --owner-gate "$script_dir/fixtures/routing-law-owner-questions.json"' in RELEASE and
-      # Ship round of 449: every material hypothesis of the reading is judged (lawReadEvidence).
-      "family === 'P' ? null : family, learned), candidate, listedReferenceOf(option.pool.pool)?.candidate ?? null);" in RUNTIME and
+      # Ship round of 449 (round 5, D1): every hypothesis of the reading is weighed in expectation (lawReadEvidence),
+      # a tool-less surface's tool-need hypotheses as total failures.
+      "family === 'P' ? null : family, learned, {toolless: surfaceKind(candidate.surface) !== 'agent'}), candidate,\n            listedReferenceOf(option.pool.pool)?.candidate ?? null);" in RUNTIME and
       "headroom_threshold" not in RUNTIME.replace(section(RUNTIME, "const ROUTING_LAW_TABLE_TEXT = ", "export const ROUTING_LAW_TABLE_SHA256"), "") and
       "|| lawAnswersLocally(node, task, catalog)), 'local_agent_node_not_explicit');" in RUNTIME and
       "law.reference_request === true;" in RUNTIME and
@@ -1542,7 +1543,8 @@ check("export function lawSkills(spec, reading, {agentic = false, subjective = f
       "export function lawAnchorOutcome(record, spec = routingLawTable()?.skills ?? null, references = routingLawTable()) {" in RUNTIME and
       "export function lawOwnerJudgedOutcome(record) {" in RUNTIME and
       "export function lawOwnerPFail(table, candidate, family, learned = null) {" in RUNTIME and
-      "return {form: 'o', judge: 'owner', tiers: [], p_owner: own};" in RUNTIME and
+      # Round 5 of 449 (D2): form o holds while the owner-judged and misread expectation is within tau.
+      "return {form: 'o', judge: 'owner', tiers: [], p_owner: own, expected: Math.round(expected / tau * 1000) / 1000};" in RUNTIME and
       "'law_design_9', 'law_family_' + family, 'law_band_' + (band ?? 'none')," in RUNTIME and
       "export function compileTau(evidence, policy = null) {" in TABLE_COMPILER and
       "export function compileCapability(evidence, tau, policy, profiles) {" in TABLE_COMPILER and
@@ -1598,7 +1600,13 @@ APP = (ROOT / "Sources/OS1App/OS1App.swift").read_text()
 LANES = (ROOT / "Sources/OS1App/RouteLanes.swift").read_text()
 reader_models = LAW_TABLE["reader"]["models"]
 check("export function lawReaderHypotheses(table, reader, reading, {subjective = false} = {}) {" in RUNTIME and
-      "export function lawReadEvidence(table, judged, pool, model, effort, family = null, learned = null) {" in RUNTIME and
+      "export function lawReadEvidence(table, judged, pool, model, effort, family = null, learned = null, {toolless = false} = {}) {" in RUNTIME and
+      # Round 5 of 449 (lead decisions D1-D3): the expectation is the whole constraint; the tool need and small talk
+      # by the same expectation; the reference's bar as measured.
+      "export function lawToolDeficit(table, judged, learned = null, pool = null) {" in RUNTIME and
+      "export function lawReferenceSuccess(table, band, tiers, learned = null, pool = null) {" in RUNTIME and
+      "lawToolNeedMaterial" not in RUNTIME and LAW_TABLE["reader"]["form"] == "expected" and "materiality" not in LAW_TABLE["reader"] and
+      json.loads((ROOT / "scripts/routing-law-policy.json").read_text())["reference_score_inference"]["rule"] == "measured" and
       "lawCorrectedEvidence(lawReadEvidence(table, judged, option.pool.pool, candidate.model, candidate.effort," in RUNTIME and
       "export function compileReader(reader, policy) {" in TABLE_COMPILER and
       "qwen3.5:9b" in reader_models and "qwen3.5:4b" in reader_models and

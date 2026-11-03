@@ -120,9 +120,10 @@ func runRoutingLawHostFixtures() throws {
         try check(path.children.count == 1 && path.children[0].selectedConfig?.surface != .local &&
                   path.result?.output != nil, "\(flow): a later turn is a reference's, never the context-free local row's")
     }
-    // The writer lane on the SHIPPED Core: no measured small talk, a material
-    // tool need (the knowledge reading may need the workspace): a tool-capable
-    // row answers and the node keeps the owner's grant.
+    // The writer lane on the SHIPPED Core: no measured small talk, an expected
+    // tool deficit past tau (the knowledge reading may need the workspace or
+    // current facts): a tool-capable row answers and the node keeps the
+    // owner's grant.
     let writerShipped = try coreFlow("small_talk_writer_lane_shipped", root: root)
     try check(writerShipped.dispatches == 1 && writerShipped.object["scope"] as? String == "workspace_write" &&
               (writerShipped.object["routes"] as? [String])?.first?.hasPrefix("claude:") == true,

@@ -26,7 +26,7 @@ import Foundation
 /// catalog then carries no `routing_law` and Core keeps build 446's routes.
 public enum RoutingLaw {
     /// SHA-256 of `Resources/routing-law-table.json` (the compiled table).
-    public static let tableSHA256 = "4f92f65042eff6da4e78b77d78c5466b8edc0f87e0bdd6c0561639948b10cd97"
+    public static let tableSHA256 = "3de2ddb45dff88e7888d3239992d69673a6007096c42090fc178864309962d26"
 
     public enum Policy: String, Codable, Sendable, CaseIterable {
         case law446 = "law_446", law447 = "law_447"

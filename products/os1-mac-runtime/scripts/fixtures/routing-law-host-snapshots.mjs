@@ -35,18 +35,20 @@
  *    the reader and the local worker are context-free (round 4 of the 448
  *    review, decision 1), so a reference answers (it sees the turn); pools
  *    exhausted: held, nothing dispatched.
- *  - small_talk_writer_lane_shipped (ship review 3 of 449): the same writer
- *    lane on the SHIPPED Core (no measured in-scope small talk): the reading's
- *    material tool need keeps a tool-capable row and the owner's grant.
+ *  - small_talk_writer_lane_shipped (ship review 3 of 449; round 5): the same
+ *    writer lane on the SHIPPED Core (no measured in-scope small talk): the
+ *    reading's expected tool deficit past tau keeps a tool-capable row and the
+ *    owner's grant.
  *  - small_talk_writer_lane: small talk in a writer lane (owner scope
  *    workspace_write, request class writer, writer rows offered): it needs no
  *    tool and no write and the local row has evidence on its first turn (the
  *    owner as judge), so its node runs read-only (a permission only narrows)
  *    and the local row answers.
- * Review 2 of the ship round of 449: a request inside the small-talk scope is
- * small talk only when the reader's measured probability that it is not is
- * immaterial (Core lawSmallTalkReading); the shipped reader confusion
- * measured no representative in-scope reading, so the first-turn small-talk
+ * Round 5 of 449 (lead decision D2): a request inside the small-talk scope is
+ * small talk while the expected deficit of its misread, P(not small talk |
+ * read as small talk) x the reference's success, is within tau (Core
+ * lawSmallTalkReading); the shipped reader confusion measured no
+ * representative in-scope reading (the prior's half), so the first-turn small-talk
  * flows run on a MIRROR Core whose reader carries a measured in-scope row of
  * small talk (measuredCore), and small_talk_shipped runs question 12 on the
  * shipped Core: judged on its read skills, one non-local dispatch. */
@@ -266,13 +268,14 @@ export const FLOWS = {
     return {flow: 'small_talk_later_turn_hold', dispatches: tickets.length, snapshot, routes: routesOf(tickets),
       first_turn_routes: routesOf(first.tickets)};
   },
-  // Ship review 3 of 449 (minor): the writer lane on the SHIPPED Core. The
-  // shipped reader measured no in-scope small talk, so question 12 is not
-  // small talk there; its knowledge reading of 'none' may need the workspace
-  // or current facts past tau (lawToolNeedMaterial), so a tool-capable row
-  // answers and the node keeps the owner's grant: narrowing a grant is small
-  // talk's alone (round 3 of the 448 review, decision 5), which only a
-  // measured in-scope reading establishes.
+  // Ship review 3 of 449 (minor; round 5): the writer lane on the SHIPPED
+  // Core. The shipped reader measured no in-scope small talk, so question 12
+  // is not small talk there (its misread expectation is the prior's); its
+  // knowledge reading of 'none' needs the workspace or current facts often
+  // enough that the expected tool deficit passes tau (lawToolDeficit), so a
+  // tool-capable row answers and the node keeps the owner's grant: narrowing
+  // a grant is small talk's alone (round 3 of the 448 review, decision 5),
+  // which only a measured in-scope reading establishes.
   async small_talk_writer_lane_shipped() {
     const q = question(12);
     const {snapshot, tickets, saved} = await runFlow(q, freshCatalog(q, writerLane), ticket =>
