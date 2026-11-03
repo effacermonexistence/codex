@@ -1628,8 +1628,9 @@ check(swift_reading_keys is not None and core_reading_keys is not None and
 # Ship review of 449 (majors 4 and 6): the host's reading takes the shared reading queue (one turn on the local
 # model, arrival order; review 2: the wait is inside the reading's one bound), the queue derived from the classifier's own bounds.
 QUEUE = (ROOT / "Sources/OS1Context/LocalReadingQueue.swift").read_text()
-check("readsIntent: readsIntent, readsSkills: readsIntent,\n                                                        queue: .shared(home: home))" in MAIN and
-      "switch await queue.turn(until: started.addingTimeInterval(timeout), holderBound: timeout + inventoryTimeout)" in classifier_source and
+check("readsIntent: readsIntent, readsSkills: readsIntent,\n                                                        queue: .shared(home: home),\n                                                        floorMS: LocalRequestClassifier.recordedFloorMS(directory: directory," in MAIN and
+      "switch await queue.turn(until: started.addingTimeInterval(timeout - floor), holderBound: timeout + inventoryTimeout)" in classifier_source and
+      'outcome: "budget_below_floor"' in classifier_source and "public static func recordedFloorMS(" in classifier_source and
       'outcome: "queue_timeout"' in classifier_source and "let started = Date()" in classifier_source and
       "started = Date()" not in classifier_source.replace("let started = Date()", "") and
       "flock(descriptor, LOCK_EX | LOCK_NB)" in QUEUE and ".os1/local-router/reading.lock" in QUEUE and

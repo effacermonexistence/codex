@@ -1038,5 +1038,65 @@ func runLocalRequestClassifierFixtures() throws {
     }
     try check(unqueued.outcome == "adopted" && unqueued.queueMS == nil && !unqueued.publicLine.contains("queued"),
               "no queue: no queue receipt (the host's tests and fixtures never touch HOME)")
+
+    // ---- Ship review 3 of 449: the bound is kept AT the bound, and a reading
+    // with less time left than its recorded floor is cut at once.
+    // A call that ignores its cancellation for 1.5 s (as a URLSession child
+    // behind a local generation kept the wait 0.74 s past the bound): the
+    // reading returns at its 0.3 s bound, never waiting for the cancelled call.
+    @Sendable func deafReading(_ json: String) -> L.AskFor { { _ in { _, _ in
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { done.resume() } }
+        return json } } }
+    let r3DeafStart = Date()
+    let r3Deaf = run {
+        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 0.3, inventory: installed, readsIntent: true, readsSkills: true,
+                         askReading: deafReading(readingJSON))
+    }
+    let r3DeafWall = Date().timeIntervalSince(r3DeafStart)
+    try check(r3Deaf.outcome == "model_timeout" && r3DeafWall < 0.6,
+              "a timed-out reading returns at its bound, its cancelled call not awaited: \(r3DeafWall) s")
+    // A holder keeps the model 0.5 s; the reading's bound is 1 s and its
+    // recorded floor 0.7 s: it cannot get 0.7 s, so it leaves the queue at
+    // 0.3 s (bound minus floor) with no call; with no floor it would wait.
+    guard let r3FloorHolder = held(waitOf(queue)) else { throw NSError(domain: "LocalRequestClassifierFixture", code: 1,
+        userInfo: [NSLocalizedDescriptionKey: "the floor holder's turn"]) }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { r3FloorHolder.release() }
+    final class FloorCalls: @unchecked Sendable { var count = 0 }
+    let r3Calls = FloorCalls()
+    let r3FloorStart = Date()
+    let r3Cut = run {
+        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 1, inventory: installed, readsIntent: true, readsSkills: true,
+                         askReading: { _ in { _, _ in r3Calls.count += 1; return readingJSON } }, queue: queue, floorMS: 700)
+    }
+    let r3FloorWall = Date().timeIntervalSince(r3FloorStart)
+    try check(r3Cut.outcome == "queue_timeout" && r3Calls.count == 0 && r3FloorWall < 0.6,
+              "a reading that cannot get its recorded floor leaves the queue at once, no call: \(r3Cut.publicLine), \(r3FloorWall) s")
+    Thread.sleep(forTimeInterval: 0.3)
+    let r3Skipped = run {
+        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 0.5, inventory: installed, readsIntent: true, readsSkills: true,
+                         askReading: { _ in { _, _ in r3Calls.count += 1; return readingJSON } }, floorMS: 700)
+    }
+    try check(r3Skipped.outcome == "budget_below_floor" && r3Calls.count == 0 && r3Skipped.latencyMS < 300,
+              "a bound below the recorded floor skips the call: \(r3Skipped.publicLine)")
+    // The floor is the reader's own record: the fastest adopted reading call
+    // of this prompt version and model (wall less queue, intent and subject).
+    let r3Store = fm.temporaryDirectory.appendingPathComponent("os1-reading-floor-\(UUID().uuidString)")
+    defer { try? fm.removeItem(at: r3Store) }
+    try check(L.recordedFloorMS(directory: r3Store, model: "qwen3.5:9b") == nil, "no record, no floor")
+    func r3Stored(_ latency: Int, queue: Int? = nil, intent: Int? = nil, outcome: String = "adopted", model: String = "qwen3.5:9b",
+                skills: String? = "adopted") {
+        var receipt = L.Receipt(model: model, answer: outcome == "adopted" ? L.Answer(taskType: .explain, difficulty: .light, needsTools: .none,
+            skills: [.knowledge]) : nil, outcome: outcome, latencyMS: latency, intentLatencyMS: intent, skillsOutcome: skills)
+        receipt.queueMS = queue
+        L.store(receipt, key: UUID().uuidString.lowercased(), directory: r3Store)
+    }
+    r3Stored(4_100, queue: 1_200)          // a 2.9 s call
+    r3Stored(3_600, intent: 500)           // a 3.1 s call
+    r3Stored(2_000, outcome: "model_timeout")
+    r3Stored(1_000, model: "qwen3.5:4b")
+    r3Stored(1_500, skills: nil)           // not the one-call reading
+    try check(L.recordedFloorMS(directory: r3Store, model: "qwen3.5:9b") == 2_900,
+              "the floor is the fastest adopted one-call reading of this model: \(String(describing: L.recordedFloorMS(directory: r3Store, model: "qwen3.5:9b")))")
     print("Local request classifier fixtures: \(checks) checks OK; model calls 0")
 }

@@ -993,13 +993,51 @@ public enum RoutingOrderInterpreter {
                        prefilterReason: nil, modelAnswer: raw, unconfirmed: verdict.decision == nil && !refused)
     }
     /// The first of the work and the deadline; the other is cancelled.
+    /// Ship review 3 of 449: the deadline returns AT the deadline. A task
+    /// group awaits its cancelled child, and a cancelled URLSession call kept
+    /// the owner-facing wait up to 0.74 s past the reading's bound (measured
+    /// behind a local generation); here the cancelled work is not awaited: it
+    /// is cancelled (its HTTP request dropped, so Ollama's one slot is freed)
+    /// and finishes on its own. A caller's own cancellation cancels both.
     static func bounded(_ seconds: TimeInterval, _ work: @escaping @Sendable () async throws -> String) async throws -> String {
-        try await withThrowingTaskGroup(of: String?.self) { group in
-            group.addTask { try await work() }
-            group.addTask { try await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000)); return nil }
-            defer { group.cancelAll() }
-            guard let first = try await group.next(), let value = first else { throw Failure.timeout }
-            return value
+        let race = BoundedRace()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
+                race.arm(continuation, worker: Task { do { race.finish(.success(try await work())) } catch { race.finish(.failure(error)) } },
+                         timer: Task {
+                             try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+                             race.finish(.failure(Failure.timeout))
+                         })
+            }
+        } onCancel: { race.finish(.failure(CancellationError())) }
+    }
+    /// One resumption of a bounded call: the first result wins, the other
+    /// task is cancelled and never awaited.
+    final class BoundedRace: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<String, Error>?
+        private var pending: Result<String, Error>?
+        private var worker: Task<Void, Never>?, timer: Task<Void, Never>?
+        private var done = false
+        func arm(_ continuation: CheckedContinuation<String, Error>, worker: Task<Void, Never>, timer: Task<Void, Never>) {
+            lock.lock()
+            if let pending {
+                lock.unlock(); worker.cancel(); timer.cancel(); continuation.resume(with: pending); return
+            }
+            self.continuation = continuation; self.worker = worker; self.timer = timer
+            lock.unlock()
+        }
+        func finish(_ result: Result<String, Error>) {
+            lock.lock()
+            guard !done else { lock.unlock(); return }
+            done = true
+            guard let continuation else { pending = result; lock.unlock(); return }
+            self.continuation = nil
+            let worker = self.worker, timer = self.timer
+            self.worker = nil; self.timer = nil
+            lock.unlock()
+            worker?.cancel(); timer?.cancel()
+            continuation.resume(with: result)
         }
     }
 

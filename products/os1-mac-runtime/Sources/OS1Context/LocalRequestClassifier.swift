@@ -42,6 +42,10 @@ public enum LocalRequestClassifier {
     /// round of 449: a reading queued behind others (`LocalReadingQueue`)
     /// spends its wait inside this same bound, so the worst case holds at any
     /// queue depth (a reading cut in the queue routes as an unread one).
+    /// Ship review 3 of 449: the bound is kept at the bound (a timed-out call
+    /// returns at its deadline, its cancelled request not awaited:
+    /// `RoutingOrderInterpreter.bounded`), and a reading with less time left
+    /// than its recorded floor is cut at once (`recordedFloorMS`).
     public static let timeout: TimeInterval = 12
     public static let inventoryTimeout: TimeInterval = 1.5
     /// Model residency between requests (Ollama `keep_alive`).
@@ -564,7 +568,7 @@ public enum LocalRequestClassifier {
                                 askSkills: @escaping AskFor = ollamaSkillsAsk(),
                                 askReading: @escaping AskFor = ollamaReadingAsk(),
                                 active: LocalModelSelection.Candidate = LocalModelSelection.active,
-                                queue: LocalReadingQueue? = nil) async -> Receipt {
+                                queue: LocalReadingQueue? = nil, floorMS: Int? = nil) async -> Receipt {
         let started = Date()
         func elapsed() -> Int { max(0, Int(Date().timeIntervalSince(started) * 1000)) }
         func failure(_ error: Error) -> String {
@@ -590,8 +594,15 @@ public enum LocalRequestClassifier {
         // queue is cut ('queue_timeout') and routes as an unread request does.
         var waitedMS: Int? = nil
         var turn: LocalReadingQueue.Turn? = nil
+        // Ship review 3 of 449: `floorMS` is the fastest reading this reader
+        // has recorded on this machine (recordedFloorMS: its own adopted
+        // receipts, never a hand constant). A reading whose remaining bound
+        // is below it cannot finish on the record, so it leaves the queue (or
+        // skips the call) at once: the owner's wait ends there instead of at
+        // the bound, and Ollama's one slot goes to the next reading.
+        let floor = floorMS.map { min(timeout, Double(max(0, $0)) / 1000) } ?? 0
         if let queue {
-            switch await queue.turn(until: started.addingTimeInterval(timeout), holderBound: timeout + inventoryTimeout) {
+            switch await queue.turn(until: started.addingTimeInterval(timeout - floor), holderBound: timeout + inventoryTimeout) {
             case .turn(let held): turn = held; waitedMS = held.waitedMS
             case .unqueued: break
             case .deadline(let waited):
@@ -604,6 +615,9 @@ public enum LocalRequestClassifier {
         func queued(_ receipt: Receipt) -> Receipt { var copy = receipt; copy.queueMS = waitedMS; return copy }
         let remaining = timeout - Date().timeIntervalSince(started)
         guard remaining > 0 else { return queued(Receipt(model: model, answer: nil, outcome: "model_timeout", latencyMS: elapsed())) }
+        guard floor <= 0 || remaining >= floor else {
+            return queued(Receipt(model: model, answer: nil, outcome: "budget_below_floor", latencyMS: elapsed()))
+        }
         // Ship round of 449: under the routing law (`readsSkills`) the reading
         // is ONE call (task type, band, tool need, skills, intent), then the
         // subject call when the host heard a status shape.
@@ -883,6 +897,26 @@ public enum LocalRequestClassifier {
     }
     public static func cacheDirectory(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
         home.appendingPathComponent(".os1/rcc-runtime/request-classifications", isDirectory: true)
+    }
+    /// Ship review 3 of 449: the reader's latency floor on this machine, from
+    /// its OWN recorded receipts (the per-task store: at most 512, a day): the
+    /// fastest reading call among this prompt version's and this model's
+    /// adopted readings, in milliseconds (the receipt's wall time less its
+    /// queue wait and its separate intent and subject calls), or nil with no
+    /// such receipt. A reading with less time left than the fastest it has
+    /// ever taken cannot finish on the record (`classify(floorMS:)`).
+    public static func recordedFloorMS(directory: URL, model: String?, now: Date = Date()) -> Int? {
+        guard let model, validModelName(model),
+              let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return nil }
+        var floor: Int? = nil
+        for name in names where name.hasSuffix(".json") && !name.hasPrefix(".") {
+            guard let receipt = cachedReceipt(key: String(name.dropLast(5)), directory: directory, now: now),
+                  receipt.outcome == "adopted", receipt.model == model, receipt.skillsOutcome != nil else { continue }
+            let call = receipt.latencyMS - (receipt.queueMS ?? 0) - (receipt.intentLatencyMS ?? 0) - (receipt.subjectLatencyMS ?? 0)
+            guard call > 0 else { continue }
+            floor = min(floor ?? call, call)
+        }
+        return floor
     }
     /// A receipt stored for this key no older than `maximumAge` (an owner-only
     /// regular file of at most 4 KiB), else nil.

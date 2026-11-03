@@ -20364,10 +20364,15 @@ func rccLocalClassification(taskID: String, requestSHA256: String, request: Stri
     // one at a time, in arrival order (LocalReadingQueue: the wait counts
     // against the reading's one bound; a reading cut in the queue routes as an
     // unread request does).
+    // Ship review 3 of 449: the reader's own recorded floor (its fastest
+    // adopted reading on this machine) cuts a reading at once when its bound
+    // has less time left.
     let receipt = await LocalRequestClassifier.classify(request, inventory: { LocalRouterBridge.installedModelNames() },
                                                         hints: hints.hints, statusHeard: statusHeard,
                                                         readsIntent: readsIntent, readsSkills: readsIntent,
-                                                        queue: .shared(home: home))
+                                                        queue: .shared(home: home),
+                                                        floorMS: LocalRequestClassifier.recordedFloorMS(directory: directory,
+                                                                                                       model: LocalModelSelection.active.name))
     LocalRequestClassifier.store(receipt, key: key, directory: directory)
     return receipt
 }
