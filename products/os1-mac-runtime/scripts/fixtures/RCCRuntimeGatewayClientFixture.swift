@@ -73,6 +73,10 @@ struct RCCRuntimeGatewayClientFixture {
         try JSONSerialization.data(withJSONObject: handoffs).write(to: swiftContexts)
         let source = #"""
         import {createRCCRuntime, hostContextFingerprint} from 'MODULE';
+        import {configureLocalModel} from 'USAGE';
+        // 449 ship review 3: the host configures its one local model (the plugin's
+        // config in production); unconfigured, a local event is invalid.
+        configureLocalModel('qwen3.5:4b');
         import {createHash} from 'node:crypto';
         import {readFile,writeFile} from 'node:fs/promises';
         const root=process.argv[1], out=process.argv[2], contextsPath=process.argv[3];
@@ -128,6 +132,7 @@ struct RCCRuntimeGatewayClientFixture {
           await writeFile(out+'.swift-checks.json',JSON.stringify(checks),{mode:0o600});}
         finally{await runtime.close();clearTimeout(timer);}
         """#.replacingOccurrences(of: "MODULE", with: runtimeModule.absoluteString)
+            .replacingOccurrences(of: "USAGE", with: runtimeModule.deletingLastPathComponent().appendingPathComponent("resource-usage.mjs").absoluteString)
         let process = Process(), errors = Pipe()
         process.executableURL = URL(fileURLWithPath: node)
         process.arguments = ["--input-type=module", "-e", source, root.path, destination.path, swiftContexts.path]
