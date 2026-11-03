@@ -39,21 +39,51 @@
  *    workspace_write, request class writer, writer rows offered): it needs no
  *    tool and no write and the local row has evidence on its first turn (the
  *    owner as judge), so its node runs read-only (a permission only narrows)
- *    and the local row answers. */
+ *    and the local row answers.
+ * Review 2 of the ship round of 449: a request inside the small-talk scope is
+ * small talk only when the reader's measured probability that it is not is
+ * immaterial (Core lawSmallTalkReading); the shipped reader confusion
+ * measured no representative in-scope reading, so the first-turn small-talk
+ * flows run on a MIRROR Core whose reader carries a measured in-scope row of
+ * small talk (measuredCore), and small_talk_shipped runs question 12 on the
+ * shipped Core: judged on its read skills, one non-local dispatch. */
 import {createHash} from 'node:crypto';
 import {chmod, mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {readFileSync} from 'node:fs';
+import {copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {lawCatalog} from '../routing-law-replay.mjs';
-import {createRCCRuntime, hostContextFingerprint} from '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs';
+import * as shippedCore from '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs';
+const {hostContextFingerprint} = shippedCore;
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const sha = text => createHash('sha256').update(text).digest('hex');
 const OWNER = JSON.parse(readFileSync(join(ROOT, 'scripts/fixtures/routing-law-owner-questions.json'), 'utf8'));
 const question = n => OWNER.questions.find(q => q.n === n);
+/** A mirror Core whose reader measured in-scope small talk: 400 readings of
+ * knowledge inside the scope, all small talk (its directory removed at exit). */
+let measured = null;
+async function measuredCore() {
+  if (measured) return measured;
+  const src = join(ROOT, 'Resources/openclaw-os1-bridge');
+  const dir = mkdtempSync(join(tmpdir(), 'os1-host-mirror-'));
+  process.once('exit', () => rmSync(dir, {recursive: true, force: true}));
+  for (const name of readdirSync(src)) if (name.endsWith('.mjs')) copyFileSync(join(src, name), join(dir, name));
+  const table = structuredClone(shippedCore.routingLawTable());
+  const m = table.reader.models['qwen3.5:9b'];
+  m.subjective_total = {n: m.subjective_total.n + 400, subjective: 400};
+  m.subjective_scope = {knowledge: {n: 400, subjective: 400}};
+  const text = JSON.stringify(table), digest = sha(text + '\n');
+  writeFileSync(join(dir, 'rcc-runtime.mjs'), readFileSync(join(src, 'rcc-runtime.mjs'), 'utf8')
+    .replace(/^const ROUTING_LAW_TABLE_TEXT = .*;$/m, () => `const ROUTING_LAW_TABLE_TEXT = ${JSON.stringify(text)};`)
+    .replace(/^export const ROUTING_LAW_TABLE_SHA256 = '[a-f0-9]{64}';$/m, () => `export const ROUTING_LAW_TABLE_SHA256 = '${digest}';`));
+  const core = await import(pathToFileURL(join(dir, 'rcc-runtime.mjs')).href);
+  core.configureLocalModel('qwen3.5:9b');
+  measured = {core, own: catalog => ({...catalog, routing_law: {...catalog.routing_law, table_sha256: digest}})};
+  return measured;
+}
 
 function runtimeTask(q, catalog, workspace, context = null) {
   const policyText = 'fixture policy';
@@ -89,12 +119,12 @@ export function freshCatalog(q, mutate = catalog => catalog) {
 }
 /** Run owner question q through a real durable Core; returns the terminal
  * public snapshot (what the gateway hands the host) and every ticket. */
-export async function runFlow(q, catalog, execute, {context = null} = {}) {
+export async function runFlow(q, catalog, execute, {context = null, core = shippedCore} = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'os1-law-host-')); await chmod(dir, 0o700);
   const workspace = await mkdtemp(join(tmpdir(), 'os1-law-host-workspace-')); await chmod(workspace, 0o700);
   const tickets = [];
   const task = runtimeTask(q, catalog, workspace, context);
-  const runtime = await createRCCRuntime({stateDir: dir, hostAutoPlan: true, catalog: async () => catalog,
+  const runtime = await core.createRCCRuntime({stateDir: dir, hostAutoPlan: true, catalog: async () => catalog,
     execute: async ticket => { tickets.push(ticket); return execute(ticket, tickets.length); }});
   try {
     await runtime.submit(task);
@@ -154,9 +184,12 @@ export const FLOWS = {
     return {flow: 'ask_back', dispatches: tickets.length, snapshot};
   },
   // Owner question 11 (the live q2 request) as a REVAS verified start of the
-  // local row. Ship round of 449: read as math, a skill the local reader never
-  // measurably confused, so the verified start (not a reference) is the route;
-  // read as knowledge, its measured confusion leaves only the references.
+  // local row. Ship round of 449: read as science (readScience, a synthetic
+  // reading), whose measured hypotheses still admit the verified start, so the
+  // mechanism decides the route; question 11's recorded live reading
+  // (knowledge) routes to the pool reference on the shipped table. A live
+  // reading that does reach a verified start: question 27 (the investor mail,
+  // the fixture's expected_check).
   async verified_pass() {
     const q = question(11);
     const {snapshot, tickets} = await runFlow(q, freshCatalog(q, readScience), (ticket, n) =>
@@ -172,22 +205,28 @@ export const FLOWS = {
       routes: tickets.map(t => `${t.selected_config.surface}:${t.selected_config.model}@${t.selected_config.effort}`)};
   },
   async small_talk_local() {
-    const q = question(12);
-    const {snapshot, tickets} = await runFlow(q, freshCatalog(q, smallTalkLocal), ticket =>
-      completed(ticket, {output: '오늘 하루 정말 고생 많으셨어요. 무슨 일 있으셨어요? 푹 쉬세요!'}));
+    const q = question(12), {core, own} = await measuredCore();
+    const {snapshot, tickets} = await runFlow(q, own(freshCatalog(q, smallTalkLocal)), ticket =>
+      completed(ticket, {output: '오늘 하루 정말 고생 많으셨어요. 무슨 일 있으셨어요? 푹 쉬세요!'}), {core});
     return {flow: 'small_talk_local', dispatches: tickets.length, snapshot, routes: routesOf(tickets),
       law_family: tickets[0]?.law_family ?? null};
   },
-  async small_talk_no_pool() {
+  async small_talk_shipped() {
     const q = question(12);
-    const {snapshot, tickets} = await runFlow(q, freshCatalog(q, poolsExhausted), ticket =>
+    const {snapshot, tickets} = await runFlow(q, freshCatalog(q, smallTalkLocal), ticket =>
       completed(ticket, {output: '오늘 하루 정말 고생 많으셨어요. 무슨 일 있으셨어요? 푹 쉬세요!'}));
+    return {flow: 'small_talk_shipped', dispatches: tickets.length, snapshot, routes: routesOf(tickets)};
+  },
+  async small_talk_no_pool() {
+    const q = question(12), {core, own} = await measuredCore();
+    const {snapshot, tickets} = await runFlow(q, own(freshCatalog(q, poolsExhausted)), ticket =>
+      completed(ticket, {output: '오늘 하루 정말 고생 많으셨어요. 무슨 일 있으셨어요? 푹 쉬세요!'}), {core});
     return {flow: 'small_talk_no_pool', dispatches: tickets.length, snapshot, routes: routesOf(tickets)};
   },
   async small_talk_hold() {
-    const q = question(12);
-    const {snapshot, tickets} = await runFlow(q, freshCatalog(q, poolsExhausted), ticket =>
-      completed(ticket, {output: ''}));
+    const q = question(12), {core, own} = await measuredCore();
+    const {snapshot, tickets} = await runFlow(q, own(freshCatalog(q, poolsExhausted)), ticket =>
+      completed(ticket, {output: ''}), {core});
     return {flow: 'small_talk_hold', dispatches: tickets.length, snapshot, routes: routesOf(tickets)};
   },
   async small_talk_later_turn() {
@@ -209,9 +248,9 @@ export const FLOWS = {
     return {flow: 'small_talk_later_turn_hold', dispatches: tickets.length, snapshot, routes: routesOf(tickets)};
   },
   async small_talk_writer_lane() {
-    const q = question(12);
-    const {snapshot, tickets, saved} = await runFlow(q, freshCatalog(q, writerLane), ticket =>
-      completed(ticket, {output: '오늘 하루 정말 고생 많으셨어요. 무슨 일 있으셨어요? 푹 쉬세요!'}));
+    const q = question(12), {core, own} = await measuredCore();
+    const {snapshot, tickets, saved} = await runFlow(q, own(freshCatalog(q, writerLane)), ticket =>
+      completed(ticket, {output: '오늘 하루 정말 고생 많으셨어요. 무슨 일 있으셨어요? 푹 쉬세요!'}), {core});
     return {flow: 'small_talk_writer_lane', dispatches: tickets.length, snapshot, routes: routesOf(tickets),
       scope: saved?.plan?.nodes?.[0]?.scope ?? null};
   },

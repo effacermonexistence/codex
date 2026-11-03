@@ -105,13 +105,17 @@ test('value of information: gap cells only, never P; parity n, P(pass), the pric
   // verifier failed its routed held-out set F, so F1 admits no pool row below
   // the reference by (a): F1's pool rows are gaps of evidence (F1 names no
   // skill), and step 6 prices their paired audits. DESIGN-9 section 4.8: the
-  // owner judges small talk, so its local row is admitted (form o) and no
-  // audit of it is planned.
+  // owner judges small talk; review 2 of the ship round: only a request that
+  // is small talk under the reader's measured uncertainty, and the shipped
+  // reader measured no representative in-scope reading, so F1's local row is
+  // a verified start like F2's and its paired family audit (no request scope:
+  // measured on F1's own population, symptoms read as chat included) is
+  // priced by VOI like F2's.
   const localF2 = result.audits.find(a => a.id === 'qwen3.5:9b@none|F2');
   assert.ok(localF2, 'the local F2 audit is planned');
   const f1 = result.audits.filter(a => a.family === 'F1');
   assert.ok(f1.length > 0, 'F1 pool rows are gaps of evidence: audited by VOI');
-  assert.ok(!f1.some(a => a.id === 'qwen3.5:9b@none|F1'), 'the owner judges the local F1 row: no audit');
+  assert.ok(f1.some(a => a.id === 'qwen3.5:9b@none|F1'), 'unmeasured small talk: the local F1 row is a gap of evidence, audited by VOI');
   assert.ok(localF2.n > 0 && localF2.tau_excess_rate > 0);
   assert.equal(localF2.tau_excess_rate, TABLE.tau.pct.tau / 100, 'DESIGN-9: one percentage tau, 1.2 points');
   assert.equal(localF2.cost.Cw + localF2.cost.Px > 0, true, 'its reference answers are paid; the local answers draw nothing');

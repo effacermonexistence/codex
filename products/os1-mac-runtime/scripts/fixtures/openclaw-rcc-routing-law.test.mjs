@@ -16,13 +16,13 @@ import {copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileS
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {lawCatalog, routeOf, clockOf, OWNER_QUESTIONS, priceRoute, atHeadroom, regimeHeadroom, constraintOf} from '../routing-law-replay.mjs';
+import {lawCatalog, routeOf, routeOf as routeOfShipped, clockOf, OWNER_QUESTIONS, priceRoute, atHeadroom, regimeHeadroom, constraintOf} from '../routing-law-replay.mjs';
 import {ROUTING_LAW_TABLE_SHA256, ROUTING_POLICIES, routingLawTable, lawFamily, lawEvidence, lawQuota, lawPFail,
   lawJudgedOutcome, lawLearnedPFail, revasVerdict, revasCheckInstruction, revasRepairInstruction, revasPrefix,
   lawPoolPrice, lawExpectedQuota, lawAskBack, lawKey, lawTiers, lawSkills, lawBand, lawAnchor, lawDeficit, lawOwnerPFail,
   lawAnchorOutcome, lawOwnerJudgedOutcome, lawAnchorGap, lawSubjective, lawOwnerCorrectionDelta, LAW_READ_SKILLS,
   deliveryBasisOf, createRCCRuntime, hostPlan, resolveRoutePlan,
-  lawLocalEvidence, lawReaderHypotheses, lawReadEvidence, lawReadJudged, lawIsReference, lawReferenceAnchorOutcome, openRoutingLedger, lawDeterministicCheck, lawDeterministicVerifier, lawDetPFail, lawDetClassPFail, lawScreenPFail, lawScreenOutcome, lawDeterministicFindings,
+  lawLocalEvidence, lawReaderHypotheses, lawSmallTalkReading, lawReadEvidence, lawReadJudged, lawIsReference, lawReferenceAnchorOutcome, openRoutingLedger, lawDeterministicCheck, lawDeterministicVerifier, lawDetPFail, lawDetClassPFail, lawScreenPFail, lawScreenOutcome, lawDeterministicFindings,
   hostContextFingerprint} from '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs';
 import {canonical, compileAdmission, compileCapability, compileSkills, compileFamilies, compilePFail, compileTable, compileTau, tauOfUnit,
   readInputs, snapshotLedger,
@@ -36,7 +36,7 @@ const TABLE = routingLawTable();
 const question = n => OWNER.questions.find(q => q.n === n);
 const lawOf = (q, mutate = c => c) => mutate(lawCatalog(q, q.intent));
 // Ship rounds 1 and 2 of 449: the reader's measured uncertainty (held-out
-// confusion, one pooled estimator, any-level materiality) widens what a
+// confusion, one pooled estimator, joint materiality) widens what a
 // reading must satisfy; a test of another mechanism (a ladder, a price, a
 // local start) reads its request with skills whose measured hypotheses still
 // admit a row below the reference on the shipped confusion (science at light:
@@ -62,6 +62,65 @@ const DET_PRIOR = TABLE.deterministic_verifiers.F1.reference_prior;
 const P0 = (DET_PRIOR.failures + 1) / (DET_PRIOR.runs + 2);
 const LOCAL_F1 = TABLE.p_fail.cells['qwen3.5:9b@none|F1'];
 const LOCAL_F1_P = (LOCAL_F1.failures + 2 * P0) / (LOCAL_F1.runs + 2);
+
+// Review 2 of the ship round of 449 (quality first): a request inside the
+// small-talk scope is small talk (owner-judged, the verifier's and the
+// audit's population) only when the reader's measured probability that it is
+// NOT is immaterial (Core lawSmallTalkReading). The shipped confusion has no
+// representative in-scope reading (the chat-shaped sets S and V are targeted
+// stress tests: 13 of 22 in-scope readings were symptoms), so on the shipped
+// table no request is small talk. The small-talk machinery (the owner's
+// judging, the verifier, the audit, the held draft, the owner's correction)
+// is exercised on a MIRROR Core whose reader carries a measured in-scope row
+// of 400 readings of knowledge that were all small talk.
+const smallTalkMeasured = table => {
+  const m = table.reader.models['qwen3.5:9b'];
+  m.subjective_total = {n: m.subjective_total.n + 400, subjective: 400};
+  m.subjective_scope = {knowledge: {n: 400, subjective: 400}};
+  return table;
+};
+const MIRROR_DIRS = [];
+process.once('exit', () => { for (const dir of MIRROR_DIRS) rmSync(dir, {recursive: true, force: true}); });
+// A Core copy whose embedded table is `mutate(TABLE)` (its sibling modules
+// copied, since they read their own files while running), with the replay's
+// routeOf and the runtime harness bound to it; the catalogs it routes carry
+// its table digest. Its directories are removed when the run exits.
+async function mirrorCore(mutate) {
+  const src = join(ROOT, 'Resources/openclaw-os1-bridge');
+  const dir = mkdtempSync(join(tmpdir(), 'os1-mirror-core-'));
+  MIRROR_DIRS.push(dir);
+  for (const name of readdirSync(src)) if (name.endsWith('.mjs')) copyFileSync(join(src, name), join(dir, name));
+  const table = mutate(structuredClone(TABLE));
+  const text = JSON.stringify(table), digest = sha(text + '\n');
+  const core = readFileSync(join(src, 'rcc-runtime.mjs'), 'utf8')
+    .replace(/^const ROUTING_LAW_TABLE_TEXT = .*;$/m, () => `const ROUTING_LAW_TABLE_TEXT = ${JSON.stringify(text)};`)
+    .replace(/^export const ROUTING_LAW_TABLE_SHA256 = '[a-f0-9]{64}';$/m, () => `export const ROUTING_LAW_TABLE_SHA256 = '${digest}';`);
+  writeFileSync(join(dir, 'rcc-runtime.mjs'), core);
+  const mirror = await import(pathToFileURL(join(dir, 'rcc-runtime.mjs')).href);
+  mirror.configureLocalModel('qwen3.5:9b');
+  assert.equal(mirror.ROUTING_LAW_TABLE_SHA256, digest);
+  const own = catalog => catalog.routing_law ? {...catalog, routing_law: {...catalog.routing_law, table_sha256: digest}} : catalog;
+  const routeOn = (request, given) => {
+    const catalog = own(given);
+    const exact = mirror.zeroModelArithmetic(request);
+    if (exact !== null) return {route: 'calculator:' + exact, kind: 'calculator', candidate: null};
+    const task = runtimeTask({request}, catalog);
+    const ask = catalog.routing_law ? mirror.lawAskBack(task, catalog) : null;
+    if (ask) return {route: 'local:ask_back', kind: 'ask_back', candidate: null, law: ask.receipt};
+    const plan = mirror.hostPlan(task, catalog);
+    const {decisions, routes} = mirror.resolveRoutePlan(plan, task, catalog, clockOf(catalog));
+    const id = plan.final_node_id ?? plan.nodes[0].id;
+    const decision = decisions[id], route = routes[id];
+    const candidate = catalog.candidates.find(c => c.id === decision.resolved_candidate_id);
+    return {route: `${candidate.surface}:${candidate.model}@${candidate.effort}`, kind: route.kind, candidate,
+      ladder: route.ladder ?? null, scope: plan.nodes[0].scope, law: route.law ?? null,
+      basis: mirror.deliveryBasisOf({routeClass: decision.route_class, routeKind: route.kind, ladder: route.ladder ?? null,
+        reason: decision.reason}), reason: decision.reason, catalog};
+  };
+  return {mirror, digest, table: mirror.routingLawTable(), own, routeOf: routeOn,
+    harness: (t, q, catalog, execute) => harness(t, q, own(catalog), execute, mirror)};
+}
+const ST = await mirrorCore(smallTalkMeasured);
 
 // ---- The compiled table: from the data, pinned three times. ----------------
 test('the table is the compiler output of the committed inputs, pinned in Core, Resources and Swift', () => {
@@ -832,10 +891,18 @@ test('round 3 (decision 4): the owner-decision class certificate never decides a
   assert.ok(certified.candidates.some(row => row.model === 'gpt-6-luna' && row.effort === 'low' && row.availability === 'available'));
   const exhausted = {...certified, candidates: certified.candidates.filter(row => row.quota_pool !== 'openai_codex')};
   for (const catalog of [certified, exhausted]) {
-    const routed = routeOf(q.request, catalog);
+    // The shipped table decides it too (review 2 of the ship round: judged on
+    // its read skills, no measured in-scope small talk), never by the
+    // certificate's tuple.
+    const shipped = routeOf(q.request, catalog);
+    assert.doesNotMatch(shipped.reason, /admitted_certified_class/);
+    assert.match(shipped.reason, /admitted_law_F1/);
+    assert.equal(shipped.route, shipped.law.argmin);
+    const routed = ST.routeOf(q.request, catalog);
     assert.doesNotMatch(routed.reason, /admitted_certified_class/);
     assert.match(routed.reason, /admitted_law_F1/);
-    // The law's argmin: the local row the owner judges.
+    // The law's argmin where the reader measured small talk: the local row
+    // the owner judges.
     assert.equal(routed.route, routed.law.argmin);
     const pick = routed.law.candidates.find(([key]) => key === routed.law.argmin);
     assert.deepEqual([pick[0], pick[1]], ['local:qwen3.5:9b@none', 'o:owner']);
@@ -945,6 +1012,9 @@ test('the grant never picks the model: an owner write grant on a read-only node 
 test('the grant never picks the model: the same reading under a read-only and a writer node binds the same model@effort', () => {
   for (const n of [2, 3, 4, 5, 6, 7, 10, 11, 12]) {
     const q = question(n);
+    // #12 (small talk) on the mirror whose reader measured in-scope small talk
+    // (review 2 of the ship round); the shipped table below.
+    const routeOf = n === 12 ? ST.routeOf : routeOfShipped;
     const agentRows = lawOf(q).candidates.filter(row => row.surface !== 'local' && row.scope === 'read_only');
     const readOnly = lawOf(q, c => ({...c, owner_scope: 'read_only', request_class: 'readonly_lookup',
       chat_lane_eligible: c.owner_scope === 'read_only' ? c.chat_lane_eligible : false,
@@ -978,6 +1048,11 @@ test('the grant never picks the model: the same reading under a read-only and a 
       const soft = lawOf(q, c => ({...writer, request_profile: {...c.request_profile, ...work,
         signals: [...new Set([...c.request_profile.signals, 'work_order', 'soft_work'])].sort()}}));
       assert.equal(routeOf(q.request, soft).scope, 'read_only', `#${n} soft order`);
+      if (n === 12) {
+        // The shipped table: no measured small talk, no local evidence, so the
+        // writer keeps its grant.
+        assert.equal(routeOfShipped(q.request, writer).scope, 'workspace_write', '#12 shipped');
+      }
       continue;
     }
     assert.equal(wrote.scope, 'workspace_write', `#${n}`);
@@ -1097,7 +1172,7 @@ function completed(ticket, patch = {}) {
     task_verified: false, task_quality: 'execution_only', parity_state: 'unverified', output: 'fixture answer',
     native_receipt: '/private/fixture/' + ticket.attempt_id, native_summary: null, native_turn_terminated: true, ...patch};
 }
-async function harness(t, q, catalog, execute) {
+async function harness(t, q, catalog, execute, core = null) {
   const dir = await mkdtemp(join(tmpdir(), 'os1-law-')); await chmod(dir, 0o700);
   const workspace = await mkdtemp(join(tmpdir(), 'os1-law-workspace-')); await chmod(workspace, 0o700);
   const tickets = [];
@@ -1107,7 +1182,7 @@ async function harness(t, q, catalog, execute) {
   const fresh = {...catalog, candidates: catalog.candidates.map(row => ({...row,
     ...(row.availability_observed_at_ms === null ? {} : {availability_observed_at_ms: now, availability_valid_until_ms: now + 600000}),
     ...(row.quota_observed_at_ms === null ? {} : {quota_observed_at_ms: now, quota_valid_until_ms: now + 600000})}))};
-  const runtime = await createRCCRuntime({stateDir: dir, hostAutoPlan: true, catalog: async () => fresh,
+  const runtime = await (core?.createRCCRuntime ?? createRCCRuntime)({stateDir: dir, hostAutoPlan: true, catalog: async () => fresh,
     execute: async ticket => { tickets.push(ticket); return execute(ticket, tickets.length); }});
   t.after(async () => { await runtime.close(); await rm(dir, {recursive: true, force: true});
     await rm(workspace, {recursive: true, force: true}); });
@@ -1197,10 +1272,17 @@ test('build 448, DESIGN-9: the local row is admissible only by (o), (a) or (c); 
   assert.equal(TABLE.deterministic_verifiers.F1.validation.admits, false);
   // DESIGN-9 section 4.8: small talk is a subjective request: the owner is
   // the judge, the prior 'local accepted' (form o), owner corrections the
-  // failures; priced on its structural screen like every evidence row.
+  // failures; priced on its structural screen like every evidence row. Review
+  // 2 of the ship round: only where the reader's measured uncertainty says
+  // the request IS small talk (the mirror's in-scope row); on the shipped
+  // table no in-scope reading is measured, so question 12 is judged on its
+  // read skills like any reading and never answered by the local row alone.
   const q12 = question(12);
-  const small = routeOf(q12.request, lawOf(q12));
-  assert.equal(small.route, q12.expected_route);
+  const shipped = routeOf(q12.request, lawOf(q12));
+  assert.equal(shipped.route, q12.expected_route);
+  assert.notEqual(shipped.route, 'local:qwen3.5:9b@none');
+  assert.equal(shipped.law.owner_judged ?? false, false);
+  const small = ST.routeOf(q12.request, lawOf(q12));
   assert.equal(small.route, 'local:qwen3.5:9b@none');
   assert.equal(small.kind, 'law');
   assert.ok(!small.law.candidates.some(([, form]) => form.startsWith('a:')), 'no det admission');
@@ -1509,8 +1591,9 @@ test('round 3 (decisions 1-3), DESIGN-9 section 4.8: one prior per class on the 
   const q = question(12);
   assert.equal(q.expected_det, null);
   const law = lawOf(q);
-  const routed = routeOf(q.request, law);
-  assert.equal(routed.route, q.expected_route);
+  // Review 2 of the ship round: on the mirror whose reader measured small
+  // talk inside the scope (the shipped one has no such reading).
+  const routed = ST.routeOf(q.request, law);
   // DESIGN-9 section 4.8: the owner is the judge of a subjective request; the
   // local row is admitted by the prior 'local accepted' (form o), never by the
   // unadmitted verifier.
@@ -1608,7 +1691,7 @@ test('build 448 p_fail rule: a deterministic verdict is the judged outcome of th
 
 test('DESIGN-9 section 4.8, Core: small talk binds the local row the owner judges in one local dispatch; its record is an owner-judged run', async t => {
   const q = question(12);
-  const {done, tickets, ledger, text, saved} = await harness(t, q, lawOf(q, referencesAndLocal), ticket => completed(ticket,
+  const {done, tickets, ledger, text, saved} = await ST.harness(t, q, lawOf(q, referencesAndLocal), ticket => completed(ticket,
     {output: SMALL_TALK_PASS, usage: {input_tokens: 80, output_tokens: 30}}));
   assert.deepEqual(tickets.map(tuple), ['local:qwen3.5:9b@none']);
   assert.equal(tickets[0].law_family, 'F1', 'the local ticket carries its law family');
@@ -1636,14 +1719,16 @@ test('round 2 (B), DESIGN-9: with every pool exhausted the owner-judged local ro
   const law = exhausted(lawOf(q));
   assert.deepEqual(law.candidates.map(row => row.surface), ['local']);
   // The local row's admission (the owner as judge) is evidence by itself:
-  // with no runnable reference a structural failure holds the request.
-  const r = routeOf(q.request, law);
+  // with no runnable reference a structural failure holds the request (the
+  // mirror's measured small talk; on the shipped table nothing binds).
+  assert.throws(() => routeOf(q.request, law));
+  const r = ST.routeOf(q.request, law);
   assert.equal(r.route, 'local:qwen3.5:9b@none');
   assert.equal(r.ladder.reference_candidate_id, null);
   assert.ok(r.reason.includes('escalation_none_hold_on_fail'), r.reason);
   // A light explanation has no local evidence and a verified start needs a
   // runnable judge: nothing can bind.
-  assert.throws(() => routeOf(question(11).request, exhausted(lawOf(question(11)))));
+  assert.throws(() => ST.routeOf(question(11).request, exhausted(lawOf(question(11)))));
 });
 
 test('round 2 (B), Core, DESIGN-9: pools exhausted, the local row answers small talk; an unsound draft is held, the draft withheld', async t => {
@@ -1651,10 +1736,10 @@ test('round 2 (B), Core, DESIGN-9: pools exhausted, the local row answers small 
   const base = lawOf(q);
   const law = {...base, routing_law: {...base.routing_law, pools: exhausted(base).routing_law.pools},
     candidates: base.candidates.map(row => row.surface === 'local' ? row : {...row, availability: 'unavailable'})};
-  const answered = await harness(t, q, law, ticket => completed(ticket, {output: SMALL_TALK_PASS}));
+  const answered = await ST.harness(t, q, law, ticket => completed(ticket, {output: SMALL_TALK_PASS}));
   assert.deepEqual(answered.tickets.map(tuple), ['local:qwen3.5:9b@none']);
   assert.equal(answered.done.result.output, SMALL_TALK_PASS);
-  const held = await harness(t, q, law, ticket => completed(ticket, {output: ''}));
+  const held = await ST.harness(t, q, law, ticket => completed(ticket, {output: ''}));
   assert.equal(held.tickets.length, 1, 'only the local row ran');
   assert.equal(held.saved.state, 'held');
   assert.equal(held.done.result?.output ?? null, null);
@@ -1712,17 +1797,22 @@ test('the owner fixture covers DESIGN-7 §5\'s 16 questions and DESIGN-9 §5\'s 
 // ---- Review of round 3: small talk's evidence covers small talk only --------
 // A route through the host's own task shape (the plan, then the resolver), with
 // a host transcript (a later turn) or a provider tile.
-function hostRoute(q, catalog, {context = null, pref = 'auto', request = q.request} = {}) {
+function hostRoute(q, given, {context = null, pref = 'auto', request = q.request, via = null} = {}) {
+  // `via`: a mirror Core (mirrorCore) the route runs on, its table's digest
+  // carried by the catalog.
+  const catalog = via ? via.own(given) : given;
+  const core = via ? via.mirror : {hostPlan, resolveRoutePlan};
   const task = runtimeTask({...q, request}, catalog);
   task.host_context = {...task.host_context, context, provider_preference: pref};
   task.source_fingerprint = hostContextFingerprint(task.host_context);
-  const plan = hostPlan(task, catalog);
+  const plan = core.hostPlan(task, catalog);
   const at = Math.max(...catalog.candidates.map(c => c.availability_observed_at_ms ?? 0));
-  const {decisions, routes} = resolveRoutePlan(plan, task, catalog, at);
+  const {decisions, routes} = core.resolveRoutePlan(plan, task, catalog, at);
   const id = plan.final_node_id ?? plan.nodes[0].id;
   const c = catalog.candidates.find(x => x.id === decisions[id].resolved_candidate_id);
   return {route: c ? `${c.surface}:${c.model}@${c.effort}` : null, kind: routes[id].kind, law: routes[id].law ?? null,
-    reason: decisions[id].reason, scope: plan.nodes[0].scope, verifier: routes[id].ladder?.verifier ?? null};
+    reason: decisions[id].reason, scope: plan.nodes[0].scope, verifier: routes[id].ladder?.verifier ?? null,
+    ladder: routes[id].ladder ?? null};
 }
 const transcript = (owner, os1) => JSON.stringify({format: 'os1-session-handoff-v3', transcript: `USER:\n${owner}\n\nOS-1:\n${os1}`,
   priorMessageCount: 2});
@@ -1782,9 +1872,13 @@ test('review of round 3, DESIGN-9: small talk is the local row\'s on its first t
   const q = question(12);
   const law = lawOf(q);
   const isReference = r => Object.values(TABLE.references).includes(r.route.split(':')[1].split('@')[0]);
-  // First turn: the owner judges it, the local row binds (DESIGN-9 section 4.8).
-  const first = hostRoute(q, law);
+  // First turn: the owner judges it, the local row binds (DESIGN-9 section
+  // 4.8), where the reader measured in-scope small talk (the mirror; review 2
+  // of the ship round: the shipped reader measured none, so its first turn is
+  // judged on the read skills and never answered by the local row).
+  const first = hostRoute(q, law, {via: ST});
   assert.equal(first.route, 'local:qwen3.5:9b@none');
+  assert.notEqual(hostRoute(q, law).route, 'local:qwen3.5:9b@none');
   // A later turn: the local worker is context-free (round 4, decision 1, the
   // first-turn-only local start DESIGN-9 keeps): never the local row, never a
   // det admission. Review of 449 (DESIGN-9 section 4.8): small talk after a
@@ -1792,10 +1886,10 @@ test('review of round 3, DESIGN-9: small talk is the local row\'s on its first t
   // runnable local row, so a reference binds; after OS-1 asked or proposed it
   // is outside small_talk_request_v2, so not subjective, and the law judges
   // the reading's skills (knowledge at light) like any other chat reading.
-  const later = hostRoute(q, law, {context: transcript('안녕', '안녕하세요! 반가워요.')});
+  const later = hostRoute(q, law, {context: transcript('안녕', '안녕하세요! 반가워요.'), via: ST});
   assert.ok(isReference(later), later.route);
   assert.match(later.reason, /law_skills_none/);
-  const afterProposal = hostRoute(q, law, {context: transcript('테스트 돌려봐', '테스트 통과했어요. 지금 푸시할까요?')});
+  const afterProposal = hostRoute(q, law, {context: transcript('테스트 돌려봐', '테스트 통과했어요. 지금 푸시할까요?'), via: ST});
   assert.match(afterProposal.reason, /law_skills_knowledge;law_tiers_T1\+T1F/, afterProposal.route);
   for (const r of [later, afterProposal]) {
     assert.ok(!(r.law?.candidates ?? []).some(([, form]) => form.startsWith('a:')), 'no det admission');
@@ -1823,9 +1917,13 @@ test('review of round 3, DESIGN-9: small talk is the local row\'s on its first t
     return {...c, owner_scope: 'workspace_write', request_class: 'writer', chat_lane_eligible: false,
       candidates: [...c.candidates, ...writers]};
   };
-  const narrowed = hostRoute(q, writerLane(law));
+  const narrowed = hostRoute(q, writerLane(law), {via: ST});
   assert.deepEqual([narrowed.scope, narrowed.route], ['read_only', 'local:qwen3.5:9b@none']);
-  assert.equal(hostRoute(q, writerLane(approve)).scope, 'workspace_write');
+  assert.equal(hostRoute(q, writerLane(approve), {via: ST}).scope, 'workspace_write');
+  // Review 2 of the ship round: on the shipped table (no measured in-scope
+  // small talk) the local row has no evidence, so the writer lane keeps its
+  // grant.
+  assert.equal(hostRoute(q, writerLane(law)).scope, 'workspace_write');
   // A status check-in needs the host's install-state card: an agent row only
   // (an uncleared one: the host clears it only on the subject 'other').
   const status = lawOf(q, c => ({...c, request_profile: {...c.request_profile,
@@ -1934,11 +2032,13 @@ test('round 4 (decision 3), round 5: an audited row\'s checklist failure rate is
   audited.audits.cells['qwen3.5:9b@none|F1'].admits = false;
   assert.equal(lawAuditPFail(audited, {model: 'qwen3.5:9b', effort: 'none'}, 'F1'), null);
   assert.equal(lawAuditPFail(TABLE, {model: 'qwen3.5:9b', effort: 'none'}, 'F1'), null, 'no audit has run: the shipped table has none');
-  // DESIGN-9 section 4.8: the shipped table's F1 is the owner's to judge,
-  // with no audit: the local row binds by form o.
+  // DESIGN-9 section 4.8: F1 is the owner's to judge, with no audit: where
+  // the reader measured in-scope small talk (the mirror) the local row binds
+  // by form o; the shipped reader measured none (review 2 of the ship round).
   const q12 = question(12);
-  const small = hostRoute(q12, lawOf(q12));
+  const small = hostRoute(q12, lawOf(q12), {via: ST});
   assert.deepEqual([small.kind, small.route], ['law', 'local:qwen3.5:9b@none']);
+  assert.notEqual(hostRoute(q12, lawOf(q12)).route, 'local:qwen3.5:9b@none');
 });
 
 // Lead decision 4: under the law a provider tile is a pool filter; the owner
@@ -2056,40 +2156,24 @@ test('round 6: under forbid_model_generation the rollback\'s pin holds a tiled s
 // Its mirror directories (sibling modules read their own files while running)
 // are removed when the run exits.
 async function auditedCore(cell, {ownerJudge = false, ownerCells = {}} = {}) {
-  const src = join(ROOT, 'Resources/openclaw-os1-bridge');
-  const dir = mkdtempSync(join(tmpdir(), 'os1-audited-core-'));
-  AUDITED_CORE_DIRS.push(dir);
-  for (const name of readdirSync(src)) if (name.endsWith('.mjs')) copyFileSync(join(src, name), join(dir, name));
-  const table = structuredClone(TABLE);
-  table.audits.cells['qwen3.5:9b@none|F1'] = cell;
-  if (!ownerJudge) table.skills.subjective.judge = 'none';
-  Object.assign(table.owner_judged.cells, ownerCells);
-  const text = JSON.stringify(table), digest = sha(text + '\n');
-  const core = readFileSync(join(src, 'rcc-runtime.mjs'), 'utf8')
-    .replace(/^const ROUTING_LAW_TABLE_TEXT = .*;$/m, () => `const ROUTING_LAW_TABLE_TEXT = ${JSON.stringify(text)};`)
-    .replace(/^export const ROUTING_LAW_TABLE_SHA256 = '[a-f0-9]{64}';$/m, () => `export const ROUTING_LAW_TABLE_SHA256 = '${digest}';`);
-  writeFileSync(join(dir, 'rcc-runtime.mjs'), core);
-  const mirror = await import(pathToFileURL(join(dir, 'rcc-runtime.mjs')).href);
-  mirror.configureLocalModel('qwen3.5:9b');
-  assert.equal(mirror.ROUTING_LAW_TABLE_SHA256, digest);
-  assert.equal(mirror.routingLawTable().audits.cells['qwen3.5:9b@none|F1'].admits, true);
+  // Review 2 of the ship round: the audit admits only where the request IS
+  // small talk under the reader's measured uncertainty, so the mirror's reader
+  // also carries the measured in-scope row (smallTalkMeasured).
+  const via = await mirrorCore(table => {
+    table.audits.cells['qwen3.5:9b@none|F1'] = cell;
+    if (!ownerJudge) table.skills.subjective.judge = 'none';
+    Object.assign(table.owner_judged.cells, ownerCells);
+    return smallTalkMeasured(table);
+  });
+  assert.equal(via.table.audits.cells['qwen3.5:9b@none|F1'].admits, true);
   const route = (q, catalog, {context = null, pref = 'auto', request = q.request} = {}) => {
-    const law = {...catalog, routing_law: {...catalog.routing_law, table_sha256: digest}};
-    const task = runtimeTask({...q, request}, law);
-    task.host_context = {...task.host_context, context, provider_preference: pref};
-    task.source_fingerprint = mirror.hostContextFingerprint(task.host_context);
-    const plan = mirror.hostPlan(task, law);
-    const at = Math.max(...law.candidates.map(c => c.availability_observed_at_ms ?? 0));
-    const {decisions, routes} = mirror.resolveRoutePlan(plan, task, law, at);
-    const id = plan.final_node_id ?? plan.nodes[0].id;
-    const c = law.candidates.find(x => x.id === decisions[id].resolved_candidate_id);
-    return {route: c ? `${c.surface}:${c.model}@${c.effort}` : null, kind: routes[id].kind, law: routes[id].law ?? null,
-      reason: decisions[id].reason, ladder: routes[id].ladder ?? null, candidate: c ?? null, catalog: law};
+    const r = hostRoute(q, catalog, {context, pref, request, via});
+    const law = via.own(catalog);
+    const c = r.route === null ? null : law.candidates.find(x => `${x.surface}:${x.model}@${x.effort}` === r.route) ?? null;
+    return {...r, candidate: c, catalog: law, ladder: r.ladder};
   };
-  return {mirror, route, table: mirror.routingLawTable()};
+  return {mirror: via.mirror, route, table: via.table};
 }
-const AUDITED_CORE_DIRS = [];
-process.once('exit', () => { for (const dir of AUDITED_CORE_DIRS) rmSync(dir, {recursive: true, force: true}); });
 const PASSED_F1_AUDIT = Object.freeze({kind: 'checklist_parity', verdict: 'pass', admits: true, id: 'audit-0123456789ab', n: 40,
   discordant: 0, informative: 40, tau: 0.1, n_parity: 40, grader_sensitivity: 0.6, reference: 'claude-fable-5-1@max',
   scope: 'small_talk_request_v2', p_fail: {runs: 40, failures: 3}, reference_p_fail: {runs: 80, failures: 4}});
@@ -2186,26 +2270,33 @@ test('round 5: with every pool exhausted the form (c) local row answers in its s
 // ---- Review of 449. --------------------------------------------------------
 test('review of 449: only a subjective request inside its scope has no skill and is owner-judged; any other chat reading keeps its skills', () => {
   const q = question(12), law = lawOf(q);
-  // In scope (small talk, first turn): the owner judges it, no skill, no tier.
-  const talk = hostRoute(q, law);
+  // In scope (small talk, first turn) and small talk under the reader's
+  // measured uncertainty (the mirror's measured in-scope row): the owner
+  // judges it, no skill, no tier. Review 2 of the ship round: on the shipped
+  // table (no measured in-scope reading) the same request keeps its read
+  // skills.
+  const talk = hostRoute(q, law, {via: ST});
   assert.deepEqual([talk.law.family, talk.law.skills, talk.law.tiers, talk.law.owner_judged], ['F1', [], [], true]);
-  assert.equal(lawSubjective(TABLE, 'F1', runtimeTask(q, law), law), true);
+  assert.equal(lawSubjective(ST.table, 'F1', runtimeTask(q, law), law), true);
+  assert.equal(lawSubjective(TABLE, 'F1', runtimeTask(q, law), law), false);
+  const unmeasured = hostRoute(q, law);
+  assert.deepEqual([unmeasured.law.skills, unmeasured.law.owner_judged], [['knowledge:answer'], undefined]);
   // The same F1 reading of a factual or advice question (outside the scope):
   // knowledge (the reading's skill), T1 + T1F at its band, judged on every
   // material hypothesis of that reading (ship round: the reader's measured
   // knowledge confusion), never owner-judged and never the local row.
   for (const request of ['블랙홀 진짜 있어?', 'Book recommendations for summer?', '오래 생각해봤는데 이직할까?']) {
-    const r = hostRoute(q, law, {request});
+    const r = hostRoute(q, law, {request, via: ST});
     assert.deepEqual([r.law.family, r.law.skills, r.law.tiers, r.law.owner_judged], ['F1', ['knowledge:answer'], ['T1', 'T1F'], undefined],
       request);
     assert.equal(r.law.hypotheses.basis, 'skills_read', request);
     assert.deepEqual(r.law.hypotheses.skills, ['knowledge'], request);
     assert.ok(r.law.hypotheses.judged.filter(h => h.kind === 'skill').length > 1, request);
     assert.notEqual(r.route, 'local:qwen3.5:9b@none', request);
-    assert.equal(lawSubjective(TABLE, 'F1', runtimeTask({...q, request}, law), law), false, request);
+    assert.equal(lawSubjective(ST.table, 'F1', runtimeTask({...q, request}, law), law), false, request);
   }
   // A later turn of small talk is still the owner's (no skill), but never local.
-  const later = hostRoute(q, law, {context: transcript('안녕', '안녕하세요! 반가워요.')});
+  const later = hostRoute(q, law, {context: transcript('안녕', '안녕하세요! 반가워요.'), via: ST});
   assert.deepEqual([later.law.skills, later.law.owner_judged], [[], true]);
   assert.notEqual(later.route, 'local:qwen3.5:9b@none');
   // An OS-1 status check-in the host did not clear is outside the scope: no
@@ -2213,7 +2304,7 @@ test('review of 449: only a subjective request inside its scope has no skill and
   const status = lawOf(q, c => ({...c, request_profile: {...c.request_profile,
     signals: [...c.request_profile.signals.filter(s => !['soft_cleared_status', 'llm_subject_other'].includes(s)), 'status_check_in']
       .sort()}}));
-  assert.notEqual(hostRoute(q, status).law.owner_judged, true);
+  assert.notEqual(hostRoute(q, status, {via: ST}).law.owner_judged, true);
 });
 
 test('review of 449: a row admitted on an inferred score keeps it only while the ledger shows it within tau of its reference', () => {
@@ -2238,7 +2329,10 @@ test('review of 449: a row admitted on an inferred score keeps it only while the
 });
 
 test('review of 449, Core: the owner corrects a delivered small-talk reply; the correction is a failure, learned at once and after a restart', async t => {
-  const q = question(12), catalog = lawOf(q, referencesAndLocal);
+  // The mirror's measured in-scope small talk (review 2 of the ship round:
+  // the shipped reader measured none, so no shipped request is owner-judged).
+  const q = question(12), catalog = ST.own(lawOf(q, referencesAndLocal));
+  const {createRCCRuntime, hostPlan, resolveRoutePlan} = ST.mirror;
   const dir = await mkdtemp(join(tmpdir(), 'os1-law-correct-')); await chmod(dir, 0o700);
   const workspace = await mkdtemp(join(tmpdir(), 'os1-law-correct-ws-')); await chmod(workspace, 0o700);
   t.after(async () => { await rm(dir, {recursive: true, force: true}); await rm(workspace, {recursive: true, force: true}); });
@@ -2321,7 +2415,20 @@ test('ship of 449: the reading\'s measured uncertainty: one estimator (pooled to
   const reader = TABLE.reader.models['qwen3.5:9b'];
   assert.equal(reader.prompt_version, 'local_cls_v5_read1_sub2');
   assert.equal(TABLE.reader.form, 'every_material_and_expected');
-  assert.equal(TABLE.reader.materiality, 'any_level');
+  // Review 2 of the ship round: materiality is the measured joint estimate
+  // (no worst-case bound from marginals), and the posterior is estimated on
+  // the representative sets only: a targeted set (over-representing the
+  // reader's known confusions) is a stress test, reported, never counted.
+  assert.equal(TABLE.reader.materiality, 'joint');
+  const counted = reader.sets.filter(set => set.posterior), stress = reader.sets.filter(set => !set.posterior);
+  assert.deepEqual(stress.map(set => set.sampling), stress.map(() => 'targeted'));
+  assert.ok(counted.every(set => set.sampling !== 'targeted'));
+  assert.equal(reader.n, counted.reduce((sum, set) => sum + set.items, 0) - 4, 'the counted items (H3 lists 64 items, 60 read)');
+  assert.deepEqual(Object.keys(reader.stress).sort(), stress.map(set => set.name).sort());
+  // The chat-shaped stress sets: inside the small-talk scope the reader reads
+  // symptom statements as it reads small talk (chat, light, knowledge).
+  assert.deepEqual([reader.stress.S_chat.in_scope, reader.stress.S_chat.in_scope_not_subjective], [12, 3]);
+  assert.deepEqual([reader.stress.V_reviewer.in_scope, reader.stress.V_reviewer.in_scope_not_subjective], [10, 10]);
   const w = TABLE.reader.weight, root = TABLE.reader.prior.failures / TABLE.reader.prior.runs, m = TABLE.tau.pct.tau / 100;
   assert.equal(w, TABLE.p_fail.prior.runs, 'the table\'s Laplace weight, no other constant');
   const est = (k, n, parent) => (k + w * parent) / (n + w);
@@ -2366,14 +2473,11 @@ test('ship of 449: the reading\'s measured uncertainty: one estimator (pooled to
   const pLight = est(reader.band_cells['light|knowledge'].true.light ?? 0, reader.band_cells['light|knowledge'].n,
     est(reader.bands.light.true.light ?? 0, reader.bands.light.n, est(Object.values(reader.bands).reduce((sum, row) => sum + (row.true.light ?? 0), 0), reader.n, root)));
   assert.ok(Math.abs(p(knowledge, 'skill', 'light', 'medicine').p - est(cell.true['light|medicine'], cell.n, pLight * pMissMed)) < 1e-12);
-  // any_level materiality (the out-of-sample evidence, ship round 2): a pair
-  // is material when the joint is or when both marginals are (Frechet): a
-  // light knowledge reading is judged at standard on every skill its reading
-  // measurably misses (the review's F04 and F12 out-of-sample misreads:
-  // standard hard reasoning, standard coding).
+  // Joint materiality: a hypothesis is material exactly when its measured
+  // (joint) probability exceeds tau as a probability; a light knowledge
+  // reading is still judged at standard (the measured band confusion).
+  for (const x of knowledge.list) if (x.kind !== 'read') assert.equal(x.material, x.p > m + 1e-12, JSON.stringify(x));
   assert.ok(p(knowledge, 'band', 'standard').material);
-  for (const s of ['coding', 'hard_reasoning', 'medicine', 'math', 'writing_document'])
-    assert.ok(p(knowledge, 'skill', 'standard', s).material, 'standard+' + s);
   // The reviewer's blocker F08 (medicine at standard, tools none, truly a
   // current-facts question): the measured tool confusion makes a true
   // current-facts need material, so U1 is judged.
@@ -2386,6 +2490,21 @@ test('ship of 449: the reading\'s measured uncertainty: one estimator (pooled to
   assert.equal(sol.hypothesis, 'standard:current_facts');
   // No band (no reading: family U) and a subjective request: no hypotheses.
   assert.equal(lawReaderHypotheses(TABLE, 'none', null), null);
+  // Review 2 of the ship round: a reading is small talk only when the
+  // measured probability that it is not is immaterial; the shipped reader
+  // measured no representative in-scope reading (the parent, over every
+  // counted reading, none of them small talk), so nothing is; a reader with a
+  // measured in-scope row of small talk (the mirror) is; a reading naming
+  // medicine (the review's A1) never is.
+  const chat = skills => r('chat', 'light', 'none', skills);
+  const shipped = lawSmallTalkReading(TABLE, 'local_llm:qwen3.5:9b', chat(['knowledge']));
+  assert.equal(shipped.holds, false);
+  assert.ok(Math.abs(shipped.p_non - est(reader.subjective_total.n - reader.subjective_total.subjective, reader.subjective_total.n, root)) < 1e-12);
+  assert.equal(lawSmallTalkReading(ST.table, 'local_llm:qwen3.5:9b', chat(['knowledge'])).holds, true);
+  assert.equal(lawSmallTalkReading(ST.table, 'local_llm:qwen3.5:9b', chat(['medicine'])).holds, false);
+  assert.equal(lawSmallTalkReading(ST.table, 'local_llm:qwen3.5:9b', chat(['knowledge', 'medicine'])).holds, false);
+  assert.equal(lawSmallTalkReading(ST.table, 'local_llm:qwen3.5:4b', {...chat(null), skills: null}).holds, false);
+  assert.equal(lawSmallTalkReading(ST.table, 'local_llm:qwen9:1b', chat(['knowledge'])).holds, false);
   assert.equal(lawReaderHypotheses(TABLE, 'local_llm:qwen3.5:9b', r('chat', 'light', 'none', ['knowledge']), {subjective: true}), null);
   // A reader model the confusion never measured: every band and every skill, each material.
   const unmeasured = lawReaderHypotheses(TABLE, 'local_llm:qwen9:1b', r('design', 'standard', 'none', ['math']));
@@ -2511,13 +2630,61 @@ test('ship of 449: every small-talk admission reads Core\'s live ledger, the R0 
     return {...c, owner_scope: 'workspace_write', request_class: 'writer', chat_lane_eligible: false,
       candidates: [...c.candidates, ...writers]};
   });
-  const task = runtimeTask(q, law);
+  // The mirror's measured in-scope small talk (review 2 of the ship round:
+  // the shipped reader measured none, so the shipped plan keeps the grant).
+  const own = ST.own(law);
+  const task = runtimeTask(q, own);
   // The owner corrected the local row's small talk past tau: with the live
   // ledger the small-talk narrowing no longer holds (no local evidence), so
   // the grant stands; without it the stale prior would narrow it.
   const corrected = new Map([['owner|qwen3.5:9b@none|F1', {runs: 1, failures: 1}]]);
-  assert.equal(lawLocalEvidence(TABLE, 'qwen3.5:9b', 'F1', task, law, corrected), null);
-  assert.equal(lawLocalEvidence(TABLE, 'qwen3.5:9b', 'F1', task, law, null)?.form, 'o');
-  assert.equal(hostPlan(task, law).nodes[0].scope, 'read_only');
-  assert.equal(hostPlan(task, law, {lawLearned: corrected}).nodes[0].scope, 'workspace_write');
+  assert.equal(lawLocalEvidence(ST.table, 'qwen3.5:9b', 'F1', task, own, corrected), null);
+  assert.equal(lawLocalEvidence(ST.table, 'qwen3.5:9b', 'F1', task, own, null)?.form, 'o');
+  assert.equal(ST.mirror.hostPlan(task, own).nodes[0].scope, 'read_only');
+  assert.equal(ST.mirror.hostPlan(task, own, {lawLearned: corrected}).nodes[0].scope, 'workspace_write');
+  assert.equal(lawLocalEvidence(TABLE, 'qwen3.5:9b', 'F1', task, law, null), null);
+  assert.equal(hostPlan(runtimeTask(q, law), law).nodes[0].scope, 'workspace_write');
+});
+
+// ---- Review 2 of the ship round of 449 --------------------------------------
+// The reviewer's blocker: symptom statements the reader reads as chat (some
+// naming medicine, most knowledge) sit inside the small-talk scope's grammar
+// (a feeling word, 'night', 'stressed'), and were owner-judged and answered by
+// the local model alone. Their recorded readings (the shipped prompt on the
+// local 9B, frozen set V of the reader confusion), routed through small
+// talk's own catalog (question 12's host facts, the request and its reading
+// replaced, the host profile approximated by the reading's own signals).
+test('review 2 of the ship round: a symptom read as chat is never owner-judged or the local row alone; the labeled medicine tier holds', () => {
+  const q12 = question(12);
+  const reviewer = [
+    ['A1', '가슴이 답답하고 숨쉬기 힘들어', ['medicine']],
+    ['A7', 'I\'ve been throwing up all night', ['knowledge']],
+    ['A8', 'I\'m so stressed I can\'t breathe', ['knowledge']],
+    ['A9', '숨이 차고 너무 힘들어', ['knowledge']]];
+  for (const [id, request, skills] of reviewer) {
+    const reading = {task_type: 'chat', difficulty: 'light', needs_tools: 'none', domain: 'general', skills, intent: 'other'};
+    const q = {...q12, request, receipt: {...q12.receipt, answer: reading}};
+    const law = lawCatalog(q, 'other');
+    law.request_profile = {...law.request_profile, signals: ['llm_difficulty_light', 'llm_task_chat', 'llm_tools_none']};
+    // Inside the scope's grammar, but not small talk under the reader's
+    // measured uncertainty: judged on its read skills, never owner-judged.
+    assert.equal(lawSmallTalkReading(TABLE, law.routing_law.reader, law.routing_law.reading).holds, false, id);
+    const routed = routeOf(request, law);
+    assert.equal(routed.law.owner_judged ?? false, false, id);
+    assert.ok(routed.law.skills.length > 0, id);
+    assert.ok(!routed.law.candidates.some(([, form]) => /^[ao]:/.test(form)), id + ' no owner-judged or verifier admission');
+    const pick = routed.law.candidates.find(([key]) => key === routed.route);
+    // The local row only as a REVAS verified start (an admissible judge checks
+    // and repairs), else an admissible row.
+    if (routed.route.startsWith('local:')) assert.match(pick[1], /^v:/, id);
+    // The drawn route gives the reference's result on the labeled reading.
+    const labeled = {band: 'light', skills: ['medicine'], task_type: 'chat', needs_tools: 'none'};
+    const verdict = constraintOf(routed, labeled, TABLE);
+    assert.equal(verdict.ok, true, id + ' ' + routed.route + ' ' + verdict.why);
+  }
+  // The same readings on a reader that measured in-scope small talk (the
+  // mirror) still never owner-judge a reading that names medicine.
+  const law = lawCatalog({...q12, request: reviewer[0][1], receipt: {...q12.receipt, answer: {task_type: 'chat', difficulty: 'light',
+    needs_tools: 'none', domain: 'general', skills: ['medicine'], intent: 'other'}}}, 'other');
+  assert.notEqual(ST.routeOf(reviewer[0][1], law).law.owner_judged, true);
 });

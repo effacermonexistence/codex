@@ -1328,7 +1328,10 @@ check("export function lawDeterministicCheck(id, request, output, usage = null, 
       # Round 3 of the 448 review (decision 3): no F1 -> F2 re-read; a rejected
       # draft is repaired within the family with the verifier's findings.
       "lawRereadFamily" not in RUNTIME and "lawRereadAs" not in RUNTIME and
-      "const detVerifier = !writer && family !== 'P' && lawSmallTalkScope(task, catalog) ?\n      lawDeterministicVerifier(table, family) : null;" in RUNTIME and
+      # Review 2 of the ship round of 449: the verifier's scope is a request
+      # that IS small talk under the reader's measured uncertainty.
+      "const detVerifier = !writer && family !== 'P' && lawSmallTalkRequest(table, task, catalog) ?\n      lawDeterministicVerifier(table, family) : null;" in RUNTIME and
+      "export function lawSmallTalkReading(table, reader, reading) {" in RUNTIME and
       "export function lawDeterministicFindings(failures) {" in RUNTIME and
       "const detFindings = detFailed ? lawDeterministicFindings(det.failures) : null;" in RUNTIME and
       "const det = detVerifier && deliverable ? lawDeterministicCheck(detVerifier.id, node.instruction, result.output," in RUNTIME and
@@ -1426,8 +1429,8 @@ check("withoutConversation(task) && (!scoped || lawSmallTalkScope(task, catalog)
 # behind Core's deterministic checks with a locked sensitivity, and runs its
 # reference arm through OS-1's own harness.
 DISPATCH = (ROOT / "scripts/routing-law-audit-dispatch.mjs").read_text()
-check("function lawAuditScope(audit, task, catalog) {" in RUNTIME and
-      "&& lawAuditScope(audit, task, catalog))" in RUNTIME and
+check("function lawAuditScope(table, audit, task, catalog) {" in RUNTIME and
+      "&& lawAuditScope(table, audit, task, catalog))" in RUNTIME and
       "function lawReadingFloor(profile) {" in RUNTIME and
       "!lawHostNeedsTools(task, catalog) && !lawReadingFloor(catalog?.request_profile) &&" in RUNTIME and
       "&& !profile.signals.includes('soft_cleared_status'))));" in RUNTIME and

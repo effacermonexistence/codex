@@ -99,6 +99,15 @@ func runRoutingLawHostFixtures() throws {
         try check(path.children.count == 1 && path.children[0].selectedConfig?.surface == .local &&
                   path.result?.output != nil, "\(flow): the local row answers small talk, the owner its judge")
     }
+    // Review 2 of the ship round of 449: those flows run on a mirror Core whose
+    // reader measured in-scope small talk; the shipped reader measured none,
+    // so on the shipped Core question 12 is judged on its read skills and a
+    // pool row (never the local row alone) answers it.
+    let shipped = try coreFlow("small_talk_shipped", root: root)
+    try check(shipped.dispatches == 1, "small_talk_shipped: one dispatch")
+    let shippedPath = try hostPath(shipped.snapshot, "small_talk_shipped")
+    try check(shippedPath.children.count == 1 && shippedPath.children[0].selectedConfig?.surface != .local &&
+              shippedPath.result?.output != nil, "small_talk_shipped: unmeasured small talk is never the local row's alone")
     for flow in ["small_talk_later_turn", "small_talk_later_turn_proposal"] {
         let run = try coreFlow(flow, root: root)
         try check(run.dispatches == 1, "\(flow): one reference dispatch")

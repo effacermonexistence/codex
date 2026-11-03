@@ -681,26 +681,58 @@ export function compileReader(reader, policy) {
     const out = {prompt_version: entry.prompt_version, system_prompt_sha256: entry.system_prompt_sha256,
       schema_sha256: entry.schema_sha256, n: 0, bands: {}, band_cells: {}, misses: {}, miss_total: {}, skill_items: 0, cells: {},
       tools: {}, tool_cells: {}, tools_items: 0, task_skills: {}, task_total: {}, task_items: 0,
-      sets: entry.sets.map(set => ({name: set.name, items: set.items ?? null, sampling: set.sampling ?? null}))};
+      subjective_total: {n: 0, subjective: 0}, subjective_scope: {},
+      sets: entry.sets.map(set => ({name: set.name, items: set.items ?? null, sampling: set.sampling ?? null,
+        posterior: !(Array.isArray(policy.reader_uncertainty?.stress_sampling) &&
+          policy.reader_uncertainty.stress_sampling.includes(set.sampling))}))};
     const bump = (table, key, value) => {
       table[key] ??= {n: 0, true: {}};
       if (value === undefined) table[key].n++;
       else table[key].true[value] = (table[key].true[value] ?? 0) + 1;
     };
     const add = (table, key) => { table[key] = (table[key] ?? 0) + 1; };
+    // Review 2 of the ship round (representative estimate): a set sampled to
+    // over-represent the reader's known confusions (sampling 'targeted') is a
+    // STRESS TEST: its readings are validated and reported (out.stress), never
+    // counted in the posterior, whose rates are the owner-traffic estimates
+    // P(true | read) the hypotheses take (a targeted set biases them toward
+    // its own confusions).
+    const stressOnly = new Set(Array.isArray(policy.reader_uncertainty?.stress_sampling) ?
+      policy.reader_uncertainty.stress_sampling : []);
+    out.stress = {};
     for (const item of entry.items) {
       const read = item?.read, label = item?.label;
       const set = plain(item) ? setOf.get(item.set) : undefined;
       if (set === undefined || !plain(read) || !plain(label) || !bands.includes(read.difficulty) || !tasks.includes(read.task_type) ||
-          !needs.includes(read.needs_tools) || !bands.includes(label.band) || !Array.isArray(label.accepted) || !label.accepted.length ||
-          !label.accepted.every(s => Array.isArray(s) && s.length && s.every(x => skills.has(x))) ||
+          !needs.includes(read.needs_tools) || !bands.includes(label.band) || !Array.isArray(label.accepted) ||
+          (label.subjective === true ? label.accepted.length !== 0 : !label.accepted.length ||
+            !label.accepted.every(s => Array.isArray(s) && s.length && s.every(x => skills.has(x)))) ||
+          (label.subjective !== undefined && typeof label.subjective !== 'boolean') ||
+          (item.scope !== undefined && typeof item.scope !== 'boolean') ||
           (read.skills !== null && !(Array.isArray(read.skills) && read.skills.length && read.skills.every(x => skills.has(x)))) ||
           (label.needs_tools !== null && !needs.includes(label.needs_tools)) || (set.tools_labeled !== (label.needs_tools !== null)))
         throw new Error('bad reader item ' + JSON.stringify(item).slice(0, 200));
+      const subjectiveLabel = label.subjective === true, inScope = item.scope === true;
+      if (stressOnly.has(set.sampling)) {
+        const row = out.stress[set.name] ??= {sampling: set.sampling, items: 0, band_misread: 0, skills_missed: 0,
+          tools_misread: 0, tools_labeled: 0, subjective: 0, in_scope: 0, in_scope_not_subjective: 0};
+        row.items++;
+        if (read.difficulty !== label.band) row.band_misread++;
+        const readSkills = read.skills === null ? null : [...new Set(read.skills)].sort().join();
+        if (!subjectiveLabel && (readSkills === null || !label.accepted.some(s => [...new Set(s)].sort().join() === readSkills)))
+          row.skills_missed++;
+        if (label.needs_tools !== null) { row.tools_labeled++; if (label.needs_tools !== read.needs_tools) row.tools_misread++; }
+        if (subjectiveLabel) row.subjective++;
+        if (inScope) { row.in_scope++; if (!subjectiveLabel) row.in_scope_not_subjective++; }
+        continue;
+      }
       out.n++;
       bump(out.bands, read.difficulty); bump(out.bands, read.difficulty, label.band);
       const readSet = read.skills === null ? null : [...new Set(read.skills)].sort();
-      const truth = readSet !== null && label.accepted.some(s => [...new Set(s)].sort().join() === readSet.join()) ?
+      // A subjective item (conversation with no facts: no skill judges it)
+      // misses no skill whatever was read; it counts in the small-talk rows.
+      const truth = subjectiveLabel ? (readSet ?? []) :
+        readSet !== null && label.accepted.some(s => [...new Set(s)].sort().join() === readSet.join()) ?
         readSet : [...new Set(label.accepted[0])].sort();
       // What the law already judges without the reader's skills: a
       // current-facts need is a fact answer found by web research (the
@@ -712,12 +744,24 @@ export function compileReader(reader, policy) {
         ...(label.needs_tools !== null && label.needs_tools !== read.needs_tools ? derivedOf(label.needs_tools) : [])]);
       out.task_items++;
       bump(out.task_skills, read.task_type);
-      for (const s of truth) { bump(out.task_skills, read.task_type, s); add(out.task_total, s); }
+      if (!subjectiveLabel) for (const s of truth) { bump(out.task_skills, read.task_type, s); add(out.task_total, s); }
       if (label.needs_tools !== null) {
         out.tools_items++;
         bump(out.tools, read.needs_tools); bump(out.tools, read.needs_tools, label.needs_tools);
       }
       if (readSet === null) continue;
+      // Review 2 of the ship round: small talk under the reader's
+      // uncertainty (Core lawSmallTalkReading): over every skills reading,
+      // how many were truly subjective; per read skill, the same over the
+      // readings inside the small-talk scope (the item's `scope`, recorded at
+      // its reading by Core lawSmallTalkScope).
+      out.subjective_total.n++;
+      if (subjectiveLabel) out.subjective_total.subjective++;
+      if (inScope) for (const r of readSet) {
+        const row = out.subjective_scope[r] ??= {n: 0, subjective: 0};
+        row.n++;
+        if (subjectiveLabel) row.subjective++;
+      }
       const missed = truth.filter(s => !readSet.includes(s) && !derived.has(s));
       out.skill_items++;
       for (const s of missed) add(out.miss_total, s);
