@@ -15,8 +15,15 @@ import { canonicalHostContext, createRCCRuntime, dispatchable, effectiveExplicit
   routeFamily } from '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs';
 
 const sha = text => createHash('sha256').update(text).digest('hex');
+// Review 2 of the ship round of 449: every fixture directory is also removed
+// when the run exits: a runtime a test closes in a LATER after-hook (the
+// restart tests) writes its state back after the directory's own hook removed
+// it, which left three directories per run.
+const FIXTURE_DIRS = new Set();
+process.once('exit', () => { for (const dir of FIXTURE_DIRS) fs.rmSync(dir, {recursive: true, force: true}); });
 async function fixture(t) {
   const dir = await mkdtemp(join(tmpdir(), 'os1-rcc-runtime-fixture-'));
+  FIXTURE_DIRS.add(dir);
   await chmod(dir, 0o700);
   t.after(async () => { await rm(dir, {recursive: true, force: true}); });
   return dir;
