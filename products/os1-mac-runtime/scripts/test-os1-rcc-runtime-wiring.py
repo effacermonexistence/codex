@@ -1261,10 +1261,11 @@ check("export const ROUTING_POLICIES = Object.freeze(['law_446', 'law_447']);" i
       "export function lawPFail(table, candidate, family, reference = null, learned = null) {" in RUNTIME and
       # Round 3 of the 448 review (decision 2): a read-only row with evidence is
       # priced on the runtime's structural screen, from its own pool reference.
-      "let pFail = Math.min(1, lawScreenPFail(table, candidate, inherits, learned));" in RUNTIME and
-      "export function lawScreenPFail(table, candidate, reference = null, learned = null) {" in RUNTIME and
+      "let pFail = Math.min(1, lawScreenPFail(table, candidate, inherits, learned, screenPrior));" in RUNTIME and
+      "export function lawScreenPriorMean(table, judged, pool, expected, learned = null) {" in RUNTIME and
+      "export function lawScreenPFail(table, candidate, reference = null, learned = null, priorMean = null) {" in RUNTIME and
       "writerNextOf" not in RUNTIME and
-      "if (gap && audit?.verdict === 'pass' && audit.admits === true) return {form: 'c', tiers: rows, gap: false, audit: audit.id, excess: 0};" in RUNTIME and
+      "if (gap && audit?.verdict === 'pass' && audit.admits === true) return {form: 'c', tiers: rows, gap: false, residual, audit: audit.id, excess: 0};" in RUNTIME and
       "function lawHostNeedsTools(task, catalog) {" in RUNTIME and "function lawRateNote(why, task, catalog, now) {" in RUNTIME and
       # Round 3 (decision 4), review of round 3: under the law (a valid
       # routing_law) a class certificate decides no node at all.
@@ -1544,7 +1545,7 @@ check("export function lawSkills(spec, reading, {agentic = false, subjective = f
       "export function lawOwnerJudgedOutcome(record) {" in RUNTIME and
       "export function lawOwnerPFail(table, candidate, family, learned = null) {" in RUNTIME and
       # Round 5 of 449 (D2): form o holds while the owner-judged and misread expectation is within tau.
-      "return {form: 'o', judge: 'owner', tiers: [], p_owner: own, expected: Math.round(expected / tau * 1000) / 1000};" in RUNTIME and
+      "return {form: 'o', judge: 'owner', tiers: [], p_owner: own, p_non: pNon, expected: Math.round(expected / tau * 1000) / 1000};" in RUNTIME and
       "'law_design_9', 'law_family_' + family, 'law_band_' + (band ?? 'none')," in RUNTIME and
       "export function compileTau(evidence, policy = null) {" in TABLE_COMPILER and
       "export function compileCapability(evidence, tau, policy, profiles) {" in TABLE_COMPILER and

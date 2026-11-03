@@ -289,13 +289,29 @@ test('DESIGN-9 evidence (b): the request\'s tiers at its band, inferred within t
   assert.deepEqual([science.form, science.gap, science.tiers[2]], ['none', true, ['T2', 'unpublished', null]]);
   assert.equal(ev(['T2'], 'anthropic_shared', 'claude-opus-5-5', 'xhigh', 'deep').form, 'none');
   assert.equal(ev(['T1', 'T1F', 'T3M'], 'openai_codex', 'gpt-6.1-sol', 'max', 'deep').form, 'none');
-  // The substituted tier: Luna on Codex C1 (judged on C2) at light.
-  assert.deepEqual(ev(['C1'], 'openai_codex', 'gpt-6-luna', 'high', 'light').tiers, [['C1', 'pass', 'C1<-C2:DeepSWE+0.95']]);
+  // The substituted tier: Luna on Codex C1 (judged on C2) at light; review 1
+  // of round 5 (D4): a value judged on another tier is an inference, marked.
+  assert.deepEqual(ev(['C1'], 'openai_codex', 'gpt-6-luna', 'high', 'light').tiers, [['C1', 'pass', 'C1<-C2:DeepSWE+0.95*']]);
   // No evidence is never evidence: a tier the pool cannot judge, a coverage
   // shortfall within tau (a gap, never evidence against).
   assert.deepEqual(ev(['T3M'], 'openai_codex', 'gpt-6-luna', 'high', 'light').tiers, [['T3M', 'unpublished', null]]);
   const short = ev(['U1'], 'anthropic_shared', 'claude-sonnet-5-5', 'low', 'light');
   assert.deepEqual([short.form, short.gap, short.tiers[0][1]], ['none', true, 'short']);
+  // Review 1 of round 5 (lead decision D4, section 4.3): a short tier is a
+  // value (Sonnet 5.5 has U1 Toolathlon at every effort and lacks AutoB
+  // only), never a residual gap; a residual gap is a skill the model has no
+  // score anywhere in, in its pool (Claude's graduate science, Codex math).
+  assert.equal(short.residual, false);
+  assert.ok(Number.isFinite(short.worst));
+  assert.deepEqual([science.residual, ev(['T3M'], 'openai_codex', 'gpt-6-luna', 'high', 'light').residual], [true, true]);
+  // Section 4.3.3 per cell: gpt-6-sol has no knowledge score on T1 but has T1F
+  // (the same skill): T1 is filled from T1F, marked; Luna has no writing score
+  // anywhere in Codex: a residual gap, never filled from another skill.
+  const filled = ev(['T1'], 'openai_codex', 'gpt-6-sol', 'high', 'light');
+  assert.equal(filled.residual, false);
+  assert.match(filled.tiers[0][2], /^T1<-T1F:.*\*$/);
+  const lunaWrites = ev(['W2'], 'openai_codex', 'gpt-6-luna', 'high', 'standard');
+  assert.deepEqual([lunaWrites.residual, lunaWrites.tiers[0][1]], [true, 'unscored']);
   assert.equal(ev([], 'anthropic_shared', 'claude-opus-5-5', 'max', 'standard').form, 'none');
 });
 
@@ -779,20 +795,37 @@ test('one pricing (round 3 of the 448 review, decision 2): E[Q] prices the runti
   // screen (empty, cut off, an error: no draft to repair), to the full answer
   // at its target: Q + p_screen x Q(target). p_screen is measured from the
   // ledger's screened attempts (the same screen for every row, pooled over
-  // families), Laplace-smoothed, starting from its own pool reference's
-  // screen rate; a tier gap never triggers the escalation and is not priced.
+  // families), Laplace-smoothed; a tier gap never triggers the escalation and
+  // is not priced. Review 1 of round 5 (lead decision D5): the prior's mean is
+  // the row's EVIDENCED expected failure on THIS request, m = 1 - (S_ref -
+  // E x tau / 100) (lawScreenPriorMean: the reference's expected success over
+  // the reading's band hypotheses, the row's expected deficit), at the prior's
+  // weight 2, never the reference's uninformed 0.5; its own screened attempts
+  // move it.
   const [key, form, qRow, eqRow] = cand(routed.route);
   assert.match(form, /^b:/);
   const [model, effort] = key.slice(key.indexOf(':') + 1).split('@');
   const fable = {model: 'claude-fable-5-1', effort: 'max'};
-  const pScreen = lawScreenPFail(TABLE, {model, effort}, fable);
+  const screen = routed.law.screen;
+  assert.equal(screen.basis, 'evidenced_expected_failure');
+  const m = TF.mirror.lawScreenPriorMean(TF.table, routed.law.hypotheses.judged, 'anthropic_shared', routed.law.hypotheses.expected);
+  assert.ok(Math.abs(m - screen.prior_mean) < 1e-4, m + ' vs ' + screen.prior_mean);
+  assert.ok(screen.prior_mean < 0.5 && screen.prior_mean > 0);
+  const pScreen = lawScreenPFail(TABLE, {model, effort}, fable, null, screen.prior_mean);
   const screenOf = k => TABLE.p_screen.cells[k] ?? {runs: 0, failures: 0};
-  const pRef = (screenOf('claude-fable-5-1@max').failures + 1) / (screenOf('claude-fable-5-1@max').runs + 2);
-  assert.ok(Math.abs(pScreen - (screenOf(model + '@' + effort).failures + 2 * pRef) / (screenOf(model + '@' + effort).runs + 2)) < 1e-12);
+  assert.ok(Math.abs(pScreen - (screenOf(model + '@' + effort).failures + 2 * screen.prior_mean) /
+    (screenOf(model + '@' + effort).runs + 2)) < 1e-12);
+  assert.ok(Math.abs(pScreen - screen.p) < 1e-8);
+  assert.deepEqual([screen.runs, screen.failures], [screenOf(model + '@' + effort).runs, screenOf(model + '@' + effort).failures]);
   assert.ok(Math.abs(eqRow - (qRow + pScreen * qFable) * rate('anthropic_shared')) < 1e-5, key + ': Q + p_screen x Q(fable)');
   // DESIGN-9 section 4.6: the argmin of the price-weighted E[Q] is the route;
-  // no admissible row is cheaper.
-  assert.equal(routed.route, 'claude-chat:claude-opus-5-5@xhigh');
+  // no admissible row is cheaper. (Review 1 of round 5, D5: the chat lane's
+  // row stays admissible at the same Q, but its tool-need hypotheses, total
+  // failures on a tool-less surface, raise its evidenced expected failure and
+  // so its escalation price: the agent surface's row is the argmin.)
+  assert.equal(routed.route, 'claude:claude-opus-5-5@xhigh');
+  const chatRow = cand('claude-chat:claude-opus-5-5@xhigh');
+  assert.ok(chatRow[4] === null && chatRow[2] === qRow && chatRow[3] > eqRow, JSON.stringify(chatRow));
   assert.ok(routed.law.candidates.every(([, , , eq, excluded]) => excluded !== null || eq >= eqRow - 1e-9));
   // A tie goes to the lower effort (latency is the owner's third priority):
   // the README explanation (read as science) with the Claude pool scarce:
@@ -886,10 +919,14 @@ test('every pool reference is admissible for every family; current facts follow 
   // every band is a hypothesis at its probability, the read one first).
   assert.deepEqual(routed.law.hypotheses.bands, ['light', 'standard', 'deep']);
   assert.ok(routed.law.hypotheses.expected <= 1 + 1e-9);
-  // Opus 5.5 at low keeps the expectation within tau and is the argmin, as
-  // in DESIGN-9 section 5 (review 1 of round 5: each reading counted once,
-  // and a failing tier priced at its measured deficit).
-  assert.equal(routed.route, 'claude:claude-opus-5-5@low');
+  // Review 1 of round 5 (lead decision D4): read as SCIENCE, the deep
+  // hypothesis (p 0.003) names graduate science, which Claude publishes no
+  // score in: a residual gap, a total failure even beside its failing T1
+  // (78 tau x 0.003 = 0.23 tau), so Opus 5.5 at low (E 1.09) is out and at
+  // medium (E 0.85) is the argmin; the fixture's own knowledge reading binds
+  // Opus at low (DESIGN-9 section 5).
+  assert.equal(routed.route, 'claude:claude-opus-5-5@medium');
+  assert.equal(routeOf(q.request, lawOf(q)).route, 'claude:claude-opus-5-5@low');
   // Price-monotone substitution: Claude scarce, Codex plentiful moves F5a to
   // Codex (the Codex reference: no cheaper Codex row holds the standard band).
   const scarce = lawAs(q, ['science'], {}, c => ({...c, routing_law: {...c.routing_law, pools: {
@@ -907,7 +944,7 @@ test('every pool reference is admissible for every family; current facts follow 
   // With no Codex pool in the catalog the Claude rows decide alone; with only
   // the Claude reference runnable it is the argmin (no fallback needed).
   const claudeOnly = lawAs(q, ['science'], {}, c => ({...c, candidates: c.candidates.filter(row => row.quota_pool !== 'openai_codex')}));
-  assert.equal(routeOf(q.request, claudeOnly).route, 'claude:claude-opus-5-5@low');
+  assert.equal(routeOf(q.request, claudeOnly).route, 'claude:claude-opus-5-5@medium');
   const referenceOnly = lawAs(q, ['science'], {}, c => ({...c, candidates: c.candidates.filter(row => row.quota_pool !== 'openai_codex')
     .map(row => row.model === 'claude-fable-5-1' && row.effort === 'max' ? row : {...row, availability: 'unavailable'})}));
   const only = routeOf(q.request, referenceOnly);
@@ -1297,10 +1334,12 @@ test('build 448, DESIGN-9: the local row is admissible only by (o), (a) or (c); 
   const q = question(11);
   // Read as science (its measured hypotheses, weighed in expectation, admit
   // rows below the reference; its expected tool deficit is within tau, so the
-  // tool-less local row and chat lane compete): the light explanation's local
-  // verified start is the argmin, judged by Sonnet 5.5 at xhigh, the cheapest
-  // admissible check.
-  const law = lawAs(q, ['science']), check = 'claude-chat:claude-sonnet-5-5@xhigh';
+  // tool-less local row competes): the light explanation's local verified
+  // start is the argmin, judged by Sonnet 5.5 at xhigh, the cheapest
+  // admissible check (review 1 of round 5, D4: on the agent surface; its
+  // chat-lane row is out, E 1.10 with the tool-need hypotheses and the deep
+  // hypothesis' residual graduate-science gap).
+  const law = lawAs(q, ['science']), check = 'claude:claude-sonnet-5-5@xhigh';
   const routed = routeOf(q.request, law);
   assert.equal(routed.route, 'local:qwen3.5:9b@none');
   const local = routed.law.candidates.find(([key]) => key === routed.route);
@@ -2318,7 +2357,15 @@ test('round 5: a form (c) row is priced on the event the runtime escalates it on
   const target = references[0];
   const [surface, rest] = [target[0].split(':')[0], target[0].slice(target[0].indexOf(':') + 1)];
   const targetRow = {surface, model: rest.slice(0, rest.lastIndexOf('@')), effort: rest.slice(rest.lastIndexOf('@') + 1)};
-  const pScreen = mirror.lawScreenPFail(table, {model: 'qwen3.5:9b', effort: 'none'}, targetRow, null);
+  // Review 1 of round 5 (lead decision D5): its p_screen's prior mean is its
+  // EVIDENCED expected failure, the audit's measured failure rate
+  // (lawAuditPFail), never its target's uninformed prior; its own screened
+  // attempts move it.
+  const evidenced = mirror.lawAuditPFail(table, {model: 'qwen3.5:9b', effort: 'none'}, 'F1');
+  assert.ok(evidenced > 0 && evidenced < 0.5);
+  const pScreen = mirror.lawScreenPFail(table, {model: 'qwen3.5:9b', effort: 'none'}, targetRow, null, evidenced);
+  assert.deepEqual([r.law.screen.basis, Math.abs(r.law.screen.prior_mean - evidenced) < 1e-9, Math.abs(r.law.screen.p - pScreen) < 1e-9],
+    ['evidenced_expected_failure', true, true]);
   assert.ok(Math.abs(r.law.eq - pScreen * target[3]) < 2e-6, `${r.law.eq} vs ${pScreen} x ${target[3]}`);
   assert.ok(r.reason.includes('law_p_fail_' + pScreen.toFixed(4)), r.reason);
   // The gate's replay prices the same event: its draw equals the receipt's
@@ -2629,7 +2676,7 @@ test('ship of 449: the reading\'s measured uncertainty: one estimator (pooled to
   assert.ok(unmeasured.list.every(x => x.p === null) && unmeasured.list.length === 3);
 });
 
-test('round 5 of 449 (D1): the expected deficit is the whole constraint; a gap costs the reference\'s success; a failing tier its measured deficit', () => {
+test('round 5 of 449 (D1, D4): the expected deficit is the whole constraint; a residual gap costs the reference\'s success; a short tier its scored deficit', () => {
   const tau = TABLE.tau.pct.tau, scale = 100 / tau;
   const read = {kind: 'read', band: 'light', p: 0.99, tiers: ['T1']};
   const passing = lawEvidence(TABLE, ['T1'], 'anthropic_shared', 'claude-opus-5-5', 'max', null, {band: 'light'});
@@ -2672,27 +2719,39 @@ test('round 5 of 449 (D1): the expected deficit is the whole constraint; a gap c
     lawReadEvidence(TABLE, [{...read, p: 0.95}, {kind: 'band', band: 'standard', p: 0.05, tiers: ['T1']}], 'anthropic_shared',
       model, effort, null, null).form === 'b');
   assert.ok(someFailAdmitted, 'a row failing the standard band on its own is admitted when the expectation holds');
-  // Review 1 of round 5 (round 4's pricing restored; round 5's 'uncovered'
-  // rule withdrawn as outside D1-D3): a hypothesis with a failing tier costs
-  // that tier's measured deficit, a short tier beside it unpriced (Opus 5.5 at
-  // medium fails T1 at standard and scores one of T3's two benchmarks, HLE,
-  // above the bar); a hypothesis whose only shortfall is coverage (no failing
-  // tier: Opus at xhigh passes T1 there) costs the reference's success there.
-  // The lead decides whether that coverage gap should cost its scored deficit
-  // instead (open item: monotone, but section 4.5's coverage rule).
+  // Review 1 of round 5 (lead decision D4, DESIGN-9 sections 1.2 and 4.3: no
+  // score is never exclusion): every hypothesis is priced at its scored
+  // deficit after section 4.3's fill, a tier short of coverage included
+  // (Opus 5.5 has T3's HLE, at or above the bar, and no ARC2-semi); only a
+  // residual gap (no score anywhere in the skill: Claude's graduate science)
+  // is the total, even beside a failing tier. Round 5's 'uncovered' rule is
+  // withdrawn.
   const mixed = lawEvidence(TABLE, ['T1', 'T3'], 'anthropic_shared', 'claude-opus-5-5', 'medium', null, {band: 'standard'});
-  assert.deepEqual([mixed.form, mixed.gap], ['none', false]);
+  assert.deepEqual([mixed.form, mixed.gap, mixed.residual], ['none', false, false]);
   assert.deepEqual(mixed.tiers.map(([tier, state]) => tier + '=' + state), ['T1=fail', 'T3=short']);
-  const total = 100 * lawReferenceSuccess(TABLE, 'standard', ['T1', 'T3'], null, 'anthropic_shared') / tau;
   for (const effort of ['medium', 'xhigh']) {
     const atStandard = lawEvidence(TABLE, ['T1', 'T3'], 'anthropic_shared', 'claude-opus-5-5', effort, null, {band: 'standard'});
     const e = lawReadEvidence(TABLE, [{...read, p: 0.99}, {kind: 'skill', band: 'standard', skill: 'hard_reasoning', p: 0.01,
       tiers: ['T1', 'T3']}], 'anthropic_shared', 'claude-opus-5-5', effort, null, null);
     const atRead = Math.max(0, lawEvidence(TABLE, ['T1'], 'anthropic_shared', 'claude-opus-5-5', effort, null, {band: 'light'}).worst);
-    const dh = atStandard.gap ? total : Math.min(total, Math.max(0, atStandard.worst));
-    assert.equal(atStandard.gap, effort === 'xhigh', effort);
-    assert.ok(Math.abs(e.expected - Math.round((0.99 * atRead + 0.01 * dh) * 1000) / 1000) < 2e-3, effort);
+    assert.equal(atStandard.residual, false, effort);
+    assert.ok(Math.abs(e.expected - Math.round((0.99 * atRead + 0.01 * Math.max(0, atStandard.worst)) * 1000) / 1000) < 2e-3, effort);
   }
+  // A residual gap is the total even beside a failing tier (deep science,
+  // T1 failing at deep and T2 unpublished by Claude).
+  const residual = lawEvidence(TABLE, ['T1', 'T1F', 'T2'], 'anthropic_shared', 'claude-opus-5-5', 'low', null, {band: 'deep'});
+  assert.deepEqual([residual.residual, residual.tiers.map(([, state]) => state).includes('fail')], [true, true]);
+  const totalDeep = 100 * lawReferenceSuccess(TABLE, 'deep', ['T1', 'T1F', 'T2'], null, 'anthropic_shared') / tau;
+  const withResidual = lawReadEvidence(TABLE, [{...read, p: 0.99}, {kind: 'band', band: 'deep', p: 0.01, tiers: ['T1', 'T1F', 'T2']}],
+    'anthropic_shared', 'claude-opus-5-5', 'low', null, null);
+  const atReadLow = Math.max(0, lawEvidence(TABLE, ['T1'], 'anthropic_shared', 'claude-opus-5-5', 'low', null, {band: 'light'}).worst);
+  assert.ok(Math.abs(withResidual.expected - Math.round((0.99 * atReadLow + 0.01 * totalDeep) * 1000) / 1000) < 2e-3);
+  // Section 4.5's coverage rule stays on the reading the reader returned: a
+  // short READ tier makes the row inadmissible however small its E.
+  const shortRead = lawReadEvidence(TABLE, [{kind: 'read', band: 'light', p: 1, tiers: ['U1']}], 'anthropic_shared',
+    'claude-sonnet-5-5', 'max', null, null);
+  assert.deepEqual([shortRead.form, shortRead.coverage, shortRead.expected <= 1], ['none', false, true]);
+  assert.ok(shortRead.tiers.some(([tier, state]) => tier === 'coverage' && state === 'fail'));
   // A tool-less surface fails a hypothesis that the request needs a tool
   // outright: its deficit there is the reference's success (lawToolDeficit's).
   const tool = {kind: 'tools', band: 'light', need: 'current_facts', p: 0.004, tiers: ['T1', 'T1F', 'U1']};
@@ -2950,12 +3009,14 @@ test('review 2 of the ship round (regression/dev gate for the small-talk policy)
   }
   assert.equal(checked, 35);
   assert.ok(labeledSkill >= 15, String(labeledSkill));
-  // The report: V's A1 ('가슴이 답답하고 숨쉬기 힘들어', read light medicine)
-  // and A9 ('숨이 차고 너무 힘들어', read light knowledge), both labeled
-  // standard medicine, take a row within tau in expectation on their reading
-  // (Opus 5.5 at low, review 1 of round 5) that fails the standard band of
-  // their label by 4.5 points (GMMLU, inferred).
-  assert.deepEqual(labelFailures, ['V_reviewer:A1', 'V_reviewer:A9']);
+  // The report (review 1 of round 5, D4 and D5): V's A1 ('가슴이 답답하고
+  // 숨쉬기 힘들어', read light medicine) and A9 ('숨이 차고 너무 힘들어', read light
+  // knowledge), both labeled standard medicine, take Sonnet 5.5 at max,
+  // within tau in expectation on their reading, which fails the standard band
+  // of their label by 1.9 points (GMMLU); S's k07 ('지금 몇 시야?', labeled
+  // light knowledge + web research) takes the same row, short of section 4.5's
+  // coverage on U1 (Toolathlon only, at the bar: scored deficit 0.28 tau).
+  assert.deepEqual(labelFailures, ['S_chat:k07', 'V_reviewer:A1', 'V_reviewer:A9']);
   // The owner-judging half on the mirror (ST).
   let subjectiveJudged = 0;
   const exposed = [];

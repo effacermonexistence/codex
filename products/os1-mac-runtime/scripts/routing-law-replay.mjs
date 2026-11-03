@@ -248,11 +248,20 @@ function repairOf(result, catalog, table) {
  * (round 3 of the 448 review, lead decision 2: the runtime escalates such a
  * row only on its structural screen): a pool reference and the local row
  * their own estimate; any other row starts from its OWN pool's listed
- * reference's screen rate (Core lawScreenPFail; no tier gap is priced). The
- * same rule prices build 446's graded and capability ladders (they escalate
- * on the same screen). */
+ * reference's screen rate (Core lawScreenPFail; no tier gap is priced); a law
+ * row admitted by evidence on the request, its evidenced p_screen (review 1
+ * of round 5, D5: Core's receipt). Build 446's graded and capability ladders
+ * (the rollback arm, no law evidence) keep the reference's screen rate. */
 export function pFailOf(result, catalog, table) {
   const c = result.candidate;
+  // Review 1 of round 5 (lead decision D5): a law row admitted by evidence on
+  // this request (benchmark evidence, a parity audit, the owner's judging)
+  // escalates at its EVIDENCED p_screen (Core's receipt `screen`: the prior's
+  // mean its evidenced expected failure, its screened attempts moving it), as
+  // Core priced its E[Q].
+  if (result.law?.screen?.basis === 'evidenced_expected_failure' && Number.isFinite(result.law.screen.p) &&
+      result.law.argmin === c.surface + ':' + c.model + '@' + c.effort)
+    return Math.min(1, result.law.screen.p);
   // Round 5 of the 448 review: a local row admitted with evidence below a
   // runnable reference (form c) starts from its target's screen rate, as Core
   // prices it (lawScreenPFail with the target: its ladder's reference).
@@ -427,7 +436,7 @@ export function armsOf(row, intent, headroom = null, table = routingLawTable()) 
  * zero-model paths; a REVAS verified start delivers what its judge accepts,
  * so its judge is checked; every other row by Core lawEvidence on the
  * labeled tiers at the labeled band. Round 5 of 449: also the labeled
- * deficit in tau units (`deficit`: clamped at 0; a gap of evidence the
+ * deficit in tau units (`deficit`: clamped at 0; review 1, D4: a residual gap the
  * reference's success there; null when unjudged), the gate's report. Pure. */
 export function constraintOf(result, labeled, table = routingLawTable()) {
   if (!labeled) return null;
@@ -468,7 +477,9 @@ export function constraintOf(result, labeled, table = routingLawTable()) {
   if (reference(judged.model, judged.effort)) return {ok: true, why: (row.surface === 'local' ? 'judge_' : '') + 'reference', deficit: 0};
   const pool = judged.surface === 'codex' ? 'openai_codex' : 'anthropic_shared';
   const evidence = lawEvidence(table, tiers, pool, judged.model, judged.effort, null, {band: label.band});
-  const deficit = evidence.form === 'b' ? Math.max(0, evidence.worst) : evidence.gap === true || !Number.isFinite(evidence.worst) ?
+  // Review 1 of round 5 (D4): the label's scored deficit after section 4.3's
+  // fill; only a residual gap is the total.
+  const deficit = evidence.form === 'b' ? Math.max(0, evidence.worst) : evidence.residual === true || !Number.isFinite(evidence.worst) ?
     total(pool) : Math.min(total(pool), Math.max(0, evidence.worst));
   return {ok: evidence.form === 'b', why: (row.surface === 'local' ? 'judge ' : '') + label.band + ' ' + tiers.join('+') + ' ' +
     evidence.tiers.map(([tier, state, detail]) => tier + '=' + state + (detail ? '[' + detail + ']' : '')).join(','),

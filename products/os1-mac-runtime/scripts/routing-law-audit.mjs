@@ -66,7 +66,7 @@ import {armsOf, headroomOf, POOL_UNIT} from './routing-law-replay.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const core = await import(pathToFileURL(join(ROOT, 'Resources/openclaw-os1-bridge/rcc-runtime.mjs')).href);
-const {routingLawTable, lawScreenPFail, lawEvidence, ROUTING_LAW_TABLE_SHA256} = core;
+const {routingLawTable, lawScreenPFail, lawScreenPriorMean, lawEvidence, ROUTING_LAW_TABLE_SHA256} = core;
 const POLICY = JSON.parse(readFileSync(join(ROOT, 'scripts/routing-law-policy.json'), 'utf8'));
 const VOI = POLICY.value_of_information;
 const sha = text => createHash('sha256').update(text).digest('hex');
@@ -221,16 +221,22 @@ function ownReference(receipt, pool) {
 }
 /** A cell's E[Q] on a row as if admitted (Core's formula, round 3 of the 448
  * review, decision 2): a read-only row below the reference escalates only on
- * the runtime's structural screen, Q + p_screen x Q(target), p_screen
- * starting from its own pool reference's screen rate; a writer binds no
- * ladder, Q alone. With its draws per pool unit. */
+ * the runtime's structural screen, Q + p_screen x Q(target); review 1 of round
+ * 5 (lead decision D5): p_screen's prior mean is the row's evidenced expected
+ * failure on the request (Core lawScreenPriorMean over the receipt's
+ * hypotheses and the row's expected deficit, 'E=...tau' in its form), else
+ * its own pool reference's screen rate; a writer binds no ladder, Q alone.
+ * With its draws per pool unit. */
 function eqIfAdmitted(table, receipt, family, entry, writer = false) {
   const [key, , q] = entry;
   const c = parseKey(key);
   const target = repairTarget(receipt, c.pool);
   if (q === null || !target || !Number.isFinite(priced(q, c.pool, receipt.rates))) return null;
   const inherits = ownReference(receipt, c.pool) ?? target;
-  const pFail = writer ? 0 : lawScreenPFail(table, c, {model: inherits.model, effort: inherits.effort});
+  const expected = /(?:^|[:,])E=(?:pass|fail)\[([0-9.]+)tau/.exec(entry[1] ?? '');
+  const judged = receipt.hypotheses?.judged ?? null;
+  const priorMean = expected && Array.isArray(judged) ? lawScreenPriorMean(table, judged, c.pool, Number(expected[1])) : null;
+  const pFail = writer ? 0 : lawScreenPFail(table, c, {model: inherits.model, effort: inherits.effort}, null, priorMean);
   const units = {Cw: 0, Px: 0};
   units[POOL_UNIT[c.pool]] += q; units[POOL_UNIT[target.pool]] += pFail * target.q;
   return {eq: priced(q, c.pool, receipt.rates) + pFail * priced(target.q, target.pool, receipt.rates), q, target, pFail, units};

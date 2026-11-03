@@ -134,11 +134,13 @@ test('value of information: gap cells only, never P; parity n, P(pass), the pric
   assert.equal(localF2.tau_excess_rate, TABLE.tau.pct.tau / 100, 'DESIGN-9: one percentage tau, 1.2 points');
   assert.equal(localF2.cost.Cw + localF2.cost.Px > 0, true, 'its reference answers are paid; the local answers draw nothing');
   // Round 5 of 449 (D1): read as science the light explanation's hypotheses
-  // are weighed in expectation, so a chat row below the reference (Sonnet 5.5
-  // at xhigh) judges the verified start; a (c) admission of the local row,
+  // are weighed in expectation, so a row below the reference (Sonnet 5.5 at
+  // xhigh, on the agent surface: review 1 of round 5, D4, its chat-lane row is
+  // out on the tool-need hypotheses and the residual graduate-science gap)
+  // judges the verified start; a (c) admission of the local row,
   // priced on its structural screen's escalation to the reference, would save
   // nothing against that check: no audit is worth running.
-  assert.deepEqual(localF2.evidence_now, ['v:claude-chat:claude-sonnet-5-5@xhigh']);
+  assert.deepEqual(localF2.evidence_now, ['v:claude:claude-sonnet-5-5@xhigh']);
   assert.equal(localF2.saving_path, 0);
   assert.equal(localF2.decision, 'no_saving');
   // The horizon is the evidence's measured lifetime: the local cell's one
