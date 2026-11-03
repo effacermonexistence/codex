@@ -38,7 +38,10 @@ public enum LocalRequestClassifier {
     /// stops a cold load short: the host then routes on the keyword profile
     /// instead of holding the owner's request. It runs beside the catalog's
     /// provider probes (4-6 s), so a warm answer adds about 0-2 s and the
-    /// worst case adds at most 12 s minus the probes.
+    /// worst case adds at most 12 s minus the probes. Review 2 of the ship
+    /// round of 449: a reading queued behind others (`LocalReadingQueue`)
+    /// spends its wait inside this same bound, so the worst case holds at any
+    /// queue depth (a reading cut in the queue routes as an unread one).
     public static let timeout: TimeInterval = 12
     public static let inventoryTimeout: TimeInterval = 1.5
     /// Model residency between requests (Ollama `keep_alive`).
@@ -431,8 +434,9 @@ public enum LocalRequestClassifier {
         public var skillsOutcome: String?
         public var skillsLatencyMS: Int?
         /// Ship review of 449: how long the reading waited for its turn on the
-        /// local model (`LocalReadingQueue`), nil when it ran unqueued; its
-        /// bound and `latencyMS` start at its turn.
+        /// local model (`LocalReadingQueue`), nil when it ran unqueued. Review
+        /// 2 of the ship round: the wait is inside the reading's one bound and
+        /// inside `latencyMS` (the owner-facing wall time).
         public var queueMS: Int?
         public init(model: String?, answer: Answer?, outcome: String, latencyMS: Int,
                     promptVersion: String = LocalRequestClassifier.promptVersion, domainOutcome: String? = nil,
@@ -561,7 +565,7 @@ public enum LocalRequestClassifier {
                                 askReading: @escaping AskFor = ollamaReadingAsk(),
                                 active: LocalModelSelection.Candidate = LocalModelSelection.active,
                                 queue: LocalReadingQueue? = nil) async -> Receipt {
-        var started = Date()
+        let started = Date()
         func elapsed() -> Int { max(0, Int(Date().timeIntervalSince(started) * 1000)) }
         func failure(_ error: Error) -> String {
             switch error as? RoutingOrderInterpreter.Failure {
@@ -579,12 +583,24 @@ public enum LocalRequestClassifier {
         guard let model = choose(installed: installed, active: active) else {
             return Receipt(model: nil, answer: nil, outcome: "model_absent", latencyMS: elapsed())
         }
-        // Ship review of 449: the reading's turn on the local model (one slot);
-        // its bound starts when it holds the turn.
+        // Ship review of 449: the reading's turn on the local model (one slot,
+        // arrival order). Review 2 of the ship round: the wait counts against
+        // the reading's one bound (the owner-facing wait never passes it,
+        // whatever the queue depth); a reading whose bound runs out in the
+        // queue is cut ('queue_timeout') and routes as an unread request does.
         var waitedMS: Int? = nil
-        let turn = await queue?.turn(holderBound: timeout + inventoryTimeout)
+        var turn: LocalReadingQueue.Turn? = nil
+        if let queue {
+            switch await queue.turn(until: started.addingTimeInterval(timeout), holderBound: timeout + inventoryTimeout) {
+            case .turn(let held): turn = held; waitedMS = held.waitedMS
+            case .unqueued: break
+            case .deadline(let waited):
+                var cut = Receipt(model: model, answer: nil, outcome: "queue_timeout", latencyMS: elapsed())
+                cut.queueMS = waited
+                return cut
+            }
+        }
         defer { turn?.release() }
-        if let turn { waitedMS = turn.waitedMS; started = Date() }
         func queued(_ receipt: Receipt) -> Receipt { var copy = receipt; copy.queueMS = waitedMS; return copy }
         let remaining = timeout - Date().timeIntervalSince(started)
         guard remaining > 0 else { return queued(Receipt(model: model, answer: nil, outcome: "model_timeout", latencyMS: elapsed())) }

@@ -1623,12 +1623,14 @@ check(swift_reading_keys is not None and core_reading_keys is not None and
       "the Swift contract's routing_law reading keys are Core's LAW_READING_KEYS (a 9B reading names skills)")
 
 # Ship review of 449 (majors 4 and 6): the host's reading takes the shared reading queue (one turn on the local
-# model; a queued reading keeps its whole bound), and the queue is derived from the classifier's own bounds.
+# model, arrival order; review 2: the wait is inside the reading's one bound), the queue derived from the classifier's own bounds.
 QUEUE = (ROOT / "Sources/OS1Context/LocalReadingQueue.swift").read_text()
 check("readsIntent: readsIntent, readsSkills: readsIntent,\n                                                        queue: .shared(home: home))" in MAIN and
-      "let turn = await queue?.turn(holderBound: timeout + inventoryTimeout)" in classifier_source and
-      "if let turn { waitedMS = turn.waitedMS; started = Date() }" in classifier_source and
-      "flock(descriptor, LOCK_EX | LOCK_NB)" in QUEUE and ".os1/local-router/reading.lock" in QUEUE,
-      "the host's reading waits for its turn on the local model and its bound starts at the turn")
+      "switch await queue.turn(until: started.addingTimeInterval(timeout), holderBound: timeout + inventoryTimeout)" in classifier_source and
+      'outcome: "queue_timeout"' in classifier_source and "let started = Date()" in classifier_source and
+      "started = Date()" not in classifier_source.replace("let started = Date()", "") and
+      "flock(descriptor, LOCK_EX | LOCK_NB)" in QUEUE and ".os1/local-router/reading.lock" in QUEUE and
+      "anyLiveAhead()" in QUEUE and "case deadline(waitedMS: Int)" in QUEUE,
+      "the host's reading waits for its turn on the local model in arrival order, inside its one bound (a reading cut in the queue routes unread)")
 
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

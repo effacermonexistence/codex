@@ -20361,7 +20361,9 @@ func rccLocalClassification(taskID: String, requestSHA256: String, request: Stri
     // 449: the skills call replaces the domain call; the intent call runs
     // first), for every reading but a light tool-free chat or a self-test.
     // Ship review of 449: concurrent requests' readings take the local model
-    // one at a time (LocalReadingQueue: a queued reading is late, never cut).
+    // one at a time, in arrival order (LocalReadingQueue: the wait counts
+    // against the reading's one bound; a reading cut in the queue routes as an
+    // unread request does).
     let receipt = await LocalRequestClassifier.classify(request, inventory: { LocalRouterBridge.installedModelNames() },
                                                         hints: hints.hints, statusHeard: statusHeard,
                                                         readsIntent: readsIntent, readsSkills: readsIntent,

@@ -942,52 +942,96 @@ func runLocalRequestClassifierFixtures() throws {
     try fm.createDirectory(at: queueRoot, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     defer { try? fm.removeItem(at: queueRoot) }
     let queue = LocalReadingQueue(lockFile: queueRoot.appendingPathComponent("reading.lock"))
-    func turnOf(_ q: LocalReadingQueue, bound: TimeInterval) -> LocalReadingQueue.Turn? {
-        final class Box: @unchecked Sendable { var value: LocalReadingQueue.Turn? }
+    final class Box: @unchecked Sendable { var wait: LocalReadingQueue.Wait?; var at = Date() }
+    func waitOf(_ q: LocalReadingQueue, for seconds: TimeInterval = 5, bound: TimeInterval = 5) -> Box {
         let box = Box(), done = DispatchSemaphore(value: 0)
-        Task.detached { box.value = await q.turn(holderBound: bound, poll: 0.01); done.signal() }
+        Task.detached { box.wait = await q.turn(until: Date().addingTimeInterval(seconds), holderBound: bound, poll: 0.01)
+            box.at = Date(); done.signal() }
         done.wait()
-        return box.value
+        return box
     }
-    guard let first = turnOf(queue, bound: 5) else { throw NSError(domain: "LocalRequestClassifierFixture", code: 1,
+    func startWait(_ q: LocalReadingQueue, for seconds: TimeInterval = 5) -> (Box, DispatchSemaphore) {
+        let box = Box(), done = DispatchSemaphore(value: 0)
+        Task.detached { box.wait = await q.turn(until: Date().addingTimeInterval(seconds), holderBound: 5, poll: 0.01)
+            box.at = Date(); done.signal() }
+        return (box, done)
+    }
+    func held(_ box: Box) -> LocalReadingQueue.Turn? { if case .turn(let t)? = box.wait { return t }; return nil }
+    func tickets() -> [String] { ((try? fm.contentsOfDirectory(atPath: queueRoot.path)) ?? []).filter { $0.hasPrefix("reading.ticket.") } }
+    guard let first = held(waitOf(queue)) else { throw NSError(domain: "LocalRequestClassifierFixture", code: 1,
         userInfo: [NSLocalizedDescriptionKey: "a free private queue gives a turn"]) }
-    try check(first.waitedMS < 1_000, "a free queue gives the turn at once")
-    // A second reading waits for the first and gets its turn when it ends.
-    final class Second: @unchecked Sendable { var turn: LocalReadingQueue.Turn?; var at = Date() }
-    let second = Second(), secondDone = DispatchSemaphore(value: 0)
-    Task.detached { second.turn = await queue.turn(holderBound: 5, poll: 0.01); second.at = Date(); secondDone.signal() }
-    Thread.sleep(forTimeInterval: 0.3)
+    try check(first.waitedMS < 1_000 && tickets().isEmpty, "a free queue gives the turn at once and leaves no ticket")
+    // Arrival order: the second and third readings wait; on release the
+    // second gets the turn, the third only after it (never overtaken).
+    let (second, secondDone) = startWait(queue)
+    Thread.sleep(forTimeInterval: 0.1)
+    let (third, thirdDone) = startWait(queue)
+    Thread.sleep(forTimeInterval: 0.2)
+    try check(tickets().count == 2, "two waiters hold two tickets: \(tickets())")
     let released = Date()
     first.release()
     secondDone.wait()
-    try check(second.turn != nil && second.at >= released && (second.turn?.waitedMS ?? 0) >= 250,
-              "a queued reading waits for the holder, then holds its own turn: waited \(second.turn?.waitedMS ?? -1) ms")
-    // A holder that keeps the turn past one reading's bound is stuck: the
-    // next reading proceeds unqueued (nil) after that bound, never forever.
+    try check(held(second) != nil && second.at >= released && (held(second)?.waitedMS ?? 0) >= 250,
+              "the earlier waiter takes the turn when the holder ends: waited \(held(second)?.waitedMS ?? -1) ms")
+    Thread.sleep(forTimeInterval: 0.2)
+    try check(third.wait == nil, "the later waiter never overtakes the earlier one")
+    held(second)?.release()
+    thirdDone.wait()
+    try check(held(third) != nil && third.at >= second.at, "the later waiter takes the turn after the earlier one")
+    // The wait counts against the reading's own deadline: a waiter whose
+    // deadline passes in the queue is cut, never run late.
+    let cutStart = Date()
+    let cut = waitOf(queue, for: 0.2)
+    if case .deadline(let waited)? = cut.wait {
+        try check(waited >= 180 && Date().timeIntervalSince(cutStart) < 1.5 && tickets().isEmpty,
+                  "a waiter past its deadline is cut and leaves no ticket: waited \(waited) ms")
+    } else { try check(false, "a waiter past its deadline is cut") }
+    // A holder whose own mark is older than one holder bound is stuck: the
+    // next reading runs unqueued at once, never forever.
+    Thread.sleep(forTimeInterval: 0.25)
     let stuckStart = Date()
-    try check(turnOf(queue, bound: 0.2) == nil && Date().timeIntervalSince(stuckStart) >= 0.2 &&
-              Date().timeIntervalSince(stuckStart) < 3, "a stuck holder is skipped after one holder bound")
-    second.turn?.release()
+    let stuck = waitOf(queue, for: 5, bound: 0.2)
+    if case .unqueued? = stuck.wait { try check(Date().timeIntervalSince(stuckStart) < 1, "a stuck holder is skipped") }
+    else { try check(false, "a stuck holder is skipped") }
+    held(third)?.release()
+    // A dead waiter's ticket (no lock: its process ended) never blocks the queue.
+    let dead = queueRoot.appendingPathComponent("reading.ticket.000000000000001.1.dead")
+    try Data().write(to: dead)
+    let afterDead = waitOf(queue, for: 2)
+    try check(held(afterDead) != nil && !fm.fileExists(atPath: dead.path), "a dead waiter's ticket is removed, never waited on")
+    held(afterDead)?.release()
     // A directory that is not private is never used: unqueued.
     let open = queueRoot.appendingPathComponent("open")
     try fm.createDirectory(at: open, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
-    try check(turnOf(LocalReadingQueue(lockFile: open.appendingPathComponent("reading.lock")), bound: 1) == nil,
-              "a shared directory's lock is never used")
-    // classify: the bound starts at the turn. A holder keeps the model busy
-    // 0.3 s; the reading's own bound is 0.25 s and its answer takes 0.1 s:
-    // queued, it is adopted (late, not cut), and the receipt says it queued.
-    guard let holder = turnOf(queue, bound: 5) else { throw NSError(domain: "LocalRequestClassifierFixture", code: 1,
-        userInfo: [NSLocalizedDescriptionKey: "the holder's turn"]) }
-    DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { holder.release() }
+    if case .unqueued? = waitOf(LocalReadingQueue(lockFile: open.appendingPathComponent("reading.lock")), for: 1).wait {}
+    else { try check(false, "a shared directory's lock is never used") }
+    // classify: the queue wait is inside the reading's one bound. A holder
+    // keeps the model busy 0.1 s; the reading's bound is 1 s and its answer
+    // takes 0.1 s: adopted, its latency counts the wait. A holder keeping it
+    // 0.6 s past a 0.25 s bound cuts the reading in the queue.
     @Sendable func slowReading(_ json: String) -> L.AskFor { { _ in { _, _ in try await Task.sleep(nanoseconds: 100_000_000); return json } } }
+    let readingJSON = #"{"task_type":"explain","difficulty":"standard","needs_tools":"none","skills":["science"],"intent":"other"}"#
+    guard let holder = held(waitOf(queue)) else { throw NSError(domain: "LocalRequestClassifierFixture", code: 1,
+        userInfo: [NSLocalizedDescriptionKey: "the holder's turn"]) }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { holder.release() }
     let queuedRead = run {
-        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 0.25, inventory: installed, readsIntent: true, readsSkills: true,
-                         askReading: slowReading(#"{"task_type":"explain","difficulty":"standard","needs_tools":"none","skills":["science"],"intent":"other"}"#),
-                         queue: queue)
+        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 1, inventory: installed, readsIntent: true, readsSkills: true,
+                         askReading: slowReading(readingJSON), queue: queue)
     }
-    try check(queuedRead.outcome == "adopted" && (queuedRead.queueMS ?? 0) >= 200 && queuedRead.latencyMS < 250 &&
+    try check(queuedRead.outcome == "adopted" && (queuedRead.queueMS ?? 0) >= 50 &&
+              queuedRead.latencyMS >= (queuedRead.queueMS ?? 0) + 90 && queuedRead.latencyMS < 1_000 &&
               queuedRead.publicLine.contains("queued"),
-              "a queued reading keeps its whole bound: \(queuedRead.publicLine)")
+              "a queued reading's wall time counts its wait, within its one bound: \(queuedRead.publicLine)")
+    guard let longHolder = held(waitOf(queue)) else { throw NSError(domain: "LocalRequestClassifierFixture", code: 1,
+        userInfo: [NSLocalizedDescriptionKey: "the long holder's turn"]) }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { longHolder.release() }
+    let cutRead = run {
+        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 0.25, inventory: installed, readsIntent: true, readsSkills: true,
+                         askReading: slowReading(readingJSON), queue: queue)
+    }
+    try check(cutRead.outcome == "queue_timeout" && cutRead.answer == nil && (cutRead.queueMS ?? 0) >= 200 &&
+              cutRead.latencyMS < 600, "a reading whose bound runs out in the queue is cut: \(cutRead.publicLine)")
+    Thread.sleep(forTimeInterval: 0.5)
     let unqueued = run {
         await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 5, inventory: installed, readsIntent: true, readsSkills: true,
                          askReading: slowReading(#"{"task_type":"explain","difficulty":"standard","needs_tools":"none","skills":["science"],"intent":"other"}"#))
