@@ -10340,9 +10340,6 @@ private final class SessionStore: ObservableObject {
         }
     }
 
-    /// Explicit navigation only. An old message cannot redirect a newer run's
-    /// task tree, and a model-produced Markdown URL carries no host binding.
-    @discardableResult
     /// Ship round of 449: the owner's "다시" on a delivered routed answer.
     /// The correction is recorded through the one CLI entry (learning only),
     /// a receipt line says what Core recorded, and the owner's own words are
@@ -10354,21 +10351,21 @@ private final class SessionStore: ObservableObject {
         Task { @MainActor [weak self] in
             defer { self?.correctingAnswers.remove(correction.taskID) }
             let line: String
+            // Ship review of 449: the composer is refilled only on THIS
+            // attempt's success (never on a stale earlier receipt).
+            var succeeded = false
             do {
                 let receipt = try await OS1Runner.correctAnswer(correction, executablePath: executablePath)
-                line = receipt.reason == "law_record_absent"
-                    ? os1Tr("답변 바로잡음 · 이 작업은 라우팅 법칙이 고르지 않아 배울 기록이 없습니다",
-                            "Answer corrected · the routing law did not route this task, so it has nothing to learn")
-                    : os1Tr("답변 바로잡음 · 라우팅 학습에 실패로 기록됨 (\(receipt.corrected)건) · 다시 보내면 새로 라우팅합니다",
-                            "Answer corrected · recorded as a routing failure (\(receipt.corrected)) · send again to route anew")
+                line = Self.answerCorrectionLine(receipt)
                 self?.lastAnswerCorrection = receipt
+                succeeded = true
             } catch {
                 line = error.localizedDescription
             }
             guard let self, let index = self.sessions.firstIndex(where: { $0.id == id }) else { return }
             self.sessions[index].messages.append(ChatMessage(role: .system, text: line))
-            if self.selectedSessionID == id, self.composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               !correction.request.isEmpty, self.lastAnswerCorrection?.taskID == correction.taskID {
+            if succeeded, self.selectedSessionID == id, self.composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !correction.request.isEmpty {
                 self.composer = correction.request
             }
             self.statusText = line
@@ -10376,6 +10373,25 @@ private final class SessionStore: ObservableObject {
         }
     }
 
+    /// The receipt line of an owner correction: a task the law did not route
+    /// has nothing to learn; records Core had already marked (a repeated
+    /// correction: none newly marked) say so, never "(0)".
+    static func answerCorrectionLine(_ receipt: RCCOwnerCorrection.Receipt) -> String {
+        if receipt.reason == "law_record_absent" {
+            return os1Tr("답변 바로잡음 · 이 작업은 라우팅 법칙이 고르지 않아 배울 기록이 없습니다",
+                         "Answer corrected · the routing law did not route this task, so it has nothing to learn")
+        }
+        if receipt.corrected == 0 && !receipt.attemptIDs.isEmpty {
+            return os1Tr("이미 바로잡은 답변입니다 · 라우팅 학습에 이미 실패로 기록되어 있습니다 · 다시 보내면 새로 라우팅합니다",
+                         "Already corrected · already recorded as a routing failure · send again to route anew")
+        }
+        return os1Tr("답변 바로잡음 · 라우팅 학습에 실패로 기록됨 (\(receipt.corrected)건) · 다시 보내면 새로 라우팅합니다",
+                     "Answer corrected · recorded as a routing failure (\(receipt.corrected)) · send again to route anew")
+    }
+
+    /// Explicit navigation only. An old message cannot redirect a newer run's
+    /// task tree, and a model-produced Markdown URL carries no host binding.
+    @discardableResult
     func inspectRouteLane(_ id: UUID, binding: RouteLaneInspection) -> Bool {
         guard let graph = agentTaskSnapshot(for: id), binding.matches(graph, conversationID: id) else { return false }
         requestedInspectorSessionID = id; openAgentTaskInspectorSessionIDs.insert(id)
@@ -25717,6 +25733,24 @@ private func answerCorrectionSelfTest() async throws {
     while store.correctingAnswers.contains(correction.taskID) && Date() < deadline.addingTimeInterval(10) { try await Task.sleep(for: .milliseconds(20)) }
     try check(store.composer == "draft" && (store.sessions.first { $0.id == id }?.messages.last?.text ?? "")
                 .contains(os1Tr("받지 않았습니다", "did not accept")), "a refused correction is said, and changes nothing else")
+    // Ship review of 449: an earlier success of the SAME task never makes a
+    // later refused attempt refill an empty composer.
+    store.composer = ""
+    store.correctAnswer(id, correction: correction, executablePath: refusing.path)
+    while store.correctingAnswers.contains(correction.taskID) && Date() < deadline.addingTimeInterval(20) { try await Task.sleep(for: .milliseconds(20)) }
+    try check(store.lastAnswerCorrection?.taskID == correction.taskID && store.composer.isEmpty,
+              "a refused attempt never refills the composer from a stale receipt: \(store.composer)")
+    // A repeated correction: Core marks nothing new (corrected 0, the records
+    // it already holds): said as already recorded, never "(0)".
+    let again = root.appendingPathComponent("os1-again")
+    let againJSON = #"{"schema":1,"task_id":"\#(correction.taskID)","request_sha256":"\#(correction.requestSHA256)","corrected":0,"attempt_ids":["a1"]}"#
+    try ("#!/bin/sh\nprintf '%s\\n' '\(againJSON)'\n").write(to: again, atomically: true, encoding: .utf8)
+    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: again.path)
+    store.correctAnswer(id, correction: correction, executablePath: again.path)
+    while store.correctingAnswers.contains(correction.taskID) && Date() < deadline.addingTimeInterval(30) { try await Task.sleep(for: .milliseconds(20)) }
+    let againLine = store.sessions.first { $0.id == id }?.messages.last?.text ?? ""
+    try check(againLine.contains(os1Tr("이미 바로잡은", "Already corrected")) && !againLine.contains("(0"),
+              "a repeated correction says it is already recorded: \(againLine)")
     print("Answer correction: \(checks) checks PASS; one CLI entry (os1 rcc-task-correct); provider calls 0")
 }
 
