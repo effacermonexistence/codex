@@ -25714,40 +25714,46 @@ private func answerCorrectionSelfTest() async throws {
     try check(recorded == RCCOwnerCorrection.arguments(taskID: correction.taskID, requestSHA256: correction.requestSHA256) &&
               recorded.first == "rcc-task-correct" && receipt.corrected == 1 && receipt.attemptIDs == ["a1"],
               "the control runs the CLI entry with exactly its arguments: \(recorded)")
+    // Every fake CLI is written before any timed step (review 2 of the ship
+    // round: a freshly written unsigned script's first exec can be slow under
+    // load), and each step waits for ITS attempt to finish on its own bound,
+    // never a window shared with the steps before it.
+    let refusing = root.appendingPathComponent("os1-refusing"), again = root.appendingPathComponent("os1-again")
+    let againJSON = #"{"schema":1,"task_id":"\#(correction.taskID)","request_sha256":"\#(correction.requestSHA256)","corrected":0,"attempt_ids":["a1"]}"#
+    try "#!/bin/sh\nexit 1\n".write(to: refusing, atomically: true, encoding: .utf8)
+    try ("#!/bin/sh\nprintf '%s\\n' '\(againJSON)'\n").write(to: again, atomically: true, encoding: .utf8)
+    for script in [refusing, again] { try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path) }
     // The store: a receipt line, and the owner's words back in an empty composer.
     let store = SessionStore(storageRoot: root, memoryPressureSampler: { .normal }, nativeSessionOpener: { _ in false })
     let id = store.selectedSessionID!
+    func settle(_ step: String) async throws {
+        let bound = Date().addingTimeInterval(60)
+        while store.correctingAnswers.contains(correction.taskID) && Date() < bound { try await Task.sleep(for: .milliseconds(20)) }
+        try check(!store.correctingAnswers.contains(correction.taskID), "the \(step) attempt finished within its own bound")
+    }
     store.composer = ""
     store.correctAnswer(id, correction: correction, executablePath: fake.path)
-    let deadline = Date().addingTimeInterval(10)
-    while store.correctingAnswers.contains(correction.taskID) && Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+    try await settle("first")
     let line = store.sessions.first { $0.id == id }?.messages.last?.text ?? ""
     try check(line.contains(os1Tr("실패로 기록됨 (1건)", "routing failure (1)")) && store.composer == request,
               "the store records Core's receipt and puts the request back: \(line)")
     // A CLI that refuses: an error line, the composer untouched, nothing re-sent.
-    let refusing = root.appendingPathComponent("os1-refusing")
-    try "#!/bin/sh\nexit 1\n".write(to: refusing, atomically: true, encoding: .utf8)
-    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: refusing.path)
     store.composer = "draft"
     store.correctAnswer(id, correction: correction, executablePath: refusing.path)
-    while store.correctingAnswers.contains(correction.taskID) && Date() < deadline.addingTimeInterval(10) { try await Task.sleep(for: .milliseconds(20)) }
+    try await settle("refused")
     try check(store.composer == "draft" && (store.sessions.first { $0.id == id }?.messages.last?.text ?? "")
                 .contains(os1Tr("받지 않았습니다", "did not accept")), "a refused correction is said, and changes nothing else")
     // Ship review of 449: an earlier success of the SAME task never makes a
     // later refused attempt refill an empty composer.
     store.composer = ""
     store.correctAnswer(id, correction: correction, executablePath: refusing.path)
-    while store.correctingAnswers.contains(correction.taskID) && Date() < deadline.addingTimeInterval(20) { try await Task.sleep(for: .milliseconds(20)) }
+    try await settle("second refused")
     try check(store.lastAnswerCorrection?.taskID == correction.taskID && store.composer.isEmpty,
               "a refused attempt never refills the composer from a stale receipt: \(store.composer)")
     // A repeated correction: Core marks nothing new (corrected 0, the records
     // it already holds): said as already recorded, never "(0)".
-    let again = root.appendingPathComponent("os1-again")
-    let againJSON = #"{"schema":1,"task_id":"\#(correction.taskID)","request_sha256":"\#(correction.requestSHA256)","corrected":0,"attempt_ids":["a1"]}"#
-    try ("#!/bin/sh\nprintf '%s\\n' '\(againJSON)'\n").write(to: again, atomically: true, encoding: .utf8)
-    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: again.path)
     store.correctAnswer(id, correction: correction, executablePath: again.path)
-    while store.correctingAnswers.contains(correction.taskID) && Date() < deadline.addingTimeInterval(30) { try await Task.sleep(for: .milliseconds(20)) }
+    try await settle("repeated")
     let againLine = store.sessions.first { $0.id == id }?.messages.last?.text ?? ""
     try check(againLine.contains(os1Tr("이미 바로잡은", "Already corrected")) && !againLine.contains("(0"),
               "a repeated correction says it is already recorded: \(againLine)")
