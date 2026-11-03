@@ -2688,3 +2688,36 @@ test('review 2 of the ship round: a symptom read as chat is never owner-judged o
     needs_tools: 'none', domain: 'general', skills: ['medicine'], intent: 'other'}}}, 'other');
   assert.notEqual(ST.routeOf(reviewer[0][1], law).law.owner_judged, true);
 });
+
+// Review 2 of the ship round (minor): a held-out misread gate. Every frozen
+// chat-shaped held-out reading of S and V (never used to tune the reader)
+// that the shipped reader read in small talk's shape (chat, light, tool-free)
+// is routed through small talk's catalog; a request labeled with a skill
+// gets a route that gives the reference's result on its labeled tiers (the
+// release gate's constraintOf), and nothing is owner-judged on the shipped
+// table (no representative in-scope reading measured).
+test('review 2 of the ship round: every held-out chat-shaped misread keeps its labeled tiers; none is owner-judged', () => {
+  const heldout = JSON.parse(readFileSync(join(ROOT, 'scripts/fixtures/routing-law-misread-heldout.json'), 'utf8'));
+  const q12 = question(12);
+  let checked = 0, labeledSkill = 0;
+  for (const item of heldout.items) {
+    const r = item.read;
+    if (!(r.task_type === 'chat' && r.difficulty === 'light' && r.needs_tools === 'none')) continue;
+    const reading = {...r, domain: 'general'};
+    const law = lawCatalog({...q12, request: item.request, receipt: {...q12.receipt, answer: reading}}, r.intent ?? 'other');
+    law.request_profile = {...law.request_profile, signals: ['llm_difficulty_light', 'llm_task_chat', 'llm_tools_none']};
+    const routed = routeOf(item.request, law);
+    checked++;
+    if (routed.kind === 'ask_back' || routed.kind === 'calculator') continue;
+    assert.notEqual(routed.law.owner_judged, true, item.id);
+    assert.ok(!routed.law.candidates.some(([, form]) => /^[ao]:/.test(form)), item.id);
+    if (item.label.subjective === true) continue;
+    labeledSkill++;
+    const primary = item.label.accepted[0];
+    const verdict = constraintOf(routed, {band: item.label.band, skills: primary, task_type: 'chat',
+      needs_tools: item.label.needs_tools ?? 'none'}, TABLE);
+    assert.equal(verdict.ok, true, `${item.id} ${item.request} -> ${routed.route}: ${verdict.why}`);
+  }
+  assert.equal(checked, 35);
+  assert.ok(labeledSkill >= 15, String(labeledSkill));
+});
