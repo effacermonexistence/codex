@@ -12,7 +12,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {chmod, mkdtemp, readFile, rm} from 'node:fs/promises';
-import {copyFileSync, mkdtempSync, readdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
@@ -2053,9 +2053,12 @@ test('round 6: under forbid_model_generation the rollback\'s pin holds a tiled s
 // subjective request) before any audit, so the audit's own machinery is
 // exercised on a mirror whose F1 has no owner judge (448's table), unless
 // `ownerJudge` keeps it (with the owner's own judged runs, `ownerCells`).
+// Its mirror directories (sibling modules read their own files while running)
+// are removed when the run exits.
 async function auditedCore(cell, {ownerJudge = false, ownerCells = {}} = {}) {
   const src = join(ROOT, 'Resources/openclaw-os1-bridge');
   const dir = mkdtempSync(join(tmpdir(), 'os1-audited-core-'));
+  AUDITED_CORE_DIRS.push(dir);
   for (const name of readdirSync(src)) if (name.endsWith('.mjs')) copyFileSync(join(src, name), join(dir, name));
   const table = structuredClone(TABLE);
   table.audits.cells['qwen3.5:9b@none|F1'] = cell;
@@ -2085,6 +2088,8 @@ async function auditedCore(cell, {ownerJudge = false, ownerCells = {}} = {}) {
   };
   return {mirror, route, table: mirror.routingLawTable()};
 }
+const AUDITED_CORE_DIRS = [];
+process.once('exit', () => { for (const dir of AUDITED_CORE_DIRS) rmSync(dir, {recursive: true, force: true}); });
 const PASSED_F1_AUDIT = Object.freeze({kind: 'checklist_parity', verdict: 'pass', admits: true, id: 'audit-0123456789ab', n: 40,
   discordant: 0, informative: 40, tau: 0.1, n_parity: 40, grader_sensitivity: 0.6, reference: 'claude-fable-5-1@max',
   scope: 'small_talk_request_v2', p_fail: {runs: 40, failures: 3}, reference_p_fail: {runs: 80, failures: 4}});
