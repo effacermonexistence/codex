@@ -46,7 +46,7 @@ func runLocalRequestClassifierFixtures() throws {
     // Build 449 (DESIGN-9 section 3, owner approved 2026-11-02): v4 is v2 with
     // the approved band definitions on the difficulty line (examples and the
     // guiding question); every other line, the data boundary included, is v2's.
-    try check(L.promptVersion == "local_cls_v4_skl1_sub2_int1" && !L.systemPrompt.contains("domain") &&
+    try check(L.promptVersion == "local_cls_v5_read1_sub2" && !L.systemPrompt.contains("domain") &&
               L.systemPrompt.contains("difficulty: light (the answer is directly in textbooks or official docs") &&
               L.systemPrompt.contains("standard (college-exam level, or an ordinary coding task") &&
               L.systemPrompt.contains("deep (graduate or research level, or long engineering work") &&
@@ -256,61 +256,121 @@ func runLocalRequestClassifierFixtures() throws {
     let empty = run { await L.classify("   ", inventory: installed, ask: { _ in { _, _ in "never" } }, askDomain: noDomain) }
     try check(empty.outcome == "empty_request", "an empty request is not asked")
 
-    // ---- Review of 449: under the law the skills call replaces the domain
-    // call; the intent call (light tool-free chat or explain) runs FIRST and a
-    // self-test asks for no skills (the ask-back keeps its time budget).
-    final class Order: @unchecked Sendable { var calls: [String] = []; var skillsSystem: String?; var skillsText: String? }
+    // ---- Ship round of 449 (quality first, then quota, then latency): under
+    // the law the reading is ONE structured call (task type, band, tool need,
+    // skills, intent): v4's enum lines, the skills call's definitions and the
+    // intent call's definition, the same hint, data boundary and action lines.
+    let lines = L.readingSystemPrompt.components(separatedBy: "\n")
+    let enumLines = L.systemPrompt.components(separatedBy: "\n")
+    let skillLines = L.skillsSystemPrompt.components(separatedBy: "\n")
+    try check(lines.count == 9 &&
+              lines[0] == "You classify one user request for an AI router. Reply with compact JSON only, on one line." &&
+              Array(lines[1...3]) == Array(enumLines[1...3]) && Array(lines[4...5]) == Array(skillLines[1...2]) &&
+              lines[6] == L.intentSystemPrompt.components(separatedBy: "\n")[1] &&
+              Array(lines[7...8]) == Array(enumLines[4...5]) &&
+              L.Skill.allCases.allSatisfy { L.readingSystemPrompt.contains($0.rawValue + " (") } &&
+              L.readingSystemPrompt.hasSuffix("even after a greeting.") &&
+              digest(L.readingSystemPrompt) == "3f7e5382fb60f5ece4817e3a35c5eef20e143388eb68e65dcf7e056ebe31032a" && digest(L.readingSchemaJSON) == "458f54ccc26911685db7c2773d1bd0b9dec18120759c32644e20749e0e861c0a" &&
+              L.maximumReadingTokens == 96,
+              "the one reading call: v4's lines byte for byte, the skills and intent definitions, compact (frozen bytes)")
+    let readingSchema = try JSONSerialization.jsonObject(with: Data(L.readingSchemaJSON.utf8)) as? [String: Any]
+    try check((readingSchema?["required"] as? [String]) == ["task_type", "difficulty", "needs_tools", "skills", "intent"],
+              "the reading's schema names the five keys in fill order")
+    // Decoding: the three enums must be valid (else no reading); skills off
+    // their schema leave the reading with no skills (Core: the material skills
+    // of the task type), never knowledge alone.
+    let readOK = L.decodeReading(#"{"task_type":"write","difficulty":"standard","needs_tools":"none","skills":["writing_document"],"intent":"other"}"#)
+    let readBadSkill = L.decodeReading(#"{"task_type":"write","difficulty":"standard","needs_tools":"none","skills":["physics"],"intent":"other"}"#)
+    try check(readOK?.answer.skills == [.writingDocument] && readOK?.skillsAdopted == true && readOK?.answer.intent == .other &&
+              readBadSkill?.answer.skills == nil && readBadSkill?.skillsAdopted == false && readBadSkill?.answer.taskType == .write &&
+              L.decodeReading(#"{"task_type":"write","difficulty":"standard","needs_tools":"none","skills":["math"]}"#) == nil &&
+              L.decodeReading(#"{"task_type":"sing","difficulty":"standard","needs_tools":"none","skills":["math"],"intent":"other"}"#) == nil,
+              "the reading decodes on its schema; off-schema skills only drop the skills")
+    final class Order: @unchecked Sendable { var calls: [String] = []; var system: String?; var text: String? }
     let order = Order()
-    let skillsOK: L.AskFor = { _ in { system, text in order.calls.append("skills"); order.skillsSystem = system
-        order.skillsText = text; return #"{"skills":["math","knowledge"]}"# } }
-    let lawDomain: L.AskFor = { _ in { _, _ in order.calls.append("domain"); return #"{"domain":"science"}"# } }
-    let other: L.AskFor = { _ in { _, _ in order.calls.append("intent"); return #"{"intent":"other"}"# } }
+    @Sendable func reading(_ json: String) -> L.AskFor { { _ in { system, text in order.calls.append("reading"); order.system = system
+        order.text = text; return json } } }
+    let never: L.AskFor = { _ in { _, _ in order.calls.append("other"); return "never" } }
     let lawRead = run {
-        await L.classify("쉐딩 방정식 풀이 과정 설명해줘", inventory: installed,
-                         ask: { _ in { _, _ in order.calls.append("enum"); return #"{"task_type":"explain","difficulty":"light","needs_tools":"none"}"# } },
-                         askDomain: lawDomain, readsIntent: true, askIntent: other, readsSkills: true, askSkills: skillsOK)
+        await L.classify("쉐딩 방정식 풀이 과정 설명해줘", inventory: installed, ask: never, askDomain: never,
+                         readsIntent: true, askIntent: never, readsSkills: true, askSkills: never,
+                         askReading: reading(#"{"task_type":"explain","difficulty":"light","needs_tools":"none","skills":["math","knowledge"],"intent":"other"}"#))
     }
-    try check(order.calls == ["enum", "intent", "skills"] && lawRead.answer?.skills == [.math, .knowledge] &&
-              lawRead.answer?.domain == .general && lawRead.skillsOutcome == "adopted" && lawRead.skillsLatencyMS != nil &&
-              lawRead.domainOutcome == "not_needed" && lawRead.intentOutcome == "adopted" && lawRead.hintCount == 1 &&
-              order.skillsSystem == L.skillsSystemPrompt &&
-              order.skillsText == L.domainMessage("쉐딩 방정식 풀이 과정 설명해줘", hints: LocalClassifierHints.compiled) &&
-              lawRead.publicLine.contains(", skills adopted math+knowledge "),
-              "under the law: enum, then intent, then skills (with the owner's hints), no domain call: \(order.calls) \(lawRead.publicLine)")
+    try check(order.calls == ["reading"] && lawRead.outcome == "adopted" && lawRead.answer?.skills == [.math, .knowledge] &&
+              lawRead.answer?.intent == .other && lawRead.answer?.domain == .general && lawRead.skillsOutcome == "adopted" &&
+              lawRead.intentOutcome == "adopted" && lawRead.domainOutcome == "not_needed" && lawRead.hintCount == 1 &&
+              order.system == L.readingSystemPrompt &&
+              order.text == L.domainMessage("쉐딩 방정식 풀이 과정 설명해줘", hints: LocalClassifierHints.compiled) &&
+              lawRead.publicLine.contains(", skills adopted math+knowledge"),
+              "under the law: one reading call (with the owner's hints after the data), nothing else: \(order.calls) \(lawRead.publicLine)")
     order.calls = []
-    let selfTest: L.AskFor = { _ in { _, _ in order.calls.append("intent"); return #"{"intent":"self_test"}"# } }
+    let deepRead = run {
+        await L.classify("QMGR 통합하게 스키마 좀 짜봐", inventory: installed, ask: never, readsIntent: true, readsSkills: true,
+                         askReading: reading(#"{"task_type":"design","difficulty":"deep","needs_tools":"none","skills":["hard_reasoning","science"],"intent":"self_test"}"#))
+    }
+    try check(order.calls == ["reading"] && deepRead.answer?.intent == nil && deepRead.intentOutcome == nil &&
+              deepRead.answer?.skills == [.hardReasoning, .science],
+              "the intent is used only for a light tool-free chat or explanation (the ask-back's), as when it was its own call")
+    order.calls = []
+    let confirming: L.AskFor = { _ in { system, _ in order.calls.append("intent"); order.system = system; return #"{"intent":"self_test"}"# } }
     let tested = run {
-        await L.classify("자 이제 네가 얼마나 잘하는지 보자", inventory: installed,
-                         ask: { _ in { _, _ in order.calls.append("enum"); return #"{"task_type":"explain","difficulty":"light","needs_tools":"none"}"# } },
-                         askDomain: lawDomain, readsIntent: true, askIntent: selfTest, readsSkills: true, askSkills: skillsOK)
+        await L.classify("자 이제 네가 얼마나 잘하는지 보자", inventory: installed, ask: never, readsIntent: true, askIntent: confirming,
+                         readsSkills: true,
+                         askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"self_test"}"#))
     }
-    try check(order.calls == ["enum", "intent"] && tested.answer?.intent == .selfTest && tested.answer?.skills == nil &&
-              tested.skillsOutcome == "not_needed_self_test", "a self-test asks for no skills: \(order.calls)")
+    try check(order.calls == ["reading", "intent"] && order.system == L.intentSystemPrompt && tested.answer?.intent == .selfTest &&
+              tested.intentOutcome == "confirmed",
+              "a read self-test (the ask-back replaces the answer) is confirmed by the dedicated intent call: \(order.calls)")
     order.calls = []
-    let skillsDown = run {
-        await L.classify("투자자 메일 써줘", inventory: installed,
-                         ask: { _ in { _, _ in order.calls.append("enum"); return #"{"task_type":"write","difficulty":"standard","needs_tools":"none"}"# } },
-                         askDomain: lawDomain, readsIntent: true, askIntent: other, readsSkills: true,
-                         askSkills: { _ in { _, _ in order.calls.append("skills"); throw RoutingOrderInterpreter.Failure.transport("connection") } })
+    let overruling: L.AskFor = { _ in { _, _ in order.calls.append("intent"); return #"{"intent":"other"}"# } }
+    let named = run {
+        await L.classify("자 이제 네가 얼마나 잘하는지 보자, 피보나치 수열 설명해봐", inventory: installed, ask: never, readsIntent: true,
+                         askIntent: overruling, readsSkills: true,
+                         askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["math"],"intent":"self_test"}"#))
     }
-    try check(order.calls == ["enum", "skills"] && skillsDown.outcome == "adopted" && skillsDown.answer?.skills == nil &&
-              skillsDown.skillsOutcome == "model_transport:connection",
-              "a failed skills call keeps the reading with no skills (Core: an answer task is knowledge, else the references)")
-    order.calls = []
-    let lightChat = run {
-        await L.classify("안녕! 좋은 아침이야", inventory: installed,
-                         ask: { _ in { _, _ in order.calls.append("enum"); return #"{"task_type":"chat","difficulty":"light","needs_tools":"none"}"# } },
-                         askDomain: lawDomain, readsIntent: true, askIntent: other, readsSkills: true, askSkills: skillsOK)
+    try check(order.calls == ["reading", "intent"] && named.answer?.intent == .other && named.intentOutcome == "overruled",
+              "a self-test the dedicated call does not confirm answers the request")
+    let unconfirmed = run {
+        await L.classify("자 이제 보자", inventory: installed, ask: never, readsIntent: true,
+                         askIntent: { _ in { _, _ in throw RoutingOrderInterpreter.Failure.transport("connection") } }, readsSkills: true,
+                         askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"self_test"}"#))
     }
-    try check(order.calls == ["enum", "intent"] && lightChat.answer?.skills == nil && lightChat.skillsOutcome == "not_needed",
-              "a light tool-free chat asks for no skills (Core reads its skills only outside the subjective scope)")
+    try check(unconfirmed.answer?.intent == .other && unconfirmed.intentOutcome == "unconfirmed_model_transport:connection",
+              "an unconfirmed self-test answers the request")
+    let badSkills = run {
+        await L.classify("투자자 메일 써줘", inventory: installed, ask: never, readsIntent: true, readsSkills: true,
+                         askReading: reading(#"{"task_type":"write","difficulty":"standard","needs_tools":"none","skills":["physics"],"intent":"other"}"#))
+    }
+    try check(badSkills.outcome == "adopted" && badSkills.answer?.skills == nil && badSkills.skillsOutcome == "schema_mismatch",
+              "skills off the schema keep the reading with no skills (Core: the task type's material skills)")
     let fourSkills = run {
-        await L.classify("투자자 메일 써줘", inventory: { ["qwen3.5:4b"] },
-                         ask: { _ in { _, _ in #"{"task_type":"write","difficulty":"standard","needs_tools":"none"}"# } },
-                         readsSkills: true, askSkills: skillsOK, active: four)
+        await L.classify("투자자 메일 써줘", inventory: { ["qwen3.5:4b"] }, ask: never, readsIntent: true, readsSkills: true,
+                         askReading: reading(#"{"task_type":"write","difficulty":"standard","needs_tools":"none","skills":["writing_deliverable"],"intent":"other"}"#),
+                         active: four)
     }
-    try check(fourSkills.skillsOutcome == "model_reads_no_skills" && fourSkills.answer?.skills == nil,
-              "the 4B model is never asked for skills")
+    try check(fourSkills.outcome == "adopted" && fourSkills.skillsOutcome == "model_reads_no_skills" && fourSkills.answer?.skills == nil,
+              "the 4B model's skills are not read")
+    let lawOffSchema = run {
+        await L.classify("투자자 메일 써줘", inventory: installed, ask: never, readsIntent: true, readsSkills: true,
+                         askReading: reading(#"{"task_type":"write","difficulty":"standard"}"#))
+    }
+    try check(lawOffSchema.outcome == "schema_mismatch" && lawOffSchema.adopted == nil, "an off-schema reading is no reading (Core: family U)")
+    let lawSlowStarted = Date()
+    let lawSlow = run {
+        await L.classify("투자자 메일 써줘", timeout: 0.3, inventory: installed, ask: never, readsIntent: true, readsSkills: true,
+                         askReading: { _ in { _, _ in try await Task.sleep(nanoseconds: 5_000_000_000); return "late" } })
+    }
+    try check(lawSlow.outcome == "model_timeout" && lawSlow.adopted == nil && Date().timeIntervalSince(lawSlowStarted) < 2,
+              "the hard bound stops a slow reading")
+    order.calls = []
+    let statusRead = run {
+        await L.classify("빌드 됐어?", inventory: installed, ask: never, statusHeard: true,
+                         askSubject: { _ in { _, _ in order.calls.append("subject"); return #"{"subject":"assistant_state"}"# } },
+                         readsIntent: true, readsSkills: true,
+                         askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"other"}"#))
+    }
+    try check(order.calls == ["reading", "subject"] && statusRead.answer?.subject == .assistantState && statusRead.subjectOutcome == "adopted",
+              "a status-shaped request still asks its subject after the reading")
 
     // ---- DESIGN-4 §3: the owner's ASR hints.
     typealias H = LocalClassifierHints
