@@ -1614,4 +1614,12 @@ check("export function lawReaderHypotheses(table, reader, reading, {subjective =
       "static let os1AnswerCorrection" in LANES,
       "ship of 449: one reading call, misread safety from the measured confusion, the anchor's attribution, the live ledger everywhere, the App's correction control")
 
+# Ship review of 449 (blocker): the host decodes its own catalog against the contract's closed routing_law shape
+# before Core reads it (rccNativeCatalog), so the contract's reading keys must be exactly the keys Core accepts.
+swift_reading_keys = re.search(r'routingLawShape = Shape\.object\(\[[^\]]*\], \["reading": \.object\(\[([^\]]*)\]\)', TICKET_CONTRACT)
+core_reading_keys = re.search(r"^const LAW_READING_KEYS = \[([^\]]*)\];", RUNTIME, re.M)
+check(swift_reading_keys is not None and core_reading_keys is not None and
+      sorted(re.findall(r'"([a-z_]+)"', swift_reading_keys.group(1))) == sorted(re.findall(r"'([a-z_]+)'", core_reading_keys.group(1))),
+      "the Swift contract's routing_law reading keys are Core's LAW_READING_KEYS (a 9B reading names skills)")
+
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

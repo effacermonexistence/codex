@@ -121,6 +121,25 @@ func runRoutingLawFixtures() throws {
               wire?["reference_request"] as? Bool == false, "routing_law on the wire, reference_request false")
     let decoded = try C.decodeCatalog(lawData, request: nil)
     try check(decoded.routingLaw == law, "the contract decodes routing_law")
+    // Ship review of 449 (blocker): a 9B reading carries the skills it named;
+    // the host's own builder output must pass the contract the host decodes
+    // it with (rccNativeCatalog), or Core holds every Auto request.
+    var skillsInput = input
+    skillsInput.routingLaw = skillsLaw
+    let skillsData = try B.catalogData(try B.build(skillsInput), taskID: input.taskID, requestSHA256: input.requestSHA256)
+    let skillsDecoded = try C.decodeCatalog(skillsData, request: nil)
+    try check(skillsDecoded.routingLaw == skillsLaw && skillsDecoded.routingLaw?.reading?.skills == ["medicine", "knowledge"],
+              "the contract decodes a reading with the skills the reader named")
+    // An unknown reading key is still refused (the shape stays closed).
+    var unknownObject = try XCTUnwrap(try JSONSerialization.jsonObject(with: skillsData) as? [String: Any])
+    var unknownLaw = try XCTUnwrap(unknownObject["routing_law"] as? [String: Any])
+    var unknownReading = try XCTUnwrap(unknownLaw["reading"] as? [String: Any])
+    unknownReading["weight"] = 1
+    unknownLaw["reading"] = unknownReading
+    unknownObject["routing_law"] = unknownLaw
+    let unknownData = try JSONSerialization.data(withJSONObject: unknownObject, options: [.sortedKeys])
+    do { _ = try C.decodeCatalog(unknownData, request: nil); try check(false, "an unknown reading key is refused") }
+    catch let rejection as C.Rejection { try check(rejection == .unsupportedField, "an unknown reading key is refused: \(rejection)") }
     try check(wire?["pools"] == nil, "no quota observation: no pools (Core prices conservatively)")
 
     // ---- Lead correction 2: each pool's rate-limit windows travel as routing_law.pools.
