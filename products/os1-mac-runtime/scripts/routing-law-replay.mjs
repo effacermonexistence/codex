@@ -468,7 +468,7 @@ export function constraintOf(result, labeled, table = routingLawTable()) {
   if (reference(judged.model, judged.effort)) return {ok: true, why: (row.surface === 'local' ? 'judge_' : '') + 'reference', deficit: 0};
   const pool = judged.surface === 'codex' ? 'openai_codex' : 'anthropic_shared';
   const evidence = lawEvidence(table, tiers, pool, judged.model, judged.effort, null, {band: label.band});
-  const deficit = evidence.form === 'b' ? Math.max(0, evidence.worst) : evidence.uncovered === true || !Number.isFinite(evidence.worst) ?
+  const deficit = evidence.form === 'b' ? Math.max(0, evidence.worst) : evidence.gap === true || !Number.isFinite(evidence.worst) ?
     total(pool) : Math.min(total(pool), Math.max(0, evidence.worst));
   return {ok: evidence.form === 'b', why: (row.surface === 'local' ? 'judge ' : '') + label.band + ' ' + tiers.join('+') + ' ' +
     evidence.tiers.map(([tier, state, detail]) => tier + '=' + state + (detail ? '[' + detail + ']' : '')).join(','),
@@ -819,7 +819,11 @@ export function ownerFixtureFromRows(rows, examples = [], {readAt = null, labels
       'deterministic verifier) is the routing law output (golden) at the recorded headroom (no derived exchange: both pools ' +
       '1 / 0.6), never hand-set, with the band, skills and tiers that chose it; route_446 is build 446\'s route of the same ' +
       'catalog (the rollback); design7_route and design9 are their documents\' own reference values, never expected; ' +
-      'labeled (review of 449) is the hand-labeled DESIGN-9 reading the gate\'s constraint report checks the drawn route on (round 5: reported per label and as the labeled mean deficit, never gating: the law holds the constraint in expectation)',
+      'labeled (review of 449) is the hand-labeled DESIGN-9 reading the gate\'s constraint report checks the drawn route on (round 5: reported per label and as the labeled mean deficit, never gating: the law holds the constraint in expectation). ' +
+      'Question 12 (small talk): DESIGN-9 section 4.8\'s prior \'local accepted\' stands for a request that IS small talk; whether ' +
+      'this reading is small talk is the reader\'s measured misread expectation (lead decision D2, Core lawSmallTalkReading), which ' +
+      'the shipped confusion has not measured (no representative in-scope reading: basis in_scope_unmeasured), so it is judged on ' +
+      'its read skills like any reading',
     questions: entries.map(({n, row, design7, design9: d9, example}) => {
       const law = lawCatalog(row);
       const routed = routeOf(row.request, law);

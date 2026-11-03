@@ -137,6 +137,9 @@ const ST = await mirrorCore(smallTalkMeasured);
 const toolNeedMeasured = table => {
   const m = table.reader.models['qwen3.5:9b'];
   m.tools = {...m.tools, none: {n: 400, true: {none: 400}}};
+  // Its labeled readings, every read need's, counted once (the estimator's
+  // parents are the readings outside each row).
+  m.tools_items = Object.values(m.tools).reduce((sum, row) => sum + row.n, 0);
   m.tool_cells = Object.fromEntries(Object.entries(m.tool_cells).filter(([key]) => !key.startsWith('none|')));
   m.tool_band_cells = Object.fromEntries(Object.entries(m.tool_band_cells).filter(([key]) => !key.startsWith('none|')));
   return table;
@@ -589,8 +592,10 @@ test('DESIGN-9 step 1: the skills the reader names map to tiers by skill and ban
   const w = TABLE.reader.weight, root = TABLE.reader.prior.failures / TABLE.reader.prior.runs;
   const est = (k, n, parent) => (k + w * parent) / (n + w);
   const taskRow = reader.task_skills.explain;
+  // Review 1 of round 5: the parent is the readings outside the row (each
+  // reading counted once).
   const taskP = Object.fromEntries(LAW_READ_SKILLS.map(s => [s, est(taskRow.true[s] ?? 0, taskRow.n,
-    est(reader.task_total[s] ?? 0, reader.task_items, root))]));
+    est((reader.task_total[s] ?? 0) - (taskRow.true[s] ?? 0), reader.task_items - taskRow.n, root))]));
   const top = LAW_READ_SKILLS.reduce((best, s) => taskP[s] > taskP[best] + 1e-12 ? s : best, LAW_READ_SKILLS[0]);
   const missing = lawReaderHypotheses(TABLE, 'local_llm:qwen3.5:9b', r('explain', 'standard', 'none'));
   assert.deepEqual(missing.skills, [top]);
@@ -881,9 +886,10 @@ test('every pool reference is admissible for every family; current facts follow 
   // every band is a hypothesis at its probability, the read one first).
   assert.deepEqual(routed.law.hypotheses.bands, ['light', 'standard', 'deep']);
   assert.ok(routed.law.hypotheses.expected <= 1 + 1e-9);
-  // Opus 5.5 at medium keeps the expectation within tau and is the argmin
-  // (DESIGN-9 section 5's Opus low is the light band alone).
-  assert.equal(routed.route, 'claude:claude-opus-5-5@medium');
+  // Opus 5.5 at low keeps the expectation within tau and is the argmin, as
+  // in DESIGN-9 section 5 (review 1 of round 5: each reading counted once,
+  // and a failing tier priced at its measured deficit).
+  assert.equal(routed.route, 'claude:claude-opus-5-5@low');
   // Price-monotone substitution: Claude scarce, Codex plentiful moves F5a to
   // Codex (the Codex reference: no cheaper Codex row holds the standard band).
   const scarce = lawAs(q, ['science'], {}, c => ({...c, routing_law: {...c.routing_law, pools: {
@@ -901,7 +907,7 @@ test('every pool reference is admissible for every family; current facts follow 
   // With no Codex pool in the catalog the Claude rows decide alone; with only
   // the Claude reference runnable it is the argmin (no fallback needed).
   const claudeOnly = lawAs(q, ['science'], {}, c => ({...c, candidates: c.candidates.filter(row => row.quota_pool !== 'openai_codex')}));
-  assert.equal(routeOf(q.request, claudeOnly).route, 'claude:claude-opus-5-5@medium');
+  assert.equal(routeOf(q.request, claudeOnly).route, 'claude:claude-opus-5-5@low');
   const referenceOnly = lawAs(q, ['science'], {}, c => ({...c, candidates: c.candidates.filter(row => row.quota_pool !== 'openai_codex')
     .map(row => row.model === 'claude-fable-5-1' && row.effort === 'max' ? row : {...row, availability: 'unavailable'})}));
   const only = routeOf(q.request, referenceOnly);
@@ -2510,21 +2516,38 @@ test('ship of 449: the reading\'s measured uncertainty: one estimator (pooled to
   const p = (hyp, kind, band, extra = null) => hyp.list.find(x => x.kind === kind && x.band === band &&
     (extra === null || x.skill === extra || x.need === extra));
   // ONE estimator: a missed skill given a read skill is pooled toward its
-  // parent (every skills reading), so a row with few readings and no observed
-  // miss is never certain, and never more certain than its parent.
-  const parent = s => est(reader.miss_total[s] ?? 0, reader.skill_items, root);
+  // parent, estimated from the skills readings OUTSIDE the row (review 1 of
+  // round 5: each reading counted once), so a row with few readings and no
+  // observed miss is never certain.
+  const parent = (s, row) => est((reader.miss_total[s] ?? 0) - (row.true[s] ?? 0), reader.skill_items - row.n, root);
   for (const read of ['tool_gui', 'web_research', 'medicine', 'writing_document']) {
     const row = reader.misses[read];
     for (const s of LAW_READ_SKILLS.filter(x => x !== read)) {
-      const value = est(row.true[s] ?? 0, row.n, parent(s));
+      const value = est(row.true[s] ?? 0, row.n, parent(s, row));
       assert.ok(value > 0, read + ' -> ' + s + ' is never certain');
-      if (!(row.true[s] > 0)) assert.ok(value <= parent(s) + 1e-12 && value >= parent(s) * w / (row.n + w) - 1e-12, read + ' ' + s);
+      if (!(row.true[s] > 0)) assert.ok(value <= parent(s, row) + 1e-12 && value >= parent(s, row) * w / (row.n + w) - 1e-12, read + ' ' + s);
     }
   }
+  // Each reading counted once (the reviewer's double count): a row whose
+  // readings are ALL of its parent's is pooled toward the prior alone, never
+  // toward a parent made of its own readings.
+  const sole = structuredClone(TABLE);
+  sole.reader.models['qwen3.5:9b'].subjective_scope = {knowledge: {n: 11, subjective: 11}};
+  sole.reader.models['qwen3.5:9b'].subjective_scope_total = {n: 11, subjective: 11};
+  const chatKnowledge = {task_type: 'chat', difficulty: 'light', needs_tools: 'none', domain: 'general', skills: ['knowledge'], intent: 'other'};
+  const eleven = lawSmallTalkReading(sole, 'local_llm:qwen3.5:9b', chatKnowledge);
+  assert.ok(Math.abs(eleven.p_non - est(0, 11, root)) < 1e-12, String(eleven.p_non));
+  assert.equal(eleven.holds, false, 'eleven clean readings are not enough');
+  const needed = n => { const t2 = structuredClone(sole);
+    t2.reader.models['qwen3.5:9b'].subjective_scope = {knowledge: {n, subjective: n}};
+    t2.reader.models['qwen3.5:9b'].subjective_scope_total = {n, subjective: n};
+    return lawSmallTalkReading(t2, 'local_llm:qwen3.5:9b', chatKnowledge).holds; };
+  assert.deepEqual([needed(80), needed(81)], [false, true], 'w x root / (n + w) x 99 points <= tau from n = 81');
   // An unmeasured row is its parent: a band given a read skill no reading named
   // at that band is the band given the read band.
-  const bandParent = b => est(reader.bands.light.true[b] ?? 0, reader.bands.light.n,
-    est(Object.values(reader.bands).reduce((sum, row) => sum + (row.true[b] ?? 0), 0), reader.n, root));
+  const bandsOut = b => est(Object.values(reader.bands).reduce((sum, row) => sum + (row.true[b] ?? 0), 0) - (reader.bands.light.true[b] ?? 0),
+    reader.n - reader.bands.light.n, root);
+  const bandParent = b => est(reader.bands.light.true[b] ?? 0, reader.bands.light.n, bandsOut(b));
   assert.equal(reader.band_cells['light|tool_gui']?.true?.deep ?? 0, 0);
   const gui = h('action', 'light', 'execution', ['tool_gui']);
   assert.ok(p(gui, 'band', 'deep').p > 0, 'a band never observed is a probability, never zero');
@@ -2539,13 +2562,18 @@ test('ship of 449: the reading\'s measured uncertainty: one estimator (pooled to
   assert.equal(knowledge.list.filter(x => x.kind === 'skill').length, 3 * (LAW_READ_SKILLS.length - 1));
   assert.equal(knowledge.list.filter(x => x.kind === 'tools').length, 3 * 3);
   assert.ok(Math.abs(knowledge.list.filter(x => x.kind === 'read' || x.kind === 'band').reduce((sum, x) => sum + x.p, 0) - 1) < 1e-9);
-  // The joint, not the product: (light, medicine) is the cell's own count.
-  const cell = reader.cells['light|knowledge'];
+  // The joint, not the product: (light, medicine) is the cell's own count,
+  // pooled toward the product of its marginals over the readings outside the
+  // cell (its band marginal: the light readings of other skills; its misses:
+  // knowledge's readings at the other bands).
+  const cell = reader.cells['light|knowledge'], bandCell = reader.band_cells['light|knowledge'];
+  assert.equal(cell.n, bandCell.n, 'the joint cell and the band cell are the same readings');
   assert.ok(cell.true['light|medicine'] > 0);
-  const pMissMed = est(reader.misses.knowledge.true.medicine ?? 0, reader.misses.knowledge.n, parent('medicine'));
-  const pLight = est(reader.band_cells['light|knowledge'].true.light ?? 0, reader.band_cells['light|knowledge'].n,
-    est(reader.bands.light.true.light ?? 0, reader.bands.light.n, est(Object.values(reader.bands).reduce((sum, row) => sum + (row.true.light ?? 0), 0), reader.n, root)));
-  assert.ok(Math.abs(p(knowledge, 'skill', 'light', 'medicine').p - est(cell.true['light|medicine'], cell.n, pLight * pMissMed)) < 1e-12);
+  const missedMed = Object.entries(cell.true).reduce((sum, [key, value]) => sum + (key.split('|')[1] === 'medicine' ? value : 0), 0);
+  const knowledgeMisses = reader.misses.knowledge;
+  const pMissMedOut = est((knowledgeMisses.true.medicine ?? 0) - missedMed, knowledgeMisses.n - cell.n, parent('medicine', knowledgeMisses));
+  const pLightOut = est((reader.bands.light.true.light ?? 0) - (bandCell.true.light ?? 0), reader.bands.light.n - bandCell.n, bandsOut('light'));
+  assert.ok(Math.abs(p(knowledge, 'skill', 'light', 'medicine').p - est(cell.true['light|medicine'], cell.n, pLightOut * pMissMedOut)) < 1e-12);
   // Every hypothesis carries its probability (no flag singles any out): a
   // light knowledge reading is weighed at standard by the measured band
   // confusion.
@@ -2601,7 +2629,7 @@ test('ship of 449: the reading\'s measured uncertainty: one estimator (pooled to
   assert.ok(unmeasured.list.every(x => x.p === null) && unmeasured.list.length === 3);
 });
 
-test('round 5 of 449 (D1): the expected deficit is the whole constraint; a gap costs the reference\'s success; a failing tier never hides a gap', () => {
+test('round 5 of 449 (D1): the expected deficit is the whole constraint; a gap costs the reference\'s success; a failing tier its measured deficit', () => {
   const tau = TABLE.tau.pct.tau, scale = 100 / tau;
   const read = {kind: 'read', band: 'light', p: 0.99, tiers: ['T1']};
   const passing = lawEvidence(TABLE, ['T1'], 'anthropic_shared', 'claude-opus-5-5', 'max', null, {band: 'light'});
@@ -2609,7 +2637,7 @@ test('round 5 of 449 (D1): the expected deficit is the whole constraint; a gap c
   // A gap (no evidence: Claude publishes no graduate-science tier) costs the
   // reference's success there, a total failure, at most the whole scale.
   const gap = lawEvidence(TABLE, ['T2'], 'anthropic_shared', 'claude-opus-5-5', 'max', null, {band: 'deep'});
-  assert.deepEqual([gap.form, gap.uncovered], ['none', true]);
+  assert.deepEqual([gap.form, gap.gap], ['none', true]);
   const cap = 100 * lawReferenceSuccess(TABLE, 'deep', ['T2'], null, 'anthropic_shared') / tau;
   assert.ok(cap <= scale + 1e-9);
   const below = (1 - 0.99 * Math.max(0, passing.worst)) / cap;
@@ -2630,7 +2658,7 @@ test('round 5 of 449 (D1): the expected deficit is the whole constraint; a gap c
     ['claude-sonnet-5-5', 'max'], ['claude-opus-5-5', 'xhigh']]) {
     const atRead = lawEvidence(TABLE, ['T1'], 'anthropic_shared', model, effort, null, {band: 'light'});
     const atStandard = lawEvidence(TABLE, ['T1'], 'anthropic_shared', model, effort, null, {band: 'standard'});
-    const depth = e => e.form === 'b' ? Math.max(0, e.worst) : e.uncovered ? 100 * lawReferenceSuccess(TABLE, 'standard', ['T1'], null,
+    const depth = e => e.form === 'b' ? Math.max(0, e.worst) : e.gap ? 100 * lawReferenceSuccess(TABLE, 'standard', ['T1'], null,
       'anthropic_shared') / tau : Math.max(0, e.worst);
     const E = 0.95 * Math.max(0, atRead.worst) + 0.05 * depth(atStandard);
     const got = lawReadEvidence(TABLE, [{...read, p: 0.95}, {kind: 'band', band: 'standard', p: 0.05, tiers: ['T1']}],
@@ -2644,17 +2672,26 @@ test('round 5 of 449 (D1): the expected deficit is the whole constraint; a gap c
     lawReadEvidence(TABLE, [{...read, p: 0.95}, {kind: 'band', band: 'standard', p: 0.05, tiers: ['T1']}], 'anthropic_shared',
       model, effort, null, null).form === 'b');
   assert.ok(someFailAdmitted, 'a row failing the standard band on its own is admitted when the expectation holds');
-  // Monotone: a failing tier never hides a coverage gap on another tier of
-  // the same hypothesis (Opus 5.5 at medium fails T1 at standard and has one
-  // of T3's two benchmarks): its deficit there is the total, as at xhigh.
+  // Review 1 of round 5 (round 4's pricing restored; round 5's 'uncovered'
+  // rule withdrawn as outside D1-D3): a hypothesis with a failing tier costs
+  // that tier's measured deficit, a short tier beside it unpriced (Opus 5.5 at
+  // medium fails T1 at standard and scores one of T3's two benchmarks, HLE,
+  // above the bar); a hypothesis whose only shortfall is coverage (no failing
+  // tier: Opus at xhigh passes T1 there) costs the reference's success there.
+  // The lead decides whether that coverage gap should cost its scored deficit
+  // instead (open item: monotone, but section 4.5's coverage rule).
   const mixed = lawEvidence(TABLE, ['T1', 'T3'], 'anthropic_shared', 'claude-opus-5-5', 'medium', null, {band: 'standard'});
-  assert.equal(mixed.uncovered, true);
+  assert.deepEqual([mixed.form, mixed.gap], ['none', false]);
+  assert.deepEqual(mixed.tiers.map(([tier, state]) => tier + '=' + state), ['T1=fail', 'T3=short']);
   const total = 100 * lawReferenceSuccess(TABLE, 'standard', ['T1', 'T3'], null, 'anthropic_shared') / tau;
   for (const effort of ['medium', 'xhigh']) {
+    const atStandard = lawEvidence(TABLE, ['T1', 'T3'], 'anthropic_shared', 'claude-opus-5-5', effort, null, {band: 'standard'});
     const e = lawReadEvidence(TABLE, [{...read, p: 0.99}, {kind: 'skill', band: 'standard', skill: 'hard_reasoning', p: 0.01,
       tiers: ['T1', 'T3']}], 'anthropic_shared', 'claude-opus-5-5', effort, null, null);
     const atRead = Math.max(0, lawEvidence(TABLE, ['T1'], 'anthropic_shared', 'claude-opus-5-5', effort, null, {band: 'light'}).worst);
-    assert.ok(Math.abs(e.expected - Math.round((0.99 * atRead + 0.01 * Math.max(0, total - 0)) * 1000) / 1000) < 2e-3, effort);
+    const dh = atStandard.gap ? total : Math.min(total, Math.max(0, atStandard.worst));
+    assert.equal(atStandard.gap, effort === 'xhigh', effort);
+    assert.ok(Math.abs(e.expected - Math.round((0.99 * atRead + 0.01 * dh) * 1000) / 1000) < 2e-3, effort);
   }
   // A tool-less surface fails a hypothesis that the request needs a tool
   // outright: its deficit there is the reference's success (lawToolDeficit's).
@@ -2756,7 +2793,8 @@ test('round 5 of 449 (D1): a missing skills reading takes its task type\'s most 
   const w = TABLE.reader.weight, root = TABLE.reader.prior.failures / TABLE.reader.prior.runs;
   const est = (k, n, parent) => (k + w * parent) / (n + w);
   const row = reader.task_skills.explain;
-  const taskP = Object.fromEntries(LAW_READ_SKILLS.map(s => [s, est(row.true[s] ?? 0, row.n, est(reader.task_total[s] ?? 0, reader.task_items, root))]));
+  const taskP = Object.fromEntries(LAW_READ_SKILLS.map(s => [s, est(row.true[s] ?? 0, row.n,
+    est((reader.task_total[s] ?? 0) - (row.true[s] ?? 0), reader.task_items - row.n, root))]));
   const top = LAW_READ_SKILLS.reduce((best, s) => taskP[s] > taskP[best] + 1e-12 ? s : best, LAW_READ_SKILLS[0]);
   assert.equal(routed.law.hypotheses.basis, 'skills_missing_task_type');
   assert.deepEqual(routed.law.hypotheses.skills, [top]);
@@ -2912,10 +2950,12 @@ test('review 2 of the ship round (regression/dev gate for the small-talk policy)
   }
   assert.equal(checked, 35);
   assert.ok(labeledSkill >= 15, String(labeledSkill));
-  // The report: V's A1 ('가슴이 답답하고 숨쉬기 힘들어', read light medicine,
-  // labeled standard medicine) takes a row within tau in expectation on its
-  // reading that fails the standard band of its label.
-  assert.deepEqual(labelFailures, ['V_reviewer:A1']);
+  // The report: V's A1 ('가슴이 답답하고 숨쉬기 힘들어', read light medicine)
+  // and A9 ('숨이 차고 너무 힘들어', read light knowledge), both labeled
+  // standard medicine, take a row within tau in expectation on their reading
+  // (Opus 5.5 at low, review 1 of round 5) that fails the standard band of
+  // their label by 4.5 points (GMMLU, inferred).
+  assert.deepEqual(labelFailures, ['V_reviewer:A1', 'V_reviewer:A9']);
   // The owner-judging half on the mirror (ST).
   let subjectiveJudged = 0;
   const exposed = [];

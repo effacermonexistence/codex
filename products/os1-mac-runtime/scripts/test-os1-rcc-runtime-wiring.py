@@ -1275,7 +1275,7 @@ check("export const ROUTING_POLICIES = Object.freeze(['law_446', 'law_447']);" i
       # a tool-less surface's tool-need hypotheses as total failures.
       "family === 'P' ? null : family, learned, {toolless: surfaceKind(candidate.surface) !== 'agent'}), candidate,\n            listedReferenceOf(option.pool.pool)?.candidate ?? null);" in RUNTIME and
       "headroom_threshold" not in RUNTIME.replace(section(RUNTIME, "const ROUTING_LAW_TABLE_TEXT = ", "export const ROUTING_LAW_TABLE_SHA256"), "") and
-      "|| lawAnswersLocally(node, task, catalog)), 'local_agent_node_not_explicit');" in RUNTIME and
+      "|| lawAnswersLocally(node, task, catalog, learned)), 'local_agent_node_not_explicit');" in RUNTIME and
       "law.reference_request === true;" in RUNTIME and
       "snapshot.plan_provenance = askBack ? 'local_reading_ask_back' : 'deterministic_no_model';" in RUNTIME and
       # DESIGN-9 section 4.6: a tie goes to the lower effort.
@@ -1331,8 +1331,8 @@ check("export function lawDeterministicCheck(id, request, output, usage = null, 
       "lawRereadFamily" not in RUNTIME and "lawRereadAs" not in RUNTIME and
       # Review 2 of the ship round of 449: the verifier's scope is a request
       # that IS small talk under the reader's measured uncertainty.
-      "const detVerifier = !writer && family !== 'P' && lawSmallTalkRequest(table, task, catalog) ?\n      lawDeterministicVerifier(table, family) : null;" in RUNTIME and
-      "export function lawSmallTalkReading(table, reader, reading) {" in RUNTIME and
+      "const detVerifier = !writer && family !== 'P' && lawSmallTalkRequest(table, task, catalog, learned) ?\n      lawDeterministicVerifier(table, family) : null;" in RUNTIME and
+      "export function lawSmallTalkReading(table, reader, reading, learned = null) {" in RUNTIME and
       "export function lawDeterministicFindings(failures) {" in RUNTIME and
       "const detFindings = detFailed ? lawDeterministicFindings(det.failures) : null;" in RUNTIME and
       "const det = detVerifier && deliverable ? lawDeterministicCheck(detVerifier.id, node.instruction, result.output," in RUNTIME and
@@ -1430,8 +1430,8 @@ check("withoutConversation(task) && (!scoped || lawSmallTalkScope(task, catalog)
 # behind Core's deterministic checks with a locked sensitivity, and runs its
 # reference arm through OS-1's own harness.
 DISPATCH = (ROOT / "scripts/routing-law-audit-dispatch.mjs").read_text()
-check("function lawAuditScope(table, audit, task, catalog) {" in RUNTIME and
-      "&& lawAuditScope(table, audit, task, catalog))" in RUNTIME and
+check("function lawAuditScope(table, audit, task, catalog, learned = null) {" in RUNTIME and
+      "&& lawAuditScope(table, audit, task, catalog, learned))" in RUNTIME and
       "function lawReadingFloor(profile) {" in RUNTIME and
       "!lawHostNeedsTools(task, catalog) && !lawReadingFloor(catalog?.request_profile) &&" in RUNTIME and
       "&& !profile.signals.includes('soft_cleared_status'))));" in RUNTIME and
@@ -1571,8 +1571,8 @@ GATEWAY = (ROOT / "Sources/OS1/RCCRuntimeGatewayClient.swift").read_text()
 REPLAY = (ROOT / "scripts/routing-law-replay.mjs").read_text()
 check("export function lawAnchorGap(table, band, skill, variant, model, effort) {" in RUNTIME and
       "const ok = scoredAny && states.every(state => state === 'pass');" in RUNTIME and
-      "export function lawSubjective(table, family, task, catalog) {" in RUNTIME and
-      "const ownerJudged = family !== 'P' && lawSubjective(table, family, task, catalog);" in RUNTIME and
+      "export function lawSubjective(table, family, task, catalog, learned = null) {" in RUNTIME and
+      "const ownerJudged = family !== 'P' && lawSubjective(table, family, task, catalog, learned);" in RUNTIME and
       "const lawCorrectedEvidence = (evidence, candidate, reference) => {" in RUNTIME and
       "const blocked = noDispatchableReason(task, catalog, boundAt, this.lawLearned);" in RUNTIME and
       "{ownerExplicitParallel: ownerPartitionEnabled, lawLearned: this.lawLearned}" in RUNTIME and
