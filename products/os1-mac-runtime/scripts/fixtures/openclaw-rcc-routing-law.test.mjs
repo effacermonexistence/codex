@@ -223,6 +223,36 @@ test('DESIGN-9 evidence (b): the request\'s tiers at its band, inferred within t
     .tiers.T.anthropic_shared.benchmarks.find(b => b.alias === 'x').ref, 80);
   assert.throws(() => compileCapability(lowOnly, tau, {...policy, reference_score_inference: undefined}, profiles),
     /reference_score_inference.rule required/);
+  // Review 2 of round 5 (lead decision D3, 'for any row'): under rule
+  // 'measured' the bar is the reference EXECUTION's own score (max), never
+  // another effort's higher one: err is 6 at max though low measured 5
+  // (lower is better); the record (admission) and the capability agree.
+  const measuredPolicy = {...policy, reference_score_inference: {rule: 'measured'}};
+  const measuredCap = compileCapability(evidence, tau, measuredPolicy, profiles);
+  assert.deepEqual(measuredCap.tiers.T.anthropic_shared.benchmarks.map(b => [b.alias, b.ref]), [['x', 82], ['err', 6]]);
+  const measuredAdmission = compileAdmission(evidence, tau, measuredPolicy, measuredCap.efforts).T.anthropic_shared;
+  assert.deepEqual(measuredAdmission.cells['m@high'].benchmarks.map(row => row.slice(0, 4)), [['x', 80.8, 82, 1.2], ['err', 5.9, 6, -0.1]]);
+  // An unmeasured reference effort with a measured effort ABOVE it steps down
+  // one tau per step (section 4.3.1); with only lower efforts, the nearest as
+  // measured (never credited above it; above: lowOnly 80).
+  const above = structuredClone(evidence);
+  above.tiers.T.pools.anthropic.cells = above.tiers.T.pools.anthropic.cells.map(c => c.model === 'ref' && c.effort === 'max' ?
+    {...c, effort: 'ultra'} : c);
+  assert.equal(compileCapability(above, tau, measuredPolicy, {execution_profiles: {...profiles.execution_profiles,
+    'r-ultra': {provider: 'claude', model: 'ref', effort: 'ultra'}}}).tiers.T.anthropic_shared.benchmarks
+    .find(b => b.alias === 'x').ref, 80.8);
+  // The reference measured only at a label outside the effort order (an
+  // 'unspecified' run): no effort is credited above it, it is the bar.
+  const unlabeled = structuredClone(evidence);
+  unlabeled.tiers.T.pools.anthropic.cells = unlabeled.tiers.T.pools.anthropic.cells.filter(c => c.model !== 'ref')
+    .concat([{model: 'ref', effort: 'unspecified', scores: {x: 85}}]);
+  assert.equal(compileCapability(unlabeled, tau, measuredPolicy, profiles).tiers.T.anthropic_shared.benchmarks
+    .find(b => b.alias === 'x').ref, 85);
+  // The shipped table: Fable max is the C2 bar (50.28, not Fable low's 52.8),
+  // and the reference passes its own record.
+  assert.equal(TABLE.capability.tiers.C2.anthropic_shared.benchmarks.find(b => b.alias === 'FC-Main').ref, 50.28);
+  assert.equal(TABLE.admission.C2.anthropic_shared.cells['claude-fable-5-1@max'].pass, true);
+  assert.equal(TABLE.capability.tiers.W2.openai_codex.benchmarks.find(b => b.alias === 'GDP.pdf').ref, 31);
   // Section 4.3.2: a missing benchmark of the same tier from the pool's own
   // cross-benchmark relation (linear, n >= 5): gpt-6-sol has no FactErr-new.
   assert.deepEqual(TABLE.capability.tiers.T1F.openai_codex.cells['gpt-6-sol@xhigh']['FactErr-new'], [8.485, 'x', 'FactErr-orig', 15]);
@@ -291,7 +321,9 @@ test('DESIGN-9 evidence (b): the request\'s tiers at its band, inferred within t
   assert.equal(ev(['T1', 'T1F', 'T3M'], 'openai_codex', 'gpt-6.1-sol', 'max', 'deep').form, 'none');
   // The substituted tier: Luna on Codex C1 (judged on C2) at light; review 1
   // of round 5 (D4): a value judged on another tier is an inference, marked.
-  assert.deepEqual(ev(['C1'], 'openai_codex', 'gpt-6-luna', 'high', 'light').tiers, [['C1', 'pass', 'C1<-C2:DeepSWE+0.95*']]);
+  // Review 2 of round 5 (D3): the DeepSWE bar is Astra max's own 73.23 (no
+  // longer xhigh's 74.12), so FC-Main binds.
+  assert.deepEqual(ev(['C1'], 'openai_codex', 'gpt-6-luna', 'high', 'light').tiers, [['C1', 'pass', 'C1<-C2:FC-Main+0.9*']]);
   // No evidence is never evidence: a tier the pool cannot judge, a coverage
   // shortfall within tau (a gap, never evidence against).
   assert.deepEqual(ev(['T3M'], 'openai_codex', 'gpt-6-luna', 'high', 'light').tiers, [['T3M', 'unpublished', null]]);
@@ -3035,4 +3067,22 @@ test('review 2 of the ship round (regression/dev gate for the small-talk policy)
   // The count is the dev gate's report (V's symptoms read as knowledge): what a
   // measured in-scope rate of knowledge readings would have to bound.
   assert.ok(exposed.every(id => id.startsWith('S_chat:') || id.startsWith('V_reviewer:')), exposed.join(','));
+});
+
+test('review 2 of round 5 (minor): a misread INTO a tool need is pooled toward P(true x | read need != x), counted once', () => {
+  // A reading with no measured need row (read need none, never measured) is
+  // its parent: the labeled readings read as ANOTHER need than x, x's share
+  // of them, with numerator and denominator over the same readings (round 5
+  // kept the readings read as x in the denominator only: 2/52 here, neither
+  // the base rate 32/52 nor a misread rate). Summed over the bands (a reading
+  // without skills: the band times the need) each need's hypotheses carry it.
+  const table = {reader: {weight: 2, prior: {failures: 1, runs: 2}, models: {m: {n: 0, tools_items: 50, tools: {
+    workspace: {n: 30, true: {workspace: 30}}, current_facts: {n: 10, true: {current_facts: 9, workspace: 1}},
+    execution: {n: 10, true: {execution: 10}}}}}}};
+  const h = lawReaderHypotheses(table, 'local_llm:m', {task_type: 'chat', difficulty: 'light', needs_tools: 'none', skills: []});
+  const need = x => h.list.filter(e => e.kind === 'tools' && e.need === x).reduce((sum, e) => sum + e.p, 0);
+  // workspace: 1 of the 20 readings read current_facts or execution, at the prior's weight (k + 2 x 1/2) / (n + 2).
+  assert.ok(Math.abs(need('workspace') - (1 + 1) / (20 + 2)) < 1e-12, String(need('workspace')));
+  assert.ok(Math.abs(need('current_facts') - (0 + 1) / (40 + 2)) < 1e-12, String(need('current_facts')));
+  assert.ok(Math.abs(need('execution') - (0 + 1) / (40 + 2)) < 1e-12, String(need('execution')));
 });

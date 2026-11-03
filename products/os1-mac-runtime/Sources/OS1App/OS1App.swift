@@ -25723,13 +25723,28 @@ private func answerCorrectionSelfTest() async throws {
     try "#!/bin/sh\nexit 1\n".write(to: refusing, atomically: true, encoding: .utf8)
     try ("#!/bin/sh\nprintf '%s\\n' '\(againJSON)'\n").write(to: again, atomically: true, encoding: .utf8)
     for script in [refusing, again] { try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path) }
+    // Review 2 of round 5 (minor): each fake CLI's FIRST exec happens here,
+    // untimed (the system may assess a freshly written unsigned script on its
+    // first exec, slowly under load), so no timed step below is a first exec;
+    // `fake` already ran once above (OS1Runner.correctAnswer).
+    for script in [refusing, again] {
+        let status = try await Task.detached(priority: .userInitiated) { () throws -> Int32 in
+            let warm = Process()
+            warm.executableURL = script
+            warm.standardOutput = FileHandle.nullDevice; warm.standardError = FileHandle.nullDevice
+            try warm.run(); warm.waitUntilExit()
+            return warm.terminationStatus
+        }.value
+        try check(status == (script == refusing ? 1 : 0), "the fake CLI \(script.lastPathComponent) runs before the timed steps: \(status)")
+    }
     // The store: a receipt line, and the owner's words back in an empty composer.
     let store = SessionStore(storageRoot: root, memoryPressureSampler: { .normal }, nativeSessionOpener: { _ in false })
     let id = store.selectedSessionID!
     func settle(_ step: String) async throws {
-        let bound = Date().addingTimeInterval(60)
+        let started = Date(), bound = started.addingTimeInterval(60)
         while store.correctingAnswers.contains(correction.taskID) && Date() < bound { try await Task.sleep(for: .milliseconds(20)) }
-        try check(!store.correctingAnswers.contains(correction.taskID), "the \(step) attempt finished within its own bound")
+        try check(!store.correctingAnswers.contains(correction.taskID),
+                  "the \(step) attempt finished within its own bound (waited \(Int(Date().timeIntervalSince(started))) s)")
     }
     store.composer = ""
     store.correctAnswer(id, correction: correction, executablePath: fake.path)

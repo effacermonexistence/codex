@@ -412,42 +412,72 @@ export function tauOfUnit(tau, unit) {
 }
 
 const poolOf = (policy, provider) => policy.pools[provider];
-/** The reference's best confirmed score per benchmark of a tier and pool, at
- * any effort (a non-dispatchable label included: the conservative top), or,
- * where no reference effort is measured on it (ship review 3 of 449), its
- * reference effort's score inferred by the step from the nearest measured
- * effort below when that is higher (the bar never below its own effort), and
- * the benchmarks a dispatchable cell is scored on (DESIGN-7 §1.2: the tier's
- * published benchmarks), restricted to the units with a tau. */
-function referenceBenchmarks(pool, reference, tau, order = null, referenceEfforts = []) {
+/** Lead decision D3 (round 5 of 449): the policy's rule for the reference's
+ * bar ('measured'; 'step_up_where_unmeasured', withdrawn, reproduces earlier
+ * tables). */
+function referenceRule(policy) {
+  const rule = policy?.reference_score_inference?.rule;
+  if (!['step_up_where_unmeasured', 'measured'].includes(rule)) throw new Error('reference_score_inference.rule required');
+  return rule;
+}
+/** The reference's bar per benchmark of a tier and pool (DESIGN-9 sections 2
+ * and 4.3, lead decision D3, rule 'measured'): the score of the reference
+ * EXECUTION (the pool's reference efforts, policy reference_efforts: Fable
+ * max; Astra max and ultra), never another effort's higher score (review 2 of
+ * round 5: the bar was the best over every measured effort, so a higher
+ * score at a lower effort credited the reference row above its own measured
+ * effort). Per reference effort: its measured score; else section 4.3.1's
+ * inference from the nearest measured effort ABOVE it (one effort step = tau
+ * worse); else the nearest measured effort below it, taken as measured (never
+ * credited above it); the bar is the best over the reference efforts. Where
+ * the evidence measures the reference only at labels outside the pool's
+ * effort order ('unspecified', 'best of any effort'), no effort can be
+ * credited above: the bar is the best of those measurements (as it is if no
+ * reference effort can be placed in the order at all). Rule
+ * 'step_up_where_unmeasured' (withdrawn by D3) is kept only for its unit
+ * tests. Returns the benchmarks a dispatchable cell is scored
+ * on (DESIGN-7 section 1.2: the tier's published benchmarks), restricted to
+ * the units with a tau. */
+function referenceBenchmarks(pool, reference, tau, rule, order = [], referenceEfforts = []) {
   const best = {};
+  const pick = (b, values) => b.lower_better ? Math.min(...values) : Math.max(...values);
   for (const b of pool.benchmarks) {
-    const scores = pool.cells.filter(c => c.model === reference && Number.isFinite(c.scores[b.alias])).map(c => c.scores[b.alias]);
-    if (!scores.length) continue;
-    best[b.alias] = b.lower_better ? Math.min(...scores) : Math.max(...scores);
-    // Ship review 3 of 449 (minor, quality first): the reference is the BAR.
-    // At a reference effort the evidence does not measure, its score is
-    // inferred by DESIGN-9 section 4.3.1's own step (one effort step = tau)
-    // from the nearest measured effort below it, in the direction that never
-    // lowers the bar (a candidate is never credited above a measured effort;
-    // the bar is never taken below its own effort's inferred score).
-    // Only where NO reference effort is measured on the benchmark (a
-    // measured reference effort is the bar as measured).
+    const cells = pool.cells.filter(c => c.model === reference && Number.isFinite(c.scores[b.alias]));
+    if (!cells.length) continue;
     const step = tauOfUnit(tau, b.unit_kind);
-    if (!Array.isArray(order) || step === null || pool.cells.some(c => c.model === reference &&
-        referenceEfforts.includes(c.effort) && Number.isFinite(c.scores[b.alias]))) continue;
+    const ordered = cells.filter(c => order.includes(c.effort));
+    if (rule === 'step_up_where_unmeasured') {
+      best[b.alias] = pick(b, cells.map(c => c.scores[b.alias]));
+      if (step === null || cells.some(c => referenceEfforts.includes(c.effort))) continue;
+      for (const effort of referenceEfforts) {
+        const at = order.indexOf(effort);
+        if (at < 0) continue;
+        const below = ordered.filter(c => order.indexOf(c.effort) < at).sort((x, y) => order.indexOf(y.effort) - order.indexOf(x.effort))[0];
+        if (!below) continue;
+        const raw = b.lower_better ? below.scores[b.alias] - step * (at - order.indexOf(below.effort)) :
+          below.scores[b.alias] + step * (at - order.indexOf(below.effort));
+        best[b.alias] = pick(b, [best[b.alias], round(b.unit_kind === 'elo' ? raw : Math.min(100, Math.max(0, raw)), 4)]);
+      }
+      continue;
+    }
+    if (!ordered.length) { best[b.alias] = pick(b, cells.map(c => c.scores[b.alias])); continue; }
+    const own = [];
     for (const effort of referenceEfforts) {
       const at = order.indexOf(effort);
+      const measured = cells.find(c => c.effort === effort);
+      if (measured) { own.push(measured.scores[b.alias]); continue; }
       if (at < 0) continue;
-      const below = pool.cells.filter(c => c.model === reference && Number.isFinite(c.scores[b.alias]) && order.indexOf(c.effort) >= 0 &&
-        order.indexOf(c.effort) < at).sort((x, y) => order.indexOf(y.effort) - order.indexOf(x.effort))[0];
-      if (!below) continue;
-      const steps = at - order.indexOf(below.effort);
-      const raw = b.lower_better ? below.scores[b.alias] - step * steps : below.scores[b.alias] + step * steps;
-      // A percentage stays on its scale.
-      const inferred = round(b.unit_kind === 'elo' ? raw : Math.min(100, Math.max(0, raw)), 4);
-      best[b.alias] = b.lower_better ? Math.min(best[b.alias], inferred) : Math.max(best[b.alias], inferred);
+      const above = ordered.filter(c => order.indexOf(c.effort) > at).sort((x, y) => order.indexOf(x.effort) - order.indexOf(y.effort))[0];
+      if (above && step !== null) {
+        const steps = order.indexOf(above.effort) - at;
+        const raw = b.lower_better ? above.scores[b.alias] + step * steps : above.scores[b.alias] - step * steps;
+        own.push(round(b.unit_kind === 'elo' ? raw : Math.min(100, Math.max(0, raw)), 4));
+        continue;
+      }
+      const below = ordered.filter(c => order.indexOf(c.effort) < at).sort((x, y) => order.indexOf(y.effort) - order.indexOf(x.effort))[0];
+      if (below) own.push(below.scores[b.alias]);
     }
+    best[b.alias] = pick(b, own.length ? own : cells.map(c => c.scores[b.alias]));
   }
   const dispatchable = pool.cells.filter(c => DISPATCHABLE.has(c.effort));
   return pool.benchmarks.filter(b => Object.hasOwn(best, b.alias) && tauOfUnit(tau, b.unit_kind) !== null &&
@@ -466,14 +496,15 @@ export function measuredDeficit(benchmark, score) {
  * A report and the reference scripts' input (DESIGN-9 section 5); Core judges
  * every band itself from `capability` (inferred values and the light band's
  * saturation included). */
-export function compileAdmission(evidence, tau, policy) {
+export function compileAdmission(evidence, tau, policy, efforts = {}) {
   const out = {};
   for (const [id, tier] of Object.entries(evidence.tiers)) {
     out[id] = {};
     for (const [provider, pool] of Object.entries(tier.pools)) {
       const poolName = poolOf(policy, provider), reference = policy.references[poolName];
       if (!poolName || pool.reference !== reference || pool.benchmarks.length === 0) continue;
-      const benchmarks = referenceBenchmarks(pool, reference, tau);
+      const benchmarks = referenceBenchmarks(pool, reference, tau, referenceRule(policy), efforts[poolName] ?? [],
+        policy.reference_efforts?.[poolName] ?? []);
       if (!benchmarks.length) continue;
       const cells = {};
       for (const cell of pool.cells) {
@@ -523,10 +554,7 @@ export function compileCapability(evidence, tau, policy, profiles) {
       const poolName = poolOf(policy, provider), reference = policy.references[poolName];
       if (!poolName || pool.reference !== reference) continue;
       const order = efforts[poolName];
-      const rule = policy.reference_score_inference?.rule;
-      if (!['step_up_where_unmeasured', 'measured'].includes(rule)) throw new Error('reference_score_inference.rule required');
-      const benchmarks = referenceBenchmarks(pool, reference, tau, rule === 'step_up_where_unmeasured' ? order : null,
-        policy.reference_efforts?.[poolName] ?? []);
+      const benchmarks = referenceBenchmarks(pool, reference, tau, referenceRule(policy), order, policy.reference_efforts?.[poolName] ?? []);
       if (!benchmarks.length) continue;
       const measured = new Map(); // model@effort -> {alias: score}
       for (const cell of pool.cells) {
@@ -1444,7 +1472,7 @@ export function compileTable(bytes) {
     deterministic_verifiers: compileDeterministicVerifiers(policy, detValidation,
       compilePFail(ledger, policy, detOutcomes, heldoutSetsOf(detValidation), requestsOf(detValidation)).cells),
     deterministic_verifiers_rule: policy.deterministic_verifiers_rule,
-    tau, admission: compileAdmission(evidence, tau, policy), capability: {efforts: capability.efforts, tiers: capability.tiers,
+    tau, admission: compileAdmission(evidence, tau, policy, capability.efforts), capability: {efforts: capability.efforts, tiers: capability.tiers,
       relations: capability.relations},
     skills: compileSkills(policy, evidence, capability), anchors: compileAnchors(ledger, policy),
     owner_judged: compileOwnerJudged(ledger, policy), reader: compileReader(json('reader'), policy),

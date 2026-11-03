@@ -158,11 +158,11 @@ const smallTalkLocal = catalog => {
 };
 // A later turn: the host hands the recent conversation over (Swift
 // SessionHandoff, os1-session-handoff-v3 with prior messages, the host's
-// own transcript blocks "SPEAKER:\ntext" joined by blank lines). Review of
-// round 3: small talk keeps the local start on a later turn only after an
-// OS-1 turn that neither asks nor proposes (LATER_TURN); after OS-1's
-// proposal (LATER_PROPOSAL) the context-free local reply would drop it, so a
-// reference (which sees the turn) answers.
+// own transcript blocks "SPEAKER:\ntext" joined by blank lines). The local
+// start is first-turn only (DESIGN-8, kept by DESIGN-9): on a later turn,
+// after an OS-1 turn that neither asks nor proposes (LATER_TURN) or after
+// OS-1's proposal (LATER_PROPOSAL), a reference (which sees the turn)
+// answers, never the context-free local row (Swift RoutingLawHostFixture).
 const LATER_TURN = JSON.stringify({format: 'os1-session-handoff-v3', transcript: 'USER:\n안녕\n\nOS-1:\n안녕하세요! 반가워요.',
   priorMessageCount: 2});
 const LATER_PROPOSAL = JSON.stringify({format: 'os1-session-handoff-v3',
@@ -196,9 +196,11 @@ export const FLOWS = {
   // local row. Ship round of 449: read as science (readScience, a synthetic
   // reading), whose measured hypotheses still admit the verified start, so the
   // mechanism decides the route; question 11's recorded live reading
-  // (knowledge) routes to the pool reference on the shipped table. A live
-  // reading that does reach a verified start: question 27 (the investor mail,
-  // the fixture's expected_check).
+  // (knowledge) routes to a cloud row on the shipped table. No owner
+  // question's recorded live reading reaches a verified start on the shipped
+  // table (every expected_check of the fixture is null; review 2 of round 5):
+  // the local verified start and its repair are exercised on this synthetic
+  // reading only.
   async verified_pass() {
     const q = question(11);
     const {snapshot, tickets} = await runFlow(q, freshCatalog(q, readScience), (ticket, n) =>
