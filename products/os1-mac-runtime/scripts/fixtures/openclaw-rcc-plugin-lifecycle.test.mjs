@@ -90,6 +90,19 @@ else if(process.argv[2]==='rcc-adapter')console.log(JSON.stringify({schema:1,tas
     const duplicate = await call('submit', task);
     assert.equal(duplicate.revision, snapshot.revision);
     assert.equal(modelCalls, 1);
+    // Ship round of 449: the owner's correction (os1 rcc-task-correct, the
+    // App's "다시") reaches Core through the Gateway method 'os1.rcc.correct'
+    // and returns Core's receipt in the shape the Swift entry validates
+    // (RCCOwnerCorrection.receipt): this task was not law-routed, so it has no
+    // law record to learn; an unknown task or request is refused.
+    const correction = await call('correct', { schema: 1, task_id: task.task_id, request_sha256: task.request_sha256 });
+    assert.deepEqual(correction, { schema: 1, task_id: task.task_id, request_sha256: task.request_sha256,
+      corrected: 0, attempt_ids: [], reason: 'law_record_absent' });
+    assert(Object.keys(correction).every(key => ['schema', 'task_id', 'request_sha256', 'corrected', 'attempt_ids', 'reason'].includes(key)));
+    await assert.rejects(call('correct', { schema: 1, task_id: task.task_id, request_sha256: 'f'.repeat(64) }),
+      /owner_correction_request_mismatch/);
+    await assert.rejects(call('correct', { schema: 1, task_id: 'no-such-task' }), /task_not_found/);
+    assert.equal(modelCalls, 1, 'a correction runs no model');
   } finally {
     await service.stop();
     for (const key of keys) previous[key] === undefined ? delete process.env[key] : process.env[key] = previous[key];

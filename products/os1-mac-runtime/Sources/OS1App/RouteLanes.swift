@@ -882,6 +882,38 @@ extension NSAttributedString.Key {
     static let os1RouteLaneInspection = NSAttributedString.Key("com.omaragi.os1.route-lane-inspection")
 }
 
+/// Ship round of 449 (DESIGN-9 sections 3 and 4.8): the owner's correction
+/// of a delivered answer, bound to the Core task that produced it: its task
+/// id (the submission's, lower-cased, as Core names it) and Core's own
+/// request hash (every lane's inspection carries it). Only a finished task
+/// that delivered an answer (completed, or returned unverified) has one.
+struct AnswerCorrection: Equatable, Sendable {
+    let taskID: String
+    let requestSHA256: String
+    /// The owner's own words of the turn ("다시" puts them back in the
+    /// composer; nothing is sent until the owner sends it).
+    let request: String
+}
+extension RouteLanesRecord {
+    func correction(request: String) -> AnswerCorrection? {
+        guard [.completed, .returned].contains(taskStatus),
+              let sha = lanes.lazy.compactMap({ $0.inspection?.requestSHA256 }).first,
+              lanes.allSatisfy({ $0.inspection.map { $0.requestSHA256 == sha && $0.submissionID == submissionID } ?? true }),
+              RCCOwnerCorrection.arguments(taskID: submissionID.uuidString.lowercased(), requestSHA256: sha) != nil
+        else { return nil }
+        return AnswerCorrection(taskID: submissionID.uuidString.lowercased(), requestSHA256: sha, request: request)
+    }
+}
+extension NSAttributedString.Key {
+    /// On a delivered routed answer: the correction it is bound to.
+    static let os1AnswerCorrection = NSAttributedString.Key("com.omaragi.os1.answer-correction")
+}
+/// Host-created payload of `os1AnswerCorrection` (never model text).
+final class AnswerCorrectionBox: NSObject {
+    let correction: AnswerCorrection
+    init(_ correction: AnswerCorrection) { self.correction = correction }
+}
+
 /// Host-created attributed-string payload, separate from any model Markdown link.
 final class RouteLaneInspectionBox: NSObject {
     let binding: RouteLaneInspection

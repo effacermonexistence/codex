@@ -4362,7 +4362,8 @@ private final class VoiceDictationController: ObservableObject {
         suppliedBrowserMicrophone = browserMicrophone
         let fixtureFlags: Set<String> = ["--self-test", "--self-test-composer", "--self-test-profile", "--self-test-parallel",
             "--self-test-queue-fork", "--self-test-sidebar-queue", "--self-test-steering", "--self-test-shell",
-            "--self-test-bound-native", "--self-test-native-progress", "--self-test-fixture-store-probe", "--self-test-simulation-control"]
+            "--self-test-bound-native", "--self-test-native-progress", "--self-test-fixture-store-probe", "--self-test-simulation-control",
+            "--self-test-answer-correction"]
         browserCaptureEnabled = browserMicrophone != nil || fixtureFlags.isDisjoint(with: CommandLine.arguments)
     }
     var browserCaptureView: WKWebView? { loadedBrowserMicrophone?.webView }
@@ -9105,6 +9106,41 @@ private enum OS1Runner {
             return snapshot
         }.value
     }
+    /// Ship round of 449 (DESIGN-9 sections 3 and 4.8): the owner's "다시"
+    /// on a delivered routed answer runs the ONE correction entry, the CLI
+    /// `os1 rcc-task-correct --task-id <id> --request-sha256 <hex>`
+    /// (RCCOwnerCorrection), and returns Core's receipt, exactly. Learning
+    /// only: nothing is dispatched, replayed or edited. `executablePath`: a
+    /// self-test's fake CLI (offline), else the installed one.
+    static func correctAnswer(_ correction: AnswerCorrection, executablePath: String? = nil) async throws -> RCCOwnerCorrection.Receipt {
+        try await Task.detached(priority: .userInitiated) {
+            guard let arguments = RCCOwnerCorrection.arguments(taskID: correction.taskID, requestSHA256: correction.requestSHA256) else {
+                throw RunnerError.message(os1Tr("이 답변의 작업 식별자가 올바르지 않습니다.", "This answer's task identity is invalid."))
+            }
+            let process = Process(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: try executablePath ?? executable())
+            process.arguments = arguments
+            process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
+            process.standardOutput = output; process.standardError = FileHandle.nullDevice
+            try process.run()
+            let deadline = Date().addingTimeInterval(45)
+            while process.isRunning && Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+            if process.isRunning {
+                process.terminate() // This exact correction CLI, never the task or its Gateway.
+                throw RunnerError.message(os1Tr("답변 바로잡기 확인 시간이 초과됐습니다. 기록되지 않았을 수 있습니다.",
+                                                "Timed out confirming the correction. It may not be recorded."))
+            }
+            process.waitUntilExit()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            guard process.terminationStatus == 0,
+                  let receipt = RCCOwnerCorrection.receipt(Data(data.prefix(65_536)),
+                                                           taskID: correction.taskID, requestSHA256: correction.requestSHA256) else {
+                throw RunnerError.message(os1Tr("Core가 이 답변의 바로잡기를 받지 않았습니다(아직 전달되지 않은 작업이거나 다른 요청).",
+                                                "Core did not accept this correction (the task was not delivered, or the request differs)."))
+            }
+            return receipt
+        }.value
+    }
     static func pinNativeSession(id: String, pinned: Bool, before: String?) async throws {
         try await Task.detached(priority: .userInitiated) {
             let process = Process(), output = Pipe()
@@ -9979,6 +10015,10 @@ private final class SessionStore: ObservableObject {
     private var pausedQueueIDs = Set<UUID>()
     private var editingQueueIDs = Set<UUID>()
     @Published var statusText = "Ready"
+    /// Ship round of 449: answers whose correction is being recorded (one at
+    /// a time per task) and Core's last correction receipt.
+    var correctingAnswers = Set<String>()
+    var lastAnswerCorrection: RCCOwnerCorrection.Receipt?
     @Published var alertMessage: String?
     @Published var nativeAppApproval: NativeAppApproval.Request?
     @Published var showArchived = false
@@ -10303,6 +10343,39 @@ private final class SessionStore: ObservableObject {
     /// Explicit navigation only. An old message cannot redirect a newer run's
     /// task tree, and a model-produced Markdown URL carries no host binding.
     @discardableResult
+    /// Ship round of 449: the owner's "다시" on a delivered routed answer.
+    /// The correction is recorded through the one CLI entry (learning only),
+    /// a receipt line says what Core recorded, and the owner's own words are
+    /// put back in an empty composer: nothing runs until the owner sends them
+    /// (a re-run may act; it is the owner's to send).
+    func correctAnswer(_ id: UUID, correction: AnswerCorrection, executablePath: String? = nil) {
+        guard !correctingAnswers.contains(correction.taskID) else { return }
+        correctingAnswers.insert(correction.taskID)
+        Task { @MainActor [weak self] in
+            defer { self?.correctingAnswers.remove(correction.taskID) }
+            let line: String
+            do {
+                let receipt = try await OS1Runner.correctAnswer(correction, executablePath: executablePath)
+                line = receipt.reason == "law_record_absent"
+                    ? os1Tr("답변 바로잡음 · 이 작업은 라우팅 법칙이 고르지 않아 배울 기록이 없습니다",
+                            "Answer corrected · the routing law did not route this task, so it has nothing to learn")
+                    : os1Tr("답변 바로잡음 · 라우팅 학습에 실패로 기록됨 (\(receipt.corrected)건) · 다시 보내면 새로 라우팅합니다",
+                            "Answer corrected · recorded as a routing failure (\(receipt.corrected)) · send again to route anew")
+                self?.lastAnswerCorrection = receipt
+            } catch {
+                line = error.localizedDescription
+            }
+            guard let self, let index = self.sessions.firstIndex(where: { $0.id == id }) else { return }
+            self.sessions[index].messages.append(ChatMessage(role: .system, text: line))
+            if self.selectedSessionID == id, self.composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !correction.request.isEmpty, self.lastAnswerCorrection?.taskID == correction.taskID {
+                self.composer = correction.request
+            }
+            self.statusText = line
+            self.save()
+        }
+    }
+
     func inspectRouteLane(_ id: UUID, binding: RouteLaneInspection) -> Bool {
         guard let graph = agentTaskSnapshot(for: id), binding.matches(graph, conversationID: id) else { return false }
         requestedInspectorSessionID = id; openAgentTaskInspectorSessionIDs.insert(id)
@@ -16255,6 +16328,14 @@ private struct OS1DesktopApp: App {
                 exit(EXIT_SUCCESS)
             } catch { fputs("\(error.localizedDescription)\n", stderr); exit(EXIT_FAILURE) }
         }
+        if CommandLine.arguments.contains("--self-test-answer-correction") {
+            Task { @MainActor in
+                do { try await answerCorrectionSelfTest(); exit(EXIT_SUCCESS) }
+                catch { fputs("\(error.localizedDescription)\n", stderr); exit(EXIT_FAILURE) }
+            }
+            NSApplication.shared.run()
+            exit(EXIT_FAILURE)
+        }
         if CommandLine.arguments.contains("--self-test-steering") {
             Task { @MainActor in
                 do {
@@ -16751,7 +16832,8 @@ private struct OS1DesktopApp: App {
                 Task { @MainActor in
                     do { try await agentTaskTreeSelfTest(); try await profileMenuSelfTest(); try await rccInstallationObservationSelfTest(); try await rccTerminalDeliverySelfTest();
                         try rccDeterministicReceiptSelfTest(); try rccCoreNativeReceiptSelfTest(); try rccStartupWarmupSelfTest();
-                        try await rccCoreBoundarySelfTest(); try await rccPartialResultSelfTest(); try await routeLanesCompletionSelfTest(); exit(EXIT_SUCCESS) }
+                        try await rccCoreBoundarySelfTest(); try await rccPartialResultSelfTest(); try await routeLanesCompletionSelfTest();
+                        try await answerCorrectionSelfTest(); exit(EXIT_SUCCESS) }
                     catch { fputs("\(error.localizedDescription)\n", stderr); exit(EXIT_FAILURE) }
                 }
                 NSApplication.shared.run()
@@ -20591,7 +20673,8 @@ private struct ConversationView: View {
                         liveRun: store.liveRunPresentation(session.id),
                         workLogStore: store.publicLogStore,
                         liveLanes: store.liveRouteLanes(session.id),
-                        onInspectRoute: { store.inspectRouteLane(session.id, binding: $0) }
+                        onInspectRoute: { store.inspectRouteLane(session.id, binding: $0) },
+                        onCorrectAnswer: { store.correctAnswer(session.id, correction: $0) }
                     )
                 }
                 ComposerView(store: store, session: session)
@@ -21142,6 +21225,17 @@ private func timelineAttributedDocument(
                 )
             }
         case .assistant:
+            // Ship round of 449: a delivered routed answer carries its
+            // correction binding over everything it draws (the owner's "다시"
+            // control in the transcript's menu), host data, never model text.
+            let answerStart = document.length
+            defer {
+                let request = messages[..<index].last(where: { $0.role == .user })?.text ?? ""
+                if let correction = message.routeLanes?.correction(request: request), document.length > answerStart {
+                    document.addAttribute(.os1AnswerCorrection, value: AnswerCorrectionBox(correction),
+                                          range: NSRange(location: answerStart, length: document.length - answerStart))
+                }
+            }
             appendWork(message, at: index)
             // A routed turn: its routes side by side, each with its answer.
             // When they hold the whole result, the joined text is not drawn
@@ -21437,14 +21531,40 @@ private final class ContinuousTranscriptTextView: NSTextView {
         super.mouseDown(with: event)
     }
 
+    /// Ship round of 449: the owner's "다시" on a delivered routed answer.
+    var onCorrectAnswer: ((AnswerCorrection) -> Void)?
+
+    /// The correction of the answer under `point` (view coordinates), if any.
+    func answerCorrection(at point: NSPoint) -> AnswerCorrection? {
+        guard let storage = textStorage, storage.length > 0, let layout = layoutManager, let container = textContainer else { return nil }
+        let local = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        let character = layout.characterIndex(for: local, in: container, fractionOfDistanceBetweenInsertionPoints: nil)
+        guard character < storage.length else { return nil }
+        return (storage.attribute(.os1AnswerCorrection, at: character, effectiveRange: nil) as? AnswerCorrectionBox)?.correction
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = super.menu(for: event) ?? NSMenu()
+        if onCorrectAnswer != nil, let correction = answerCorrection(at: convert(event.locationInWindow, from: nil)) {
+            menu.insertItem(.separator(), at: 0)
+            let item = NSMenuItem(title: Self.correctAnswerTitle, action: #selector(correctAnswer(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = AnswerCorrectionBox(correction)
+            menu.insertItem(item, at: 0)
+        }
         menu.addItem(.separator())
         let item = NSMenuItem(title: os1Tr("대화 전체 복사 (코드·실행 기록 포함)",
                                            "Copy entire conversation (including code and execution records)"), action: #selector(copyCompleteTranscript), keyEquivalent: "")
         item.target = self
         menu.addItem(item)
         return menu
+    }
+
+    static let correctAnswerTitle = os1Tr("다시 · 이 답변 바로잡기 (라우팅이 실패로 배움)",
+                                          "Again · correct this answer (routing learns it failed)")
+    @objc func correctAnswer(_ sender: Any?) {
+        guard let box = (sender as? NSMenuItem)?.representedObject as? AnswerCorrectionBox else { return }
+        onCorrectAnswer?(box.correction)
     }
 
     @objc func copyCompleteTranscript(_ sender: Any?) {
@@ -21845,6 +21965,7 @@ private struct ContinuousTranscriptView: NSViewRepresentable {
     var workLogStore = NativePublicRunLogStore()
     var liveLanes: RouteLanesPresentation? = nil
     var onInspectRoute: ((RouteLaneInspection) -> Void)? = nil
+    var onCorrectAnswer: ((AnswerCorrection) -> Void)? = nil
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var renderedSessionID: UUID?
@@ -22000,6 +22121,7 @@ private struct ContinuousTranscriptView: NSViewRepresentable {
         let textView = ContinuousTranscriptTextView(frame: scrollView.contentView.bounds)
         textView.delegate = delegate
         textView.onInspectRoute = { [weak delegate] binding in delegate?.content?.onInspectRoute?(binding) }
+        textView.onCorrectAnswer = { [weak delegate] correction in delegate?.content?.onCorrectAnswer?(correction) }
         textView.linkTextAttributes = TimelinePalette.linkAttributes
         textView.drawsBackground = false
         textView.isEditable = false
@@ -22076,6 +22198,7 @@ private struct MessageTimeline: View {
     /// The live task's routes, read from the graph the Agent task tree reads.
     var liveLanes: RouteLanesPresentation? = nil
     var onInspectRoute: ((RouteLaneInspection) -> Void)? = nil
+    var onCorrectAnswer: ((AnswerCorrection) -> Void)? = nil
 
     var body: some View {
         // Outside the timeline: a clock tick must not re-read saved results.
@@ -22093,7 +22216,8 @@ private struct MessageTimeline: View {
                 liveRun: isRunning ? liveRun?.at(context.date) : nil,
                 workLogStore: workLogStore,
                 liveLanes: isRunning ? liveLanes?.at(context.date) : nil,
-                onInspectRoute: onInspectRoute
+                onInspectRoute: onInspectRoute,
+                onCorrectAnswer: onCorrectAnswer
             )
         }
     }
@@ -25509,6 +25633,91 @@ private func inlineRouteCardSelfTest() throws {
     try check(unavailable.qualityNotice == os1Tr("검사기 사용 불가 · 품질 미검증", "Checker unavailable · quality unverified"),
         "unavailable checker became known failure")
     print("Inline route cards: \(checks) checks PASS; synthetic public graph only; provider calls 0; live store writes 0")
+}
+
+/// Ship round of 449 (DESIGN-9 sections 3 and 4.8): the owner's "다시" on a
+/// delivered routed answer, offline: the binding a finished task's lanes
+/// carry, the transcript marking only that answer, the menu's action, the ONE
+/// correction entry (the CLI `os1 rcc-task-correct`, here a fake CLI that
+/// records its arguments and answers Core's receipt) and the store's receipt
+/// line and composer. Provider calls 0, no Gateway, no Core.
+@MainActor
+private func answerCorrectionSelfTest() async throws {
+    typealias F = RouteLanesFixture
+    var checks = 0
+    func check(_ ok: Bool, _ why: String) throws {
+        guard ok else { throw RunnerError.message("Answer correction: " + why) }; checks += 1
+    }
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("os1-answer-correction-" + UUID().uuidString)
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    let base = Date().addingTimeInterval(-20), submission = UUID(), request = "60쪽 재무보고서 분석"
+    let route = F.Route(surface: .claude, model: "claude-fable-5-1", effort: .max, instruction: request, state: .completed,
+                        output: "분석 결과", started: 1, finished: 9)
+    let done = F.core(taskID: submission.uuidString.lowercased(), request: request, state: .completed, routes: [route],
+                      base: base, result: "분석 결과")
+    guard let record = RouteLanesRecord.build(core: done, submissionID: submission, messageText: "분석 결과") else {
+        throw RunnerError.message("Answer correction: no lanes")
+    }
+    guard let correction = record.correction(request: request) else {
+        throw RunnerError.message("Answer correction: a delivered task has no correction")
+    }
+    try check(correction.taskID == submission.uuidString.lowercased() && correction.requestSHA256 == done.requestSHA256 &&
+              correction.request == request, "the binding is the task's id and Core's request hash")
+    let held = F.core(taskID: "held", request: request, state: .held, routes: [route], base: base, result: nil, error: "held")
+    try check(RouteLanesRecord.build(core: held, submissionID: UUID(), messageText: nil)?.correction(request: request) == nil,
+              "an undelivered task offers no correction")
+    var answer = ChatMessage(role: .assistant, text: "분석 결과"); answer.routeLanes = record
+    let document = timelineAttributedDocument(messages: [ChatMessage(role: .user, text: request), answer],
+                                              queuedSubmissions: [], isRunning: false, workspace: root.path)
+    var marked: [NSRange] = []
+    document.enumerateAttribute(.os1AnswerCorrection, in: NSRange(location: 0, length: document.length)) { value, range, _ in
+        if (value as? AnswerCorrectionBox)?.correction == correction { marked.append(range) }
+    }
+    let answerRange = (document.string as NSString).range(of: "분석 결과")
+    let requestRange = (document.string as NSString).range(of: request)
+    try check(marked.count == 1 && NSIntersectionRange(marked[0], answerRange).length == answerRange.length &&
+              NSIntersectionRange(marked[0], requestRange).length == 0, "only the answer carries its correction: \(marked)")
+    let textView = ContinuousTranscriptTextView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+    textView.textStorage?.setAttributedString(document)
+    var corrected: [AnswerCorrection] = []
+    textView.onCorrectAnswer = { corrected.append($0) }
+    let item = NSMenuItem(title: ContinuousTranscriptTextView.correctAnswerTitle, action: nil, keyEquivalent: "")
+    item.representedObject = AnswerCorrectionBox(correction)
+    textView.correctAnswer(item)
+    try check(corrected == [correction] && ContinuousTranscriptTextView.correctAnswerTitle.hasPrefix(os1Tr("다시", "Again")),
+              "the menu's action hands the owner's correction to the store")
+    // The one entry: the CLI, with exactly its arguments; Core's receipt back.
+    let argsFile = root.appendingPathComponent("args.txt"), fake = root.appendingPathComponent("os1")
+    let receiptJSON = #"{"schema":1,"task_id":"\#(correction.taskID)","request_sha256":"\#(correction.requestSHA256)","corrected":1,"attempt_ids":["a1"]}"#
+    try ("#!/bin/sh\nprintf '%s\\n' \"$@\" > '\(argsFile.path)'\nprintf '%s\\n' '\(receiptJSON)'\n").write(to: fake, atomically: true, encoding: .utf8)
+    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fake.path)
+    let receipt = try await OS1Runner.correctAnswer(correction, executablePath: fake.path)
+    let recorded = try String(contentsOf: argsFile, encoding: .utf8).split(separator: "\n").map(String.init)
+    try check(recorded == RCCOwnerCorrection.arguments(taskID: correction.taskID, requestSHA256: correction.requestSHA256) &&
+              recorded.first == "rcc-task-correct" && receipt.corrected == 1 && receipt.attemptIDs == ["a1"],
+              "the control runs the CLI entry with exactly its arguments: \(recorded)")
+    // The store: a receipt line, and the owner's words back in an empty composer.
+    let store = SessionStore(storageRoot: root, memoryPressureSampler: { .normal }, nativeSessionOpener: { _ in false })
+    let id = store.selectedSessionID!
+    store.composer = ""
+    store.correctAnswer(id, correction: correction, executablePath: fake.path)
+    let deadline = Date().addingTimeInterval(10)
+    while store.correctingAnswers.contains(correction.taskID) && Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+    let line = store.sessions.first { $0.id == id }?.messages.last?.text ?? ""
+    try check(line.contains(os1Tr("실패로 기록됨 (1건)", "routing failure (1)")) && store.composer == request,
+              "the store records Core's receipt and puts the request back: \(line)")
+    // A CLI that refuses: an error line, the composer untouched, nothing re-sent.
+    let refusing = root.appendingPathComponent("os1-refusing")
+    try "#!/bin/sh\nexit 1\n".write(to: refusing, atomically: true, encoding: .utf8)
+    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: refusing.path)
+    store.composer = "draft"
+    store.correctAnswer(id, correction: correction, executablePath: refusing.path)
+    while store.correctingAnswers.contains(correction.taskID) && Date() < deadline.addingTimeInterval(10) { try await Task.sleep(for: .milliseconds(20)) }
+    try check(store.composer == "draft" && (store.sessions.first { $0.id == id }?.messages.last?.text ?? "")
+                .contains(os1Tr("받지 않았습니다", "did not accept")), "a refused correction is said, and changes nothing else")
+    print("Answer correction: \(checks) checks PASS; one CLI entry (os1 rcc-task-correct); provider calls 0")
 }
 
 /// The actual store: a routed run's live graph becomes lanes, and its Core

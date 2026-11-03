@@ -312,8 +312,9 @@ enum RCCRuntimeGatewayClient {
     /// (Core ownerCorrection); it never dispatches, replays or edits a result.
     static func correct(taskID: String, requestSHA256: String, configuration: Configuration) async throws -> Data {
         try await Task.detached(priority: .utility) {
-            guard taskID.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil,
-                  requestSHA256.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { throw Failure.invalidRequest }
+            // Ship round of 449: the one correction entry's identity shape is
+            // shared with the App's answer control (RCCOwnerCorrection).
+            guard RCCOwnerCorrection.arguments(taskID: taskID, requestSHA256: requestSHA256) != nil else { throw Failure.invalidRequest }
             let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".os1/rcc-runtime")
             try checkInstallerMaintenance(root: root)
             let paths = Paths(root: root), limits = Limits()
@@ -329,12 +330,7 @@ enum RCCRuntimeGatewayClient {
     /// The core's correction receipt, exactly: the same task and request, the
     /// count of law records newly marked and the records it covers.
     static func correctionReceipt(_ data: Data, id: String, requestSHA256: String) throws -> Data {
-        guard data.count > 2, data.count <= 65_536, let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              Set(value.keys).isSubset(of: ["schema", "task_id", "request_sha256", "corrected", "attempt_ids", "reason"]),
-              value["schema"] as? Int == 1, value["task_id"] as? String == id, value["request_sha256"] as? String == requestSHA256,
-              let corrected = value["corrected"] as? Int, corrected >= 0,
-              let ids = value["attempt_ids"] as? [String], ids.count <= 64, corrected <= ids.count,
-              value["reason"].map({ $0 as? String == "law_record_absent" }) ?? true else { throw Failure.snapshotInvalid }
+        guard RCCOwnerCorrection.receipt(data, taskID: id, requestSHA256: requestSHA256) != nil else { throw Failure.snapshotInvalid }
         return data
     }
 
