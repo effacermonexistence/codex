@@ -115,11 +115,13 @@ test('value of information: gap cells only, never P; parity n, P(pass), the pric
   assert.ok(localF2.n > 0 && localF2.tau_excess_rate > 0);
   assert.equal(localF2.tau_excess_rate, TABLE.tau.pct.tau / 100, 'DESIGN-9: one percentage tau, 1.2 points');
   assert.equal(localF2.cost.Cw + localF2.cost.Px > 0, true, 'its reference answers are paid; the local answers draw nothing');
-  // DESIGN-9: the verified start's check now runs at an admissible Sonnet 5.5
-  // medium (the reference's result on a light knowledge answer), cheaper than
-  // a (c) admission's structural-screen escalation to the reference: on this
-  // fixture admitting the local row would save nothing.
-  assert.deepEqual([localF2.saving_path, localF2.decision], [0, 'no_saving']);
+  // Ship round of 449: under the reader's measured knowledge confusion only a
+  // reference gives the reference's result on every material hypothesis of a
+  // light knowledge reading, so the verified start's check runs at the
+  // reference; a (c) admission of the local row would save quota on this
+  // fixture, but its value of information is still below the audit's cost.
+  assert.ok(localF2.saving_path > 0, String(localF2.saving_path));
+  assert.equal(localF2.decision, 'voi_below_cost');
   // The horizon is the evidence's measured lifetime: the local cell's one
   // model change in 20 days; a pool cell with no change seen, the span.
   assert.equal(localF2.lifetime_days, 20);
@@ -261,7 +263,11 @@ test('replay headroom: an exhausted pool\'s rows leave every arm; the pools\' wi
       windows: [{used_percent: 95, resets_at_ms: generated + 0.4 * 604_800_000, window_minutes: 10080}]},
     openai_codex: {observed_at_ms: generated - 1000, valid_until_ms: generated + 599_000,
       windows: [{used_percent: 100, resets_at_ms: generated + 0.7 * 604_800_000, window_minutes: 10080}]}};
-  const law = atHeadroom(lawCatalog(q, q.intent), {kind: 'pools', pools, generated_at_ms: generated});
+  // (Read as a medical answer, a skill the reader never measurably confused:
+  // a row below the reference stays admissible on every material band.)
+  const read = lawCatalog(q, q.intent);
+  const law = atHeadroom({...read, routing_law: {...read.routing_law, reading: {...read.routing_law.reading, skills: ['medicine']}}},
+    {kind: 'pools', pools, generated_at_ms: generated});
   assert.ok(!law.candidates.some(row => row.quota_pool === 'openai_codex'));
   assert.ok(law.candidates.filter(row => row.quota_pool === 'anthropic_shared').every(row => Math.abs(row.quota_remaining_fraction - 0.05) < 1e-12));
   const shifted = law.routing_law.pools.anthropic_shared;
@@ -270,7 +276,7 @@ test('replay headroom: an exhausted pool\'s rows leave every arm; the pools\' wi
   assert.deepEqual([routed.law.rates.anthropic_shared.basis, routed.law.rates.anthropic_shared.rate], ['observed_window', 8]);
   // Round 3 of the 448 review (decision 2): the reference is priced at Q
   // alone (the top of the frontier); opus@xhigh (form b: DESIGN-9, the same
-  // result on T1 + T1F at the standard band) escalates only on the runtime's
+  // result on T1 + T1F + T2P at every material band) escalates only on the runtime's
   // structural screen, priced Q + p_screen x Q(fable) with p_screen from the
   // ledger's screened attempts: cheaper than fable@max at any rate.
   assert.equal(routed.route, routed.law.argmin);

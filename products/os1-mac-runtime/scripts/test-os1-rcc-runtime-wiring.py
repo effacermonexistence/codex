@@ -733,13 +733,15 @@ check("export const CHECK_ACCEPTANCE_SCORE_SPACE = 'check_acceptance_probability
       "'pool_scored_by_tier_hit_model'" in TIER_ROUTE and
       "selectRouteCandidate(rest, task, catalog, now, {widenWrites: true, verifierRegistry, descentPolicy,\n"
       "        planNodes: plan.nodes.length, deepPolicy, lawLearned});" in RUNTIME and
-      "selectRouteCandidate(checked, task, catalog, now, {widenWrites: finalWriter, verifierRegistry,\n      descentPolicy});" in
+      "selectRouteCandidate(checked, task, catalog, now, {widenWrites: finalWriter, verifierRegistry,\n"
+      "      descentPolicy, lawLearned: lawLearned instanceof Map ? lawLearned : null});" in
       section(RUNTIME, "export function admitBoundedAutoPlan(", "function livePlannerContext(") and
-      "resolveRoutePlan(original, task, catalog, now, {verifierRegistry, descentPolicy});" in
+      "resolveRoutePlan(original, task, catalog, now, {verifierRegistry, descentPolicy, lawLearned: learned});" in
       section(RUNTIME, "function livePlannerContext(", "export function admitLivePlannerPlan(") and
-      "livePlannerContext(task, catalog, capability, now, verifierRegistry, descentPolicy);" in
+      "livePlannerContext(task, catalog, capability, now, verifierRegistry, descentPolicy, lawLearned);" in
       section(RUNTIME, "export function admitLivePlannerPlan(", "const resolved = resolveRoutePlan(compiled.plan") and
-      "const resolved = resolveRoutePlan(compiled.plan, task, catalog, now, {verifierRegistry, descentPolicy});" in RUNTIME and
+      "const resolved = resolveRoutePlan(compiled.plan, task, catalog, now, {verifierRegistry, descentPolicy,\n"
+      "    lawLearned: lawLearned instanceof Map ? lawLearned : null});" in RUNTIME and
       "{verifierRegistry = null,\n                                                                       descentPolicy = null, deepPolicy = DEEP_POLICY,\n"
       "                                                                       lawLearned = null} = {}) {" in RUNTIME and
       RUNTIME.count("descentPolicy: this.descentPolicy") == 4 and RUNTIME.count("this.descentPolicy") == 10 and
@@ -922,7 +924,7 @@ check("CAPABILITY_BASIS" in (ROOT / "scripts/route-replay.mjs").read_text() and
       "change 3: route-replay audits the capability basis (screened read-only, unchecked writer)")
 # Build 449 (DESIGN-9 section 3): v4's approved band definitions; review of 449 (skl1): under the routing law the
 # skills call (the reader names DESIGN-9's skills) replaces the domain call; the intent call runs before it.
-check('public static let promptVersion = "local_cls_v4_skl1_sub2_int1"' in classifier_source and
+check('public static let promptVersion = "local_cls_v5_read1_sub2"' in classifier_source and
       # DESIGN-4 §9: the enum call is build 441's v2 schema; the domain is its own call (with the owner's ASR hints, §3).
       'public static let schemaJSON = #"{"type":"object","properties":{"task_type":{"type":"string","enum":["explain","design","write","action","chat"]},"difficulty":{"type":"string","enum":["light","standard","deep"]},"needs_tools":{"type":"string","enum":["none","current_facts","workspace","execution"]}},"required":["task_type","difficulty","needs_tools"]}"#' in classifier_source and
       'public static let domainSchemaJSON = #"{"type":"object","properties":{"domain":{"type":"string","enum":["knowledge","science","math","coding","writing","tool_use","general"]}},"required":["domain"]}"#' in classifier_source and
@@ -930,8 +932,11 @@ check('public static let promptVersion = "local_cls_v4_skl1_sub2_int1"' in class
       "let hints = LocalClassifierHints.load(home: home)" in MAIN and "hints: hints.hints, statusHeard: statusHeard," in MAIN and
       # Build 447: the intent call under the routing law only.
       "readsIntent: readsIntent, readsSkills: readsIntent)" in MAIN and "if needsIntent(answer, readsIntent: readsIntent) {" in classifier_source and
-      classifier_source.index("if needsIntent(answer, readsIntent: readsIntent) {") <
-        classifier_source.index("if !needsSkills(answer, readsSkills: readsSkills) {") and
+      # Ship round of 449: under the law the reading is ONE call (task, band, tools, skills, intent), before
+      # the non-law enum path; a read self-test is confirmed by the dedicated intent call.
+      classifier_source.index("if readsSkills {") < classifier_source.index("let call = ask(model)") and
+      "try await askReading(model)(readingSystemPrompt, domainMessage(text, hints: hints))" in classifier_source and
+      "try await askIntent(model)(intentSystemPrompt, userMessage(text)) }" in classifier_source and
       'home.appendingPathComponent(".os1/local-classifier/asr-hints.json")' in (ROOT / "Sources/OS1Context/LocalClassifierHints.swift").read_text() and
       "static let deepFloorPatterns = [" in profile_source and "let difficulty: Difficulty = quality || deepFloor(request) ? .deep : read" in profile_source and
       # Review of 442: the floor reads a proof, derivation or rigour asked for, never 증명사진 or 전자기 유도.
@@ -1266,7 +1271,8 @@ check("export const ROUTING_POLICIES = Object.freeze(['law_446', 'law_447']);" i
       "!validRoutingLaw(catalog?.routing_law))\n    return {class: 'certified'" in RUNTIME and
       "certifiedTupleRuns" not in RUNTIME and
       'node "$script_dir/routing-law-replay.mjs" --owner-gate "$script_dir/fixtures/routing-law-owner-questions.json"' in RELEASE and
-      "family === 'P' ? null : family, {band, learned}), candidate, listedReferenceOf(option.pool.pool)?.candidate ?? null);" in RUNTIME and
+      # Ship round of 449: every material hypothesis of the reading is judged (lawReadEvidence).
+      "family === 'P' ? null : family, learned), candidate, listedReferenceOf(option.pool.pool)?.candidate ?? null);" in RUNTIME and
       "headroom_threshold" not in RUNTIME.replace(section(RUNTIME, "const ROUTING_LAW_TABLE_TEXT = ", "export const ROUTING_LAW_TABLE_SHA256"), "") and
       "|| lawAnswersLocally(node, task, catalog)), 'local_agent_node_not_explicit');" in RUNTIME and
       "law.reference_request === true;" in RUNTIME and
@@ -1529,7 +1535,8 @@ check("export function lawSkills(spec, reading, {agentic = false, subjective = f
       "export function lawAnchor(table, band, skill, learned = null) {" in RUNTIME and
       "export function lawDeficit(table, benchmark, score, pR = null) {" in RUNTIME and
       "export function lawEvidence(table, tiers, pool, model, effort, family = null, {band = null, learned = null} = {}) {" in RUNTIME and
-      "export function lawAnchorOutcome(record, spec = routingLawTable()?.skills ?? null) {" in RUNTIME and
+      # Ship round of 449: the anchor reads the reference's own outcome (lawReferenceAnchorOutcome) first.
+      "export function lawAnchorOutcome(record, spec = routingLawTable()?.skills ?? null, references = routingLawTable()) {" in RUNTIME and
       "export function lawOwnerJudgedOutcome(record) {" in RUNTIME and
       "export function lawOwnerPFail(table, candidate, family, learned = null) {" in RUNTIME and
       "return {form: 'o', judge: 'owner', tiers: [], p_owner: own};" in RUNTIME and
@@ -1579,5 +1586,32 @@ check("export function lawAnchorGap(table, band, skill, variant, model, effort) 
       LAW_TABLE["families"]["U"]["tier_basis"] == "every_skill" and "tiers" not in LAW_TABLE["families"]["F1"] and
       "domain" not in json.dumps([rule["when"] for rule in LAW_TABLE["skills"]["rules"]]),
       "review of 449: the anchor through implied rates, unpublished skill is a gap, subjective scope, ledger-corrected inference, live ledger everywhere, the owner's correction, the reader's skills, the gate's constraint")
+# Ship round of 449 (quality first, then quota, then latency): one reading call; the reading's measured uncertainty
+# (held-out confusion, per reader model, pinned to the host's prompt) enters the constraint; a missing skills
+# reading is its task type's material set, never knowledge alone; the anchor counts the reference's own outcomes and
+# never a cheaper row's failure as the reference's; every small-talk admission and the R0 path read the live ledger;
+# the App's "다시" runs the one correction entry.
+APP = (ROOT / "Sources/OS1App/OS1App.swift").read_text()
+LANES = (ROOT / "Sources/OS1App/RouteLanes.swift").read_text()
+reader_models = LAW_TABLE["reader"]["models"]
+check("export function lawReaderHypotheses(table, reader, reading, {subjective = false} = {}) {" in RUNTIME and
+      "export function lawReadEvidence(table, judged, pool, model, effort, family = null, learned = null) {" in RUNTIME and
+      "lawCorrectedEvidence(lawReadEvidence(table, judged, option.pool.pool, candidate.model, candidate.effort," in RUNTIME and
+      "export function compileReader(reader, policy) {" in TABLE_COMPILER and
+      "qwen3.5:9b" in reader_models and "qwen3.5:4b" in reader_models and
+      all(model["prompt_version"] == "local_cls_v5_read1_sub2" for model in reader_models.values()) and
+      'public static let promptVersion = "local_cls_v5_read1_sub2"' in classifier_source and
+      "[null]" not in json.dumps([rule["when"] for rule in LAW_TABLE["skills"]["rules"]]) and
+      "if (!lawIsReference(table, model, effort) && !(gap > 0)) continue;" in RUNTIME and
+      "export function lawReferenceAnchorOutcome(record, table = routingLawTable()) {" in RUNTIME and
+      "const original = hostPlan(task, catalog, {lawLearned: learned});" in RUNTIME and
+      "hostScope(task, catalog)" not in RUNTIME and
+      "public enum RCCOwnerCorrection {" in (ROOT / "Sources/OS1Context/RCCOwnerCorrection.swift").read_text() and
+      "RCCOwnerCorrection.receipt(data, taskID: id, requestSHA256: requestSHA256)" in GATEWAY and
+      "process.arguments = arguments" in APP and "static func correctAnswer(_ correction: AnswerCorrection, executablePath: String? = nil)" in APP and
+      "onCorrectAnswer: { store.correctAnswer(session.id, correction: $0) }" in APP and
+      "try await answerCorrectionSelfTest(); exit(EXIT_SUCCESS) }" in APP and
+      "static let os1AnswerCorrection" in LANES,
+      "ship of 449: one reading call, misread safety from the measured confusion, the anchor's attribution, the live ledger everywhere, the App's correction control")
 
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

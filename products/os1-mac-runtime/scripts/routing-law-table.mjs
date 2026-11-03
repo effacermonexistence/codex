@@ -99,6 +99,12 @@ export const INPUTS = Object.freeze({
   f1_checklist: 'scripts/routing-law-f1-checklist-20261101.json',
   f1_sensitivity: 'scripts/routing-law-f1-sensitivity-20261101.json',
   harness: 'Sources/OS1Context/HarnessProfile.swift',
+  // Ship round of 449 (DESIGN-9 sections 2 and 4.1, quality first): the
+  // local reader's frozen prompt read once on held-out labeled sets never used
+  // to tune it (per reader model): what it read and the DESIGN-9 label of
+  // every request. Core holds the success constraint over every material
+  // hypothesis of a reading (lawReaderHypotheses).
+  reader: 'scripts/routing-law-reader-20261103.json',
 });
 export const TABLE_PATH = 'Resources/routing-law-table.json';
 export const CORE_PATH = 'Resources/openclaw-os1-bridge/rcc-runtime.mjs';
@@ -625,6 +631,72 @@ export function compileOwnerJudged(ledger, policy) {
   }
   return {family: policy.subjective?.family ?? null, judge: policy.subjective?.judge ?? null, prior: policy.subjective?.prior ?? null,
     weight: policy.laplace.runs, cells, through_ms: ledger.through_ms ?? null, rule: policy.subjective?.rule ?? null};
+}
+/** Ship round of 449: the reader's measured confusion per reader model,
+ * from its held-out readings (the committed reader input: every item's
+ * reading and its DESIGN-9 label: band, the accepted skill sets, the primary
+ * one first). The truth of an item is its accepted skill set equal to the
+ * reading's, else its primary label. Counted per reader model:
+ *  - bands: per read band, the true bands;
+ *  - skills: per read skill r, the true skills the reading did NOT name
+ *    (a missed skill given that r was named; a current-facts need already
+ *    judges knowledge and web research), over the readings naming r;
+ *  - task_skills: per read task type, the true skills (the conservative set
+ *    of a reading whose skills are missing).
+ * Core reads a value as material when its share exceeds tau (DESIGN-9
+ * section 2) and holds the constraint over each. A reader's prompt version
+ * is pinned (the host's prompt must be the measured one). */
+export function compileReader(reader, policy) {
+  if (!plain(reader) || reader.schema !== 1 || !plain(reader.models)) throw new Error('reader confusion schema 1 required');
+  const skills = new Set(LAW_READ_SKILLS), bands = ['light', 'standard', 'deep'];
+  const tasks = ['chat', 'explain', 'design', 'write', 'action'];
+  const models = {};
+  for (const [model, entry] of Object.entries(reader.models)) {
+    if (!/^[a-z0-9][a-z0-9._:-]{0,63}$/.test(model) || !plain(entry) || typeof entry.prompt_version !== 'string' ||
+        !Array.isArray(entry.items) || !entry.items.length || !Array.isArray(entry.sets) || !entry.sets.length)
+      throw new Error('bad reader model ' + model);
+    const setNames = new Set(entry.sets.map(set => {
+      if (!plain(set) || typeof set.name !== 'string' || !/^[a-f0-9]{64}$/.test(set.sha256 ?? '') || set.role !== 'heldout')
+        throw new Error('reader ' + model + ': every set is a frozen held-out set (name, sha256, role heldout)');
+      return set.name;
+    }));
+    const count = () => ({});
+    const out = {prompt_version: entry.prompt_version, n: 0, bands: {}, skills: {}, task_skills: {}, sets: entry.sets.map(set => set.name)};
+    const bump = (table, key, value) => {
+      table[key] ??= {n: 0, true: count()};
+      if (value !== undefined) table[key].true[value] = (table[key].true[value] ?? 0) + 1;
+    };
+    for (const item of entry.items) {
+      const read = item.read, label = item.label;
+      if (!plain(item) || !setNames.has(item.set) || !plain(read) || !plain(label) || !bands.includes(read.difficulty) ||
+          !tasks.includes(read.task_type) || !bands.includes(label.band) || !Array.isArray(label.accepted) || !label.accepted.length ||
+          !label.accepted.every(set => Array.isArray(set) && set.length && set.every(s => skills.has(s))) ||
+          (read.skills !== null && !(Array.isArray(read.skills) && read.skills.every(s => skills.has(s)))))
+        throw new Error('bad reader item ' + JSON.stringify(item).slice(0, 200));
+      out.n++;
+      bump(out.bands, read.difficulty); out.bands[read.difficulty].n++;
+      bump(out.bands, read.difficulty, label.band);
+      const readSet = read.skills === null ? null : [...new Set(read.skills)].sort();
+      const truth = readSet !== null && label.accepted.some(set => [...new Set(set)].sort().join() === readSet.join()) ?
+        readSet : [...new Set(label.accepted[0])].sort();
+      // What the law already judges for this reading without the reader's
+      // skills: a current-facts need is a fact answer found by web research
+      // (the policy's skill rules), so those two are never 'missed' by it.
+      const derived = read.needs_tools === 'current_facts' ? ['knowledge', 'web_research'] : [];
+      out.task_skills[read.task_type] ??= {n: 0, true: count()};
+      out.task_skills[read.task_type].n++;
+      for (const s of truth) bump(out.task_skills, read.task_type, s);
+      if (readSet === null) continue;
+      for (const r of readSet) {
+        out.skills[r] ??= {n: 0, true: count()};
+        out.skills[r].n++;
+        for (const s of truth) if (!readSet.includes(s) && !derived.includes(s)) bump(out.skills, r, s);
+      }
+    }
+    models[model] = out;
+  }
+  const tau = policy.tolerance?.percentage ? 'tau/100 of the percentage tolerance' : null;
+  return {models, material: tau, rule: policy.reader_uncertainty?.rule ?? null, source: policy.reader_uncertainty?.source ?? null};
 }
 export function compileAnchors(ledger, policy) {
   if (!(ledger.schema >= 6) || !plain(ledger.anchors) || !Array.isArray(ledger.anchors.cells))
@@ -1245,7 +1317,7 @@ export function compileTable(bytes) {
     tau, admission: compileAdmission(evidence, tau, policy), capability: {efforts: capability.efforts, tiers: capability.tiers,
       relations: capability.relations},
     skills: compileSkills(policy, evidence, capability), anchors: compileAnchors(ledger, policy),
-    owner_judged: compileOwnerJudged(ledger, policy),
+    owner_judged: compileOwnerJudged(ledger, policy), reader: compileReader(json('reader'), policy),
     families: compileFamilies(evidence, policy),
     family_rules: policy.family_rules, quota: quotaCompiled.cells, quota_calibration: quotaCompiled.calibration,
     quota_anchors: quotaCompiled.anchors,
