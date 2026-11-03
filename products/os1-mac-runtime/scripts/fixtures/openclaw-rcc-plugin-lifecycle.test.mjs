@@ -110,6 +110,104 @@ else if(process.argv[2]==='rcc-adapter')console.log(JSON.stringify({schema:1,tas
   }
 });
 
+// Ship review of 449 (minors 12 and 15): the owner's correction end to end
+// below the CLI, offline: the Gateway method 'os1.rcc.correct' (what `os1
+// rcc-task-correct` and the App's "다시" send) reaches the REAL Core for a
+// LAW-routed delivered task (the native catalog carries the law's catalog of
+// owner question 11, Codex rows only; a fake native adapter answers), returns
+// Core's receipt in the shape the Swift entry validates (corrected 1, its
+// records), appends the private owner-corrections.jsonl, says nothing new on
+// a repeat (the App's "already recorded"), and the next routing of the same
+// request learns it (its anchor p_R(light, knowledge) falls). Zero model calls.
+test('ship review of 449: the owner corrects a law-routed delivered task through os1.rcc.correct; Core records and learns it', async () => {
+  const {lawCatalog} = await import('../routing-law-replay.mjs');
+  const OWNER = JSON.parse(await readFile(new URL('./routing-law-owner-questions.json', import.meta.url), 'utf8'));
+  const q = OWNER.questions.find(item => item.n === 11);
+  const root = await mkdtemp(join(tmpdir(), 'os1-rcc-plugin-correct-'));
+  await chmod(root, 0o700);
+  const keys = ['OS1_RCC_STATE_ROOT', 'OS1_RCC_NATIVE_PATH', 'OS1_RCC_NATIVE_SHA256',
+    'OS1_RCC_NATIVE_HOME', 'OS1_RCC_PUBLIC_POLICY'];
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  const law = lawCatalog(q, q.intent);
+  // Codex rows only run (the others are unavailable, so every catalog fact
+  // still names real rows): the law routes to a Codex row through the native
+  // adapter.
+  const catalog = {...law, candidates: law.candidates.map(row => row.surface === 'codex' ? row : {...row, availability: 'unavailable'})};
+  await writeFile(join(root, 'law-catalog.json'), JSON.stringify(catalog), {mode: 0o600});
+  const native = join(root, 'native.mjs');
+  const body = `#!${process.execPath}\nimport{readFileSync}from'node:fs';import{join}from'node:path';
+const p=JSON.parse(readFileSync(process.argv[4],'utf8'));
+if(process.argv[2]==='rcc-intent'){const t=p.task;console.log(JSON.stringify({schema:1,task_id:t.task_id,request_sha256:t.request_sha256,policy_sha256:t.policy_sha256,source_fingerprint:t.source_fingerprint,kind:'ordinary',routes:[],best_effort:false,notices:[],reason:null}));process.exit(0);}
+if(process.argv[2]==='rcc-catalog'){const c=JSON.parse(readFileSync(join(process.env.HOME,'law-catalog.json'),'utf8'));const n=Date.now();
+c.task_id=p.task_id;c.request_sha256=p.request_sha256;
+c.candidates=c.candidates.map(r=>({...r,...(r.availability_observed_at_ms===null||r.availability_observed_at_ms===undefined?{}:{availability_observed_at_ms:n,availability_valid_until_ms:n+600000}),...(r.quota_observed_at_ms===null||r.quota_observed_at_ms===undefined?{}:{quota_observed_at_ms:n,quota_valid_until_ms:n+600000})}));
+console.log(JSON.stringify(c));process.exit(0);}
+if(process.argv[2]==='rcc-adapter'){console.log(JSON.stringify({schema:1,task_id:p.task_id,node_id:p.node_id,attempt_id:p.attempt_id,candidate_id:p.candidate_id,configuration_sha256:p.configuration_sha256,selected_config:p.selected_config,acknowledged_config:p.selected_config,observed_config:null,status:'succeeded',dispatch_stage:'dispatched',side_effects:'none',output:'list는 변경 가능하고 tuple은 변경할 수 없습니다.',execution_verified:true,task_verified:false,task_quality:'execution_only',parity_state:'unverified',native_receipt:'private-fixture-receipt',usage:{provider_calls:0},error:null,native_summary:null}));process.exit(0);}
+process.exit(91);`;
+  await writeFile(native, body, {mode: 0o700});
+  const policy = 'Synthetic bounded source policy; no quality parity assertion.';
+  Object.assign(process.env, {OS1_RCC_STATE_ROOT: root, OS1_RCC_NATIVE_PATH: native,
+    OS1_RCC_NATIVE_SHA256: sha(body), OS1_RCC_NATIVE_HOME: root, OS1_RCC_PUBLIC_POLICY: policy});
+  const methods = new Map(); let service, modelCalls = 0;
+  const api = {on() {}, registerService(value) { service = value; },
+    registerGatewayMethod(name, handler) { methods.set(name, handler); },
+    runtime: {llm: {async complete() { modelCalls++; throw Error('no model call in this fixture'); }}}};
+  registerRCCRuntime(api);
+  const call = (name, params) => new Promise((resolve, reject) => {
+    Promise.resolve(methods.get('os1.rcc.' + name)({params, respond(ok, result, error) {
+      ok ? resolve(result) : reject(Error(error?.message));
+    }})).catch(reject);
+  });
+  const ledgerLines = async () => (await readFile(join(root, 'routing-ledger', 'routing-ledger.jsonl'), 'utf8'))
+    .trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+  const run = async () => {
+    const host = {workspace: root, context: null, provider_preference: 'auto',
+      codex_session_id: null, claude_session_id: null, require_read_only: true, owner_policy: null};
+    const task = {schema: 1, task_id: randomUUID(), request: q.request, request_sha256: sha(q.request), objective: q.request,
+      policy_sha256: sha(policy), source_fingerprint: hostContextFingerprint(host), mode: 'auto', material_refs: [],
+      budget: {max_attempts: 2, max_parallel: 4, max_cost_units: null, max_duration_ms: 20000},
+      host_context: host, policy: {source_sha256: sha(policy), projection_sha256: sha(policy), text: policy},
+      ...(catalog.routing_intent_v2 === undefined ? {} : {routing_intent_policy_version: catalog.routing_intent_v2.version})};
+    await call('submit', task);
+    let snapshot; const until = Date.now() + 8000;
+    do { await new Promise(resolve => setTimeout(resolve, 15)); snapshot = await call('status', {schema: 1, task_id: task.task_id}); }
+    while (!['returned_unverified', 'completed', 'held', 'failed'].includes(snapshot.state) && Date.now() < until);
+    return {task, snapshot};
+  };
+  try {
+    await service.start({stateDir: root});
+    const first = await run();
+    assert.equal(first.snapshot.state, 'returned_unverified', first.snapshot.error);
+    const [record] = await ledgerLines();
+    assert.equal(record.law?.family, 'F2', 'a law-routed task');
+    assert.match(record.law.argmin, /^codex:gpt-6-astra@/);
+    const before = record.law.anchors?.knowledge;
+    assert.ok(before > 0 && before < 1, 'the light band carries its anchor: ' + JSON.stringify(record.law.anchors));
+    // The one correction entry, through the Gateway method.
+    const receipt = await call('correct', {schema: 1, task_id: first.task.task_id, request_sha256: first.task.request_sha256});
+    assert.deepEqual(Object.keys(receipt).sort(), ['attempt_ids', 'corrected', 'request_sha256', 'schema', 'task_id']);
+    assert.deepEqual([receipt.schema, receipt.task_id, receipt.request_sha256, receipt.corrected, receipt.attempt_ids],
+      [1, first.task.task_id, first.task.request_sha256, 1, [record.attempt_id]]);
+    const corrections = (await readFile(join(root, 'routing-ledger', 'owner-corrections.jsonl'), 'utf8')).trim().split('\n')
+      .map(line => JSON.parse(line));
+    assert.deepEqual(corrections.map(entry => [entry.task_id, entry.attempt_ids]), [[first.task.task_id, [record.attempt_id]]]);
+    // A repeat marks nothing new and names the records it already holds.
+    const again = await call('correct', {schema: 1, task_id: first.task.task_id, request_sha256: first.task.request_sha256});
+    assert.deepEqual([again.corrected, again.attempt_ids], [0, [record.attempt_id]]);
+    // The next routing of the same request learned the failure: p_R(light,
+    // knowledge) is lower in its receipt.
+    const second = await run();
+    assert.equal(second.snapshot.state, 'returned_unverified', second.snapshot.error);
+    const after = (await ledgerLines()).find(line => line.task_id === second.task.task_id).law.anchors.knowledge;
+    assert.ok(after < before, `the owner's correction lowers the learned anchor: ${before} -> ${after}`);
+    assert.equal(modelCalls, 0, 'zero model calls');
+  } finally {
+    await service.stop();
+    for (const key of keys) previous[key] === undefined ? delete process.env[key] : process.env[key] = previous[key];
+    await rm(root, {recursive: true, force: true});
+  }
+});
+
 // Transport-only source-stage analogue. The fake native writer creates a real
 // private, digest-bound receipt, but never touches a source tree or installer.
 // Zero provider/model calls: llm.complete below is a deterministic SDK stub.
