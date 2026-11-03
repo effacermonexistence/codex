@@ -1054,7 +1054,7 @@ func runLocalRequestClassifierFixtures() throws {
                          askReading: deafReading(readingJSON))
     }
     let r3DeafWall = Date().timeIntervalSince(r3DeafStart)
-    try check(r3Deaf.outcome == "model_timeout" && r3DeafWall < 0.6,
+    try check(r3Deaf.outcome == "model_timeout" && r3DeafWall < 0.4,
               "a timed-out reading returns at its bound, its cancelled call not awaited: \(r3DeafWall) s")
     // A holder keeps the model 0.5 s; the reading's bound is 1 s and its
     // recorded floor 0.7 s: it cannot get 0.7 s, so it leaves the queue at

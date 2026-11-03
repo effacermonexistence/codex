@@ -998,14 +998,20 @@ public enum RoutingOrderInterpreter {
     /// the owner-facing wait up to 0.74 s past the reading's bound (measured
     /// behind a local generation); here the cancelled work is not awaited: it
     /// is cancelled (its HTTP request dropped, so Ollama's one slot is freed)
-    /// and finishes on its own. A caller's own cancellation cancels both.
+    /// and finishes on its own. A caller's own cancellation cancels both. The
+    /// deadline's timer has a 10 ms tolerance (a default-leeway sleep of 12 s
+    /// fired 0.25-0.77 s late in the host's path).
     static func bounded(_ seconds: TimeInterval, _ work: @escaping @Sendable () async throws -> String) async throws -> String {
         let race = BoundedRace()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
                 race.arm(continuation, worker: Task { do { race.finish(.success(try await work())) } catch { race.finish(.failure(error)) } },
                          timer: Task {
-                             try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+                             // An explicit tolerance: the default leeway of a
+                             // long sleep let a 12 s bound fire up to 0.7 s
+                             // late (measured on the Air, 2026-11-03).
+                             try? await Task.sleep(for: .milliseconds(Int64((max(0, seconds) * 1000).rounded())),
+                                                   tolerance: .milliseconds(10), clock: .continuous)
                              race.finish(.failure(Failure.timeout))
                          })
             }

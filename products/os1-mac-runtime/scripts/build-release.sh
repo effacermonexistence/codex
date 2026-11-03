@@ -548,6 +548,10 @@ python3 "$script_dir/test-os1-context-helper-dispatch.py" --binary "$arm64_build
 "$arm64_build_dir/arm64-apple-macosx/release/OS1ContextTests"
 OS1_CONTEXT_TEST_BUILD_ROOT="$arm64_build_dir/arm64-apple-macosx/release" python3 "$script_dir/test-os1-configured-input-wire.py"
 OS1_CONTEXT_TEST_BUILD_ROOT="$arm64_build_dir/arm64-apple-macosx/release" python3 "$script_dir/test-claude-readonly-enforcement.py"
+# Ship review 3 of 449: the standalone Gateway client fixture, the owner's correction end to end offline (the CLI's
+# own argument parser -> the client's fixture path -> os1.rcc.correct -> the REAL plugin and Core -> the receipt check
+# and owner-corrections.jsonl) and the Core public projection, on this release build's own objects.
+OS1_CONTEXT_TEST_BUILD_ROOT="$arm64_build_dir/arm64-apple-macosx/release" python3 "$script_dir/test-rcc-gateway-client-fixture.py"
 "$arm64_build_dir/arm64-apple-macosx/release/FrontierMonitorTests"
 "$arm64_build_dir/arm64-apple-macosx/release/OS1HookSupportTests"
 "$arm64_build_dir/arm64-apple-macosx/release/RetrievalRelevanceTests"

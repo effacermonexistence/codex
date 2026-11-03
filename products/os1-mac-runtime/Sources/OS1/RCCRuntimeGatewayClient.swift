@@ -312,20 +312,46 @@ enum RCCRuntimeGatewayClient {
     /// (Core ownerCorrection); it never dispatches, replays or edits a result.
     static func correct(taskID: String, requestSHA256: String, configuration: Configuration) async throws -> Data {
         try await Task.detached(priority: .utility) {
-            // Ship round of 449: the one correction entry's identity shape is
-            // shared with the App's answer control (RCCOwnerCorrection).
-            guard RCCOwnerCorrection.arguments(taskID: taskID, requestSHA256: requestSHA256) != nil else { throw Failure.invalidRequest }
-            let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".os1/rcc-runtime")
-            try checkInstallerMaintenance(root: root)
-            let paths = Paths(root: root), limits = Limits()
-            let owner = try ensureGateway(configuration: configuration, paths: paths, limits: limits,
-                                          fixture: false, cancelled: { false })
-            let query = try JSONSerialization.data(withJSONObject: ["schema": 1, "task_id": taskID, "request_sha256": requestSHA256],
-                                                   options: [.sortedKeys])
-            let raw = try rpc("os1.rcc.correct", parameters: query, owner: owner, configuration: configuration,
-                              paths: paths, timeout: limits.rpc, fixture: false)
-            return try correctionReceipt(raw, id: taskID, requestSHA256: requestSHA256)
+            try correctBlocking(taskID: taskID, requestSHA256: requestSHA256, configuration: configuration,
+                                root: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".os1/rcc-runtime"),
+                                limits: Limits(), fixture: false)
         }.value
+    }
+    /// The CLI's one argument vector (`os1 rcc-task-correct --task-id <id>
+    /// --request-sha256 <hex>`, the App's RCCOwnerCorrection.arguments
+    /// without the command), parsed exactly as `os1` does.
+    static func correctArguments(_ arguments: [String]) throws -> (taskID: String, requestSHA256: String) {
+        guard arguments.count == 5, arguments[0] == RCCOwnerCorrection.command, arguments[1] == "--task-id",
+              arguments[3] == "--request-sha256",
+              RCCOwnerCorrection.arguments(taskID: arguments[2], requestSHA256: arguments[4]) == arguments else {
+            throw Failure.invalidRequest
+        }
+        return (arguments[2], arguments[4])
+    }
+    /// Ship review 3 of 449: the same correction through an isolated private
+    /// root under the temporary directory (a fixture gateway), so the hop CLI
+    /// arguments -> gateway -> os1.rcc.correct -> Core -> receipt runs
+    /// offline in one test (scripts/fixtures/RCCRuntimeGatewayClientFixture.swift).
+    static func correctForOfflineFixture(taskID: String, requestSHA256: String,
+                                        configuration: Configuration, root: URL) throws -> Data {
+        guard root.standardizedFileURL.path.hasPrefix(NSTemporaryDirectory()) else { throw Failure.privateStateInvalid }
+        return try correctBlocking(taskID: taskID, requestSHA256: requestSHA256, configuration: configuration, root: root,
+                                   limits: Limits(rpc: 5, ready: 5, poll: 0.03, observe: 5), fixture: true)
+    }
+    private static func correctBlocking(taskID: String, requestSHA256: String, configuration: Configuration, root: URL,
+                                        limits: Limits, fixture: Bool) throws -> Data {
+        // Ship round of 449: the one correction entry's identity shape is
+        // shared with the App's answer control (RCCOwnerCorrection).
+        guard RCCOwnerCorrection.arguments(taskID: taskID, requestSHA256: requestSHA256) != nil else { throw Failure.invalidRequest }
+        try checkInstallerMaintenance(root: root)
+        let paths = Paths(root: root)
+        let owner = try ensureGateway(configuration: configuration, paths: paths, limits: limits,
+                                      fixture: fixture, cancelled: { false })
+        let query = try JSONSerialization.data(withJSONObject: ["schema": 1, "task_id": taskID, "request_sha256": requestSHA256],
+                                               options: [.sortedKeys])
+        let raw = try rpc("os1.rcc.correct", parameters: query, owner: owner, configuration: configuration,
+                          paths: paths, timeout: limits.rpc, fixture: fixture)
+        return try correctionReceipt(raw, id: taskID, requestSHA256: requestSHA256)
     }
     /// The core's correction receipt, exactly: the same task and request, the
     /// count of law records newly marked and the records it covers.

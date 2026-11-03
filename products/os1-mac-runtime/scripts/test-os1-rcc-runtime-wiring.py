@@ -1637,4 +1637,18 @@ check("readsIntent: readsIntent, readsSkills: readsIntent,\n                    
       "anyLiveAhead()" in QUEUE and "case deadline(waitedMS: Int)" in QUEUE,
       "the host's reading waits for its turn on the local model in arrival order, inside its one bound (a reading cut in the queue routes unread)")
 
+# Ship review 3 of 449 (major): the owner's correction end to end offline: the CLI parses through the client's one
+# parser, the client has a private-root fixture path, the standalone Gateway client fixture runs it against a fixture
+# gateway over the REAL plugin and Core, and the release build runs that fixture on its own objects.
+CLIENT_FIXTURE = (ROOT / "scripts/fixtures/RCCRuntimeGatewayClientFixture.swift").read_text()
+check("static func correctArguments(_ arguments: [String]) throws -> (taskID: String, requestSHA256: String)" in GATEWAY and
+      "static func correctForOfflineFixture(taskID: String, requestSHA256: String," in GATEWAY and
+      "RCCRuntimeGatewayClient.correctArguments(arguments)" in MAIN and
+      "static func ownerCorrectionFixture(root: URL) throws {" in CLIENT_FIXTURE and
+      "RCCRuntimeGatewayClient.correctArguments(argv)" in CLIENT_FIXTURE and
+      "RCCRuntimeGatewayClient.correctForOfflineFixture(" in CLIENT_FIXTURE and
+      "registerRCCRuntime" in (ROOT / "scripts/fixtures/owner-correction-gateway.mjs").read_text() and
+      'python3 "$script_dir/test-rcc-gateway-client-fixture.py"' in RELEASE,
+      "the owner's correction runs CLI arguments -> Gateway -> os1.rcc.correct -> Core -> receipt offline, in the release build")
+
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

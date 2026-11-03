@@ -16,6 +16,22 @@ enum PendingOS1Repair {
         return Date(timeIntervalSince1970: Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000)
     }
 }
+// Ship review 3 of 449: the client validates a retained owner collection's
+// adoption permit (Sources/OS1/RCCOwnerCollection.swift, which needs the
+// whole task-quality runtime). This standalone fixture never adopts one:
+// every permit is refused, so no fixture path can reach an adoption.
+enum RCCOwnerCollection {
+    struct AdoptionPermit {
+        struct Child { let id: String, attempt_id: String, native_receipt_sha256: String, witness_sha256: String }
+        let permit_id: String, task_id: String, request_sha256: String, expected_revision: Int
+        let expected_fingerprint: String, expected_snapshot_sha256: String, historical_runtime_sha256: String
+        let children: [Child]
+        func current() throws {}
+    }
+    static func adoptionPermit(_ raw: Any) throws -> AdoptionPermit {
+        throw NSError(domain: "RCCOwnerCollection", code: 1, userInfo: [NSLocalizedDescriptionKey: "standalone fixture adopts no collection"])
+    }
+}
 #endif
 
 @main
@@ -190,6 +206,103 @@ struct RCCRuntimeGatewayClientFixture {
         checks += 1
         print("RCC resource projection → Gateway: \(checks) strict fake integration checks PASS; actual hosted/native/model calls 0; usage counts synthetic")
     }
+    /// Ship review 3 of 449: the owner's correction end to end, offline. The
+    /// CLI's argument vector (exactly the App's RCCOwnerCorrection.arguments)
+    /// goes through the CLI's own parser (correctArguments), the client's
+    /// fixture path (correctForOfflineFixture: the private-root owner, the
+    /// health RPC, the 'os1.rcc.correct' RPC) to a fixture gateway
+    /// (scripts/fixtures/owner-correction-gateway.mjs) that runs the REAL
+    /// bridge plugin over a REAL Core state with a law-routed delivered task;
+    /// Core's receipt passes the client's receipt check and the private
+    /// owner-corrections.jsonl carries the task. Zero model/provider calls.
+    static func ownerCorrectionFixture(root: URL) throws {
+        let fm = FileManager.default
+        let runtimeRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let helper = runtimeRoot.appendingPathComponent("scripts/fixtures/owner-correction-gateway.mjs")
+        // The pinned Node (RoutingLawHostFixture's): its path carries no space,
+        // so the fake native adapter's shebang can name it.
+        let pinned = fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/node-v24.20.0/bin/node").path
+        let node = ProcessInfo.processInfo.environment["OS1_RCC_CONTRACT_NODE"] ?? pinned
+        try require(!node.contains(" ") && fm.isExecutableFile(atPath: node), "a Node with no space in its path: " + node)
+        let core = root.appendingPathComponent("owner-correction-core", isDirectory: true)
+        try fm.createDirectory(at: core, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let prepare = Process(), output = Pipe(), errors = Pipe()
+        prepare.executableURL = URL(fileURLWithPath: node)
+        prepare.arguments = [helper.path, "prepare", core.path]
+        prepare.standardOutput = output; prepare.standardError = errors
+        try prepare.run()
+        let preparedBytes = output.fileHandleForReading.readDataToEndOfFile()
+        let diagnostic = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        prepare.waitUntilExit()
+        try require(prepare.terminationStatus == 0, "the law task was not prepared: " + String(diagnostic.prefix(1_024)))
+        let prepared = try JSONSerialization.jsonObject(with: preparedBytes) as? [String: Any] ?? [:]
+        guard let taskID = prepared["task_id"] as? String, let requestHash = prepared["request_sha256"] as? String,
+              let attempt = prepared["attempt_id"] as? String else { throw NSError(domain: "RCCRuntimeGatewayClientFixture", code: 2) }
+        let plugin = root.appendingPathComponent("owner-correction-plugin", isDirectory: true)
+        try fm.createDirectory(at: plugin, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        var hashes: [String: String] = [:]
+        for file in ["index.mjs", "openclaw.plugin.json", "package.json", "rcc-runtime.mjs", "rcc-plugin.mjs", "resource-usage.mjs", "adaptive-plan-host.mjs", "adaptive-routing-policy.mjs", "joint-route-selector.mjs", "local-plan-planner.mjs", "local-plan-proposal.mjs", "routing-outcome.mjs", "routing-outcome-capture.mjs", "frozen-route-artifacts.mjs", "frozen-route-predictor.mjs", "offline-route-calibration.mjs", "frozen-route-evidence.mjs", "calibrated-route-evidence.mjs", "calibrated-route-predictor.mjs"] {
+            let bytes = Data((file + " owner-correction fixture bytes\n").utf8)
+            try bytes.write(to: plugin.appendingPathComponent(file)); hashes[file] = hash(bytes)
+        }
+        let identity = RCCRuntimeGatewayClient.InstalledIdentity(nodePath: node,
+            nodeSHA256: hash(try Data(contentsOf: URL(fileURLWithPath: node))), entryPath: helper.path,
+            entrySHA256: hash(try Data(contentsOf: helper)), pluginDirectory: plugin.path, pluginFileSHA256: hashes,
+            nativeOS1Path: "/bin/cat", nativeOS1SHA256: hash(try Data(contentsOf: URL(fileURLWithPath: "/bin/cat"))))
+        let base: [String: Any] = ["models": ["mode": "replace", "providers": ["ollama": ["baseUrl": "http://127.0.0.1:11434"]]],
+            "plugins": ["enabled": true, "allow": ["os1-bridge"], "load": ["paths": [plugin.path]]],
+            "browser": ["enabled": false], "agents": ["defaults": ["model": ["primary": "ollama/" + OpenClawAgentController.model, "fallbacks": []]]], "tools": ["deny": ["*"]]]
+        let configuration = RCCRuntimeGatewayClient.Configuration(identity: identity,
+            baseConfig: try JSONSerialization.data(withJSONObject: base, options: [.sortedKeys]),
+            bridgeEnvironment: ["OS1_RCC_FIXTURE_CORE_ROOT": core.path])
+        let privateRoot = root.appendingPathComponent("owner-correction-runtime", isDirectory: true)
+        defer {
+            if let data = try? Data(contentsOf: privateRoot.appendingPathComponent("transport-owner.json")),
+               let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let number = info["pid"] as? NSNumber,
+               number.int32Value > 0 { _ = kill(number.int32Value, SIGTERM) }
+        }
+        var checks = 0
+        // The CLI's argument vector, parsed by the CLI's own parser.
+        guard let argv = RCCOwnerCorrection.arguments(taskID: taskID, requestSHA256: requestHash) else {
+            throw NSError(domain: "RCCRuntimeGatewayClientFixture", code: 3) }
+        let parsed = try RCCRuntimeGatewayClient.correctArguments(argv)
+        try require(parsed.taskID == taskID && parsed.requestSHA256 == requestHash, "the CLI parses the App's vector"); checks += 1
+        for bad in [Array(argv.dropLast()), [argv[0], "--task", argv[2], argv[3], argv[4]], [argv[0], argv[1], "bad id!", argv[3], argv[4]],
+                    [argv[0], argv[1], argv[2], argv[3], String(repeating: "F", count: 64)], ["rcc-task-status"] + argv.dropFirst()] {
+            do { _ = try RCCRuntimeGatewayClient.correctArguments(bad); try require(false, "a malformed vector is refused: \(bad)") }
+            catch RCCRuntimeGatewayClient.Failure.invalidRequest { checks += 1 }
+        }
+        let corrections = core.appendingPathComponent("routing-ledger/owner-corrections.jsonl")
+        func lines() -> [[String: Any]] {
+            ((try? String(contentsOf: corrections, encoding: .utf8)) ?? "").split(separator: "\n").compactMap {
+                try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        }
+        try require(lines().isEmpty, "no correction before the owner's"); checks += 1
+        let raw = try RCCRuntimeGatewayClient.correctForOfflineFixture(taskID: parsed.taskID, requestSHA256: parsed.requestSHA256,
+                                                                        configuration: configuration, root: privateRoot)
+        guard let receipt = RCCOwnerCorrection.receipt(raw, taskID: taskID, requestSHA256: requestHash) else {
+            throw NSError(domain: "RCCRuntimeGatewayClientFixture", code: 4, userInfo: [NSLocalizedDescriptionKey:
+                "Core's receipt fails the client's check: " + String(decoding: raw, as: UTF8.self)]) }
+        try require(receipt.corrected == 1 && receipt.attemptIDs == [attempt] && receipt.reason == nil,
+                    "Core marks the delivered law record: \(receipt)"); checks += 1
+        let recorded = lines()
+        try require(recorded.count == 1 && recorded[0]["task_id"] as? String == taskID &&
+                    recorded[0]["attempt_ids"] as? [String] == [attempt], "the private owner-corrections.jsonl carries the task"); checks += 1
+        // A repeat (the App's "already recorded") marks nothing new.
+        let again = try RCCRuntimeGatewayClient.correctForOfflineFixture(taskID: taskID, requestSHA256: requestHash,
+                                                                          configuration: configuration, root: privateRoot)
+        try require(RCCOwnerCorrection.receipt(again, taskID: taskID, requestSHA256: requestHash)?.corrected == 0 &&
+                    lines().count == 1, "a repeat marks nothing new"); checks += 1
+        // Another request's hash is Core's refusal, never a correction.
+        do {
+            _ = try RCCRuntimeGatewayClient.correctForOfflineFixture(taskID: taskID, requestSHA256: String(repeating: "f", count: 64),
+                                                                     configuration: configuration, root: privateRoot)
+            try require(false, "a mismatched request is refused")
+        } catch RCCRuntimeGatewayClient.Failure.rpcRejected { checks += 1 }
+        try require(lines().count == 1, "a refusal writes nothing"); checks += 1
+        print("RCC owner correction, CLI arguments -> Gateway -> os1.rcc.correct -> Core -> receipt: \(checks) offline checks PASS; model/provider calls 0")
+    }
     static func main() async throws {
         let fm = FileManager.default
         let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("os1-rcc-client-fixture-\(UUID().uuidString)", isDirectory: true)
@@ -210,8 +323,10 @@ struct RCCRuntimeGatewayClientFixture {
             if passed { try? fm.removeItem(at: root) }
             else { print("Offline fixture failure evidence preserved privately: " + root.path) }
         }
+        if CommandLine.arguments.contains("--owner-correction-only") { try ownerCorrectionFixture(root: root); passed = true; return }
         try resourceProjectionFixture(root: root)
         if CommandLine.arguments.contains("--resource-projection-only") { passed = true; return }
+        try ownerCorrectionFixture(root: root)
         let plugin = root.appendingPathComponent("plugin", isDirectory: true)
         try fm.createDirectory(at: plugin, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         var pluginHashes: [String: String] = [:]
