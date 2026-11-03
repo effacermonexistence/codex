@@ -632,71 +632,115 @@ export function compileOwnerJudged(ledger, policy) {
   return {family: policy.subjective?.family ?? null, judge: policy.subjective?.judge ?? null, prior: policy.subjective?.prior ?? null,
     weight: policy.laplace.runs, cells, through_ms: ledger.through_ms ?? null, rule: policy.subjective?.rule ?? null};
 }
-/** Ship round of 449: the reader's measured confusion per reader model,
- * from its held-out readings (the committed reader input: every item's
- * reading and its DESIGN-9 label: band, the accepted skill sets, the primary
- * one first). The truth of an item is its accepted skill set equal to the
- * reading's, else its primary label. Counted per reader model:
- *  - bands: per read band, the true bands;
- *  - skills: per read skill r, the true skills the reading did NOT name
- *    (a missed skill given that r was named; a current-facts need already
- *    judges knowledge and web research), over the readings naming r;
- *  - task_skills: per read task type, the true skills (the conservative set
- *    of a reading whose skills are missing).
- * Core reads a value as material when its share exceeds tau (DESIGN-9
- * section 2) and holds the constraint over each. A reader's prompt version
- * is pinned (the host's prompt must be the measured one). */
+/** Ship rounds 1 and 2 of 449 (DESIGN-9 sections 2 and 4.1, quality first):
+ * the reader's measured confusion per reader model, as COUNTS, from its
+ * held-out readings (the committed reader input, schema 2: every item's
+ * reading and its DESIGN-9 label: band, the accepted skill sets with the
+ * primary first and, where its set labels them before the reading, the true
+ * tool need and task type). Core turns the counts into probabilities with
+ * ONE estimator (lawReaderHypotheses: the table's Laplace prior, each
+ * measured row pooled toward its parent at the prior's weight), so a row
+ * with few readings is never more certain than its parent and an unmeasured
+ * row is its parent. The truth of an item is its accepted skill set equal to
+ * the reading's, else its primary label. Counted per reader model:
+ *  - bands: per read band, the true bands; band_cells: the same per (read
+ *    band, read skill);
+ *  - misses: per read skill r, the true skills the reading did NOT name over
+ *    the readings naming r (a skill a current-facts need already judges is
+ *    never a skill miss: the read need's, or the true need's when the set
+ *    labels it, where it is that need's miss); miss_total, skill_items: the
+ *    same over every skills reading (the parent);
+ *  - cells: per (read band, read skill), the joint (true band, missed skill)
+ *    outcomes, 'B|' for none missed (the joint the hypotheses are taken
+ *    from, never a cross product of marginals);
+ *  - tools: per read tool need, the true needs (the sets that label them
+ *    only; an unlabeled set's need is unmeasured, never guessed); tool_cells:
+ *    the same per (read need, read skill); tools_items;
+ *  - task_skills: per read task type, the true skills (a reading whose skills
+ *    are missing); task_total, task_items.
+ * The reader's prompt and schema are pinned by their SHA-256 (the host's must
+ * be the measured ones: OS1ContextTests). Pure. */
 export function compileReader(reader, policy) {
-  if (!plain(reader) || reader.schema !== 1 || !plain(reader.models)) throw new Error('reader confusion schema 1 required');
+  if (!plain(reader) || reader.schema !== 2 || !plain(reader.models)) throw new Error('reader confusion schema 2 required');
   const skills = new Set(LAW_READ_SKILLS), bands = ['light', 'standard', 'deep'];
-  const tasks = ['chat', 'explain', 'design', 'write', 'action'];
+  const tasks = ['chat', 'explain', 'design', 'write', 'action'], needs = ['none', 'current_facts', 'workspace', 'execution'];
+  const form = policy.reader_uncertainty?.form;
+  if (!['every_material_and_expected', 'expected'].includes(form)) throw new Error('reader_uncertainty.form required');
   const models = {};
   for (const [model, entry] of Object.entries(reader.models)) {
     if (!/^[a-z0-9][a-z0-9._:-]{0,63}$/.test(model) || !plain(entry) || typeof entry.prompt_version !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(entry.system_prompt_sha256 ?? '') || !/^[a-f0-9]{64}$/.test(entry.schema_sha256 ?? '') ||
         !Array.isArray(entry.items) || !entry.items.length || !Array.isArray(entry.sets) || !entry.sets.length)
       throw new Error('bad reader model ' + model);
-    const setNames = new Set(entry.sets.map(set => {
-      if (!plain(set) || typeof set.name !== 'string' || !/^[a-f0-9]{64}$/.test(set.sha256 ?? '') || set.role !== 'heldout')
-        throw new Error('reader ' + model + ': every set is a frozen held-out set (name, sha256, role heldout)');
-      return set.name;
+    const setOf = new Map(entry.sets.map(set => {
+      if (!plain(set) || typeof set.name !== 'string' || !/^[a-f0-9]{64}$/.test(set.sha256 ?? '') || set.role !== 'heldout' ||
+          typeof set.tools_labeled !== 'boolean')
+        throw new Error('reader ' + model + ': every set is a frozen held-out set (name, sha256, role heldout, tools_labeled)');
+      return [set.name, set];
     }));
-    const count = () => ({});
-    const out = {prompt_version: entry.prompt_version, n: 0, bands: {}, skills: {}, task_skills: {}, sets: entry.sets.map(set => set.name)};
+    const out = {prompt_version: entry.prompt_version, system_prompt_sha256: entry.system_prompt_sha256,
+      schema_sha256: entry.schema_sha256, n: 0, bands: {}, band_cells: {}, misses: {}, miss_total: {}, skill_items: 0, cells: {},
+      tools: {}, tool_cells: {}, tools_items: 0, task_skills: {}, task_total: {}, task_items: 0,
+      sets: entry.sets.map(set => ({name: set.name, items: set.items ?? null, sampling: set.sampling ?? null}))};
     const bump = (table, key, value) => {
-      table[key] ??= {n: 0, true: count()};
-      if (value !== undefined) table[key].true[value] = (table[key].true[value] ?? 0) + 1;
+      table[key] ??= {n: 0, true: {}};
+      if (value === undefined) table[key].n++;
+      else table[key].true[value] = (table[key].true[value] ?? 0) + 1;
     };
+    const add = (table, key) => { table[key] = (table[key] ?? 0) + 1; };
     for (const item of entry.items) {
-      const read = item.read, label = item.label;
-      if (!plain(item) || !setNames.has(item.set) || !plain(read) || !plain(label) || !bands.includes(read.difficulty) ||
-          !tasks.includes(read.task_type) || !bands.includes(label.band) || !Array.isArray(label.accepted) || !label.accepted.length ||
-          !label.accepted.every(set => Array.isArray(set) && set.length && set.every(s => skills.has(s))) ||
-          (read.skills !== null && !(Array.isArray(read.skills) && read.skills.every(s => skills.has(s)))))
+      const read = item?.read, label = item?.label;
+      const set = plain(item) ? setOf.get(item.set) : undefined;
+      if (set === undefined || !plain(read) || !plain(label) || !bands.includes(read.difficulty) || !tasks.includes(read.task_type) ||
+          !needs.includes(read.needs_tools) || !bands.includes(label.band) || !Array.isArray(label.accepted) || !label.accepted.length ||
+          !label.accepted.every(s => Array.isArray(s) && s.length && s.every(x => skills.has(x))) ||
+          (read.skills !== null && !(Array.isArray(read.skills) && read.skills.length && read.skills.every(x => skills.has(x)))) ||
+          (label.needs_tools !== null && !needs.includes(label.needs_tools)) || (set.tools_labeled !== (label.needs_tools !== null)))
         throw new Error('bad reader item ' + JSON.stringify(item).slice(0, 200));
       out.n++;
-      bump(out.bands, read.difficulty); out.bands[read.difficulty].n++;
-      bump(out.bands, read.difficulty, label.band);
+      bump(out.bands, read.difficulty); bump(out.bands, read.difficulty, label.band);
       const readSet = read.skills === null ? null : [...new Set(read.skills)].sort();
-      const truth = readSet !== null && label.accepted.some(set => [...new Set(set)].sort().join() === readSet.join()) ?
+      const truth = readSet !== null && label.accepted.some(s => [...new Set(s)].sort().join() === readSet.join()) ?
         readSet : [...new Set(label.accepted[0])].sort();
-      // What the law already judges for this reading without the reader's
-      // skills: a current-facts need is a fact answer found by web research
-      // (the policy's skill rules), so those two are never 'missed' by it.
-      const derived = read.needs_tools === 'current_facts' ? ['knowledge', 'web_research'] : [];
-      out.task_skills[read.task_type] ??= {n: 0, true: count()};
-      out.task_skills[read.task_type].n++;
-      for (const s of truth) bump(out.task_skills, read.task_type, s);
+      // What the law already judges without the reader's skills: a
+      // current-facts need is a fact answer found by web research (the
+      // policy's skill rules). A miss of those two is the need's when the
+      // need was read (no miss) or truly differs where labeled (the tool
+      // confusion's), never a skill miss as well.
+      const derivedOf = need => need === 'current_facts' ? ['knowledge', 'web_research'] : [];
+      const derived = new Set([...derivedOf(read.needs_tools),
+        ...(label.needs_tools !== null && label.needs_tools !== read.needs_tools ? derivedOf(label.needs_tools) : [])]);
+      out.task_items++;
+      bump(out.task_skills, read.task_type);
+      for (const s of truth) { bump(out.task_skills, read.task_type, s); add(out.task_total, s); }
+      if (label.needs_tools !== null) {
+        out.tools_items++;
+        bump(out.tools, read.needs_tools); bump(out.tools, read.needs_tools, label.needs_tools);
+      }
       if (readSet === null) continue;
+      const missed = truth.filter(s => !readSet.includes(s) && !derived.has(s));
+      out.skill_items++;
+      for (const s of missed) add(out.miss_total, s);
       for (const r of readSet) {
-        out.skills[r] ??= {n: 0, true: count()};
-        out.skills[r].n++;
-        for (const s of truth) if (!readSet.includes(s) && !derived.includes(s)) bump(out.skills, r, s);
+        bump(out.misses, r);
+        for (const s of missed) bump(out.misses, r, s);
+        const cell = read.difficulty + '|' + r;
+        bump(out.band_cells, cell); bump(out.band_cells, cell, label.band);
+        bump(out.cells, cell);
+        if (!missed.length) bump(out.cells, cell, label.band + '|');
+        for (const s of missed) bump(out.cells, cell, label.band + '|' + s);
+        if (label.needs_tools !== null) {
+          const toolCell = read.needs_tools + '|' + r;
+          bump(out.tool_cells, toolCell); bump(out.tool_cells, toolCell, label.needs_tools);
+        }
       }
     }
     models[model] = out;
   }
-  const tau = policy.tolerance?.percentage ? 'tau/100 of the percentage tolerance' : null;
-  return {models, material: tau, rule: policy.reader_uncertainty?.rule ?? null, source: policy.reader_uncertainty?.source ?? null};
+  const materiality = policy.reader_uncertainty?.materiality;
+  if (!['joint', 'any_level'].includes(materiality)) throw new Error('reader_uncertainty.materiality required');
+  return {models, form, materiality, weight: policy.laplace.runs, prior: {failures: policy.laplace.failures, runs: policy.laplace.runs},
+    rule: policy.reader_uncertainty?.rule ?? null, source: policy.reader_uncertainty?.source ?? null};
 }
 export function compileAnchors(ledger, policy) {
   if (!(ledger.schema >= 6) || !plain(ledger.anchors) || !Array.isArray(ledger.anchors.cells))

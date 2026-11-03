@@ -35,11 +35,13 @@ const OWNER = JSON.parse(readFileSync(join(ROOT, 'scripts/fixtures/routing-law-o
 const TABLE = routingLawTable();
 const question = n => OWNER.questions.find(q => q.n === n);
 const lawOf = (q, mutate = c => c) => mutate(lawCatalog(q, q.intent));
-// Ship round of 449: the reader's measured uncertainty (held-out confusion)
-// widens what a reading must satisfy; a test of another mechanism (a ladder,
-// a price, a local start) reads its request with skills the reader never
-// measurably confused (math, medicine, a supplied document, tool work), so the
-// mechanism, not the reader's uncertainty, decides the row.
+// Ship rounds 1 and 2 of 449: the reader's measured uncertainty (held-out
+// confusion, one pooled estimator, any-level materiality) widens what a
+// reading must satisfy; a test of another mechanism (a ladder, a price, a
+// local start) reads its request with skills whose measured hypotheses still
+// admit a row below the reference on the shipped confusion (science at light:
+// the local verified start; medicine: Opus 5.5 below Fable), so the mechanism,
+// not the reader's uncertainty, decides the row.
 const readAs = (skills, extra = {}) => c => ({...c, routing_law: {...c.routing_law,
   reading: {...c.routing_law.reading, skills, ...extra}}});
 const lawAs = (q, skills, extra = {}, mutate = c => c) => lawOf(q, c => mutate(readAs(skills, extra)(c)));
@@ -489,13 +491,18 @@ test('DESIGN-9 step 1: the skills the reader names map to tiers by skill and ban
   assert.deepEqual(tiers(r('chat', 'light', 'none')), []);
   assert.deepEqual(tiers(r('explain', 'standard', 'none')), []);
   const reader = TABLE.reader.models['qwen3.5:9b'];
-  const material = (row) => Object.entries(row.true).filter(([, c]) => c / row.n > TABLE.tau.pct.tau / 100).map(([k]) => k);
+  const w = TABLE.reader.weight, root = TABLE.reader.prior.failures / TABLE.reader.prior.runs;
+  const est = (k, n, parent) => (k + w * parent) / (n + w);
+  const taskRow = reader.task_skills.explain;
   assert.deepEqual(lawReaderHypotheses(TABLE, 'local_llm:qwen3.5:9b', r('explain', 'standard', 'none')).skills,
-    LAW_READ_SKILLS.filter(s => material(reader.task_skills.explain).includes(s)));
+    LAW_READ_SKILLS.filter(s => est(taskRow.true[s] ?? 0, taskRow.n, est(reader.task_total[s] ?? 0, reader.task_items, root)) >
+      TABLE.tau.pct.tau / 100));
   assert.ok(lawReaderHypotheses(TABLE, 'local_llm:qwen3.5:9b', r('explain', 'standard', 'none')).skills.length > 1,
     'never knowledge alone');
-  assert.deepEqual(lawReaderHypotheses(TABLE, 'local_llm:qwen9:1b', r('design', 'standard', 'none')),
-    {bands: ['light', 'standard', 'deep'], skills: [...LAW_READ_SKILLS], basis: 'reader_unmeasured', measured: false});
+  const unmeasured = lawReaderHypotheses(TABLE, 'local_llm:qwen9:1b', r('design', 'standard', 'none'));
+  assert.deepEqual([unmeasured.bands, unmeasured.skills, unmeasured.basis, unmeasured.measured],
+    [['standard', 'light', 'deep'], [...LAW_READ_SKILLS], 'reader_unmeasured', false]);
+  assert.ok(unmeasured.list.every(h => h.material === true));
   // A subjective request in scope has no skill (lawSubjective); U is every
   // skill's tiers at every band; P (the owner's reference words) judges nothing.
   assert.deepEqual(lawTiers(TABLE, 'F1', r('chat', 'light', 'none'), false, true), []);
@@ -557,8 +564,8 @@ test('every fixture question (16 owner questions, 14 DESIGN-9 examples) routes t
 });
 
 test('a law route below its reference carries one escalation to its own pool\'s reference; its basis is law:<family>', () => {
-  const q = question(11); // local-first light explanation (read as math: no measured confusion)
-  const routed = routeOf(q.request, lawAs(q, ['math']));
+  const q = question(11); // local-first light explanation (read as science: a row below the reference stays admissible)
+  const routed = routeOf(q.request, lawAs(q, ['science']));
   assert.equal(routed.kind, 'law');
   assert.equal(routed.ladder.admitted_by, 'routing_law');
   assert.equal(routed.ladder.family, 'F2');
@@ -590,14 +597,14 @@ test('rollback: without routing_law (routing_policy=law_446) every owner questio
 });
 
 test('the derived exchange: a scarce pool is priced up by its own windows, never switched off; an exhausted one cannot be drawn', () => {
-  const q = question(6); // a writer (read as a design in math: Claude's sonnet@medium below its reference)
+  const q = question(6); // a writer (read as a design in medicine: Claude's opus@max below its reference)
   const at = c => clockOf(c);
-  const pooled = (claude, codex) => lawAs(q, ['math'], {}, c => ({...c, routing_law: {...c.routing_law, pools: {
+  const pooled = (claude, codex) => lawAs(q, ['medicine'], {}, c => ({...c, routing_law: {...c.routing_law, pools: {
     anthropic_shared: {observed_at_ms: at(c) - 1000, valid_until_ms: at(c) + 600_000,
       windows: [{used_percent: claude, resets_at_ms: at(c) + 0.4 * 7 * 86_400_000, window_minutes: 10080}]},
     openai_codex: {observed_at_ms: at(c) - 1000, valid_until_ms: at(c) + 600_000,
       windows: [{used_percent: codex, resets_at_ms: at(c) + 0.7 * 7 * 86_400_000, window_minutes: 10080}]}}}}));
-  const plain = routeOf(q.request, lawAs(q, ['math'])), scarce = routeOf(q.request, pooled(95, 40));
+  const plain = routeOf(q.request, lawAs(q, ['medicine'])), scarce = routeOf(q.request, pooled(95, 40));
   assert.deepEqual([scarce.law.rates.anthropic_shared.basis, scarce.law.rates.anthropic_shared.ttr], ['observed_window', 0.4]);
   const claudeRate = scarce.law.rates.anthropic_shared.rate, plainRate = plain.law.rates.anthropic_shared.rate;
   assert.ok(Math.abs(claudeRate - 0.4 / 0.05) < 1e-6 && Math.abs(plainRate - 1 / 0.6) < 1e-6);
@@ -609,20 +616,20 @@ test('the derived exchange: a scarce pool is priced up by its own windows, never
   }
   // Within the scarce pool the cheap row still beats its own reference: a rate
   // never favours the largest draw (review of 447).
-  assert.equal(plain.route, 'claude:claude-sonnet-5-5@medium');
-  assert.ok(eqOf(scarce, 'claude:claude-sonnet-5-5@medium')[3] < eqOf(scarce, 'claude:claude-fable-5-1@max')[3]);
+  assert.equal(plain.route, 'claude:claude-opus-5-5@max');
+  assert.ok(eqOf(scarce, 'claude:claude-opus-5-5@max')[3] < eqOf(scarce, 'claude:claude-fable-5-1@max')[3]);
   // Across pools the derived exchange decides. A writer below its reference
   // binds no ladder, so nothing runs after it: its E[Q] is Q alone (round 3
-  // of the 448 review, decision 2), and at 8 per Claude unit sonnet@medium is
+  // of the 448 review, decision 2), and at 8 per Claude unit opus@max is
   // still the argmin; at 40 per Claude unit (1% left, 0.4 of the week to
   // run) the Codex reference (Q alone: the top of the frontier) is.
-  assert.equal(scarce.route, 'claude:claude-sonnet-5-5@medium');
+  assert.equal(scarce.route, 'claude:claude-opus-5-5@max');
   assert.equal(scarce.law.argmin, scarce.route);
   assert.match(scarce.reason, /;law_rate_Cw_8\.0000;/);
   assert.match(scarce.reason, /;law_rate_Px_1\.1667;/); // 0.7 of the week to run, 60% left
   const scarcer = routeOf(q.request, pooled(99, 40));
   assert.equal(scarcer.route, 'codex:gpt-6-astra@ultra');
-  assert.ok(eqOf(scarcer, scarcer.route)[3] < eqOf(scarcer, 'claude:claude-sonnet-5-5@medium')[3]);
+  assert.ok(eqOf(scarcer, scarcer.route)[3] < eqOf(scarcer, 'claude:claude-opus-5-5@max')[3]);
   assert.match(scarcer.reason, /;law_rate_Cw_40\.0000;/);
   // An exhausted pool prices nothing: its rows are excluded, never chosen.
   const spent = routeOf(question(3).request, lawOf(question(3), c => ({...c, routing_law: {...c.routing_law, pools: {
@@ -636,7 +643,7 @@ test('the derived exchange: a scarce pool is priced up by its own windows, never
 
 test('one pricing (round 3 of the 448 review, decision 2): E[Q] prices the runtime\'s escalation event; the gate is the draw', () => {
   // F4 (owner question 3, read as a standard medical answer: T1 + T1F + T2P;
-  // medicine is a skill the reader never measurably confused, so a row below
+  // medicine's measured hypotheses still admit a row below
   // the reference stays admissible on every material band). A pool reference
   // is the top of the frontier and binds no ladder: nothing runs after it, so
   // its E[Q] is Q alone (448 priced a self-repair there that never runs).
@@ -669,14 +676,18 @@ test('one pricing (round 3 of the 448 review, decision 2): E[Q] prices the runti
   assert.equal(routed.route, 'claude-chat:claude-opus-5-5@xhigh');
   assert.ok(routed.law.candidates.every(([, , , eq, excluded]) => excluded !== null || eq >= eqRow - 1e-9));
   // A tie goes to the lower effort (latency is the owner's third priority):
-  // the README explanation read as math: the Sonnet 5.5 rows at medium, high,
-  // xhigh and max price the same, and medium binds.
+  // the README explanation (read as science) with the Claude pool scarce:
+  // the Codex references at max and ultra price the same, and max binds.
   const q10 = question(10);
-  const readme = routeOf(q10.request, lawAs(q10, ['math']));
-  const tied = readme.law.candidates.filter(([k, , , eq, excluded]) => excluded === null && k.startsWith('claude:claude-sonnet-5-5@') &&
+  const readme = routeOf(q10.request, lawAs(q10, ['science'], {}, c => ({...c, routing_law: {...c.routing_law, pools: {
+    anthropic_shared: {observed_at_ms: clockOf(c) - 1, valid_until_ms: clockOf(c) + 600_000,
+      windows: [{used_percent: 95, resets_at_ms: clockOf(c) + 0.4 * 604_800_000, window_minutes: 10080}]},
+    openai_codex: {observed_at_ms: clockOf(c) - 1, valid_until_ms: clockOf(c) + 600_000,
+      windows: [{used_percent: 38, resets_at_ms: clockOf(c) + 0.4 * 604_800_000, window_minutes: 10080}]}}}})));
+  const tied = readme.law.candidates.filter(([k, , , eq, excluded]) => excluded === null && k.startsWith('codex:gpt-6-astra@') &&
     Math.abs(eq - readme.law.eq) < 1e-9).map(([k]) => k.split('@')[1]);
-  assert.deepEqual(tied, ['medium', 'high', 'xhigh', 'max']);
-  assert.equal(readme.route, 'claude:claude-sonnet-5-5@medium');
+  assert.deepEqual(tied, ['max', 'ultra']);
+  assert.equal(readme.route, 'codex:gpt-6-astra@max');
   // The gate is judged on the draw (what the runtime runs), and every owner
   // question's draw is the receipt's E[Q] at the recorded headroom; a
   // writer's next step (its pool reference, which the runtime never runs:
@@ -741,7 +752,7 @@ test('every pool reference is admissible for every family; current facts follow 
   // The fixture's own reading (knowledge + web research) carries the reader's
   // measured knowledge confusion, so only a reference gives its result there.
   assert.equal(routeOf(q.request, lawOf(q)).route, q.expected_route);
-  const routed = routeOf(q.request, lawAs(q, ['web_research']));
+  const routed = routeOf(q.request, lawAs(q, ['science']));
   assert.equal(routed.law.family, 'F5a');
   assert.deepEqual(routed.law.tiers, ['T1', 'T1F', 'U1']);
   // DESIGN-9 section 2: the reference is the newest top model at maximum
@@ -750,16 +761,16 @@ test('every pool reference is admissible for every family; current facts follow 
     const reference = routed.law.candidates.find(([k]) => k === key);
     assert.deepEqual([reference[1], reference[4]], ['reference', null], key);
   }
-  // Light current facts read as web research: the 9B reader reads a light
-  // request that is truly standard 4 times in 49 (held out), a material
-  // hypothesis, so the row must give the reference's result at the light AND
-  // the standard band. Opus 5.5 at xhigh does on every tier and is the argmin
-  // (DESIGN-9 section 5's Opus low is the light band alone).
+  // Light current facts read as science: the 9B reader reads a light request
+  // that is truly standard often enough (held out, pooled estimate above
+  // tau), a material hypothesis, so the row must give the reference's result
+  // at the light AND the standard band. Opus 5.5 at xhigh does on every tier
+  // and is the argmin (DESIGN-9 section 5's Opus low is the light band alone).
   assert.deepEqual(routed.law.hypotheses.bands, ['light', 'standard']);
   assert.equal(routed.route, 'claude:claude-opus-5-5@xhigh');
   // Price-monotone substitution: Claude scarce, Codex plentiful moves F5a to
   // Codex (the Codex reference: no cheaper Codex row holds the standard band).
-  const scarce = lawAs(q, ['web_research'], {}, c => ({...c, routing_law: {...c.routing_law, pools: {
+  const scarce = lawAs(q, ['science'], {}, c => ({...c, routing_law: {...c.routing_law, pools: {
     anthropic_shared: {observed_at_ms: clockOf(c) - 1, valid_until_ms: clockOf(c) + 600_000,
       windows: [{used_percent: 95, resets_at_ms: clockOf(c) + 0.4 * 604_800_000, window_minutes: 10080}]},
     openai_codex: {observed_at_ms: clockOf(c) - 1, valid_until_ms: clockOf(c) + 600_000,
@@ -773,9 +784,9 @@ test('every pool reference is admissible for every family; current facts follow 
   assert.ok(talked.law.candidates.filter(([, form]) => form === 'reference').length >= 2);
   // With no Codex pool in the catalog the Claude rows decide alone; with only
   // the Claude reference runnable it is the argmin (no fallback needed).
-  const claudeOnly = lawAs(q, ['web_research'], {}, c => ({...c, candidates: c.candidates.filter(row => row.quota_pool !== 'openai_codex')}));
+  const claudeOnly = lawAs(q, ['science'], {}, c => ({...c, candidates: c.candidates.filter(row => row.quota_pool !== 'openai_codex')}));
   assert.equal(routeOf(q.request, claudeOnly).route, 'claude:claude-opus-5-5@xhigh');
-  const referenceOnly = lawAs(q, ['web_research'], {}, c => ({...c, candidates: c.candidates.filter(row => row.quota_pool !== 'openai_codex')
+  const referenceOnly = lawAs(q, ['science'], {}, c => ({...c, candidates: c.candidates.filter(row => row.quota_pool !== 'openai_codex')
     .map(row => row.model === 'claude-fable-5-1' && row.effort === 'max' ? row : {...row, availability: 'unavailable'})}));
   const only = routeOf(q.request, referenceOnly);
   assert.match(only.route, /claude-fable-5-1@max$/);
@@ -786,15 +797,15 @@ test('a row whose own pool reference cannot run escalates to the other pool\'s r
   const q = question(6);
   const noFable = c => ({...c, candidates: c.candidates.map(row => row.model === 'claude-fable-5-1' ?
     {...row, availability: 'unavailable'} : row)});
-  // (Each request read with a skill the reader never measurably confused, so
-  // a row below the reference stays admissible: the mechanism decides.)
-  const wrote = routeOf(q.request, lawAs(q, ['math'], {}, noFable));
-  assert.equal(wrote.route, 'claude:claude-sonnet-5-5@medium'); // a writer binds no ladder: no runnable reference needed
+  // (Each request read with skills whose measured hypotheses still admit a
+  // row below the reference, so the mechanism decides.)
+  const wrote = routeOf(q.request, lawAs(q, ['medicine'], {}, noFable));
+  assert.equal(wrote.route, 'claude:claude-opus-5-5@max'); // a writer binds no ladder: no runnable reference needed
   assert.equal(wrote.ladder, null);
   // Build 448: a local verified start escalates (repair mode) to its own
   // REVAS judge, an admissible row fixed at bind, whatever pool it is in.
   const q11 = question(11);
-  const local = lawAs(q11, ['math'], {}, noFable);
+  const local = lawAs(q11, ['science'], {}, noFable);
   const routed = routeOf(q11.request, local);
   assert.equal(routed.route, 'local:qwen3.5:9b@none');
   const judge = local.candidates.find(row => row.id === routed.ladder.reference_candidate_id);
@@ -852,9 +863,9 @@ test('round 3 (decision 4): the owner-decision class certificate never decides a
 
 test('review of 447: a request that names a file never takes the tool-less local row; every route names the rates', () => {
   const q = question(11);
-  // (Read as math, a skill the reader never measurably confused, the local
-  // verified start is the argmin; naming a file is what removes it.)
-  assert.equal(routeOf(q.request, lawAs(q, ['math'])).route, 'local:qwen3.5:9b@none');
+  // (Read as science, whose measured hypotheses still admit a row below the
+  // reference, the local verified start is the argmin; naming a file is what removes it.)
+  assert.equal(routeOf(q.request, lawAs(q, ['science'])).route, 'local:qwen3.5:9b@none');
   const named = {...q, request: 'README.md 설명해줘'};
   const law = lawOf(named, c => ({...c, request_sha256: sha(named.request)}));
   const routed = routeOf(named.request, law);
@@ -891,7 +902,7 @@ test('DESIGN-9: a cell within tau gives the reference\'s result on that tier (it
 
 test('local first: a light tool-free reading binds the local row on the first turn only; a writer never', () => {
   const q = question(11);
-  const law = lawAs(q, ['math']);
+  const law = lawAs(q, ['science']);
   assert.equal(routeOf(q.request, law).route, 'local:qwen3.5:9b@none');
   // A later turn (conversation context): the local row is not offered by the law.
   const host = {workspace: '/tmp/rcc-cls-run', context: 'earlier turn', provider_preference: 'auto',
@@ -1110,8 +1121,8 @@ async function harness(t, q, catalog, execute) {
 const tuple = ticket => `${ticket.selected_config.surface}:${ticket.selected_config.model}@${ticket.selected_config.effort}`;
 
 test('Core: the law\'s route runs, its screen delivers it, and the ledger record carries the law receipt', async t => {
-  const q = question(6); // a writer: no ladder (read as math: a row below the reference routes)
-  const catalog = lawAs(q, ['math']);
+  const q = question(6); // a writer: no ladder (read as medicine: a row below the reference routes)
+  const catalog = lawAs(q, ['medicine']);
   const expected = routeOf(q.request, catalog);
   assert.equal(expected.kind, 'law');
   const {done, tickets, ledger, text} = await harness(t, q, catalog, ticket => completed(ticket));
@@ -1139,9 +1150,10 @@ const Q2_REPAIRED = '리스트와 튜플 모두 인덱스(t[0])와 슬라이싱�
 
 test('build 448, DESIGN-9: the local row is admissible only by (o), (a) or (c); otherwise it starts only as a priced REVAS verified start', () => {
   const q = question(11);
-  // Read as math (a skill the reader never measurably confused): the light
-  // explanation's local verified start is the argmin, judged by Sonnet 5.5.
-  const law = lawAs(q, ['math']), check = 'claude-chat:claude-sonnet-5-5@medium';
+  // Read as science (its measured hypotheses still admit a row below the
+  // reference): the light explanation's local verified start is the argmin,
+  // judged by Opus 5.5 at xhigh, the cheapest admissible check.
+  const law = lawAs(q, ['science']), check = 'claude-chat:claude-opus-5-5@xhigh';
   const routed = routeOf(q.request, law);
   assert.equal(routed.route, 'local:qwen3.5:9b@none');
   const local = routed.law.candidates.find(([key]) => key === routed.route);
@@ -1213,7 +1225,7 @@ test('build 448: REVAS prompts and verdicts: one byte-identical prefix, a first-
 
 test('build 448 (live q2): the REVAS check catches the local draft\'s factual error; repair mode at the same row fixes only it', async t => {
   const q = question(11);
-  const law = lawAs(q, ['math']); // the local verified start's reading (no measured skill confusion)
+  const law = lawAs(q, ['science']); // the local verified start's reading (a row below the reference stays admissible)
   const routed = routeOf(q.request, law);
   const judge = law.candidates.find(row => row.id === routed.ladder.verifier.candidate_id);
   const {done, tickets, ledger, text, saved} = await harness(t, q, law, (ticket, n) =>
@@ -1253,7 +1265,7 @@ test('build 448 (live q2): the REVAS check catches the local draft\'s factual er
 
 test('build 448: a REVAS pass adopts the local draft as produced; no verdict escalates in full; the runtime learns', async t => {
   const q = question(11);
-  const law = lawAs(q, ['math']); // the local verified start's reading (no measured skill confusion)
+  const law = lawAs(q, ['science']); // the local verified start's reading (a row below the reference stays admissible)
   const passed = await harness(t, q, law, (ticket, n) => completed(ticket, {output: n === 1 ? 'a correct local answer' : 'REVAS: PASS'}));
   assert.equal(passed.tickets.length, 2);
   assert.equal(passed.done.result.output, 'a correct local answer');
@@ -1284,7 +1296,7 @@ test('build 448: p_fail learning moves E[Q] a priori (DESIGN-6 O5.3): judged REV
   // the a-priori move is shown on the local verified start (F2, owner
   // question 11): its REVAS checks are its judged outcomes.
   const q = question(11);
-  const catalog = lawAs(q, ['math']); // the local verified start's reading (no measured skill confusion)
+  const catalog = lawAs(q, ['science']); // the local verified start's reading (a row below the reference stays admissible)
   const prior = routeOf(q.request, catalog);
   assert.equal(prior.route, 'local:qwen3.5:9b@none');
   const plan = hostPlan(runtimeTask(q, catalog), catalog);
@@ -1320,7 +1332,7 @@ test('build 448: p_fail learning moves E[Q] a priori (DESIGN-6 O5.3): judged REV
 
 test('Core: a failed screen on a read-only law route escalates exactly once to the reference fixed at bind', async t => {
   const q = question(11); // a light explanation: the local law route, below its reference
-  const law = lawAs(q, ['math']); // (read with no measured skill confusion)
+  const law = lawAs(q, ['science']); // (read so that a row below the reference stays admissible)
   const routed = routeOf(q.request, law);
   assert.equal(routed.kind, 'law');
   const reference = law.candidates.find(row => row.id === routed.ladder.reference_candidate_id);
@@ -1826,8 +1838,8 @@ test('review of round 3, DESIGN-9: small talk is the local row\'s on its first t
   // an OS-1 status question (F2, owner question 11, read with no measured
   // skill confusion so the local verified start is its argmin).
   const q11 = question(11);
-  assert.equal(hostRoute(q11, lawAs(q11, ['math'])).route, 'local:qwen3.5:9b@none');
-  const asked = lawAs(q11, ['math'], {}, c => ({...c, request_profile: {...c.request_profile,
+  assert.equal(hostRoute(q11, lawAs(q11, ['science'])).route, 'local:qwen3.5:9b@none');
+  const asked = lawAs(q11, ['science'], {}, c => ({...c, request_profile: {...c.request_profile,
     signals: [...new Set([...c.request_profile.signals, 'status_question'])].sort()}}));
   assert.notEqual(hostRoute(q11, asked).route, 'local:qwen3.5:9b@none');
 });
@@ -1852,7 +1864,7 @@ test('review of round 3 (decision 2): a verified start prices the structural scr
   // The local verified start (F2, owner question 11): an unsound draft skips
   // the check and is answered in full at the judge, at the local row's screen rate.
   const q11 = question(11);
-  const law = lawAs(q11, ['math']); // (read with no measured skill confusion: the verified start routes)
+  const law = lawAs(q11, ['science']); // (read so that the verified start routes)
   const routed = routeOf(q11.request, law);
   const judge = law.candidates.find(row => row.id === routed.ladder.verifier.candidate_id);
   const ps = lawScreenPFail(TABLE, {model: 'qwen3.5:9b', effort: 'none'}, null);
@@ -2182,7 +2194,8 @@ test('review of 449: only a subjective request inside its scope has no skill and
     assert.deepEqual([r.law.family, r.law.skills, r.law.tiers, r.law.owner_judged], ['F1', ['knowledge:answer'], ['T1', 'T1F'], undefined],
       request);
     assert.equal(r.law.hypotheses.basis, 'skills_read', request);
-    assert.ok(r.law.hypotheses.skills.includes('knowledge') && r.law.hypotheses.skills.length > 1, request);
+    assert.deepEqual(r.law.hypotheses.skills, ['knowledge'], request);
+    assert.ok(r.law.hypotheses.judged.filter(h => h.kind === 'skill').length > 1, request);
     assert.notEqual(r.route, 'local:qwen3.5:9b@none', request);
     assert.equal(lawSubjective(TABLE, 'F1', runtimeTask({...q, request}, law), law), false, request);
   }
@@ -2199,7 +2212,7 @@ test('review of 449: only a subjective request inside its scope has no skill and
 });
 
 test('review of 449: a row admitted on an inferred score keeps it only while the ledger shows it within tau of its reference', () => {
-  const q = question(11), law = lawAs(q, ['math']); // (read with no measured skill confusion)
+  const q = question(11), law = lawAs(q, ['science']); // (read so that a row below the reference stays admissible)
   const route = learned => {
     const task = runtimeTask(q, law);
     const plan = hostPlan(task, law, {lawLearned: learned});
@@ -2207,16 +2220,16 @@ test('review of 449: a row admitted on an inferred score keeps it only while the
     const {routes} = resolveRoutePlan(plan, task, law, at, {lawLearned: learned});
     return routes[plan.nodes[0].id].law;
   };
-  const sonnet = receipt => receipt.candidates.find(([key]) => key === 'claude-chat:claude-sonnet-5-5@medium');
+  const sonnet = receipt => receipt.candidates.find(([key]) => key === 'claude-chat:claude-opus-5-5@xhigh');
   const before = route(null);
   assert.match(sonnet(before)[1], /^b:.*\*/, 'admitted on inferred (marked) values');
   // One judged failure of it in the family: its judged rate (from the
   // reference's, moved at the prior's weight) leaves tau: withdrawn.
-  const failed = route(new Map([['claude-sonnet-5-5@medium|' + before.family, {runs: 1, failures: 1}]]));
+  const failed = route(new Map([['claude-opus-5-5@xhigh|' + before.family, {runs: 1, failures: 1}]]));
   assert.match(sonnet(failed)[1], /^x:.*ledger=fail\[\+\d/);
   assert.equal(sonnet(failed)[4], 'no_evidence');
   // Passes keep it.
-  assert.match(sonnet(route(new Map([['claude-sonnet-5-5@medium|' + before.family, {runs: 5, failures: 0}]])))[1], /^b:/);
+  assert.match(sonnet(route(new Map([['claude-opus-5-5@xhigh|' + before.family, {runs: 5, failures: 0}]])))[1], /^b:/);
 });
 
 test('review of 449, Core: the owner corrects a delivered small-talk reply; the correction is a failure, learned at once and after a restart', async t => {
@@ -2299,41 +2312,128 @@ test('review of 449: the release gate checks the constraint on hand-labeled read
 });
 
 // ---- Ship round of 449 (owner order: quality first, then quota, then latency).
-test('ship of 449: the reading\'s measured uncertainty: every material band and missed skill, from the held-out confusion', () => {
+test('ship of 449: the reading\'s measured uncertainty: one estimator (pooled toward the parent), the joint hypotheses and the reviewer\'s misreads', () => {
   const reader = TABLE.reader.models['qwen3.5:9b'];
   assert.equal(reader.prompt_version, 'local_cls_v5_read1_sub2');
-  const tau = TABLE.tau.pct.tau / 100;
-  const material = row => Object.entries(row?.true ?? {}).filter(([, c]) => c / row.n > tau).map(([k]) => k);
+  assert.equal(TABLE.reader.form, 'every_material_and_expected');
+  assert.equal(TABLE.reader.materiality, 'any_level');
+  const w = TABLE.reader.weight, root = TABLE.reader.prior.failures / TABLE.reader.prior.runs, m = TABLE.tau.pct.tau / 100;
+  assert.equal(w, TABLE.p_fail.prior.runs, 'the table\'s Laplace weight, no other constant');
+  const est = (k, n, parent) => (k + w * parent) / (n + w);
   const r = (task_type, difficulty, needs_tools, skills) => ({task_type, difficulty, needs_tools, domain: 'general', skills});
-  // Bands: the read band and every band above tau given it (light was
-  // standard 4 of 49 times on the held-out sets).
-  for (const band of ['light', 'standard', 'deep']) {
-    const h = lawReaderHypotheses(TABLE, 'local_llm:qwen3.5:9b', r('explain', band, 'none', ['math']));
-    assert.deepEqual(h.bands, ['light', 'standard', 'deep'].filter(b => b === band || material(reader.bands[band]).includes(b)), band);
+  const h = (...args) => lawReaderHypotheses(TABLE, 'local_llm:qwen3.5:9b', r(...args));
+  const p = (hyp, kind, band, extra = null) => hyp.list.find(x => x.kind === kind && x.band === band &&
+    (extra === null || x.skill === extra || x.need === extra));
+  // ONE estimator: a missed skill given a read skill is pooled toward its
+  // parent (every skills reading), so a row with few readings and no observed
+  // miss is never certain, and never more certain than its parent.
+  const parent = s => est(reader.miss_total[s] ?? 0, reader.skill_items, root);
+  for (const read of ['tool_gui', 'web_research', 'medicine', 'writing_document']) {
+    const row = reader.misses[read];
+    for (const s of LAW_READ_SKILLS.filter(x => x !== read)) {
+      const value = est(row.true[s] ?? 0, row.n, parent(s));
+      assert.ok(value > 0, read + ' -> ' + s + ' is never certain');
+      if (!(row.true[s] > 0)) assert.ok(value <= parent(s) + 1e-12 && value >= parent(s) * w / (row.n + w) - 1e-12, read + ' ' + s);
+    }
   }
-  assert.ok(lawReaderHypotheses(TABLE, 'local_llm:qwen3.5:9b', r('explain', 'light', 'none', ['math'])).bands.includes('standard'));
-  // Skills: a skill with no measured miss adds none; knowledge read adds every
-  // skill it measurably missed (medicine, math, a supplied document...).
-  assert.deepEqual(lawReaderHypotheses(TABLE, 'local_llm:qwen3.5:9b', r('explain', 'light', 'none', ['math'])).skills, ['math']);
-  const knowledge = lawReaderHypotheses(TABLE, 'local_llm:qwen3.5:9b', r('explain', 'standard', 'none', ['knowledge']));
-  assert.deepEqual(knowledge.skills, LAW_READ_SKILLS.filter(s => s === 'knowledge' || material(reader.skills.knowledge).includes(s)));
-  assert.ok(knowledge.skills.includes('writing_document') && knowledge.skills.includes('medicine'));
+  // An unmeasured row is its parent: a band given a read skill no reading named
+  // at that band is the band given the read band.
+  const bandParent = b => est(reader.bands.light.true[b] ?? 0, reader.bands.light.n,
+    est(Object.values(reader.bands).reduce((sum, row) => sum + (row.true[b] ?? 0), 0), reader.n, root));
+  assert.equal(reader.band_cells['light|tool_gui']?.true?.deep ?? 0, 0);
+  const gui = h('action', 'light', 'execution', ['tool_gui']);
+  assert.ok(p(gui, 'band', 'deep').p > 0, 'a band never observed is a probability, never zero');
+  assert.ok(Math.abs(bandParent('deep') - est(0, 0, bandParent('deep'))) < 1e-12);
+  // The hypotheses: the read one, every other band, every (band, missed
+  // skill) from the JOINT cell, every (band, true tool need); probabilities.
+  const knowledge = h('explain', 'light', 'none', ['knowledge']);
   assert.equal(knowledge.basis, 'skills_read');
+  assert.deepEqual(knowledge.skills, ['knowledge']);
+  assert.deepEqual(knowledge.list[0], {kind: 'read', band: 'light', skills: ['knowledge'], needs_tools: 'none', p: knowledge.list[0].p, material: true});
+  assert.equal(knowledge.list.filter(x => x.kind === 'band').length, 2);
+  assert.equal(knowledge.list.filter(x => x.kind === 'skill').length, 3 * (LAW_READ_SKILLS.length - 1));
+  assert.equal(knowledge.list.filter(x => x.kind === 'tools').length, 3 * 3);
+  assert.ok(Math.abs(knowledge.list.filter(x => x.kind === 'read' || x.kind === 'band').reduce((sum, x) => sum + x.p, 0) - 1) < 1e-9);
+  // The joint, not the product: (light, medicine) is the cell's own count.
+  const cell = reader.cells['light|knowledge'];
+  assert.ok(cell.true['light|medicine'] > 0);
+  const pMissMed = est(reader.misses.knowledge.true.medicine ?? 0, reader.misses.knowledge.n, parent('medicine'));
+  const pLight = est(reader.band_cells['light|knowledge'].true.light ?? 0, reader.band_cells['light|knowledge'].n,
+    est(reader.bands.light.true.light ?? 0, reader.bands.light.n, est(Object.values(reader.bands).reduce((sum, row) => sum + (row.true.light ?? 0), 0), reader.n, root)));
+  assert.ok(Math.abs(p(knowledge, 'skill', 'light', 'medicine').p - est(cell.true['light|medicine'], cell.n, pLight * pMissMed)) < 1e-12);
+  // any_level materiality (the out-of-sample evidence, ship round 2): a pair
+  // is material when the joint is or when both marginals are (Frechet): a
+  // light knowledge reading is judged at standard on every skill its reading
+  // measurably misses (the review's F04 and F12 out-of-sample misreads:
+  // standard hard reasoning, standard coding).
+  assert.ok(p(knowledge, 'band', 'standard').material);
+  for (const s of ['coding', 'hard_reasoning', 'medicine', 'math', 'writing_document'])
+    assert.ok(p(knowledge, 'skill', 'standard', s).material, 'standard+' + s);
+  // The reviewer's blocker F08 (medicine at standard, tools none, truly a
+  // current-facts question): the measured tool confusion makes a true
+  // current-facts need material, so U1 is judged.
+  const medicine = h('explain', 'standard', 'none', ['medicine']);
+  assert.ok(p(medicine, 'tools', 'standard', 'current_facts').material);
+  const judged = lawReadJudged(TABLE, 'F4', r('explain', 'standard', 'none', ['medicine']), medicine);
+  assert.ok(judged.some(j => j.need === 'current_facts' && j.band === 'standard' && j.tiers.includes('U1') && j.material));
+  const sol = lawReadEvidence(TABLE, judged, 'openai_codex', 'gpt-6.1-sol', 'max', null, null);
+  assert.equal(sol.form, 'none', 'Sol 6.1 max fails U1 on the material current-facts hypothesis: ' + JSON.stringify(sol.tiers));
+  assert.equal(sol.hypothesis, 'standard:current_facts');
   // No band (no reading: family U) and a subjective request: no hypotheses.
   assert.equal(lawReaderHypotheses(TABLE, 'none', null), null);
   assert.equal(lawReaderHypotheses(TABLE, 'local_llm:qwen3.5:9b', r('chat', 'light', 'none', ['knowledge']), {subjective: true}), null);
-  // Every hypothesis is judged: a row within tau at the read band but not at
-  // a material other band is no evidence (form none, the failing band named).
-  const judged = lawReadJudged(TABLE, 'F2', r('explain', 'light', 'none', ['math']),
-    lawReaderHypotheses(TABLE, 'local_llm:qwen3.5:9b', r('explain', 'light', 'none', ['math'])));
-  assert.deepEqual(judged.map(j => j.band), ['light', 'standard']);
-  const light = lawEvidence(TABLE, ['T3M'], 'anthropic_shared', 'claude-sonnet-5-5', 'low', null, {band: 'light'});
-  const both = lawReadEvidence(TABLE, judged, 'anthropic_shared', 'claude-sonnet-5-5', 'low', null, null);
-  assert.equal(light.form, 'b', 'Sonnet low passes the light band (saturated)');
-  assert.equal(both.form, 'none', 'and fails the standard band the reader may have misread');
-  assert.equal(both.hypothesis_band, 'standard');
-  assert.ok(both.tiers.some(([tier, state]) => tier === 'T3M@standard' && state === 'fail'), JSON.stringify(both.tiers));
-  assert.equal(lawReadEvidence(TABLE, judged, 'anthropic_shared', 'claude-sonnet-5-5', 'medium', null, null).form, 'b');
+  // A reader model the confusion never measured: every band and every skill, each material.
+  const unmeasured = lawReaderHypotheses(TABLE, 'local_llm:qwen9:1b', r('design', 'standard', 'none', ['math']));
+  assert.equal(unmeasured.basis, 'reader_unmeasured');
+  assert.deepEqual(unmeasured.skills, [...LAW_READ_SKILLS]);
+  assert.ok(unmeasured.list.every(x => x.material) && unmeasured.list.length === 3);
+  void m;
+});
+
+test('ship of 449: the expected deficit budgets every hypothesis jointly; a gap costs the whole scale; form expected is DESIGN-9 section 2 alone', () => {
+  const r = (task_type, difficulty, needs_tools, skills) => ({task_type, difficulty, needs_tools, domain: 'general', skills});
+  const tau = TABLE.tau.pct.tau;
+  const scale = 100 / tau;
+  // Synthetic judged hypotheses: one read hypothesis within tau, one
+  // immaterial hypothesis whose row has no evidence (a gap): its probability
+  // times the whole scale enters the expectation, never ignored.
+  const read = {kind: 'read', band: 'light', p: 0.99, material: true, tiers: ['T1']};
+  const passing = lawEvidence(TABLE, ['T1'], 'anthropic_shared', 'claude-opus-5-5', 'max', null, {band: 'light'});
+  assert.equal(passing.form, 'b');
+  const gapTiers = ['T2'];
+  const gap = lawEvidence(TABLE, gapTiers, 'anthropic_shared', 'claude-opus-5-5', 'max', null, {band: 'deep'});
+  assert.equal(gap.form, 'none');
+  const small = (tau / 100) * 0.9; // below materiality
+  const pass = lawReadEvidence(TABLE, [read, {kind: 'band', band: 'deep', p: small / 100, material: false, tiers: gapTiers}],
+    'anthropic_shared', 'claude-opus-5-5', 'max', null, null);
+  assert.equal(pass.form, 'b');
+  assert.ok(pass.tiers.some(([tier, state]) => tier === 'E' && state === 'pass'));
+  const fail = lawReadEvidence(TABLE, [read, {kind: 'band', band: 'deep', p: small, material: false, tiers: gapTiers},
+    {kind: 'band', band: 'standard', p: small, material: false, tiers: gapTiers}], 'anthropic_shared', 'claude-opus-5-5', 'max', null, null);
+  assert.ok(small * scale < 1 && 2 * small * scale > 1 - 0.99 * Math.max(0, passing.worst), 'each alone within tau, together not');
+  assert.equal(fail.form, 'none', 'immaterial hypotheses are budgeted jointly: ' + JSON.stringify(fail.tiers));
+  assert.ok(fail.tiers.some(([tier, state]) => tier === 'E' && state === 'fail'));
+  // Form expected (the owner's alternative): only the expectation decides;
+  // the shipped form also refuses a row that fails a material hypothesis.
+  const expectedOnly = {...TABLE, reader: {...TABLE.reader, form: 'expected'}};
+  const depth = e => e.form === 'b' ? Math.min(scale, Math.max(0, e.worst)) : e.gap ? scale : Math.min(scale, Math.max(0, e.worst));
+  let distinguished = 0;
+  for (const [model, effort] of [['claude-opus-5-5', 'low'], ['claude-opus-5-5', 'medium'], ['claude-opus-5-5', 'high'], ['claude-sonnet-5-5', 'max'],
+    ['claude-sonnet-5-5', 'high'], ['claude-opus-5-5', 'xhigh']]) {
+    const atRead = lawEvidence(TABLE, ['T1'], 'anthropic_shared', model, effort, null, {band: 'light'});
+    const atStandard = lawEvidence(TABLE, ['T1'], 'anthropic_shared', model, effort, null, {band: 'standard'});
+    const hyps = [{...read}, {kind: 'band', band: 'standard', p: 0.05, material: true, tiers: ['T1']}];
+    hyps[0].p = 0.95;
+    const E = 0.95 * depth(atRead) + 0.05 * depth(atStandard);
+    const strict = lawReadEvidence(TABLE, hyps, 'anthropic_shared', model, effort, null, null);
+    const loose = lawReadEvidence(expectedOnly, hyps, 'anthropic_shared', model, effort, null, null);
+    assert.equal(loose.form === 'none', E > 1 + 1e-9, model + '@' + effort + ' expected form: E ' + E);
+    assert.equal(strict.form === 'none', E > 1 + 1e-9 || atRead.form === 'none' || atStandard.form === 'none', model + '@' + effort + ' shipped form');
+    if (loose.form !== 'none' && strict.form === 'none') distinguished++;
+    if (loose.form !== 'none') assert.ok(Math.abs(loose.expected - Math.round(E * 1000) / 1000) < 1e-9);
+  }
+  assert.ok(distinguished >= 1, 'the two forms differ on some row (the owner\'s decision is real)');
+  void r;
 });
 
 test('ship of 449: a misread never silently lowers quality: DESIGN-9 J read as knowledge still gets a route that passes W1', () => {
@@ -2345,8 +2445,8 @@ test('ship of 449: a misread never silently lowers quality: DESIGN-9 J read as k
   const misread = lawOf(q, c => ({...c, routing_law: {...c.routing_law, reader: 'local_llm:qwen3.5:9b',
     reading: {task_type: 'explain', difficulty: 'standard', needs_tools: 'none', domain: 'general', skills: ['knowledge']}}}));
   const routed = routeOf(q.request, misread);
-  assert.ok(routed.law.hypotheses.skills.includes('writing_document'), JSON.stringify(routed.law.hypotheses));
-  assert.ok(routed.law.hypotheses.judged.some(({tiers}) => tiers.includes('W1')));
+  assert.ok(routed.law.hypotheses.judged.some(({skill, tiers}) => skill === 'writing_document' && tiers.includes('W1')),
+    JSON.stringify(routed.law.hypotheses));
   const held = constraintOf(routed, {band: 'standard', skills: ['writing_document'], task_type: 'explain', needs_tools: 'none'}, TABLE);
   assert.equal(held.ok, true, routed.route + ' ' + held.why);
 });
@@ -2357,10 +2457,13 @@ test('ship of 449: a missing skills reading takes its task type\'s material skil
     reading: {task_type: 'explain', difficulty: 'standard', needs_tools: 'none', domain: 'general'}}}));
   const routed = routeOf(q.request, missing);
   const reader = TABLE.reader.models['qwen3.5:9b'];
-  const material = Object.entries(reader.task_skills.explain.true).filter(([, c]) => c / reader.task_skills.explain.n > TABLE.tau.pct.tau / 100)
-    .map(([k]) => k);
+  const w = TABLE.reader.weight, root = TABLE.reader.prior.failures / TABLE.reader.prior.runs;
+  const est = (k, n, parent) => (k + w * parent) / (n + w);
+  const row = reader.task_skills.explain;
+  const material = LAW_READ_SKILLS.filter(s => est(row.true[s] ?? 0, row.n, est(reader.task_total[s] ?? 0, reader.task_items, root)) >
+    TABLE.tau.pct.tau / 100);
   assert.equal(routed.law.hypotheses.basis, 'skills_missing_task_type');
-  assert.deepEqual(routed.law.hypotheses.skills, LAW_READ_SKILLS.filter(s => material.includes(s)));
+  assert.deepEqual(routed.law.hypotheses.skills, material);
   assert.ok(routed.law.skills.length > 1, 'never knowledge alone: ' + routed.law.skills.join('+'));
 });
 

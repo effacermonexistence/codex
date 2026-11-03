@@ -73,11 +73,12 @@ function completed(ticket, patch = {}) {
     task_verified: false, task_quality: 'execution_only', parity_state: 'unverified', output: 'fixture answer',
     native_receipt: '/private/fixture/' + ticket.attempt_id, native_summary: null, native_turn_terminated: true, ...patch};
 }
-/** A reading of the same request whose skill the reader never measurably
- * confused (ship round of 449: the mechanism, not the reader's uncertainty,
- * decides the row). */
-const readMath = catalog => ({...catalog, routing_law: {...catalog.routing_law,
-  reading: {...catalog.routing_law.reading, skills: ['math']}}});
+/** A reading of the same request whose measured hypotheses still admit a
+ * row below the reference on the shipped confusion (ship rounds 1 and 2 of
+ * 449: science at light; the mechanism, not the reader's uncertainty, decides
+ * the row). */
+const readScience = catalog => ({...catalog, routing_law: {...catalog.routing_law,
+  reading: {...catalog.routing_law.reading, skills: ['science']}}});
 /** The catalog the host builds for owner question q, observed now. */
 export function freshCatalog(q, mutate = catalog => catalog) {
   const catalog = mutate(lawCatalog(q, q.intent));
@@ -158,14 +159,14 @@ export const FLOWS = {
   // read as knowledge, its measured confusion leaves only the references.
   async verified_pass() {
     const q = question(11);
-    const {snapshot, tickets} = await runFlow(q, freshCatalog(q, readMath), (ticket, n) =>
+    const {snapshot, tickets} = await runFlow(q, freshCatalog(q, readScience), (ticket, n) =>
       completed(ticket, {output: n === 1 ? 'a correct local answer' : 'REVAS: PASS'}));
     return {flow: 'verified_pass', dispatches: tickets.length, snapshot,
       routes: tickets.map(t => `${t.selected_config.surface}:${t.selected_config.model}@${t.selected_config.effort}`)};
   },
   async verified_repair() {
     const q = question(11);
-    const {snapshot, tickets} = await runFlow(q, freshCatalog(q, readMath), (ticket, n) =>
+    const {snapshot, tickets} = await runFlow(q, freshCatalog(q, readScience), (ticket, n) =>
       completed(ticket, {output: n === 1 ? Q2_DRAFT : n === 2 ? 'REVAS: FAIL\n1. a tuple is indexed like a list' : Q2_REPAIRED}));
     return {flow: 'verified_repair', dispatches: tickets.length, snapshot,
       routes: tickets.map(t => `${t.selected_config.surface}:${t.selected_config.model}@${t.selected_config.effort}`)};

@@ -25,6 +25,18 @@ func runRoutingLawFixtures() throws {
     try check(digest == RoutingLaw.tableSHA256, "Resources/routing-law-table.json hashes to RoutingLaw.tableSHA256")
     let core = try String(contentsOf: root.appendingPathComponent("Resources/openclaw-os1-bridge/rcc-runtime.mjs"), encoding: .utf8)
     try check(core.contains("export const ROUTING_LAW_TABLE_SHA256 = '\(RoutingLaw.tableSHA256)';"), "Core pins the same table")
+    // Ship review of 449: the reader confusion the law holds the constraint
+    // with was measured on THIS host's reading prompt and schema, byte for
+    // byte (a prompt edit without a re-measurement voids misread safety).
+    let hex = { (text: String) in SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
+    let table = try XCTUnwrap(try JSONSerialization.jsonObject(with: tableBytes) as? [String: Any])
+    let readerModels = try XCTUnwrap((table["reader"] as? [String: Any])?["models"] as? [String: [String: Any]])
+    try check(!readerModels.isEmpty && readerModels.values.allSatisfy { model in
+        model["prompt_version"] as? String == L.promptVersion &&
+            model["system_prompt_sha256"] as? String == hex(L.readingSystemPrompt) &&
+            model["schema_sha256"] as? String == hex(L.readingSchemaJSON) },
+        "every measured reader is the host's prompt \(L.promptVersion): sha256(readingSystemPrompt) \(hex(L.readingSystemPrompt)), " +
+        "sha256(readingSchemaJSON) \(hex(L.readingSchemaJSON))")
 
     // ---- The switch: environment, file, default; an invalid file runs the default, visibly.
     let home = FileManager.default.temporaryDirectory.appendingPathComponent("os1-routing-law-\(UUID().uuidString)")

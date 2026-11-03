@@ -93,8 +93,12 @@ public enum LocalRequestClassifier {
     /// system prefix the server restores from its prompt cache, and its
     /// compact answer is about 25 tokens instead of 55. The subject call (a
     /// status-shaped request) stays separate. Chosen on a development set
-    /// (the fixture's 30 requests excluded) and frozen before its held-out
-    /// confusion was measured (artifacts OS1_ROUTING_20261027/law449/ship/reader).
+    /// (review 1's 44 labeled skills items and the 447 intent set, which
+    /// carried 9 of the owner fixture's requests as intent items; ship review:
+    /// rescored without them, 77 items, every variant's scores and the choice
+    /// are unchanged: artifacts law449/ship2/reader/dev-fixture-free-scores.txt)
+    /// and frozen before its held-out confusion was measured (artifacts
+    /// OS1_ROUTING_20261027/law449/ship/reader, ship2/reader).
     public static let promptVersion = "local_cls_v5_read1_sub2"
     public static let chatEndpoint = RoutingOrderInterpreter.endpoint
 
