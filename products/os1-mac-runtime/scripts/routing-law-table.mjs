@@ -413,14 +413,41 @@ export function tauOfUnit(tau, unit) {
 
 const poolOf = (policy, provider) => policy.pools[provider];
 /** The reference's best confirmed score per benchmark of a tier and pool, at
- * any effort (a non-dispatchable label included: the conservative top), and
+ * any effort (a non-dispatchable label included: the conservative top), or,
+ * where no reference effort is measured on it (ship review 3 of 449), its
+ * reference effort's score inferred by the step from the nearest measured
+ * effort below when that is higher (the bar never below its own effort), and
  * the benchmarks a dispatchable cell is scored on (DESIGN-7 §1.2: the tier's
  * published benchmarks), restricted to the units with a tau. */
-function referenceBenchmarks(pool, reference, tau) {
+function referenceBenchmarks(pool, reference, tau, order = null, referenceEfforts = []) {
   const best = {};
   for (const b of pool.benchmarks) {
     const scores = pool.cells.filter(c => c.model === reference && Number.isFinite(c.scores[b.alias])).map(c => c.scores[b.alias]);
-    if (scores.length) best[b.alias] = b.lower_better ? Math.min(...scores) : Math.max(...scores);
+    if (!scores.length) continue;
+    best[b.alias] = b.lower_better ? Math.min(...scores) : Math.max(...scores);
+    // Ship review 3 of 449 (minor, quality first): the reference is the BAR.
+    // At a reference effort the evidence does not measure, its score is
+    // inferred by DESIGN-9 section 4.3.1's own step (one effort step = tau)
+    // from the nearest measured effort below it, in the direction that never
+    // lowers the bar (a candidate is never credited above a measured effort;
+    // the bar is never taken below its own effort's inferred score).
+    // Only where NO reference effort is measured on the benchmark (a
+    // measured reference effort is the bar as measured).
+    const step = tauOfUnit(tau, b.unit_kind);
+    if (!Array.isArray(order) || step === null || pool.cells.some(c => c.model === reference &&
+        referenceEfforts.includes(c.effort) && Number.isFinite(c.scores[b.alias]))) continue;
+    for (const effort of referenceEfforts) {
+      const at = order.indexOf(effort);
+      if (at < 0) continue;
+      const below = pool.cells.filter(c => c.model === reference && Number.isFinite(c.scores[b.alias]) && order.indexOf(c.effort) >= 0 &&
+        order.indexOf(c.effort) < at).sort((x, y) => order.indexOf(y.effort) - order.indexOf(x.effort))[0];
+      if (!below) continue;
+      const steps = at - order.indexOf(below.effort);
+      const raw = b.lower_better ? below.scores[b.alias] - step * steps : below.scores[b.alias] + step * steps;
+      // A percentage stays on its scale.
+      const inferred = round(b.unit_kind === 'elo' ? raw : Math.min(100, Math.max(0, raw)), 4);
+      best[b.alias] = b.lower_better ? Math.min(best[b.alias], inferred) : Math.max(best[b.alias], inferred);
+    }
   }
   const dispatchable = pool.cells.filter(c => DISPATCHABLE.has(c.effort));
   return pool.benchmarks.filter(b => Object.hasOwn(best, b.alias) && tauOfUnit(tau, b.unit_kind) !== null &&
@@ -495,9 +522,12 @@ export function compileCapability(evidence, tau, policy, profiles) {
     for (const [provider, pool] of Object.entries(tier.pools)) {
       const poolName = poolOf(policy, provider), reference = policy.references[poolName];
       if (!poolName || pool.reference !== reference) continue;
-      const benchmarks = referenceBenchmarks(pool, reference, tau);
-      if (!benchmarks.length) continue;
       const order = efforts[poolName];
+      const rule = policy.reference_score_inference?.rule;
+      if (!['step_up_where_unmeasured', 'measured'].includes(rule)) throw new Error('reference_score_inference.rule required');
+      const benchmarks = referenceBenchmarks(pool, reference, tau, rule === 'step_up_where_unmeasured' ? order : null,
+        policy.reference_efforts?.[poolName] ?? []);
+      if (!benchmarks.length) continue;
       const measured = new Map(); // model@effort -> {alias: score}
       for (const cell of pool.cells) {
         if (!DISPATCHABLE.has(cell.effort)) continue;
@@ -655,7 +685,11 @@ export function compileOwnerJudged(ledger, policy) {
  *    from, never a cross product of marginals);
  *  - tools: per read tool need, the true needs (the sets that label them
  *    only; an unlabeled set's need is unmeasured, never guessed); tool_cells:
- *    the same per (read need, read skill); tools_items;
+ *    the same per (read need, read skill); tools_items; tool_band_cells (ship
+ *    review 3 of 449): per (read need, read band, read skill), the joint
+ *    (true band, true need) outcomes, so a tool hypothesis is taken from the
+ *    measured joint as a skill hypothesis is (cells), never a product of
+ *    marginals;
  *  - task_skills: per read task type, the true skills (a reading whose skills
  *    are missing); task_total, task_items.
  * The reader's prompt and schema are pinned by their SHA-256 (the host's must
@@ -680,8 +714,8 @@ export function compileReader(reader, policy) {
     }));
     const out = {prompt_version: entry.prompt_version, system_prompt_sha256: entry.system_prompt_sha256,
       schema_sha256: entry.schema_sha256, n: 0, bands: {}, band_cells: {}, misses: {}, miss_total: {}, skill_items: 0, cells: {},
-      tools: {}, tool_cells: {}, tools_items: 0, task_skills: {}, task_total: {}, task_items: 0,
-      subjective_total: {n: 0, subjective: 0}, subjective_scope: {},
+      tools: {}, tool_cells: {}, tool_band_cells: {}, tools_items: 0, task_skills: {}, task_total: {}, task_items: 0,
+      subjective_total: {n: 0, subjective: 0}, subjective_scope: {}, subjective_scope_total: {n: 0, subjective: 0},
       sets: entry.sets.map(set => ({name: set.name, items: set.items ?? null, sampling: set.sampling ?? null,
         posterior: !(Array.isArray(policy.reader_uncertainty?.stress_sampling) &&
           policy.reader_uncertainty.stress_sampling.includes(set.sampling))}))};
@@ -757,6 +791,10 @@ export function compileReader(reader, policy) {
       // its reading by Core lawSmallTalkScope).
       out.subjective_total.n++;
       if (subjectiveLabel) out.subjective_total.subjective++;
+      // Ship review 3 of 449 (minor): the in-scope readings themselves, each
+      // once (the parent of the per-skill rows; an out-of-scope reading says
+      // nothing about what an in-scope one is).
+      if (inScope) { out.subjective_scope_total.n++; if (subjectiveLabel) out.subjective_scope_total.subjective++; }
       if (inScope) for (const r of readSet) {
         const row = out.subjective_scope[r] ??= {n: 0, subjective: 0};
         row.n++;
@@ -776,6 +814,8 @@ export function compileReader(reader, policy) {
         if (label.needs_tools !== null) {
           const toolCell = read.needs_tools + '|' + r;
           bump(out.tool_cells, toolCell); bump(out.tool_cells, toolCell, label.needs_tools);
+          const jointCell = read.needs_tools + '|' + read.difficulty + '|' + r;
+          bump(out.tool_band_cells, jointCell); bump(out.tool_band_cells, jointCell, label.band + '|' + label.needs_tools);
         }
       }
     }

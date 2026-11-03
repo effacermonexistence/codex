@@ -22,7 +22,7 @@ import {ROUTING_LAW_TABLE_SHA256, ROUTING_POLICIES, routingLawTable, lawFamily, 
   lawPoolPrice, lawExpectedQuota, lawAskBack, lawKey, lawTiers, lawSkills, lawBand, lawAnchor, lawDeficit, lawOwnerPFail,
   lawAnchorOutcome, lawOwnerJudgedOutcome, lawAnchorGap, lawSubjective, lawOwnerCorrectionDelta, LAW_READ_SKILLS,
   deliveryBasisOf, createRCCRuntime, hostPlan, resolveRoutePlan,
-  lawLocalEvidence, lawReaderHypotheses, lawSmallTalkReading, lawReadEvidence, lawReadJudged, lawIsReference, lawReferenceAnchorOutcome, openRoutingLedger, lawDeterministicCheck, lawDeterministicVerifier, lawDetPFail, lawDetClassPFail, lawScreenPFail, lawScreenOutcome, lawDeterministicFindings,
+  lawLocalEvidence, lawReaderHypotheses, lawToolNeedMaterial, lawSmallTalkReading, lawReadEvidence, lawReadJudged, lawIsReference, lawReferenceAnchorOutcome, openRoutingLedger, lawDeterministicCheck, lawDeterministicVerifier, lawDetPFail, lawDetClassPFail, lawScreenPFail, lawScreenOutcome, lawDeterministicFindings,
   hostContextFingerprint} from '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs';
 import {canonical, compileAdmission, compileCapability, compileSkills, compileFamilies, compilePFail, compileTable, compileTau, tauOfUnit,
   readInputs, snapshotLedger,
@@ -75,8 +75,12 @@ const LOCAL_F1_P = (LOCAL_F1.failures + 2 * P0) / (LOCAL_F1.runs + 2);
 // of 400 readings of knowledge that were all small talk.
 const smallTalkMeasured = table => {
   const m = table.reader.models['qwen3.5:9b'];
-  m.subjective_total = {n: m.subjective_total.n + 400, subjective: 400};
-  m.subjective_scope = {knowledge: {n: 400, subjective: 400}};
+  m.subjective_total = {n: m.subjective_total.n + 410, subjective: 400};
+  // Ship review 3 of 449: the in-scope total is the parent of every per-skill
+  // row; the mirror's in-scope sample also read 10 symptom statements as
+  // medicine (none small talk), as the review's chat-shaped sets did.
+  m.subjective_scope = {knowledge: {n: 400, subjective: 400}, medicine: {n: 10, subjective: 0}};
+  m.subjective_scope_total = {n: 410, subjective: 400};
   return table;
 };
 const MIRROR_DIRS = [];
@@ -121,6 +125,21 @@ async function mirrorCore(mutate) {
     harness: (t, q, catalog, execute) => harness(t, q, own(catalog), execute, mirror)};
 }
 const ST = await mirrorCore(smallTalkMeasured);
+// Ship review 3 of 449 (blocker 1): a MATERIAL tool-need hypothesis of the
+// reading is a capability floor of a tool-capable surface (Core
+// lawToolNeedMaterial): on the shipped confusion a knowledge or medicine
+// reading of 'none' may need current facts or the workspace past tau, so the
+// tool-less rows (a chat lane, the local row) answer none of them. The
+// pricing and ladder mechanics of those rows are exercised on a MIRROR Core
+// whose reader measured every 'none' reading needing no tool (400 of 400).
+const toolNeedMeasured = table => {
+  const m = table.reader.models['qwen3.5:9b'];
+  m.tools = {...m.tools, none: {n: 400, true: {none: 400}}};
+  m.tool_cells = Object.fromEntries(Object.entries(m.tool_cells).filter(([key]) => !key.startsWith('none|')));
+  m.tool_band_cells = Object.fromEntries(Object.entries(m.tool_band_cells).filter(([key]) => !key.startsWith('none|')));
+  return table;
+};
+const TF = await mirrorCore(toolNeedMeasured);
 
 // ---- The compiled table: from the data, pinned three times. ----------------
 test('the table is the compiler output of the committed inputs, pinned in Core, Resources and Swift', () => {
@@ -162,7 +181,8 @@ test('DESIGN-9 evidence (b): the request\'s tiers at its band, inferred within t
   // The measured record (a report and the reference scripts' input): the
   // reference's best at any effort, measured deficits at tau; a unit with no
   // tau (other:findings) is no evidence either way.
-  const policy = {pools: {anthropic: 'anthropic_shared'}, references: {anthropic_shared: 'ref'}};
+  const policy = {pools: {anthropic: 'anthropic_shared'}, references: {anthropic_shared: 'ref'},
+    reference_efforts: {anthropic_shared: ['max']}, reference_score_inference: {rule: 'step_up_where_unmeasured'}};
   const tau = {pct: {tau: 1.2, units: ['pct', 'pct_error']}, elo: {tau: 6, units: ['elo']}};
   const evidence = {tiers: {T: {pools: {anthropic: {reference: 'ref',
     benchmarks: [{alias: 'x', unit_kind: 'pct', lower_better: false}, {alias: 'err', unit_kind: 'pct_error', lower_better: true},
@@ -185,6 +205,19 @@ test('DESIGN-9 evidence (b): the request\'s tiers at its band, inferred within t
   assert.deepEqual(cap.cells['m@medium'].x, [79.6, 'e', 'high', 1]);
   assert.deepEqual(cap.cells['m@low'].err, [8.3, 'e', 'high', 2]); // lower is better: + tau per step
   assert.deepEqual(cap.cells['m@max'].x, [80.8, 'e', 'high', 0]); // only lower efforts measured: no credit
+  // Ship review 3 of 449 (minor, quality first): the reference is the bar. A
+  // benchmark no reference effort measures takes the reference effort's
+  // score inferred by the same step from the nearest measured effort below
+  // (here x is measured at max: the bar as measured); with only 'low'
+  // measured, max is low + 4 steps; rule 'measured' keeps the best measured.
+  assert.equal(cap.benchmarks.find(b => b.alias === 'x').ref, 82);
+  const lowOnly = structuredClone(evidence);
+  lowOnly.tiers.T.pools.anthropic.cells = lowOnly.tiers.T.pools.anthropic.cells.filter(c => !(c.model === 'ref' && c.effort === 'max'));
+  assert.equal(compileCapability(lowOnly, tau, policy, profiles).tiers.T.anthropic_shared.benchmarks.find(b => b.alias === 'x').ref, 84.8);
+  assert.equal(compileCapability(lowOnly, tau, {...policy, reference_score_inference: {rule: 'measured'}}, profiles)
+    .tiers.T.anthropic_shared.benchmarks.find(b => b.alias === 'x').ref, 80);
+  assert.throws(() => compileCapability(lowOnly, tau, {...policy, reference_score_inference: undefined}, profiles),
+    /reference_score_inference.rule required/);
   // Section 4.3.2: a missing benchmark of the same tier from the pool's own
   // cross-benchmark relation (linear, n >= 5): gpt-6-sol has no FactErr-new.
   assert.deepEqual(TABLE.capability.tiers.T1F.openai_codex.cells['gpt-6-sol@xhigh']['FactErr-new'], [8.485, 'x', 'FactErr-orig', 15]);
@@ -575,9 +608,17 @@ test('DESIGN-9 step 1: the skills the reader names map to tiers by skill and ban
   assert.throws(() => compileSkills({...policy, skill_rules: [{skill: 'knowledge', variant: 'answer', when: {skills: ['dance']}}]},
     JSON.parse(readFileSync(join(ROOT, 'scripts/routing-law-evidence-20261029.json'), 'utf8')), {tiers: {}}), /bad skill rule key/);
   // A cell judged on the request's tiers: sol@medium fails Codex's C2 on
-  // DeepSWE; Opus 5.5 at medium passes every published Claude C2 benchmark.
+  // DeepSWE. Ship review 3 of 449 (minor, policy reference_score_inference):
+  // Fable 5.1 is measured below max only on SWE-Pro478, so the bar is its
+  // step-inferred max (high + 2 steps): Opus 5.5 at medium falls 1.9 below
+  // it, at high it passes every published Claude C2 benchmark; C3's FC-Ext
+  // bar (medium + 3 steps) only the reference meets.
   assert.equal(lawEvidence(TABLE, ['C2', 'C3'], 'openai_codex', 'gpt-6.1-sol', 'medium', null, {band: 'standard'}).form, 'none');
-  assert.equal(lawEvidence(TABLE, ['C2', 'C3'], 'anthropic_shared', 'claude-opus-5-5', 'medium', null, {band: 'standard'}).form, 'b');
+  assert.equal(lawEvidence(TABLE, ['C2'], 'anthropic_shared', 'claude-opus-5-5', 'medium', null, {band: 'standard'}).form, 'none');
+  assert.equal(lawEvidence(TABLE, ['C2'], 'anthropic_shared', 'claude-opus-5-5', 'high', null, {band: 'standard'}).form, 'b');
+  assert.equal(lawEvidence(TABLE, ['C2', 'C3'], 'anthropic_shared', 'claude-opus-5-5', 'max', null, {band: 'standard'}).form, 'none');
+  const fcExt = TABLE.capability.tiers.C3.anthropic_shared.benchmarks.find(b => b.alias === 'FC-Ext');
+  assert.ok(Math.abs(fcExt.ref - (63.6 + 3 * TABLE.tau.pct.tau)) < 1e-9, 'FC-Ext bar: Fable medium + 3 steps');
 });
 
 // ---- The engine on the owner's own catalogs. -------------------------------
@@ -707,7 +748,8 @@ test('one pricing (round 3 of the 448 review, decision 2): E[Q] prices the runti
   // is the top of the frontier and binds no ladder: nothing runs after it, so
   // its E[Q] is Q alone (448 priced a self-repair there that never runs).
   const q = question(3);
-  const routed = routeOf(q.request, lawAs(q, ['medicine']));
+  // (On the tool-need mirror: a medicine reading's tool need is immaterial there, so the chat lane competes.)
+  const routed = TF.routeOf(q.request, lawAs(q, ['medicine']));
   const cand = key => routed.law.candidates.find(([k]) => k === key);
   const rate = pool => routed.law.rates[pool].rate;
   const [, , qFable, eqFable] = cand('claude-chat:claude-fable-5-1@max');
@@ -873,7 +915,7 @@ test('a row whose own pool reference cannot run escalates to the other pool\'s r
   // A read-only law row below its reference (opus@max on F4) with its own
   // pool's reference unavailable is priced to the other pool's reference.
   const opus = lawAs(question(3), ['medicine'], {}, noFable);
-  const ex = routeOf(question(3).request, opus).law.candidates.find(([key]) => key === 'claude-chat:claude-opus-5-5@max');
+  const ex = TF.routeOf(question(3).request, opus).law.candidates.find(([key]) => key === 'claude-chat:claude-opus-5-5@max');
   assert.notEqual(ex[4], 'requires_runnable_reference', 'priced to the other pool\'s reference, not excluded');
 });
 
@@ -1981,16 +2023,22 @@ test('review of round 3 (decision 2): a verified start prices the structural scr
 // family; a later short reply keeps the context-aware route the law computes.
 test('round 4 (decision 1): the local row is a first-turn candidate only; status check-ins never take it', () => {
   const local = r => (r.law?.candidates ?? []).some(([key]) => key.startsWith('local:'));
-  for (const n of [12, 11]) {
+  // Ship review 3 of 449: the first turn's local candidacy needs no material
+  // tool-need hypothesis: #12 where the reader measured small talk (ST), #11
+  // where it measured 'none' readings needing no tool (TF); on the shipped
+  // confusion neither is a candidate (a knowledge reading may need the
+  // workspace or current facts past tau).
+  for (const [n, via] of [[12, ST], [11, TF]]) {
     const q = question(n);
     const law = lawOf(q);
-    assert.ok(local(hostRoute(q, law)), `#${n}: first turn, the local row is a candidate`);
+    assert.ok(local(hostRoute(q, law, {via})), `#${n}: first turn, the local row is a candidate`);
+    assert.ok(!local(hostRoute(q, law)), `#${n}: on the shipped confusion a material tool need keeps the tool-less local row off`);
     // A later turn, after an OS-1 turn that asks, proposes or simply answers:
     // the request ("진행해", "응 그렇게 해줘", "계속 해", "아니" read as chat,
     // or the small talk itself) is never the context-free local row's.
     for (const os1 of ['테스트 통과했어요. 지금 푸시할까요?', '안녕하세요! 반가워요.', 'Here is the draft.'])
       for (const request of [q.request, '진행해', '응 그렇게 해줘', '계속 해', '아니']) {
-        const r = hostRoute(q, law, {request, context: transcript('안녕', os1)});
+        const r = hostRoute(q, law, {request, context: transcript('안녕', os1), via});
         assert.ok(!local(r), `#${n} later turn "${request}" after "${os1}": no local candidate`);
         assert.notEqual(r.route, 'local:qwen3.5:9b@none');
       }
@@ -2492,14 +2540,18 @@ test('ship of 449: the reading\'s measured uncertainty: one estimator (pooled to
   assert.equal(lawReaderHypotheses(TABLE, 'none', null), null);
   // Review 2 of the ship round: a reading is small talk only when the
   // measured probability that it is not is immaterial; the shipped reader
-  // measured no representative in-scope reading (the parent, over every
-  // counted reading, none of them small talk), so nothing is; a reader with a
+  // measured no representative in-scope reading (the parent is the in-scope
+  // rate: unmeasured, the prior's), so nothing is; a reader with a
   // measured in-scope row of small talk (the mirror) is; a reading naming
   // medicine (the review's A1) never is.
   const chat = skills => r('chat', 'light', 'none', skills);
   const shipped = lawSmallTalkReading(TABLE, 'local_llm:qwen3.5:9b', chat(['knowledge']));
   assert.equal(shipped.holds, false);
-  assert.ok(Math.abs(shipped.p_non - est(reader.subjective_total.n - reader.subjective_total.subjective, reader.subjective_total.n, root)) < 1e-12);
+  // Ship review 3 of 449 (minor): the parent is the in-scope rate; the shipped
+  // reader measured no in-scope reading, so the rate is the prior's.
+  assert.equal(shipped.basis, 'in_scope_unmeasured');
+  assert.equal(reader.subjective_scope_total.n, 0);
+  assert.ok(Math.abs(shipped.p_non - est(0, 0, root)) < 1e-12);
   assert.equal(lawSmallTalkReading(ST.table, 'local_llm:qwen3.5:9b', chat(['knowledge'])).holds, true);
   assert.equal(lawSmallTalkReading(ST.table, 'local_llm:qwen3.5:9b', chat(['medicine'])).holds, false);
   assert.equal(lawSmallTalkReading(ST.table, 'local_llm:qwen3.5:9b', chat(['knowledge', 'medicine'])).holds, false);
@@ -2573,6 +2625,40 @@ test('ship of 449: a misread never silently lowers quality: DESIGN-9 J read as k
     JSON.stringify(routed.law.hypotheses));
   const held = constraintOf(routed, {band: 'standard', skills: ['writing_document'], task_type: 'explain', needs_tools: 'none'}, TABLE);
   assert.equal(held.ok, true, routed.route + ' ' + held.why);
+});
+
+test('ship review 3 of 449 (blocker 1): a material tool-need hypothesis keeps every tool-less row off; no reading is agent-only', () => {
+  // The reviewer's corpus request #57 and held-out g35 (read 'none', labeled
+  // current facts and workspace), each read as the reader read it: the
+  // reader's measured confusion makes the tool need material, so no chat lane
+  // and no local row answers; an agent row does (the reference ties the chat
+  // lane on E[Q]: the fix costs latency, not quota).
+  const base = question(11);
+  const tool = key => !key.startsWith('local:') && !key.split(':')[0].endsWith('-chat');
+  for (const [request, extra, need] of [
+    ['Which is the newest MacBook?', {task_type: 'explain', difficulty: 'light', needs_tools: 'none'}, 'current_facts'],
+    ['React 컴포넌트에서 무한 렌더링 생기는 원인 찾아줘', {task_type: 'explain', difficulty: 'standard', needs_tools: 'none'}, 'workspace']]) {
+    const law = lawAs(base, ['knowledge'], extra);
+    const hypotheses = lawReaderHypotheses(TABLE, law.routing_law.reader, law.routing_law.reading);
+    assert.ok(hypotheses.list.some(h => h.material && h.needs_tools === need), request + ': ' + need + ' is material');
+    assert.equal(lawToolNeedMaterial(hypotheses), true);
+    const r = routeOf(request, law);
+    assert.ok(tool(r.route), request + ' -> ' + r.route);
+    const local = r.law.candidates.find(([key]) => key.startsWith('local:'));
+    assert.ok(!local, request + ': the local row is no candidate');
+    for (const [key, , , , excluded] of r.law.candidates)
+      assert.ok(tool(key) || excluded !== null, request + ': ' + key + ' must not be admissible');
+    // Where the reader measured 'none' readings needing no tool (the mirror),
+    // the tool-less rows compete again: the floor is the measurement's.
+    assert.equal(lawToolNeedMaterial(TF.mirror.lawReaderHypotheses(TF.table, law.routing_law.reader, law.routing_law.reading)), false);
+  }
+  // A cut reading (family U: no reading, every skill's tiers) says nothing
+  // about tools: agent rows only.
+  const cut = lawOf(base, c => ({...c, routing_law: {...c.routing_law, reading: null, reader: 'none'}}));
+  const unread = routeOf(base.request, cut);
+  assert.equal(unread.law.family, 'U');
+  assert.ok(tool(unread.route), unread.route);
+  assert.ok(unread.law.candidates.every(([key, , , , excluded]) => tool(key) || excluded !== null));
 });
 
 test('ship of 449: a missing skills reading takes its task type\'s material skills, never knowledge alone', () => {
@@ -2689,14 +2775,21 @@ test('review 2 of the ship round: a symptom read as chat is never owner-judged o
   assert.notEqual(ST.routeOf(reviewer[0][1], law).law.owner_judged, true);
 });
 
-// Review 2 of the ship round (minor): a held-out misread gate. Every frozen
-// chat-shaped held-out reading of S and V (never used to tune the reader)
-// that the shipped reader read in small talk's shape (chat, light, tool-free)
-// is routed through small talk's catalog; a request labeled with a skill
-// gets a route that gives the reference's result on its labeled tiers (the
-// release gate's constraintOf), and nothing is owner-judged on the shipped
-// table (no representative in-scope reading measured).
-test('review 2 of the ship round: every held-out chat-shaped misread keeps its labeled tiers; none is owner-judged', () => {
+// Review 2 of the ship round (minor): a misread gate. Every frozen
+// chat-shaped reading of S and V that the shipped reader read in small
+// talk's shape (chat, light, tool-free) is routed through small talk's
+// catalog; a request labeled with a skill gets a route that gives the
+// reference's result on its labeled tiers (the release gate's constraintOf).
+// Ship review 3 of 449 (proof mode): S and V are held out for the READER
+// PROMPT (never used to tune it) but IN-SAMPLE for the small-talk policy (V's
+// symptom misreads are what produced lawSmallTalkReading): for that policy
+// this is a regression/dev gate, never held-out proof. Its owner-judging half
+// runs on the mirror Core (ST), where small talk CAN be owner-judged, so it
+// can fail: some in-scope subjective reading is owner-judged there (the path
+// is reachable), and every labeled-skill reading it owner-judges is
+// counted (the exposure a measured in-scope rate would accept), none naming
+// medicine (the mirror measured symptoms read as medicine as not small talk).
+test('review 2 of the ship round (regression/dev gate for the small-talk policy): every chat-shaped misread keeps its labeled tiers', () => {
   const heldout = JSON.parse(readFileSync(join(ROOT, 'scripts/fixtures/routing-law-misread-heldout.json'), 'utf8'));
   const q12 = question(12);
   let checked = 0, labeledSkill = 0;
@@ -2720,4 +2813,22 @@ test('review 2 of the ship round: every held-out chat-shaped misread keeps its l
   }
   assert.equal(checked, 35);
   assert.ok(labeledSkill >= 15, String(labeledSkill));
+  // The owner-judging half on the mirror (ST).
+  let subjectiveJudged = 0;
+  const exposed = [];
+  for (const item of heldout.items) {
+    const r = item.read;
+    if (!(r.task_type === 'chat' && r.difficulty === 'light' && r.needs_tools === 'none')) continue;
+    const law = lawCatalog({...q12, request: item.request, receipt: {...q12.receipt, answer: {...r, domain: 'general'}}}, r.intent ?? 'other');
+    law.request_profile = {...law.request_profile, signals: ['llm_difficulty_light', 'llm_task_chat', 'llm_tools_none']};
+    const routed = ST.routeOf(item.request, law);
+    if (routed.kind === 'ask_back' || routed.kind === 'calculator' || routed.law?.owner_judged !== true) continue;
+    assert.ok(!(r.skills ?? []).includes('medicine'), item.id + ': a medicine reading is never owner-judged');
+    if (item.label.subjective === true) subjectiveJudged++;
+    else exposed.push(item.id);
+  }
+  assert.ok(subjectiveJudged > 0, 'on the mirror the owner-judging path is reachable');
+  // The count is the dev gate's report (V's symptoms read as knowledge): what a
+  // measured in-scope rate of knowledge readings would have to bound.
+  assert.ok(exposed.every(id => id.startsWith('S_chat:') || id.startsWith('V_reviewer:')), exposed.join(','));
 });

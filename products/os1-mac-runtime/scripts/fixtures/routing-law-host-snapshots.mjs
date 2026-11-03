@@ -35,6 +35,9 @@
  *    the reader and the local worker are context-free (round 4 of the 448
  *    review, decision 1), so a reference answers (it sees the turn); pools
  *    exhausted: held, nothing dispatched.
+ *  - small_talk_writer_lane_shipped (ship review 3 of 449): the same writer
+ *    lane on the SHIPPED Core (no measured in-scope small talk): the reading's
+ *    material tool need keeps a tool-capable row and the owner's grant.
  *  - small_talk_writer_lane: small talk in a writer lane (owner scope
  *    workspace_write, request class writer, writer rows offered): it needs no
  *    tool and no write and the local row has evidence on its first turn (the
@@ -73,8 +76,12 @@ async function measuredCore() {
   for (const name of readdirSync(src)) if (name.endsWith('.mjs')) copyFileSync(join(src, name), join(dir, name));
   const table = structuredClone(shippedCore.routingLawTable());
   const m = table.reader.models['qwen3.5:9b'];
-  m.subjective_total = {n: m.subjective_total.n + 400, subjective: 400};
-  m.subjective_scope = {knowledge: {n: 400, subjective: 400}};
+  m.subjective_total = {n: m.subjective_total.n + 410, subjective: 400};
+  // Ship review 3 of 449: the in-scope total is the parent of every per-skill
+  // row; the mirror's in-scope sample also read 10 symptom statements as
+  // medicine (none small talk), as the review's chat-shaped sets did.
+  m.subjective_scope = {knowledge: {n: 400, subjective: 400}, medicine: {n: 10, subjective: 0}};
+  m.subjective_scope_total = {n: 410, subjective: 400};
   const text = JSON.stringify(table), digest = sha(text + '\n');
   writeFileSync(join(dir, 'rcc-runtime.mjs'), readFileSync(join(src, 'rcc-runtime.mjs'), 'utf8')
     .replace(/^const ROUTING_LAW_TABLE_TEXT = .*;$/m, () => `const ROUTING_LAW_TABLE_TEXT = ${JSON.stringify(text)};`)
@@ -229,23 +236,49 @@ export const FLOWS = {
       completed(ticket, {output: ''}), {core});
     return {flow: 'small_talk_hold', dispatches: tickets.length, snapshot, routes: routesOf(tickets)};
   },
+  // Ship review 3 of 449 (minor): the later-turn flows run on the measured
+  // mirror, where the SAME catalog's first turn is the local row's (each
+  // flow also runs that first turn and reports its routes), so the
+  // first-turn-only rule is what keeps a later turn off the local row.
   async small_talk_later_turn() {
-    const q = question(12);
-    const {snapshot, tickets} = await runFlow(q, freshCatalog(q), ticket =>
-      completed(ticket, {output: '오늘 하루 정말 고생 많으셨어요. 무슨 일 있으셨어요? 푹 쉬세요!'}), {context: LATER_TURN});
-    return {flow: 'small_talk_later_turn', dispatches: tickets.length, snapshot, routes: routesOf(tickets)};
+    const q = question(12), {core, own} = await measuredCore();
+    const reply = ticket => completed(ticket, {output: '오늘 하루 정말 고생 많으셨어요. 무슨 일 있으셨어요? 푹 쉬세요!'});
+    const first = await runFlow(q, own(freshCatalog(q)), reply, {core});
+    const {snapshot, tickets} = await runFlow(q, own(freshCatalog(q)), reply, {context: LATER_TURN, core});
+    return {flow: 'small_talk_later_turn', dispatches: tickets.length, snapshot, routes: routesOf(tickets),
+      first_turn_routes: routesOf(first.tickets)};
   },
   async small_talk_later_turn_proposal() {
-    const q = question(12);
-    const {snapshot, tickets} = await runFlow(q, freshCatalog(q), ticket =>
-      completed(ticket, {output: '피곤하셨군요. 푸시는 지금 진행할까요, 아니면 쉬고 나서 할까요?'}), {context: LATER_PROPOSAL});
-    return {flow: 'small_talk_later_turn_proposal', dispatches: tickets.length, snapshot, routes: routesOf(tickets)};
+    const q = question(12), {core, own} = await measuredCore();
+    const first = await runFlow(q, own(freshCatalog(q)), ticket =>
+      completed(ticket, {output: '오늘 하루 정말 고생 많으셨어요. 무슨 일 있으셨어요? 푹 쉬세요!'}), {core});
+    const {snapshot, tickets} = await runFlow(q, own(freshCatalog(q)), ticket =>
+      completed(ticket, {output: '피곤하셨군요. 푸시는 지금 진행할까요, 아니면 쉬고 나서 할까요?'}), {context: LATER_PROPOSAL, core});
+    return {flow: 'small_talk_later_turn_proposal', dispatches: tickets.length, snapshot, routes: routesOf(tickets),
+      first_turn_routes: routesOf(first.tickets)};
   },
   async small_talk_later_turn_hold() {
+    const q = question(12), {core, own} = await measuredCore();
+    const first = await runFlow(q, own(freshCatalog(q, poolsExhausted)), ticket =>
+      completed(ticket, {output: '오늘 하루 정말 고생 많으셨어요. 무슨 일 있으셨어요? 푹 쉬세요!'}), {core});
+    const {snapshot, tickets} = await runFlow(q, own(freshCatalog(q, poolsExhausted)), ticket =>
+      completed(ticket, {output: 'never dispatched'}), {context: LATER_PROPOSAL, core});
+    return {flow: 'small_talk_later_turn_hold', dispatches: tickets.length, snapshot, routes: routesOf(tickets),
+      first_turn_routes: routesOf(first.tickets)};
+  },
+  // Ship review 3 of 449 (minor): the writer lane on the SHIPPED Core. The
+  // shipped reader measured no in-scope small talk, so question 12 is not
+  // small talk there; its knowledge reading of 'none' may need the workspace
+  // or current facts past tau (lawToolNeedMaterial), so a tool-capable row
+  // answers and the node keeps the owner's grant: narrowing a grant is small
+  // talk's alone (round 3 of the 448 review, decision 5), which only a
+  // measured in-scope reading establishes.
+  async small_talk_writer_lane_shipped() {
     const q = question(12);
-    const {snapshot, tickets} = await runFlow(q, freshCatalog(q, poolsExhausted), ticket =>
-      completed(ticket, {output: 'never dispatched'}), {context: LATER_PROPOSAL});
-    return {flow: 'small_talk_later_turn_hold', dispatches: tickets.length, snapshot, routes: routesOf(tickets)};
+    const {snapshot, tickets, saved} = await runFlow(q, freshCatalog(q, writerLane), ticket =>
+      completed(ticket, {output: '오늘 하루 정말 고생 많으셨어요. 무슨 일 있으셨어요? 푹 쉬세요!'}));
+    return {flow: 'small_talk_writer_lane_shipped', dispatches: tickets.length, snapshot, routes: routesOf(tickets),
+      scope: saved?.plan?.nodes?.[0]?.scope ?? null};
   },
   async small_talk_writer_lane() {
     const q = question(12), {core, own} = await measuredCore();

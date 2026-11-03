@@ -111,11 +111,23 @@ test('value of information: gap cells only, never P; parity n, P(pass), the pric
   // a verified start like F2's and its paired family audit (no request scope:
   // measured on F1's own population, symptoms read as chat included) is
   // priced by VOI like F2's.
-  const localF2 = result.audits.find(a => a.id === 'qwen3.5:9b@none|F2');
-  assert.ok(localF2, 'the local F2 audit is planned');
+  // Ship review 3 of 449 (blocker 1): the tool-free local row is a candidate
+  // only where the reading leaves no MATERIAL tool-need hypothesis (Core
+  // lawToolNeedMaterial). On the shipped confusion every reading of the
+  // fixture the local row could answer is a knowledge or writing reading
+  // whose 'none' may need the workspace or current facts past tau (small
+  // talk is unmeasured): no local audit is planned (no audit gives a
+  // tool-less row a tool). Read as science (a skill whose 'none' readings
+  // the reader never confused with a tool need), list vs tuple keeps the
+  // local verified start, and its paired audit is planned and priced.
+  assert.ok(!result.audits.some(a => a.cell === 'qwen3.5:9b@none'), 'a material tool need: no local audit');
   const f1 = result.audits.filter(a => a.family === 'F1');
   assert.ok(f1.length > 0, 'F1 pool rows are gaps of evidence: audited by VOI');
-  assert.ok(f1.some(a => a.id === 'qwen3.5:9b@none|F1'), 'unmeasured small talk: the local F1 row is a gap of evidence, audited by VOI');
+  const science = planAudits({catalogs: CORPUS.map(row => row.index !== 11 ? row :
+    {...row, receipt: {...row.receipt, answer: {...row.receipt.answer, skills: ['science']}}}),
+    intents: INTENTS, traffic: TRAFFIC, now: NOW, history: HISTORY});
+  const localF2 = science.audits.find(a => a.id === 'qwen3.5:9b@none|F2');
+  assert.ok(localF2, 'the local F2 audit is planned where the tool need is immaterial');
   assert.ok(localF2.n > 0 && localF2.tau_excess_rate > 0);
   assert.equal(localF2.tau_excess_rate, TABLE.tau.pct.tau / 100, 'DESIGN-9: one percentage tau, 1.2 points');
   assert.equal(localF2.cost.Cw + localF2.cost.Px > 0, true, 'its reference answers are paid; the local answers draw nothing');
@@ -130,7 +142,7 @@ test('value of information: gap cells only, never P; parity n, P(pass), the pric
   // model change in 20 days; a pool cell with no change seen, the span.
   assert.equal(localF2.lifetime_days, 20);
   assert.equal(localF2.lifetime_basis, 'mean_interval_between_changes');
-  assert.ok(result.audits.filter(a => a.cell !== 'qwen3.5:9b@none').every(a => a.lifetime_basis === 'censored_no_change_seen_span_lower_bound'));
+  assert.ok(science.audits.filter(a => a.cell !== 'qwen3.5:9b@none').every(a => a.lifetime_basis === 'censored_no_change_seen_span_lower_bound'));
   // No catalog history: no lifetime, nothing can be scheduled.
   const blind = planAudits({catalogs: CORPUS, intents: INTENTS, traffic: TRAFFIC, now: NOW, sensitivity: {s: 1}});
   assert.equal(blind.scheduled.length, 0);
@@ -174,9 +186,12 @@ async function frozen(t) {
   const base = plan();
   // A pool cell's audit (both arms draw quota: the cap is per pool and per
   // its reset window); build 449's plan lists the local F2 audit first.
-  const source = base.audits.find(a => a.pool !== 'none' && Object.keys(a.offered_rows).length >= 2) ??
+  // (Two questions with one audit reference: the stub grader tells the arms apart by it.)
+  const sameReference = a => Object.values(a.offered_rows).some((ref, i, all) => all.indexOf(ref) !== i);
+  const source = base.audits.find(a => a.pool !== 'none' && Object.keys(a.offered_rows).length >= 2 && sameReference(a)) ??
     (() => { throw new Error('the fixture plan has no pool audit offered on two questions'); })();
-  const indices = Object.keys(source.offered_rows).map(Number).slice(0, 2);
+  const shared = Object.values(source.offered_rows).find((ref, i, all) => all.indexOf(ref) !== i);
+  const indices = Object.entries(source.offered_rows).filter(([, ref]) => ref === shared).map(([index]) => Number(index)).slice(0, 2);
   const audit = {...source, decision: 'scheduled', n: 2, questions: indices, grader_sensitivity: 1,
     question_references: Object.fromEntries(indices.map(index => [index, source.offered_rows[index]]))};
   const result = {...base, audits: [audit], scheduled: [audit.id]};
@@ -283,8 +298,11 @@ test('replay headroom: an exhausted pool\'s rows leave every arm; the pools\' wi
   // result on T1 + T1F + T2P at every material band) escalates only on the runtime's
   // structural screen, priced Q + p_screen x Q(fable) with p_screen from the
   // ledger's screened attempts: cheaper than fable@max at any rate.
+  // Ship review 3 of 449 (blocker 1): a medicine reading's 'none' may need
+  // current facts past tau (the reader's measured confusion), so the
+  // tool-capable surface answers it.
   assert.equal(routed.route, routed.law.argmin);
-  assert.equal(routed.route, 'claude-chat:claude-opus-5-5@xhigh');
+  assert.equal(routed.route, 'claude:claude-opus-5-5@xhigh');
   assert.ok(!atHeadroom(q.catalog, {kind: 'remaining', remaining: {openai_codex: 0}}).candidates.some(row => row.quota_pool === 'openai_codex'));
 });
 

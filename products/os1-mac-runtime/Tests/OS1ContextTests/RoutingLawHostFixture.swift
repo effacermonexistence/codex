@@ -108,19 +108,34 @@ func runRoutingLawHostFixtures() throws {
     let shippedPath = try hostPath(shipped.snapshot, "small_talk_shipped")
     try check(shippedPath.children.count == 1 && shippedPath.children[0].selectedConfig?.surface != .local &&
               shippedPath.result?.output != nil, "small_talk_shipped: unmeasured small talk is never the local row's alone")
+    // Ship review 3 of 449: the later-turn flows run on the measured mirror,
+    // whose first turn of the SAME catalog is the local row's, so they test
+    // the first-turn-only rule itself.
     for flow in ["small_talk_later_turn", "small_talk_later_turn_proposal"] {
         let run = try coreFlow(flow, root: root)
+        try check(run.object["first_turn_routes"] as? [String] == ["local:qwen3.5:9b@none"],
+                  "\(flow): the same catalog's first turn is the local row's")
         try check(run.dispatches == 1, "\(flow): one reference dispatch")
         let path = try hostPath(run.snapshot, flow)
         try check(path.children.count == 1 && path.children[0].selectedConfig?.surface != .local &&
                   path.result?.output != nil, "\(flow): a later turn is a reference's, never the context-free local row's")
     }
+    // The writer lane on the SHIPPED Core: no measured small talk, a material
+    // tool need (the knowledge reading may need the workspace): a tool-capable
+    // row answers and the node keeps the owner's grant.
+    let writerShipped = try coreFlow("small_talk_writer_lane_shipped", root: root)
+    try check(writerShipped.dispatches == 1 && writerShipped.object["scope"] as? String == "workspace_write" &&
+              (writerShipped.object["routes"] as? [String])?.first?.hasPrefix("claude:") == true,
+              "small_talk_writer_lane_shipped: a tool-capable row under the owner's grant")
+    _ = try hostPath(writerShipped.snapshot, "small_talk_writer_lane_shipped")
     let unsound = try coreFlow("small_talk_hold", root: root)
     try check(unsound.dispatches == 1, "small_talk_hold: pools exhausted, only the local row ran")
     let unsoundPath = try hostPath(unsound.snapshot, "small_talk_hold")
     try check(unsoundPath.state == .held && unsoundPath.result?.output == nil,
               "small_talk_hold: an unsound local draft with no pool is held, the draft withheld")
     let laterHold = try coreFlow("small_talk_later_turn_hold", root: root)
+    try check(laterHold.object["first_turn_routes"] as? [String] == ["local:qwen3.5:9b@none"],
+              "small_talk_later_turn_hold: the same catalog's first turn is the local row's")
     try check(laterHold.dispatches == 0, "small_talk_later_turn_hold: pools exhausted, nothing dispatches")
     let laterHoldPath = try hostPath(laterHold.snapshot, "small_talk_later_turn_hold")
     try check(laterHoldPath.state == .held && laterHoldPath.result?.output == nil,
@@ -138,7 +153,7 @@ private func XCTUnwrapJSON(_ data: Data) throws -> [String: Any] {
 
 /// One flow of scripts/fixtures/routing-law-host-snapshots.mjs: the real Core,
 /// offline. Returns the terminal snapshot (re-serialized JSON) and the dispatch count.
-func coreFlow(_ flow: String, root: URL) throws -> (snapshot: Data, dispatches: Int) {
+func coreFlow(_ flow: String, root: URL) throws -> (snapshot: Data, dispatches: Int, object: [String: Any]) {
     let pinnedNode = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/node-v24.20.0/bin/node")
     let process = Process(), output = Pipe(), errors = Pipe()
     if let override = ProcessInfo.processInfo.environment["OS1_RCC_CONTRACT_NODE"] { process.executableURL = URL(fileURLWithPath: override) }
@@ -156,5 +171,5 @@ func coreFlow(_ flow: String, root: URL) throws -> (snapshot: Data, dispatches: 
         throw NSError(domain: "RoutingLawHostFixture", code: 4, userInfo: [NSLocalizedDescriptionKey:
             "Core flow \(flow) failed: \(String(decoding: stderr, as: UTF8.self))"])
     }
-    return (try JSONSerialization.data(withJSONObject: snapshot), dispatches)
+    return (try JSONSerialization.data(withJSONObject: snapshot), dispatches, object)
 }
