@@ -69,8 +69,10 @@ public enum LocalRequestClassifier {
     public typealias Loader = @Sendable (_ model: String) async -> Bool
     public static let ollamaResidency: Residency = { await RoutingOrderInterpreter.ollamaLoadedModels() }
     public static let ollamaLoader: Loader = { model in
+        // The transport's own timeout sits past the turn's bound (review of
+        // the cold-load fix), so the bound, never a tie, ends a slow load.
         await RoutingOrderInterpreter.ollamaLoad(model: model, keepAlive: LocalRequestClassifier.keepAlive,
-                                                 timeout: LocalRequestClassifier.coldLoadTimeout) }
+                                                 timeout: LocalRequestClassifier.coldLoadTimeout + LocalRequestClassifier.inventoryTimeout) }
     /// Model residency between requests (Ollama `keep_alive`).
     public static let keepAlive = "30m"
     /// Output bound: the compact three-key answer is about 25 tokens (v2).
