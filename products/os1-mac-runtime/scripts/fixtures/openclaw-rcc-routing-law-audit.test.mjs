@@ -107,7 +107,8 @@ test('value of information: gap cells only, never P; parity n, P(pass), the pric
   // skill), and step 6 prices their paired audits. DESIGN-9 section 4.8: the
   // owner judges small talk; review 2 of the ship round: only a request that
   // is small talk under the reader's measured uncertainty, and the shipped
-  // reader measured no representative in-scope reading, so F1's local row is
+  // reader's measured small-talk row is too thin to bind (ship 6, D2: two
+  // clean owner readings, E 24.75 points > tau), so F1's local row is
   // a verified start like F2's and its paired family audit (no request scope:
   // measured on F1's own population, symptoms read as chat included) is
   // priced by VOI like F2's.
@@ -117,7 +118,7 @@ test('value of information: gap cells only, never P; parity n, P(pass), the pric
   // within tau. On the shipped confusion every reading of the fixture the
   // local row could answer is a knowledge or writing reading whose 'none'
   // needs the workspace or current facts often enough to pass tau (small
-  // talk's misread expectation is the prior's): no local audit is planned (no
+  // talk's misread expectation is not yet within tau): no local audit is planned (no
   // audit gives a tool-less row a tool). Read as science (a skill whose
   // 'none' readings the reader never confused with a tool need), list vs
   // tuple keeps the local verified start, and its paired audit is planned and
@@ -135,12 +136,13 @@ test('value of information: gap cells only, never P; parity n, P(pass), the pric
   assert.equal(localF2.cost.Cw + localF2.cost.Px > 0, true, 'its reference answers are paid; the local answers draw nothing');
   // Round 5 of 449 (D1): read as science the light explanation's hypotheses
   // are weighed in expectation, so a row below the reference (Sonnet 5.5 at
-  // xhigh, on the agent surface: review 1 of round 5, D4, its chat-lane row is
-  // out on the tool-need hypotheses and the residual graduate-science gap)
-  // judges the verified start; a (c) admission of the local row,
-  // priced on its structural screen's escalation to the reference, would save
-  // nothing against that check: no audit is worth running.
-  assert.deepEqual(localF2.evidence_now, ['v:claude:claude-sonnet-5-5@xhigh']);
+  // xhigh, on the chat lane: ship 6, D4, with the deep hypothesis' graduate
+  // science filled from Claude's knowledge tier its E is 0.89 tau with the
+  // tool-need hypotheses) judges the verified start; a (c) admission of the
+  // local row, priced on its structural screen's escalation to the
+  // reference, would save nothing against that check: no audit is worth
+  // running.
+  assert.deepEqual(localF2.evidence_now, ['v:claude-chat:claude-sonnet-5-5@xhigh']);
   assert.equal(localF2.saving_path, 0);
   assert.equal(localF2.decision, 'no_saving');
   // The horizon is the evidence's measured lifetime: the local cell's one

@@ -833,8 +833,9 @@ export function ownerFixtureFromRows(rows, examples = [], {readAt = null, labels
       'labeled (review of 449) is the hand-labeled DESIGN-9 reading the gate\'s constraint report checks the drawn route on (round 5: reported per label and as the labeled mean deficit, never gating: the law holds the constraint in expectation). ' +
       'Question 12 (small talk): DESIGN-9 section 4.8\'s prior \'local accepted\' stands for a request that IS small talk; whether ' +
       'this reading is small talk is the reader\'s measured misread expectation (lead decision D2, Core lawSmallTalkReading), which ' +
-      'the shipped confusion has not measured (no representative in-scope reading: basis in_scope_unmeasured), so it is judged on ' +
-      'its read skills like any reading',
+      'the shipped confusion measures on its own frozen small-talk set (ship 6: the owner\'s two in-scope first turns, both small talk, ' +
+      'both read as knowledge: P(not small talk) 0.25 x 99 points = 24.75 points > tau, basis in_scope_measured), so it is not yet small ' +
+      'talk and is judged on its read skills like any reading',
     questions: entries.map(({n, row, design7, design9: d9, example}) => {
       const law = lawCatalog(row);
       const routed = routeOf(row.request, law);

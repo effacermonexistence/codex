@@ -644,6 +644,14 @@ export function compileSkills(policy, evidence, capability) {
           throw new Error('skill ' + skill + ' variant ' + variant + ': band ' + band + ' names a tier outside the skill');
       }
   }
+  // Ship 6 of 449 (lead decision D4): a skill's `fill` names the skill whose
+  // tiers fill it where no tier of its own skill can (graduate science <-
+  // knowledge); never itself, never a chain.
+  for (const [skill, spec] of Object.entries(skills)) {
+    if (spec.fill === undefined) continue;
+    if (typeof spec.fill !== 'string' || spec.fill === skill || !skills[spec.fill] || skills[spec.fill].fill !== undefined)
+      throw new Error('skill ' + skill + ': bad fill ' + JSON.stringify(spec.fill));
+  }
   for (const rule of policy.skill_rules ?? []) {
     if (!skills[rule.skill]?.variants?.[rule.variant]) throw new Error('skill rule names an unknown skill or variant: ' + JSON.stringify(rule));
     validSkillWhen(rule.when, rule.skill);
@@ -739,7 +747,8 @@ export function compileReader(reader, policy) {
       throw new Error('bad reader model ' + model);
     const setOf = new Map(entry.sets.map(set => {
       if (!plain(set) || typeof set.name !== 'string' || !/^[a-f0-9]{64}$/.test(set.sha256 ?? '') || set.role !== 'heldout' ||
-          typeof set.tools_labeled !== 'boolean')
+          typeof set.tools_labeled !== 'boolean' || (set.labels !== undefined && set.labels !== 'small_talk') ||
+          (set.labels === 'small_talk' && set.tools_labeled !== false))
         throw new Error('reader ' + model + ': every set is a frozen held-out set (name, sha256, role heldout, tools_labeled)');
       return [set.name, set];
     }));
@@ -748,6 +757,7 @@ export function compileReader(reader, policy) {
       tools: {}, tool_cells: {}, tool_band_cells: {}, tools_items: 0, task_skills: {}, task_total: {}, task_items: 0,
       subjective_total: {n: 0, subjective: 0}, subjective_scope: {}, subjective_scope_total: {n: 0, subjective: 0},
       sets: entry.sets.map(set => ({name: set.name, items: set.items ?? null, sampling: set.sampling ?? null,
+        ...(set.labels !== undefined ? {labels: set.labels} : {}),
         posterior: !(Array.isArray(policy.reader_uncertainty?.stress_sampling) &&
           policy.reader_uncertainty.stress_sampling.includes(set.sampling))}))};
     const bump = (table, key, value) => {
@@ -765,9 +775,51 @@ export function compileReader(reader, policy) {
     const stressOnly = new Set(Array.isArray(policy.reader_uncertainty?.stress_sampling) ?
       policy.reader_uncertainty.stress_sampling : []);
     out.stress = {};
+    // Ship 6 of 449 (lead decision D2): a set labeled for small talk ONLY
+    // (labels 'small_talk': the owner's in-scope first turns, labeled by two
+    // independent labelers, small talk only where both say so, beside the
+    // frozen held-out non-small-talk items, every one frozen before its
+    // reading) is the small-talk confusion: its in-scope readings alone make
+    // subjective_scope (per read skill) and subjective_scope_total, each
+    // reading counted once; it says nothing about bands, skills or tools. A
+    // targeted small-talk set is a stress test (out.stress), never counted.
+    const smallTalkSets = entry.sets.filter(set => set.labels === 'small_talk');
+    if (smallTalkSets.length && entry.items.some(item => setOf.get(item?.set)?.labels !== 'small_talk' && item?.scope !== undefined &&
+        !stressOnly.has(setOf.get(item.set)?.sampling)))
+      throw new Error('reader ' + model + ': with a small-talk set, no counted held-out item carries its own scope (each reading counted once)');
     for (const item of entry.items) {
       const read = item?.read, label = item?.label;
       const set = plain(item) ? setOf.get(item.set) : undefined;
+      if (set?.labels === 'small_talk') {
+        if (!plain(read) || !bands.includes(read.difficulty) || !tasks.includes(read.task_type) || !needs.includes(read.needs_tools) ||
+            (read.skills !== null && !(Array.isArray(read.skills) && read.skills.length && read.skills.every(x => skills.has(x)))) ||
+            !plain(label) || typeof label.subjective !== 'boolean' || Object.keys(label).length !== 1 || typeof item.scope !== 'boolean' ||
+            !/^[a-f0-9]{64}$/.test(item.request_sha256 ?? ''))
+          throw new Error('bad small-talk reader item ' + JSON.stringify(item).slice(0, 200));
+        const readSet = read.skills === null ? null : [...new Set(read.skills)].sort();
+        if (stressOnly.has(set.sampling)) {
+          const row = out.stress[set.name] ??= {sampling: set.sampling, labels: 'small_talk', items: 0, subjective: 0, in_scope: 0,
+            in_scope_not_subjective: 0, in_scope_rows: {}};
+          row.items++;
+          if (label.subjective) row.subjective++;
+          if (item.scope && readSet !== null) {
+            row.in_scope++; if (!label.subjective) row.in_scope_not_subjective++;
+            for (const r of readSet) {
+              const cell = row.in_scope_rows[r] ??= {n: 0, subjective: 0};
+              cell.n++; if (label.subjective) cell.subjective++;
+            }
+          }
+          continue;
+        }
+        out.small_talk_items = (out.small_talk_items ?? 0) + 1;
+        if (readSet === null || !item.scope) continue;
+        out.subjective_scope_total.n++; if (label.subjective) out.subjective_scope_total.subjective++;
+        for (const r of readSet) {
+          const row = out.subjective_scope[r] ??= {n: 0, subjective: 0};
+          row.n++; if (label.subjective) row.subjective++;
+        }
+        continue;
+      }
       if (set === undefined || !plain(read) || !plain(label) || !bands.includes(read.difficulty) || !tasks.includes(read.task_type) ||
           !needs.includes(read.needs_tools) || !bands.includes(label.band) || !Array.isArray(label.accepted) ||
           (label.subjective === true ? label.accepted.length !== 0 : !label.accepted.length ||
@@ -825,8 +877,8 @@ export function compileReader(reader, policy) {
       // Ship review 3 of 449 (minor): the in-scope readings themselves, each
       // once (the parent of the per-skill rows; an out-of-scope reading says
       // nothing about what an in-scope one is).
-      if (inScope) { out.subjective_scope_total.n++; if (subjectiveLabel) out.subjective_scope_total.subjective++; }
-      if (inScope) for (const r of readSet) {
+      if (inScope && !smallTalkSets.length) { out.subjective_scope_total.n++; if (subjectiveLabel) out.subjective_scope_total.subjective++; }
+      if (inScope && !smallTalkSets.length) for (const r of readSet) {
         const row = out.subjective_scope[r] ??= {n: 0, subjective: 0};
         row.n++;
         if (subjectiveLabel) row.subjective++;
