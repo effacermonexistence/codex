@@ -1626,6 +1626,22 @@ check("export function lawReaderHypotheses(table, reader, reading, {subjective =
       "static let os1AnswerCorrection" in LANES,
       "ship of 449: one reading call, misread safety from the measured confusion, the anchor's attribution, the live ledger everywhere, the App's correction control")
 
+# Review 1 of ship 6 of 449 (major): the App's bounded CLI children (the owner's correction, the Codex pin, the
+# Gateway warm-up and the Core observation) are awaited by their termination handler and their pipe's end of file,
+# raced against the deadline, never by Process.waitUntilExit() on a Swift-concurrency thread (sampled parked in
+# mach_msg after the child had exited); stdout is drained as it arrives (64 KiB kept).
+def runner_body(name):
+    start = APP.index("    static func " + name + "(")
+    end = APP.index("\n    static func ", start + 10)
+    return APP[start:end]
+check("static func runBoundedChild(_ process: Process, seconds: TimeInterval, captureOutput: Bool," in APP and
+      "process.terminationHandler = { _ in" in APP and "pipe.fileHandleForReading.readabilityHandler = { handle in" in APP and
+      all("runBoundedChild(process, seconds:" in runner_body(n) and ".waitUntilExit()" not in runner_body(n)
+          for n in ["correctAnswer", "pinNativeSession", "warmRCCRuntime", "observeRCCInstallation"]) and
+      "await withCheckedContinuation { state.wait($0) }" in APP and
+      'let flooding = root.appendingPathComponent("os1-flooding"), holding = root.appendingPathComponent("os1-holding")' in APP,
+      "review 1 of ship 6: the App's CLI children are awaited without waitUntilExit, raced against their deadline, stdout drained")
+
 # Ship review of 449 (blocker): the host decodes its own catalog against the contract's closed routing_law shape
 # before Core reads it (rccNativeCatalog), so the contract's reading keys must be exactly the keys Core accepts.
 swift_reading_keys = re.search(r'routingLawShape = Shape\.object\(\[[^\]]*\], \["reading": \.object\(\[([^\]]*)\]\)', TICKET_CONTRACT)

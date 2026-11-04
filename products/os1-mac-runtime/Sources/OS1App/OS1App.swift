@@ -1615,11 +1615,14 @@ private func parallelInteractionSelfTest() async throws {
         current += 1; peak = max(peak, current)
         onActivity(RuntimeActivity(.executing, provider: name == "A1" ? "claude" : "codex",
             model: "fixture", effort: name == "A1" ? "max" : "ultra"))
-        let pid = try await Task.detached { () throws -> Int32 in
+        // Review 1 of ship 6: awaited by its termination handler, never
+        // waitUntilExit on a concurrency thread (OS1Runner.runBoundedChild).
+        let pid = try await Task.detached { () async throws -> Int32 in
             let child = Process(); child.executableURL = URL(fileURLWithPath: "/bin/sleep")
             child.arguments = [name == "A1" ? "1.2" : "0.6"]
-            try child.run(); child.waitUntilExit()
-            guard child.terminationStatus == 0 else { throw RunnerError.message("fixture child failed") }
+            guard try await OS1Runner.runBoundedChild(child, seconds: 60, captureOutput: false).status == 0 else {
+                throw RunnerError.message("fixture child failed")
+            }
             return child.processIdentifier
         }.value
         childIDs.insert(pid); current -= 1; ended[name] = Date()
@@ -9022,7 +9025,82 @@ private struct RCCStartupWarmup {
 }
 private enum RCCWarmupFailure: Error { case maintenanceDeferred, unavailable }
 
+/// Review 1 of ship 6 (449): a bounded child CLI awaited WITHOUT
+/// `Process.waitUntilExit()`. On a Swift-concurrency thread that call spins
+/// the thread's run loop and was sampled parked in mach_msg after the child
+/// had already exited (the `isRunning` poll had ended): the owner's
+/// correction never returned, its control stayed busy, and the release
+/// gate's self-test failed about 1 run in 11. Here the child's termination
+/// handler (installed before `run()`) and its stdout pipe's end of file
+/// resume one continuation, raced against the deadline; at the deadline a
+/// still-running child is terminated (`status` nil); stdout is drained as
+/// it arrives and kept up to `outputCap` bytes, so a large output can never
+/// stall the child. After the exit, end of file is awaited at most
+/// `drainGrace` seconds (a grandchild holding the pipe never blocks it).
+struct BoundedChildRun: Sendable {
+    /// The child's exit status; nil when it was still running at the deadline (terminated).
+    let status: Int32?
+    let output: Data
+}
+private final class BoundedChildState: @unchecked Sendable {
+    private let lock = NSLock()
+    private let cap: Int
+    private var output = Data()
+    private var exited = false, drained: Bool, expired = false, resumed = false
+    private var continuation: CheckedContinuation<Void, Never>?
+    init(cap: Int, drained: Bool) { self.cap = cap; self.drained = drained }
+    var hasExited: Bool { lock.lock(); defer { lock.unlock() }; return exited }
+    var captured: Data { lock.lock(); defer { lock.unlock() }; return output }
+    func append(_ data: Data) {
+        lock.lock(); defer { lock.unlock() }
+        if output.count < cap { output.append(data.prefix(cap - output.count)) }
+    }
+    func markExited() { settle { exited = true } }
+    func markDrained() { settle { drained = true } }
+    func expire() { settle { expired = true } }
+    func wait(_ continuation: CheckedContinuation<Void, Never>) { settle { self.continuation = continuation } }
+    private func settle(_ mark: () -> Void) {
+        lock.lock()
+        mark()
+        var ready: CheckedContinuation<Void, Never>?
+        if !resumed, let pending = continuation, (exited && drained) || expired {
+            resumed = true; continuation = nil; ready = pending
+        }
+        lock.unlock()
+        ready?.resume()
+    }
+}
+
 private enum OS1Runner {
+    static func runBoundedChild(_ process: Process, seconds: TimeInterval, captureOutput: Bool,
+                                outputCap: Int = 65_536, drainGrace: TimeInterval = 2) async throws -> BoundedChildRun {
+        let state = BoundedChildState(cap: outputCap, drained: !captureOutput)
+        let pipe = captureOutput ? Pipe() : nil
+        if let pipe {
+            process.standardOutput = pipe
+            pipe.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                if data.isEmpty { handle.readabilityHandler = nil; state.markDrained() } else { state.append(data) }
+            }
+        }
+        process.terminationHandler = { _ in
+            state.markExited()
+            if captureOutput { DispatchQueue.global().asyncAfter(deadline: .now() + drainGrace) { state.expire() } }
+        }
+        do { try process.run() } catch {
+            pipe?.fileHandleForReading.readabilityHandler = nil
+            process.terminationHandler = nil
+            throw error
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { state.expire() }
+        await withCheckedContinuation { state.wait($0) }
+        pipe?.fileHandleForReading.readabilityHandler = nil
+        guard state.hasExited else {
+            if process.isRunning { process.terminate() }
+            return BoundedChildRun(status: nil, output: state.captured)
+        }
+        return BoundedChildRun(status: process.terminationStatus, output: state.captured)
+    }
     /// `requireReadOnly` here is the App's readback/reconciliation flag, not
     /// the ordinary read-only scope inferred from an owner's new task text.
     static func routingIntentArguments(version: String?, provider: String, requireReadOnly: Bool,
@@ -9053,19 +9131,18 @@ private enum OS1Runner {
             for key in LiveRunEnvironment.variables { environment.removeValue(forKey: key) }
             process.environment = environment
             process.standardOutput = output; process.standardError = FileHandle.nullDevice
-            try process.run()
-            let deadline = Date().addingTimeInterval(75)
-            while process.isRunning && Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
-            if process.isRunning {
-                process.terminate() // Only this health observer, never the persistent Gateway/task/provider.
+            // Review 1 of ship 6: awaited by its termination handler (no
+            // waitUntilExit); at 75 s only this health observer is terminated,
+            // never the persistent Gateway/task/provider.
+            guard let status = try await runBoundedChild(process, seconds: 75, captureOutput: false).status else {
                 throw RCCWarmupFailure.unavailable
             }
-            process.waitUntilExit(); try output.synchronize()
+            try output.synchronize()
             let attributes = try fm.attributesOfItem(atPath: file.path)
             guard ((attributes[.size] as? NSNumber)?.intValue ?? Int.max) <= 16_384 else { throw RCCWarmupFailure.unavailable }
             let bytes = try Data(contentsOf: file)
             if RCCStartupWarmup.isMaintenanceDeferral(bytes) { throw RCCWarmupFailure.maintenanceDeferred }
-            guard process.terminationStatus == 0, RCCStartupWarmup.readyReceipt(bytes) else { throw RCCWarmupFailure.unavailable }
+            guard status == 0, RCCStartupWarmup.readyReceipt(bytes) else { throw RCCWarmupFailure.unavailable }
         }.value
     }
     static func observeRCCInstallation(taskID: String, requestSHA256: String,
@@ -9087,16 +9164,14 @@ private enum OS1Runner {
                                  "--task-id", taskID, "--request-sha256", requestSHA256]
             process.currentDirectoryURL = fm.homeDirectoryForCurrentUser
             process.standardOutput = output; process.standardError = FileHandle.nullDevice
-            try process.run()
-            let deadline = Date().addingTimeInterval(45)
-            while process.isRunning && Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
-            if process.isRunning {
-                process.terminate() // This exact read-only observer, not the task/Gateway or provider.
+            // Review 1 of ship 6: the same bounded await; at 45 s this exact
+            // read-only observer is terminated, not the task/Gateway or provider.
+            guard let status = try await runBoundedChild(process, seconds: 45, captureOutput: false).status else {
                 throw RunnerError.message("Core observation timed out; original task preserved")
             }
-            process.waitUntilExit(); try output.synchronize()
+            try output.synchronize()
             let attributes = try fm.attributesOfItem(atPath: file.path)
-            guard process.terminationStatus == 0, ((attributes[.size] as? NSNumber)?.intValue ?? Int.max) <= 8_388_608 else {
+            guard status == 0, ((attributes[.size] as? NSNumber)?.intValue ?? Int.max) <= 8_388_608 else {
                 throw RunnerError.message("Core observation unavailable; original task preserved")
             }
             let snapshot = try RCCRuntimeContract.decodeSnapshot(Data(contentsOf: file))
@@ -9117,23 +9192,21 @@ private enum OS1Runner {
             guard let arguments = RCCOwnerCorrection.arguments(taskID: correction.taskID, requestSHA256: correction.requestSHA256) else {
                 throw RunnerError.message(os1Tr("이 답변의 작업 식별자가 올바르지 않습니다.", "This answer's task identity is invalid."))
             }
-            let process = Process(), output = Pipe()
+            let process = Process()
             process.executableURL = URL(fileURLWithPath: try executablePath ?? executable())
             process.arguments = arguments
             process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-            process.standardOutput = output; process.standardError = FileHandle.nullDevice
-            try process.run()
-            let deadline = Date().addingTimeInterval(45)
-            while process.isRunning && Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
-            if process.isRunning {
-                process.terminate() // This exact correction CLI, never the task or its Gateway.
+            process.standardError = FileHandle.nullDevice
+            // Review 1 of ship 6: awaited by its termination handler, never
+            // waitUntilExit; a child still running at 45 s is terminated
+            // (this exact correction CLI, never the task or its Gateway).
+            let run = try await runBoundedChild(process, seconds: 45, captureOutput: true)
+            guard let status = run.status else {
                 throw RunnerError.message(os1Tr("답변 바로잡기 확인 시간이 초과됐습니다. 기록되지 않았을 수 있습니다.",
                                                 "Timed out confirming the correction. It may not be recorded."))
             }
-            process.waitUntilExit()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            guard process.terminationStatus == 0,
-                  let receipt = RCCOwnerCorrection.receipt(Data(data.prefix(65_536)),
+            guard status == 0,
+                  let receipt = RCCOwnerCorrection.receipt(run.output,
                                                            taskID: correction.taskID, requestSHA256: correction.requestSHA256) else {
                 throw RunnerError.message(os1Tr("Core가 이 답변의 바로잡기를 받지 않았습니다(아직 전달되지 않은 작업이거나 다른 요청).",
                                                 "Core did not accept this correction (the task was not delivered, or the request differs)."))
@@ -9143,20 +9216,19 @@ private enum OS1Runner {
     }
     static func pinNativeSession(id: String, pinned: Bool, before: String?) async throws {
         try await Task.detached(priority: .userInitiated) {
-            let process = Process(), output = Pipe()
+            let process = Process()
             process.executableURL = URL(fileURLWithPath: try executable())
             process.arguments = ["sidebar-pin", "codex", id, String(pinned)] + (before.map { [$0] } ?? [])
             process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-            process.standardOutput = output
             process.standardError = FileHandle.nullDevice
-            try process.run()
-            let deadline = Date().addingTimeInterval(40)
-            while process.isRunning && Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
-            if process.isRunning { process.terminate(); throw RunnerError.message(os1Tr("Codex 핀 변경 확인 시간이 초과됐습니다. 상태를 새로 확인하세요.",
-                                                                                        "Timed out confirming the Codex pin change. Refresh to check its state.")) }
-            process.waitUntilExit()
-            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            guard process.terminationStatus == 0, text.contains("OS1_SIDEBAR_VERIFIED") else {
+            // Review 1 of ship 6: the same bounded await (no waitUntilExit).
+            let run = try await runBoundedChild(process, seconds: 40, captureOutput: true)
+            guard let status = run.status else {
+                throw RunnerError.message(os1Tr("Codex 핀 변경 확인 시간이 초과됐습니다. 상태를 새로 확인하세요.",
+                                                "Timed out confirming the Codex pin change. Refresh to check its state."))
+            }
+            let text = String(decoding: run.output, as: UTF8.self)
+            guard status == 0, text.contains("OS1_SIDEBAR_VERIFIED") else {
                 throw RunnerError.message(os1Tr("Codex 핀 변경을 확인하지 못했습니다. OS1에만 저장된 상태입니다.",
                                                 "Couldn't confirm the Codex pin change. It is saved in OS1 only."))
             }
@@ -25722,21 +25794,40 @@ private func answerCorrectionSelfTest() async throws {
     let againJSON = #"{"schema":1,"task_id":"\#(correction.taskID)","request_sha256":"\#(correction.requestSHA256)","corrected":0,"attempt_ids":["a1"]}"#
     try "#!/bin/sh\nexit 1\n".write(to: refusing, atomically: true, encoding: .utf8)
     try ("#!/bin/sh\nprintf '%s\\n' '\(againJSON)'\n").write(to: again, atomically: true, encoding: .utf8)
-    for script in [refusing, again] { try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path) }
+    // Review 1 of ship 6: a CLI writing far more than a pipe holds (1 MiB)
+    // and a CLI whose grandchild keeps its stdout open after it exits.
+    let flooding = root.appendingPathComponent("os1-flooding"), holding = root.appendingPathComponent("os1-holding")
+    try "#!/bin/sh\nhead -c 1048576 /dev/zero | tr '\\000' x\nexit 0\n".write(to: flooding, atomically: true, encoding: .utf8)
+    try ("#!/bin/sh\n/bin/sleep 20 &\nprintf '%s\\n' '\(receiptJSON)'\n").write(to: holding, atomically: true, encoding: .utf8)
+    for script in [refusing, again, flooding, holding] { try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path) }
     // Review 2 of round 5 (minor): each fake CLI's FIRST exec happens here,
     // untimed (the system may assess a freshly written unsigned script on its
     // first exec, slowly under load), so no timed step below is a first exec;
     // `fake` already ran once above (OS1Runner.correctAnswer).
-    for script in [refusing, again] {
-        let status = try await Task.detached(priority: .userInitiated) { () throws -> Int32 in
-            let warm = Process()
-            warm.executableURL = script
-            warm.standardOutput = FileHandle.nullDevice; warm.standardError = FileHandle.nullDevice
-            try warm.run(); warm.waitUntilExit()
-            return warm.terminationStatus
-        }.value
-        try check(status == (script == refusing ? 1 : 0), "the fake CLI \(script.lastPathComponent) runs before the timed steps: \(status)")
+    // Review 1 of ship 6: awaited by its termination handler (the same
+    // bounded await as the control; never waitUntilExit on a concurrency thread).
+    for script in [refusing, again, flooding, holding] {
+        let warm = Process()
+        warm.executableURL = script
+        warm.standardOutput = FileHandle.nullDevice; warm.standardError = FileHandle.nullDevice
+        let status = try await OS1Runner.runBoundedChild(warm, seconds: 60, captureOutput: false).status
+        try check(status == (script == refusing ? 1 : 0),
+                  "the fake CLI \(script.lastPathComponent) runs before the timed steps: \(status.map(String.init) ?? "timed out")")
     }
+    // The flood is drained as it arrives (kept to 64 KiB): the CLI exits and
+    // the control answers at once, never at its 45 s deadline.
+    let floodStarted = Date()
+    var floodLine = "no error"
+    do { _ = try await OS1Runner.correctAnswer(correction, executablePath: flooding.path) } catch { floodLine = error.localizedDescription }
+    let floodSeconds = Date().timeIntervalSince(floodStarted)
+    try check(floodLine.contains(os1Tr("받지 않았습니다", "did not accept")) && floodSeconds < 30,
+              "a 1 MiB output is drained, never stalls the CLI: \(floodLine) after \(Int(floodSeconds)) s")
+    // A grandchild holding the pipe never holds the control: the receipt the
+    // CLI printed before it exited is read after a short drain grace.
+    let holdStarted = Date()
+    let heldReceipt = try await OS1Runner.correctAnswer(correction, executablePath: holding.path)
+    try check(heldReceipt.corrected == 1 && Date().timeIntervalSince(holdStarted) < 15,
+              "an exited CLI's receipt returns although its grandchild holds stdout: \(Int(Date().timeIntervalSince(holdStarted))) s")
     // The store: a receipt line, and the owner's words back in an empty composer.
     let store = SessionStore(storageRoot: root, memoryPressureSampler: { .normal }, nativeSessionOpener: { _ in false })
     let id = store.selectedSessionID!

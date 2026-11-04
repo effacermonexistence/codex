@@ -106,6 +106,18 @@ public enum LocalRequestClassifier {
     /// are unchanged: artifacts law449/ship2/reader/dev-fixture-free-scores.txt)
     /// and frozen before its held-out confusion was measured (artifacts
     /// OS1_ROUTING_20261027/law449/ship/reader, ship2/reader).
+    /// Ship 6 of 449, review 1 (lead decision D7a, a reader safety fix):
+    /// a candidate v5_read2 (the reading's medicine definition also naming a
+    /// bare statement of pain, illness, injury, poisoning, danger or mental
+    /// distress; everyday tiredness, hunger or sleepiness small talk) was
+    /// chosen on a new development split (40/40 symptom statements named
+    /// medicine, 30/30 small talk kept) and read ONCE on every held-out set:
+    /// it named medicine on the targeted symptom statements (stress skill
+    /// misses 68 -> 50) but regressed the held-out band misreads
+    /// (representative 30 -> 33 of 186, targeted 33 -> 43 of 146: health
+    /// questions read standard) and the representative skill misses (61 ->
+    /// 62), so by D7a's rule it is NOT adopted and this prompt stays
+    /// (artifacts OS1_ROUTING_20261027/law449/ship6/d7).
     public static let promptVersion = "local_cls_v5_read1_sub2"
     public static let chatEndpoint = RoutingOrderInterpreter.endpoint
 

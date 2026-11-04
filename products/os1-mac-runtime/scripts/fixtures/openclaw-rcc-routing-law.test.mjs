@@ -68,11 +68,13 @@ const LOCAL_F1_P = (LOCAL_F1.failures + 2 * P0) / (LOCAL_F1.runs + 2);
 // the expected deficit of its misread, P(NOT small talk | read as small talk)
 // x the reference's success there, is within tau (Core lawSmallTalkReading).
 // The shipped confusion measures
-// two representative in-scope readings (ship 6, D2: the owner's two in-scope
-// first turns, both small talk, both read as knowledge; the chat-shaped sets
-// S and V and the D2 set's targeted origins are stress tests: 13 of 13
-// targeted in-scope readings were symptoms), so on the shipped table no
-// request is small talk yet (E 24.75 points > tau; 81 clean readings would). The small-talk machinery (the owner's
+// one representative in-scope reading (ship 6, D2: the owner's in-scope first
+// turn that reaches the law, question 12, small talk, read as knowledge; the
+// exact "hello" is answered before any reading, review 1 of ship 6; the
+// chat-shaped sets S and V and the D2 set's targeted origins are stress
+// tests: 13 of 13 targeted in-scope readings were symptoms), so on the
+// shipped table no request is small talk yet (E 33 points > tau; 81 clean
+// readings would). The small-talk machinery (the owner's
 // judging, the verifier, the audit, the held draft, the owner's correction)
 // is exercised on a MIRROR Core whose reader carries a measured in-scope row
 // of 400 readings of knowledge that were all small talk.
@@ -1199,7 +1201,7 @@ test('the grant never picks the model: the same reading under a read-only and a 
       assert.equal(routeOf(q.request, soft).scope, 'read_only', `#${n} soft order`);
       if (n === 12) {
         // The shipped table: small talk measured but too thin to bind (D2:
-        // E 24.75 points > tau), no local evidence, so the
+        // E 33 points > tau), no local evidence, so the
         // writer keeps its grant.
         assert.equal(routeOfShipped(q.request, writer).scope, 'workspace_write', '#12 shipped');
       }
@@ -2623,8 +2625,16 @@ test('ship of 449: the reading\'s measured uncertainty: one estimator (pooled to
   // never counted; its fix needs a separate dev split).
   const d2 = reader.sets.filter(set => set.labels === 'small_talk');
   assert.deepEqual(d2.map(set => [set.name, set.posterior, set.items]), [['D2_small_talk', true, 223], ['D2_small_talk_stress', false, 131]]);
-  assert.equal(reader.small_talk_items, 223);
-  assert.deepEqual([reader.subjective_scope, reader.subjective_scope_total], [{knowledge: {n: 2, subjective: 2}}, {n: 2, subjective: 2}]);
+  // Review 1 of ship 6 (minor 3): the exact first-turn "hello" never reaches
+  // the law (Core answers it with the zero-model check-in before any catalog
+  // or reading), so its reading is kept (law_reached false) and never counted:
+  // the measured in-scope row is question 12 alone.
+  assert.equal(reader.small_talk_items, 222);
+  assert.deepEqual(reader.small_talk_preempted, {n: 1, sets: {D2_small_talk: 1}});
+  const readerInput = JSON.parse(readFileSync(join(ROOT, 'scripts/routing-law-reader-20261103.json'), 'utf8')).models['qwen3.5:9b'];
+  assert.deepEqual(readerInput.items.filter(item => item.law_reached === false).map(item => item.request_sha256),
+    [createHash('sha256').update('hello').digest('hex')], 'only the exact greeting is pre-empted');
+  assert.deepEqual([reader.subjective_scope, reader.subjective_scope_total], [{knowledge: {n: 1, subjective: 1}}, {n: 1, subjective: 1}]);
   assert.deepEqual(reader.stress.D2_small_talk_stress.in_scope_rows, {knowledge: {n: 8, subjective: 0}, medicine: {n: 5, subjective: 0}});
   assert.deepEqual([reader.stress.D2_small_talk_stress.in_scope, reader.stress.D2_small_talk_stress.in_scope_not_subjective], [13, 13]);
   const w = TABLE.reader.weight, root = TABLE.reader.prior.failures / TABLE.reader.prior.runs;
@@ -2719,22 +2729,23 @@ test('ship of 449: the reading\'s measured uncertainty: one estimator (pooled to
   // is small talk while the expected deficit of a local small-talk reply,
   // P(not small talk | read as small talk) x the reference's success on those
   // other requests (a total failure there), is within tau; no materiality
-  // constant. Ship 6 (D2): the shipped reader's measured representative
-  // in-scope row is the owner's two small-talk turns, both clean, every one
-  // of them in the knowledge row (the parent, the in-scope readings outside
-  // it, is empty: the prior's), so P(not small talk) = (0 + w x 0.5) / (2 +
-  // w) = 0.25 and the expectation 0.25 x 99 = 24.75 points > tau: small
-  // talk does not bind the local row on the measured data (81 clean
-  // readings would); a reader with a measured in-scope row of 400 small-talk
+  // constant. Ship 6 (D2), review 1: the shipped reader's measured
+  // representative in-scope row is the owner's small-talk first turn that
+  // reaches the law (question 12; the exact "hello" is pre-empted), clean,
+  // in the knowledge row (the parent, the in-scope readings outside it, is
+  // empty: the prior's), so P(not small talk) = (0 + w x 0.5) / (1 + w) =
+  // 1/3 and the expectation 1/3 x 99 = 33 points > tau: small talk does
+  // not bind the local row on the measured data (81 clean readings would,
+  // 80 more); a reader with a measured in-scope row of 400 small-talk
   // readings (the mirror) holds; a reading naming medicine (the review's A1)
   // never does.
   const chat = skills => r('chat', 'light', 'none', skills);
   const shipped = lawSmallTalkReading(TABLE, 'local_llm:qwen3.5:9b', chat(['knowledge']));
   assert.equal(shipped.holds, false);
   assert.equal(shipped.basis, 'in_scope_measured');
-  assert.equal(reader.subjective_scope_total.n, 2);
-  assert.ok(Math.abs(shipped.p_non - est(0, 2, est(0, 0, root))) < 1e-12);
-  assert.ok(Math.abs(shipped.p_non - 0.25) < 1e-12);
+  assert.equal(reader.subjective_scope_total.n, 1);
+  assert.ok(Math.abs(shipped.p_non - est(0, 1, est(0, 0, root))) < 1e-12);
+  assert.ok(Math.abs(shipped.p_non - 1 / 3) < 1e-12);
   assert.ok(Math.abs(shipped.d_not - 100 * lawAnchor(TABLE, 'light', 'knowledge')) < 1e-9);
   assert.ok(Math.abs(shipped.expected - shipped.p_non * shipped.d_not) < 1e-9 && shipped.expected > TABLE.tau.pct.tau);
   const mirrored = lawSmallTalkReading(ST.table, 'local_llm:qwen3.5:9b', chat(['knowledge']));

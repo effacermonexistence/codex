@@ -794,8 +794,18 @@ export function compileReader(reader, policy) {
         if (!plain(read) || !bands.includes(read.difficulty) || !tasks.includes(read.task_type) || !needs.includes(read.needs_tools) ||
             (read.skills !== null && !(Array.isArray(read.skills) && read.skills.length && read.skills.every(x => skills.has(x)))) ||
             !plain(label) || typeof label.subjective !== 'boolean' || Object.keys(label).length !== 1 || typeof item.scope !== 'boolean' ||
-            !/^[a-f0-9]{64}$/.test(item.request_sha256 ?? ''))
+            !/^[a-f0-9]{64}$/.test(item.request_sha256 ?? '') || (item.law_reached !== undefined && item.law_reached !== false))
           throw new Error('bad small-talk reader item ' + JSON.stringify(item).slice(0, 200));
+        // Review 1 of ship 6 (minor 3): a first turn the law never reads
+        // (law_reached false: the exact first-turn "hello", which Core answers
+        // with the zero-model check-in before any catalog or reading) decides
+        // no route, so its reading is kept and reported, never counted in
+        // the in-scope row (the population is the first turns that reach it).
+        if (item.law_reached === false) {
+          (out.small_talk_preempted ??= {n: 0, sets: {}}).n++;
+          out.small_talk_preempted.sets[set.name] = (out.small_talk_preempted.sets[set.name] ?? 0) + 1;
+          continue;
+        }
         const readSet = read.skills === null ? null : [...new Set(read.skills)].sort();
         if (stressOnly.has(set.sampling)) {
           const row = out.stress[set.name] ??= {sampling: set.sampling, labels: 'small_talk', items: 0, subjective: 0, in_scope: 0,

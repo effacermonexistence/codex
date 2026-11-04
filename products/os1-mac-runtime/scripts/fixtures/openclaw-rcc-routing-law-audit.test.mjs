@@ -107,8 +107,8 @@ test('value of information: gap cells only, never P; parity n, P(pass), the pric
   // skill), and step 6 prices their paired audits. DESIGN-9 section 4.8: the
   // owner judges small talk; review 2 of the ship round: only a request that
   // is small talk under the reader's measured uncertainty, and the shipped
-  // reader's measured small-talk row is too thin to bind (ship 6, D2: two
-  // clean owner readings, E 24.75 points > tau), so F1's local row is
+  // reader's measured small-talk row is too thin to bind (ship 6, D2 and its
+  // review 1: one clean owner reading reaching the law, E 33 points > tau), so F1's local row is
   // a verified start like F2's and its paired family audit (no request scope:
   // measured on F1's own population, symptoms read as chat included) is
   // priced by VOI like F2's.
