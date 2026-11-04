@@ -337,6 +337,33 @@ func runLocalRequestClassifierFixtures() throws {
     }
     try check(unconfirmed.answer?.intent == .other && unconfirmed.intentOutcome == "unconfirmed_model_transport:connection",
               "an unconfirmed self-test answers the request")
+    // Build 449 live check (2026-11-04): a reading that spends nearly the
+    // whole bound (the first reading after a model load, 10.2 s of 12 s) still
+    // gets its confirmation, which has a bound of its own: before, it was
+    // given the remainder and cut, and the owner's self-test went to the cloud.
+    order.calls = []
+    let lateReading: L.AskFor = { _ in { _, _ in order.calls.append("reading"); try await Task.sleep(for: .milliseconds(450))
+        return #"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"self_test"}"# } }
+    let lateConfirming: L.AskFor = { _ in { _, _ in order.calls.append("intent"); try await Task.sleep(for: .milliseconds(200))
+        return #"{"intent":"self_test"}"# } }
+    let late = run {
+        await L.classify("자 이제 네가 얼마나 잘하는지 보자", timeout: 0.5, inventory: installed, ask: never, readsIntent: true,
+                         askIntent: lateConfirming, readsSkills: true, askReading: lateReading)
+    }
+    try check(order.calls == ["reading", "intent"] && late.outcome == "adopted" && late.answer?.intent == .selfTest &&
+              late.intentOutcome == "confirmed" && (late.intentLatencyMS ?? 0) >= 150,
+              "a self-test read late in the bound is still confirmed (its own bound): \(order.calls) \(late.intentOutcome ?? "nil")")
+    order.calls = []
+    let hung: L.AskFor = { _ in { _, _ in order.calls.append("intent"); try await Task.sleep(for: .seconds(30)); return #"{"intent":"self_test"}"# } }
+    let hungStart = Date()
+    let hungCut = run {
+        await L.classify("자 이제 보자", timeout: 0.3, inventory: installed, ask: never, readsIntent: true,
+                         askIntent: hung, readsSkills: true,
+                         askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"self_test"}"#))
+    }
+    try check(hungCut.answer?.intent == .other && hungCut.intentOutcome == "unconfirmed_model_timeout" &&
+              Date().timeIntervalSince(hungStart) < 2,
+              "a hung confirmation is still cut at its own bound and answers the request")
     let badSkills = run {
         await L.classify("투자자 메일 써줘", inventory: installed, ask: never, readsIntent: true, readsSkills: true,
                          askReading: reading(#"{"task_type":"write","difficulty":"standard","needs_tools":"none","skills":["physics"],"intent":"other"}"#))

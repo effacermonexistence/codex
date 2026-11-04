@@ -562,7 +562,9 @@ public enum LocalRequestClassifier {
     /// every reading but a chat, light, tool-free one or a self-test; the
     /// intent call (`readsIntent`), when needed, runs right after the enum
     /// call (the ask-back's budget, review of 449), then the skills or domain
-    /// call, then the subject call, all within the one bound.
+    /// call, then the subject call, all within the one bound. Build 449 live
+    /// check: under the law a reading that names self_test is confirmed by a
+    /// second call with a bound of its own (`timeout` from its own start).
     /// Build 446 (DESIGN-5 §A.5): `statusHeard` (the keyword profile's
     /// `soft_status`) adds the subject call (`askSubject`) after the others,
     /// within the same bound (`needsSubject`). A subject failure leaves
@@ -614,7 +616,10 @@ public enum LocalRequestClassifier {
         // the bound, and Ollama's one slot goes to the next reading.
         let floor = floorMS.map { min(timeout, Double(max(0, $0)) / 1000) } ?? 0
         if let queue {
-            switch await queue.turn(until: started.addingTimeInterval(timeout - floor), holderBound: timeout + inventoryTimeout) {
+            // Build 449 live check: a holder keeps the turn for its reading, a
+            // self_test reading's confirmation (a bound of its own) and the
+            // inventory read; past that it is stuck.
+            switch await queue.turn(until: started.addingTimeInterval(timeout - floor), holderBound: 2 * timeout + inventoryTimeout) {
             case .turn(let held): turn = held; waitedMS = held.waitedMS
             case .unqueued: break
             case .deadline(let waited):
@@ -655,16 +660,26 @@ public enum LocalRequestClassifier {
                 receipt.intentOutcome = answer.intent == nil ? "schema_mismatch" : "adopted"
                 if answer.intent == .selfTest {
                     let intentStarted = Date()
-                    let left = timeout - Date().timeIntervalSince(started)
+                    // Build 449 live check (2026-11-04, installed 449): the
+                    // confirmation is a second call on the one model, so it
+                    // has a bound of its own (`timeout`, counted from its own
+                    // start), not the remainder of the reading's. On this Mac
+                    // the reading takes 7-10 s (10.2 s on the first request
+                    // after a load, before the server's prompt cache holds the
+                    // reading prompt) and the confirmation about 2 s: the
+                    // remainder (1.7 s) cut the owner's own self-test phrase,
+                    // which then went to the cloud (Sonnet 5.5 max, 45,872
+                    // tokens) instead of the zero-quota ask-back. Only a
+                    // reading that names self_test pays this wait (typically
+                    // the confirmation's 2 s), and it buys the objective's
+                    // second priority (quota) at the third's (latency).
                     var confirmed = false
-                    if left > 0 {
-                        do {
-                            let rawIntent = try await RoutingOrderInterpreter.bounded(left) {
-                                try await askIntent(model)(intentSystemPrompt, userMessage(text)) }
-                            confirmed = decodeIntent(rawIntent) == .selfTest
-                            receipt.intentOutcome = confirmed ? "confirmed" : "overruled"
-                        } catch { receipt.intentOutcome = "unconfirmed_" + failure(error) }
-                    } else { receipt.intentOutcome = "unconfirmed_model_timeout" }
+                    do {
+                        let rawIntent = try await RoutingOrderInterpreter.bounded(timeout) {
+                            try await askIntent(model)(intentSystemPrompt, userMessage(text)) }
+                        confirmed = decodeIntent(rawIntent) == .selfTest
+                        receipt.intentOutcome = confirmed ? "confirmed" : "overruled"
+                    } catch { receipt.intentOutcome = "unconfirmed_" + failure(error) }
                     receipt.intentLatencyMS = max(0, Int(Date().timeIntervalSince(intentStarted) * 1000))
                     if !confirmed { answer.intent = .other }
                 }
