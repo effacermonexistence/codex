@@ -342,16 +342,21 @@ func runLocalRequestClassifierFixtures() throws {
     // gets its confirmation, which has a bound of its own: before, it was
     // given the remainder and cut, and the owner's self-test went to the cloud.
     order.calls = []
-    let lateReading: L.AskFor = { _ in { _, _ in order.calls.append("reading"); try await Task.sleep(for: .milliseconds(450))
+    // Margins (review of this fix): a 1 s bound, a 600 ms reading and a
+    // 600 ms confirmation (5 ms timer tolerance each): the old remainder rule
+    // gave the confirmation 0.4 s and cut it; its own bound leaves 0.4 s.
+    let lateReading: L.AskFor = { _ in { _, _ in order.calls.append("reading")
+        try await Task.sleep(for: .milliseconds(600), tolerance: .milliseconds(5))
         return #"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"self_test"}"# } }
-    let lateConfirming: L.AskFor = { _ in { _, _ in order.calls.append("intent"); try await Task.sleep(for: .milliseconds(200))
+    let lateConfirming: L.AskFor = { _ in { _, _ in order.calls.append("intent")
+        try await Task.sleep(for: .milliseconds(600), tolerance: .milliseconds(5))
         return #"{"intent":"self_test"}"# } }
     let late = run {
-        await L.classify("자 이제 네가 얼마나 잘하는지 보자", timeout: 0.5, inventory: installed, ask: never, readsIntent: true,
+        await L.classify("자 이제 네가 얼마나 잘하는지 보자", timeout: 1.0, inventory: installed, ask: never, readsIntent: true,
                          askIntent: lateConfirming, readsSkills: true, askReading: lateReading)
     }
     try check(order.calls == ["reading", "intent"] && late.outcome == "adopted" && late.answer?.intent == .selfTest &&
-              late.intentOutcome == "confirmed" && (late.intentLatencyMS ?? 0) >= 150,
+              late.intentOutcome == "confirmed" && (late.intentLatencyMS ?? 0) >= 550,
               "a self-test read late in the bound is still confirmed (its own bound): \(order.calls) \(late.intentOutcome ?? "nil")")
     order.calls = []
     let hung: L.AskFor = { _ in { _, _ in order.calls.append("intent"); try await Task.sleep(for: .seconds(30)); return #"{"intent":"self_test"}"# } }

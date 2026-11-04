@@ -46,6 +46,10 @@ public enum LocalRequestClassifier {
     /// returns at its deadline, its cancelled request not awaited:
     /// `RoutingOrderInterpreter.bounded`), and a reading with less time left
     /// than its recorded floor is cut at once (`recordedFloorMS`).
+    /// Build 449 live check: under the law, a reading that names self_test is
+    /// confirmed by a second call with a bound of its own (this `timeout`,
+    /// from its own start), so that path's worst case is twice the bound;
+    /// every other reading keeps the one bound.
     public static let timeout: TimeInterval = 12
     public static let inventoryTimeout: TimeInterval = 1.5
     /// Model residency between requests (Ollama `keep_alive`).
@@ -562,9 +566,9 @@ public enum LocalRequestClassifier {
     /// every reading but a chat, light, tool-free one or a self-test; the
     /// intent call (`readsIntent`), when needed, runs right after the enum
     /// call (the ask-back's budget, review of 449), then the skills or domain
-    /// call, then the subject call, all within the one bound. Build 449 live
-    /// check: under the law a reading that names self_test is confirmed by a
-    /// second call with a bound of its own (`timeout` from its own start).
+    /// call, then the subject call, all within the one bound, except (build
+    /// 449 live check) a law reading that names self_test, whose confirmation
+    /// call has a bound of its own (`timeout` from its own start).
     /// Build 446 (DESIGN-5 §A.5): `statusHeard` (the keyword profile's
     /// `soft_status`) adds the subject call (`askSubject`) after the others,
     /// within the same bound (`needsSubject`). A subject failure leaves

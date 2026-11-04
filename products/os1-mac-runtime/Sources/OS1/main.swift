@@ -20368,7 +20368,8 @@ func rccLocalClassification(taskID: String, requestSHA256: String, request: Stri
     // unread request does).
     // Ship review 3 of 449: the reader's own recorded floor (its fastest
     // adopted reading on this machine) cuts a reading at once when its bound
-    // has less time left.
+    // has less time left. Build 449 live check: a reading that names self_test
+    // is confirmed by a call with a bound of its own (at most twice the bound).
     let receipt = await LocalRequestClassifier.classify(request, inventory: { LocalRouterBridge.installedModelNames() },
                                                         hints: hints.hints, statusHeard: statusHeard,
                                                         readsIntent: readsIntent, readsSkills: readsIntent,
