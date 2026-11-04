@@ -836,7 +836,10 @@ export function ownerFixtureFromRows(rows, examples = [], {readAt = null, labels
       'the shipped confusion measures on its own frozen small-talk set (ship 6: the owner\'s in-scope first turns that reach the law, ' +
       'small talk by two labelers and read as knowledge: question 12 only, the exact first-turn \'hello\' being answered by Core\'s ' +
       'zero-model check-in before any reading (review 1 of ship 6); P(not small talk) 1/3 x 99 points = 33 points > tau, basis ' +
-      'in_scope_measured), so it is not yet small talk and is judged on its read skills like any reading',
+      'in_scope_measured), so it is not yet small talk and is judged on its read skills like any reading. Review 2 of ship 6: ' +
+      'question 12 is a question the owner wrote (owner_specified), never found as a recorded app-session turn, so the one counted ' +
+      'in-scope reading is its own (without it, the n = 0 prior: 49.5 points, above tau either way); a reading naming medicine is ' +
+      'never small talk (policy subjective.fact_domain_skills, lead decision D7)',
     questions: entries.map(({n, row, design7, design9: d9, example}) => {
       const law = lawCatalog(row);
       const routed = routeOf(row.request, law);

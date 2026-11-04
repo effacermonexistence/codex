@@ -652,6 +652,13 @@ export function compileSkills(policy, evidence, capability) {
     if (typeof spec.fill !== 'string' || spec.fill === skill || !skills[spec.fill] || skills[spec.fill].fill !== undefined)
       throw new Error('skill ' + skill + ': bad fill ' + JSON.stringify(spec.fill));
   }
+  // Review 2 of ship 6 of 449 (lead decision D7): a reading that names one of
+  // the subjective scope's fact-domain skills (medicine) is never small talk
+  // (Core lawSmallTalkReading): each is a skill the reader names.
+  const facts = policy.subjective?.fact_domain_skills;
+  if (facts !== undefined && !(Array.isArray(facts) && facts.length && new Set(facts).size === facts.length &&
+      facts.every(skill => LAW_READ_SKILLS.includes(skill))))
+    throw new Error('subjective.fact_domain_skills: reader skills required ' + JSON.stringify(facts));
   for (const rule of policy.skill_rules ?? []) {
     if (!skills[rule.skill]?.variants?.[rule.variant]) throw new Error('skill rule names an unknown skill or variant: ' + JSON.stringify(rule));
     validSkillWhen(rule.when, rule.skill);
@@ -794,7 +801,8 @@ export function compileReader(reader, policy) {
         if (!plain(read) || !bands.includes(read.difficulty) || !tasks.includes(read.task_type) || !needs.includes(read.needs_tools) ||
             (read.skills !== null && !(Array.isArray(read.skills) && read.skills.length && read.skills.every(x => skills.has(x)))) ||
             !plain(label) || typeof label.subjective !== 'boolean' || Object.keys(label).length !== 1 || typeof item.scope !== 'boolean' ||
-            !/^[a-f0-9]{64}$/.test(item.request_sha256 ?? '') || (item.law_reached !== undefined && item.law_reached !== false))
+            !/^[a-f0-9]{64}$/.test(item.request_sha256 ?? '') || (item.law_reached !== undefined && item.law_reached !== false) ||
+            (item.origin !== undefined && !['owner_traffic', 'owner_specified'].includes(item.origin)))
           throw new Error('bad small-talk reader item ' + JSON.stringify(item).slice(0, 200));
         // Review 1 of ship 6 (minor 3): a first turn the law never reads
         // (law_reached false: the exact first-turn "hello", which Core answers
@@ -824,6 +832,12 @@ export function compileReader(reader, policy) {
         out.small_talk_items = (out.small_talk_items ?? 0) + 1;
         if (readSet === null || !item.scope) continue;
         out.subjective_scope_total.n++; if (label.subjective) out.subjective_scope_total.subjective++;
+        // Review 2 of ship 6 (minor 2): where each counted in-scope reading
+        // comes from (an owner's recorded first turn, a question the owner
+        // wrote, or a held-out item), so a row resting on owner-specified
+        // questions alone says so (the routed question may be its own datum).
+        const origin = item.origin ?? 'heldout';
+        (out.small_talk_in_scope_origins ??= {})[origin] = (out.small_talk_in_scope_origins[origin] ?? 0) + 1;
         for (const r of readSet) {
           const row = out.subjective_scope[r] ??= {n: 0, subjective: 0};
           row.n++; if (label.subjective) row.subjective++;

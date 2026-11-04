@@ -1616,11 +1616,11 @@ private func parallelInteractionSelfTest() async throws {
         onActivity(RuntimeActivity(.executing, provider: name == "A1" ? "claude" : "codex",
             model: "fixture", effort: name == "A1" ? "max" : "ultra"))
         // Review 1 of ship 6: awaited by its termination handler, never
-        // waitUntilExit on a concurrency thread (OS1Runner.runBoundedChild).
+        // waitUntilExit on a concurrency thread (BoundedChild.run).
         let pid = try await Task.detached { () async throws -> Int32 in
             let child = Process(); child.executableURL = URL(fileURLWithPath: "/bin/sleep")
             child.arguments = [name == "A1" ? "1.2" : "0.6"]
-            guard try await OS1Runner.runBoundedChild(child, seconds: 60, captureOutput: false).status == 0 else {
+            guard try await BoundedChild.run(child, seconds: 60, captureOutput: false).status == 0 else {
                 throw RunnerError.message("fixture child failed")
             }
             return child.processIdentifier
@@ -4366,7 +4366,7 @@ private final class VoiceDictationController: ObservableObject {
         let fixtureFlags: Set<String> = ["--self-test", "--self-test-composer", "--self-test-profile", "--self-test-parallel",
             "--self-test-queue-fork", "--self-test-sidebar-queue", "--self-test-steering", "--self-test-shell",
             "--self-test-bound-native", "--self-test-native-progress", "--self-test-fixture-store-probe", "--self-test-simulation-control",
-            "--self-test-answer-correction"]
+            "--self-test-answer-correction", "--self-test-account-runners"]
         browserCaptureEnabled = browserMicrophone != nil || fixtureFlags.isDisjoint(with: CommandLine.arguments)
     }
     var browserCaptureView: WKWebView? { loadedBrowserMicrophone?.webView }
@@ -9031,39 +9031,47 @@ private enum RCCWarmupFailure: Error { case maintenanceDeferred, unavailable }
 /// had already exited (the `isRunning` poll had ended): the owner's
 /// correction never returned, its control stayed busy, and the release
 /// gate's self-test failed about 1 run in 11. Here the child's termination
-/// handler (installed before `run()`) and its stdout pipe's end of file
+/// handler (installed before `run()`) and its captured pipes' end of file
 /// resume one continuation, raced against the deadline; at the deadline a
-/// still-running child is terminated (`status` nil); stdout is drained as
-/// it arrives and kept up to `outputCap` bytes, so a large output can never
-/// stall the child. After the exit, end of file is awaited at most
-/// `drainGrace` seconds (a grandchild holding the pipe never blocks it).
+/// still-running child is terminated (`status` nil); each captured pipe is
+/// drained as it arrives and kept up to `outputCap` bytes, so a large output
+/// can never stall the child. After the exit, end of file is awaited at most
+/// `drainGrace` seconds (a grandchild holding a pipe never blocks it).
+/// Review 2 of ship 6: internal, with stderr captured beside stdout and an
+/// optional stdin payload, so every App control that waits for a CLI child
+/// (the owner's correction, the Codex pin, the Gateway warm-up, the Core
+/// observation, the backend accounts runner and the ChatGPT connection
+/// client) uses this one bounded await.
 struct BoundedChildRun: Sendable {
     /// The child's exit status; nil when it was still running at the deadline (terminated).
     let status: Int32?
     let output: Data
+    /// The child's stderr when it was captured (`captureErrors`), else empty.
+    let errors: Data
 }
 private final class BoundedChildState: @unchecked Sendable {
     private let lock = NSLock()
     private let cap: Int
-    private var output = Data()
-    private var exited = false, drained: Bool, expired = false, resumed = false
+    private var output = Data(), errors = Data()
+    private var exited = false, open: Int, expired = false, resumed = false
     private var continuation: CheckedContinuation<Void, Never>?
-    init(cap: Int, drained: Bool) { self.cap = cap; self.drained = drained }
+    init(cap: Int, open: Int) { self.cap = cap; self.open = open }
     var hasExited: Bool { lock.lock(); defer { lock.unlock() }; return exited }
-    var captured: Data { lock.lock(); defer { lock.unlock() }; return output }
-    func append(_ data: Data) {
+    var captured: (output: Data, errors: Data) { lock.lock(); defer { lock.unlock() }; return (output, errors) }
+    func append(_ data: Data, toErrors: Bool) {
         lock.lock(); defer { lock.unlock() }
-        if output.count < cap { output.append(data.prefix(cap - output.count)) }
+        if toErrors { if errors.count < cap { errors.append(data.prefix(cap - errors.count)) } }
+        else if output.count < cap { output.append(data.prefix(cap - output.count)) }
     }
     func markExited() { settle { exited = true } }
-    func markDrained() { settle { drained = true } }
+    func markDrained() { settle { open = max(0, open - 1) } }
     func expire() { settle { expired = true } }
     func wait(_ continuation: CheckedContinuation<Void, Never>) { settle { self.continuation = continuation } }
     private func settle(_ mark: () -> Void) {
         lock.lock()
         mark()
         var ready: CheckedContinuation<Void, Never>?
-        if !resumed, let pending = continuation, (exited && drained) || expired {
+        if !resumed, let pending = continuation, (exited && open == 0) || expired {
             resumed = true; continuation = nil; ready = pending
         }
         lock.unlock()
@@ -9071,36 +9079,55 @@ private final class BoundedChildState: @unchecked Sendable {
     }
 }
 
-private enum OS1Runner {
-    static func runBoundedChild(_ process: Process, seconds: TimeInterval, captureOutput: Bool,
-                                outputCap: Int = 65_536, drainGrace: TimeInterval = 2) async throws -> BoundedChildRun {
-        let state = BoundedChildState(cap: outputCap, drained: !captureOutput)
-        let pipe = captureOutput ? Pipe() : nil
-        if let pipe {
-            process.standardOutput = pipe
+enum BoundedChild {
+    static func run(_ process: Process, seconds: TimeInterval, captureOutput: Bool, captureErrors: Bool = false,
+                    input: Data? = nil, outputCap: Int = 65_536, drainGrace: TimeInterval = 2) async throws -> BoundedChildRun {
+        let pipes: [(pipe: Pipe, errors: Bool)] = (captureOutput ? [(Pipe(), false)] : []) + (captureErrors ? [(Pipe(), true)] : [])
+        let state = BoundedChildState(cap: outputCap, open: pipes.count)
+        for (pipe, errors) in pipes {
+            if errors { process.standardError = pipe } else { process.standardOutput = pipe }
             pipe.fileHandleForReading.readabilityHandler = { handle in
                 let data = handle.availableData
-                if data.isEmpty { handle.readabilityHandler = nil; state.markDrained() } else { state.append(data) }
+                if data.isEmpty { handle.readabilityHandler = nil; state.markDrained() } else { state.append(data, toErrors: errors) }
             }
         }
+        // The payload is written after the child starts and the writing end
+        // closed, so the child reads it and then end of file.
+        let stdin = input == nil ? nil : Pipe()
+        if let stdin { process.standardInput = stdin }
+        let draining = !pipes.isEmpty
         process.terminationHandler = { _ in
             state.markExited()
-            if captureOutput { DispatchQueue.global().asyncAfter(deadline: .now() + drainGrace) { state.expire() } }
+            if draining { DispatchQueue.global().asyncAfter(deadline: .now() + drainGrace) { state.expire() } }
         }
         do { try process.run() } catch {
-            pipe?.fileHandleForReading.readabilityHandler = nil
+            for (pipe, _) in pipes { pipe.fileHandleForReading.readabilityHandler = nil }
             process.terminationHandler = nil
             throw error
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { state.expire() }
+        if let input, let stdin {
+            do {
+                try stdin.fileHandleForWriting.write(contentsOf: input)
+                try stdin.fileHandleForWriting.close()
+            } catch {
+                // The child cannot read what it was given: never leave it running.
+                try? stdin.fileHandleForWriting.close()
+                if process.isRunning { process.terminate() }
+            }
+        }
         await withCheckedContinuation { state.wait($0) }
-        pipe?.fileHandleForReading.readabilityHandler = nil
+        for (pipe, _) in pipes { pipe.fileHandleForReading.readabilityHandler = nil }
+        let (output, errors) = state.captured
         guard state.hasExited else {
             if process.isRunning { process.terminate() }
-            return BoundedChildRun(status: nil, output: state.captured)
+            return BoundedChildRun(status: nil, output: output, errors: errors)
         }
-        return BoundedChildRun(status: process.terminationStatus, output: state.captured)
+        return BoundedChildRun(status: process.terminationStatus, output: output, errors: errors)
     }
+}
+
+private enum OS1Runner {
     /// `requireReadOnly` here is the App's readback/reconciliation flag, not
     /// the ordinary read-only scope inferred from an owner's new task text.
     static func routingIntentArguments(version: String?, provider: String, requireReadOnly: Bool,
@@ -9134,7 +9161,7 @@ private enum OS1Runner {
             // Review 1 of ship 6: awaited by its termination handler (no
             // waitUntilExit); at 75 s only this health observer is terminated,
             // never the persistent Gateway/task/provider.
-            guard let status = try await runBoundedChild(process, seconds: 75, captureOutput: false).status else {
+            guard let status = try await BoundedChild.run(process, seconds: 75, captureOutput: false).status else {
                 throw RCCWarmupFailure.unavailable
             }
             try output.synchronize()
@@ -9166,7 +9193,7 @@ private enum OS1Runner {
             process.standardOutput = output; process.standardError = FileHandle.nullDevice
             // Review 1 of ship 6: the same bounded await; at 45 s this exact
             // read-only observer is terminated, not the task/Gateway or provider.
-            guard let status = try await runBoundedChild(process, seconds: 45, captureOutput: false).status else {
+            guard let status = try await BoundedChild.run(process, seconds: 45, captureOutput: false).status else {
                 throw RunnerError.message("Core observation timed out; original task preserved")
             }
             try output.synchronize()
@@ -9200,7 +9227,7 @@ private enum OS1Runner {
             // Review 1 of ship 6: awaited by its termination handler, never
             // waitUntilExit; a child still running at 45 s is terminated
             // (this exact correction CLI, never the task or its Gateway).
-            let run = try await runBoundedChild(process, seconds: 45, captureOutput: true)
+            let run = try await BoundedChild.run(process, seconds: 45, captureOutput: true)
             guard let status = run.status else {
                 throw RunnerError.message(os1Tr("답변 바로잡기 확인 시간이 초과됐습니다. 기록되지 않았을 수 있습니다.",
                                                 "Timed out confirming the correction. It may not be recorded."))
@@ -9222,7 +9249,7 @@ private enum OS1Runner {
             process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
             process.standardError = FileHandle.nullDevice
             // Review 1 of ship 6: the same bounded await (no waitUntilExit).
-            let run = try await runBoundedChild(process, seconds: 40, captureOutput: true)
+            let run = try await BoundedChild.run(process, seconds: 40, captureOutput: true)
             guard let status = run.status else {
                 throw RunnerError.message(os1Tr("Codex 핀 변경 확인 시간이 초과됐습니다. 상태를 새로 확인하세요.",
                                                 "Timed out confirming the Codex pin change. Refresh to check its state."))
@@ -16424,6 +16451,14 @@ private struct OS1DesktopApp: App {
             NSApplication.shared.run()
             exit(EXIT_FAILURE)
         }
+        if CommandLine.arguments.contains("--self-test-account-runners") {
+            Task { @MainActor in
+                do { try await accountRunnersSelfTest(); exit(EXIT_SUCCESS) }
+                catch { fputs("\(error.localizedDescription)\n", stderr); exit(EXIT_FAILURE) }
+            }
+            NSApplication.shared.run()
+            exit(EXIT_FAILURE)
+        }
         if CommandLine.arguments.contains("--self-test-steering") {
             Task { @MainActor in
                 do {
@@ -16921,7 +16956,7 @@ private struct OS1DesktopApp: App {
                     do { try await agentTaskTreeSelfTest(); try await profileMenuSelfTest(); try await rccInstallationObservationSelfTest(); try await rccTerminalDeliverySelfTest();
                         try rccDeterministicReceiptSelfTest(); try rccCoreNativeReceiptSelfTest(); try rccStartupWarmupSelfTest();
                         try await rccCoreBoundarySelfTest(); try await rccPartialResultSelfTest(); try await routeLanesCompletionSelfTest();
-                        try await answerCorrectionSelfTest(); exit(EXIT_SUCCESS) }
+                        try await answerCorrectionSelfTest(); try await accountRunnersSelfTest(); exit(EXIT_SUCCESS) }
                     catch { fputs("\(error.localizedDescription)\n", stderr); exit(EXIT_FAILURE) }
                 }
                 NSApplication.shared.run()
@@ -25810,7 +25845,7 @@ private func answerCorrectionSelfTest() async throws {
         let warm = Process()
         warm.executableURL = script
         warm.standardOutput = FileHandle.nullDevice; warm.standardError = FileHandle.nullDevice
-        let status = try await OS1Runner.runBoundedChild(warm, seconds: 60, captureOutput: false).status
+        let status = try await BoundedChild.run(warm, seconds: 60, captureOutput: false).status
         try check(status == (script == refusing ? 1 : 0),
                   "the fake CLI \(script.lastPathComponent) runs before the timed steps: \(status.map(String.init) ?? "timed out")")
     }
@@ -25864,6 +25899,163 @@ private func answerCorrectionSelfTest() async throws {
     try check(againLine.contains(os1Tr("이미 바로잡은", "Already corrected")) && !againLine.contains("(0"),
               "a repeated correction says it is already recorded: \(againLine)")
     print("Answer correction: \(checks) checks PASS; one CLI entry (os1 rcc-task-correct); provider calls 0")
+}
+
+/// The error a fixture call says (the self-test's expected failure), or "no error".
+@MainActor
+private func accountRunnerFailure<T>(_ body: () async throws -> T) async -> String {
+    do { _ = try await body(); return "no error" } catch { return error.localizedDescription }
+}
+
+/// Review 2 of ship 6 (449): the backend accounts runner (`os1 accounts ...`)
+/// and the ChatGPT connection client wait for their CLI child with
+/// BoundedChild.run, never `waitUntilExit()` after an `await`. Offline, fake
+/// CLIs only: one that answers, one that floods a pipe (1 MiB: drained,
+/// answered at once), one whose grandchild holds both pipes (answered after
+/// the drain grace), one that refuses (its stderr said), one that outlives its
+/// bound (terminated at the deadline); and both controls (the accounts model's
+/// refresh and sign-in, the ChatGPT model's refresh and disconnect) clear their
+/// busy flags on every path. Provider calls 0, no sign-in, no browser.
+@MainActor
+private func accountRunnersSelfTest() async throws {
+    var checks = 0
+    func check(_ ok: Bool, _ why: String) throws {
+        guard ok else { throw RunnerError.message("Account runners: " + why) }; checks += 1
+    }
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("os1-account-runners-" + UUID().uuidString)
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+    let snapshot = BackendSetupSnapshot(book: BackendAccountBook(), providers: [
+        BackendSetupProvider(provider: "codex", executablePath: "/fixture/codex", state: .signedOut,
+                             checkedAt: Date(timeIntervalSince1970: 1_800_000_000), accountID: "default")],
+        checkedAt: Date(timeIntervalSince1970: 1_800_000_000))
+    let snapshotFile = root.appendingPathComponent("snapshot.json"), stdinFile = root.appendingPathComponent("stdin.json")
+    try encoder.encode(snapshot).write(to: snapshotFile)
+    func script(_ name: String, _ body: String) throws -> URL {
+        let url = root.appendingPathComponent(name)
+        try ("#!/bin/sh\n" + body + "\n").write(to: url, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        return url
+    }
+    let flood = "head -c 1048576 /dev/zero | tr '\\000' x"
+    let answers = try script("os1-answers", "cat '\(snapshotFile.path)'")
+    let floodsErrors = try script("os1-floods-errors", flood + " >&2\ncat '\(snapshotFile.path)'")
+    let floodsOutput = try script("os1-floods-output", flood)
+    let holding = try script("os1-holding", "/bin/sleep 20 &\ncat '\(snapshotFile.path)'")
+    let refusing = try script("os1-refusing", "echo 'denied: the fixture account is locked' >&2\nexit 3")
+    let outliving = try script("os1-outliving", "exec /bin/sleep 30")
+    let ready = #"{"state":"ready","error":null}"#, approval = #"{"state":"approval_required","error":null}"#
+    let helperReady = try script("node-ready", "cat > '\(stdinFile.path)'\nprintf '%s\\n' '\(ready)'")
+    let helperDisconnects = try script("node-disconnects", "printf '%s\\n' '\(approval)'")
+    let helperFloods = try script("node-floods", flood)
+    let helperHolding = try script("node-holding", "/bin/sleep 20 &\nprintf '%s\\n' '\(ready)'")
+    // Each fake's first exec happens here, untimed (the system may assess a
+    // freshly written unsigned script slowly under load); the one that
+    // outlives its bound is never warmed (it would run 30 s).
+    for fake in [answers, floodsErrors, floodsOutput, holding, refusing, helperReady, helperDisconnects, helperFloods, helperHolding] {
+        let warm = Process()
+        warm.executableURL = fake
+        warm.standardInput = FileHandle.nullDevice
+        warm.standardOutput = FileHandle.nullDevice; warm.standardError = FileHandle.nullDevice
+        let status = try await BoundedChild.run(warm, seconds: 60, captureOutput: false).status
+        try check(status == (fake == refusing ? 3 : 0), "the fake \(fake.lastPathComponent) runs before the timed steps")
+    }
+    func timed<T>(_ body: () async throws -> T) async rethrows -> (T, TimeInterval) {
+        let started = Date(); let value = try await body(); return (value, Date().timeIntervalSince(started))
+    }
+    // The accounts runner.
+    let (answered, answeredSeconds) = try await timed { try await BackendAccountRunner.run(["accounts", "discover", "--json"],
+                                                                                           timeout: 35, executablePath: answers.path) }
+    try check(answered.contains("\"codex\"") && answeredSeconds < 15, "an answering CLI's output returns")
+    let (quietErrors, errorsSeconds) = try await timed { try await BackendAccountRunner.run([], timeout: 35, executablePath: floodsErrors.path) }
+    try check(quietErrors.contains("\"codex\"") && errorsSeconds < 15,
+              "1 MiB on stderr is drained as it arrives: \(Int(errorsSeconds)) s")
+    let (flooded, floodSeconds) = try await timed { try await BackendAccountRunner.run([], timeout: 35, executablePath: floodsOutput.path) }
+    try check(flooded.utf8.count == 1_048_576 && floodSeconds < 15, "1 MiB on stdout is drained and kept: \(flooded.utf8.count) bytes")
+    let (held, heldSeconds) = try await timed { try await BackendAccountRunner.run([], timeout: 35, executablePath: holding.path) }
+    try check(held.contains("\"codex\"") && heldSeconds < 15,
+              "an exited CLI's output returns although its grandchild holds both pipes: \(Int(heldSeconds)) s")
+    let refused = await accountRunnerFailure { try await BackendAccountRunner.run([], timeout: 35, executablePath: refusing.path) }
+    try check(refused.contains("denied: the fixture account is locked"), "a refusal says the CLI's stderr: \(refused)")
+    let started = Date()
+    let outlived = await accountRunnerFailure { try await BackendAccountRunner.run([], timeout: 2, executablePath: outliving.path) }
+    try check(outlived.contains(os1Tr("시간이 초과", "not confirmed in time")) && Date().timeIntervalSince(started) < 12,
+              "a CLI past its bound is terminated at the deadline: \(outlived)")
+    // The reviewer's probe hung the old pattern (an await between run() and
+    // waitUntilExit) within 4 to 16 calls: 200 consecutive calls return.
+    let (repeated, repeatedSeconds) = try await timed {
+        var count = 0
+        for _ in 0..<200 { if try await BackendAccountRunner.run([], timeout: 35, executablePath: answers.path).contains("\"codex\"") { count += 1 } }
+        return count
+    }
+    try check(repeated == 200 && repeatedSeconds < 120, "200 consecutive accounts runs return: \(repeated) in \(Int(repeatedSeconds)) s")
+    // The accounts control clears its flags on every path. The fixture's
+    // current fake and bound live in one main-actor box the controls read.
+    @MainActor final class Fixture { var path: URL; var bound: TimeInterval = 10; init(_ path: URL) { self.path = path } }
+    let using = Fixture(answers)
+    let accounts = BackendAccountsModel(load: { BackendAccountBook() }, runner: { arguments, timeout in
+        try await BackendAccountRunner.run(arguments, timeout: min(timeout, 5), executablePath: using.path.path)
+    })
+    for (step, path) in [("answers", answers), ("holds both pipes", holding), ("floods stderr", floodsErrors)] {
+        using.path = path
+        let (_, seconds) = await timed { await accounts.refresh() }
+        try check(!accounts.refreshing && accounts.setup?.providers.first?.provider == "codex" && seconds < 15,
+                  "the accounts refresh returns and clears its flag (\(step)): \(Int(seconds)) s")
+    }
+    for (step, path, said) in [("refuses", refusing, "denied"), ("outlives its bound", outliving, os1Tr("시간이 초과", "not confirmed in time"))] {
+        using.path = path
+        await accounts.signIn(provider: "codex", newLabel: "fixture")
+        try check(accounts.busy == nil && !accounts.refreshing && (accounts.notice ?? "").contains(said),
+                  "a sign-in that \(step) clears the account controls' flag: \(accounts.notice ?? "no notice")")
+    }
+    // The ChatGPT connection client: the status payload on stdin, the answer back.
+    let payload = try JSONSerialization.data(withJSONObject: ["action": "status", "prompt": "", "request_sha256": "", "policy_projection": ""],
+                                             options: [.sortedKeys])
+    let env = ["PATH": "/usr/bin:/bin"]
+    func client(_ helper: URL, input: Data?, timeout: TimeInterval = 10) async throws -> ConsumerChatGPTClient.Status {
+        try await ConsumerChatGPTClient.run(executable: helper, arguments: [], environment: env, input: input, timeout: timeout)
+    }
+    let (status, statusSeconds) = try await timed { try await client(helperReady, input: payload) }
+    try check(status.state == "ready" && (try? Data(contentsOf: stdinFile)) == payload && statusSeconds < 8,
+              "the status payload reaches the helper's stdin and its state returns")
+    let (repeatedClient, repeatedClientSeconds) = try await timed {
+        var count = 0
+        for _ in 0..<200 { if try await client(helperReady, input: payload).state == "ready" { count += 1 } }
+        return count
+    }
+    try check(repeatedClient == 200 && repeatedClientSeconds < 120,
+              "200 consecutive ChatGPT client runs return: \(repeatedClient) in \(Int(repeatedClientSeconds)) s")
+    let (detached, _) = try await timed { try await client(helperDisconnects, input: nil) }
+    try check(detached.state == "approval_required", "the disconnect client (no stdin) returns its state")
+    let (floodLine, floodClientSeconds) = await timed { await accountRunnerFailure { try await client(helperFloods, input: payload) } }
+    try check(floodLine.contains("not verified") && floodClientSeconds < 8,
+              "a flooding helper is drained, then refused (past 64 KiB), before its deadline: \(Int(floodClientSeconds)) s")
+    let (heldStatus, heldClientSeconds) = try await timed { try await client(helperHolding, input: payload) }
+    try check(heldStatus.state == "ready" && heldClientSeconds < 8,
+              "an exited helper's state returns although its grandchild holds both pipes: \(Int(heldClientSeconds)) s")
+    let outlivedClient = await accountRunnerFailure { try await client(outliving, input: payload, timeout: 2) }
+    try check(outlivedClient.contains("timed out"), "a helper past its bound is terminated: \(outlivedClient)")
+    // The ChatGPT control clears its flag on every path.
+    let helper = Fixture(helperReady)
+    let connection = ConsumerChatGPTConnectionModel(status: { try await client(helper.path, input: payload, timeout: helper.bound) },
+                                                    disconnect: { try await client(helper.path, input: nil, timeout: helper.bound) })
+    await connection.refresh()
+    try check(!connection.busy && connection.state == "ready", "the ChatGPT refresh returns and clears its flag")
+    helper.path = helperHolding
+    await connection.refresh()
+    try check(!connection.busy && connection.state == "ready", "the ChatGPT refresh returns past a held pipe")
+    helper.path = outliving; helper.bound = 2
+    await connection.refresh()
+    try check(!connection.busy && connection.state == "blocked", "a timed-out ChatGPT refresh clears its flag")
+    helper.path = helperDisconnects; helper.bound = 10
+    await connection.disconnect()
+    try check(!connection.busy && connection.state == "approval_required", "the ChatGPT disconnect returns and clears its flag")
+    helper.path = outliving; helper.bound = 2
+    await connection.disconnect()
+    try check(!connection.busy && connection.state == "blocked", "a timed-out ChatGPT disconnect clears its flag")
+    print("Account runners: \(checks) checks PASS; BoundedChild.run, no waitUntilExit; provider calls 0")
 }
 
 /// The actual store: a routed run's live graph becomes lanes, and its Core

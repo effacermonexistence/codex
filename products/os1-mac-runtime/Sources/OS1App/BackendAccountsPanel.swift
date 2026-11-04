@@ -125,57 +125,42 @@ enum BackendAccountRunner {
         throw BackendAccountRunnerError.message(os1Tr("os1 실행 파일을 찾지 못했습니다.", "The os1 executable was not found."))
     }
 
-    static func run(_ arguments: [String], timeout: TimeInterval) async throws -> String {
-        let path = try executable()
+    /// Review 2 of ship 6 (449): the child is awaited by BoundedChild.run
+    /// (its termination handler and both pipes' end of file, raced against
+    /// `timeout`), never by `Process.waitUntilExit()` after an `await` on a
+    /// Swift-concurrency thread, where it was found parked after the child
+    /// had exited: the refresh never returned and its flag blocked every later
+    /// refresh, a sign-in left its account controls busy. Both pipes are read
+    /// as they arrive (a sign-in prints progress), stdout kept to 4 MiB and a
+    /// grandchild holding a pipe ends the read after its drain grace.
+    /// `executablePath`: a self-test's fake CLI, else the installed one.
+    static func run(_ arguments: [String], timeout: TimeInterval, executablePath: String? = nil) async throws -> String {
+        let path = try executablePath ?? executable()
         return try await Task.detached(priority: .userInitiated) {
-            let process = Process(), output = Pipe(), errors = Pipe()
+            let process = Process()
             process.executableURL = URL(fileURLWithPath: path)
             process.arguments = arguments
             process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-            process.standardOutput = output
-            process.standardError = errors
             var environment = ProcessInfo.processInfo.environment
             let home = FileManager.default.homeDirectoryForCurrentUser.path
             environment["PATH"] = ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
                                    "/usr/sbin", "/sbin", environment["PATH"] ?? ""].joined(separator: ":")
             process.environment = environment
-            // Read both pipes while the child runs: a sign-in prints progress
-            // and would otherwise fill a pipe buffer and stall.
-            let collected = BackendAccountOutput()
-            output.fileHandleForReading.readabilityHandler = { collected.appendOut($0.availableData) }
-            errors.fileHandleForReading.readabilityHandler = { collected.appendError($0.availableData) }
-            try process.run()
-            let deadline = Date().addingTimeInterval(timeout)
-            while process.isRunning && Date() < deadline { try await Task.sleep(for: .milliseconds(200)) }
-            if process.isRunning {
-                process.terminate()
+            let run = try await BoundedChild.run(process, seconds: timeout, captureOutput: true, captureErrors: true,
+                                                 outputCap: 4_194_304)
+            guard let status = run.status else {
                 throw BackendAccountRunnerError.message(os1Tr("로그인 확인 시간이 초과됐습니다. 브라우저에서 승인을 마쳤는지 확인하세요.",
                                                               "The sign-in was not confirmed in time. Check that you finished approving it in the browser."))
             }
-            process.waitUntilExit()
-            output.fileHandleForReading.readabilityHandler = nil
-            errors.fileHandleForReading.readabilityHandler = nil
-            collected.appendOut(output.fileHandleForReading.readDataToEndOfFile())
-            collected.appendError(errors.fileHandleForReading.readDataToEndOfFile())
-            let (stdout, stderr) = collected.contents()
-            guard process.terminationStatus == 0 else {
-                let text = String(decoding: stderr + stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard status == 0 else {
+                let text = String(decoding: run.errors + run.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 throw BackendAccountRunnerError.message(text.isEmpty
                     ? os1Tr("계정 작업을 확인하지 못했습니다.", "The account change could not be confirmed.")
                     : String(text.suffix(400)))
             }
-            return String(decoding: stdout, as: UTF8.self)
+            return String(decoding: run.output, as: UTF8.self)
         }.value
     }
-}
-
-/// Collects a child's two pipes from their reader threads.
-final class BackendAccountOutput: @unchecked Sendable {
-    private let lock = NSLock()
-    private var out = Data(), error = Data()
-    func appendOut(_ data: Data) { lock.lock(); out += data; lock.unlock() }
-    func appendError(_ data: Data) { lock.lock(); error += data; lock.unlock() }
-    func contents() -> (Data, Data) { lock.lock(); defer { lock.unlock() }; return (out, error) }
 }
 
 enum BackendAccountsStyle {

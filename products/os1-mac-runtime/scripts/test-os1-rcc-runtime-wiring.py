@@ -1630,17 +1630,59 @@ check("export function lawReaderHypotheses(table, reader, reading, {subjective =
 # Gateway warm-up and the Core observation) are awaited by their termination handler and their pipe's end of file,
 # raced against the deadline, never by Process.waitUntilExit() on a Swift-concurrency thread (sampled parked in
 # mach_msg after the child had exited); stdout is drained as it arrives (64 KiB kept).
+# Review 2 of ship 6 (major): the same wait (BoundedChild.run, internal, stderr and a stdin payload beside stdout)
+# for the backend accounts runner and the ChatGPT connection client, whose `await` between run() and
+# waitUntilExit() hung 4 of 4 probe trials; and no `.waitUntilExit()` anywhere in the App that follows an `await`
+# after a `.run()` in the same function.
 def runner_body(name):
     start = APP.index("    static func " + name + "(")
     end = APP.index("\n    static func ", start + 10)
     return APP[start:end]
-check("static func runBoundedChild(_ process: Process, seconds: TimeInterval, captureOutput: Bool," in APP and
+def waits_after_await(text):
+    found = []
+    for match in re.finditer(r"\.waitUntilExit\(\)", text):
+        line_start = text.rfind("\n", 0, match.start()) + 1
+        if text[line_start:match.start()].lstrip().startswith("//"):
+            continue
+        launched = text.rfind(".run()", 0, match.start())
+        if launched == -1:
+            continue
+        between = text[launched:match.start()]
+        if re.search(r"\n[ \t]*(?:@\w+[ \t]+)*(?:(?:private|fileprivate|internal|public|static|nonisolated)[ \t]+)*func[ \t]", between):
+            continue
+        if re.search(r"\bawait\b", between):
+            found.append(text.count("\n", 0, match.start()) + 1)
+    return found
+APP_SOURCES = {path.name: path.read_text() for path in sorted((ROOT / "Sources/OS1App").glob("*.swift"))}
+ACCOUNTS = APP_SOURCES["BackendAccountsPanel.swift"]
+CHATGPT = APP_SOURCES["ConsumerChatGPTConnectionPanel.swift"]
+def body_of(text, signature, end_marker):
+    start = text.index(signature)
+    return text[start:text.index(end_marker, start + len(signature))]
+accounts_run = body_of(ACCOUNTS, "    static func run(_ arguments: [String], timeout: TimeInterval, executablePath: String? = nil)", "\n    }\n")
+chatgpt_run = body_of(CHATGPT, "enum ConsumerChatGPTClient {", "\n}\n")
+# The scanner itself: the pre-fix shape (an await between run() and waitUntilExit()) is found.
+assert waits_after_await("    func f() async throws {\n        try process.run()\n        while process.isRunning { try await Task.sleep(for: .milliseconds(200)) }\n        process.waitUntilExit()\n    }\n") == [4]
+assert waits_after_await("    func f() {\n        try process.run(); process.waitUntilExit()\n    }\n    func g() async { await h() }\n") == []
+check("enum BoundedChild {" in APP and
+      "static func run(_ process: Process, seconds: TimeInterval, captureOutput: Bool, captureErrors: Bool = false," in APP and
       "process.terminationHandler = { _ in" in APP and "pipe.fileHandleForReading.readabilityHandler = { handle in" in APP and
-      all("runBoundedChild(process, seconds:" in runner_body(n) and ".waitUntilExit()" not in runner_body(n)
+      "static func runBoundedChild(" not in APP and
+      all("BoundedChild.run(process, seconds:" in runner_body(n) and ".waitUntilExit()" not in runner_body(n)
           for n in ["correctAnswer", "pinNativeSession", "warmRCCRuntime", "observeRCCInstallation"]) and
       "await withCheckedContinuation { state.wait($0) }" in APP and
-      'let flooding = root.appendingPathComponent("os1-flooding"), holding = root.appendingPathComponent("os1-holding")' in APP,
-      "review 1 of ship 6: the App's CLI children are awaited without waitUntilExit, raced against their deadline, stdout drained")
+      'let flooding = root.appendingPathComponent("os1-flooding"), holding = root.appendingPathComponent("os1-holding")' in APP and
+      "BoundedChild.run(process, seconds: timeout, captureOutput: true, captureErrors: true," in accounts_run and
+      ".waitUntilExit()" not in accounts_run and "readDataToEndOfFile" not in accounts_run and
+      "BoundedChild.run(process, seconds: timeout, captureOutput: true, captureErrors: true," in chatgpt_run and
+      "input: input, outputCap: 65_537)" in chatgpt_run and
+      ".waitUntilExit()" not in chatgpt_run and "readDataToEndOfFile" not in chatgpt_run and
+      "return try await ConsumerChatGPTClient.run(executable: node, arguments: [driver.path] + arguments" in CHATGPT and
+      all(waits_after_await(text) == [] for text in APP_SOURCES.values()) and
+      "private func accountRunnersSelfTest() async throws {" in APP and
+      "try await answerCorrectionSelfTest(); try await accountRunnersSelfTest(); exit(EXIT_SUCCESS) }" in APP and
+      'CommandLine.arguments.contains("--self-test-account-runners")' in APP,
+      "review 1 and 2 of ship 6: every App CLI child is awaited without waitUntilExit after an await, raced against its deadline, its pipes drained")
 
 # Ship review of 449 (blocker): the host decodes its own catalog against the contract's closed routing_law shape
 # before Core reads it (rccNativeCatalog), so the contract's reading keys must be exactly the keys Core accepts.

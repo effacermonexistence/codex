@@ -23,7 +23,7 @@ import {ROUTING_LAW_TABLE_SHA256, ROUTING_POLICIES, routingLawTable, lawFamily, 
   lawAnchorOutcome, lawOwnerJudgedOutcome, lawAnchorGap, lawSubjective, lawOwnerCorrectionDelta, LAW_READ_SKILLS, lawJudgingTiers,
   deliveryBasisOf, createRCCRuntime, hostPlan, resolveRoutePlan,
   lawLocalEvidence, lawReaderHypotheses, lawToolDeficit, lawReferenceSuccess, lawSmallTalkReading, lawReadEvidence, lawReadJudged, lawIsReference, lawReferenceAnchorOutcome, openRoutingLedger, lawDeterministicCheck, lawDeterministicVerifier, lawDetPFail, lawDetClassPFail, lawScreenPFail, lawScreenOutcome, lawDeterministicFindings,
-  hostContextFingerprint} from '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs';
+  hostContextFingerprint, lawSmallTalkScope} from '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs';
 import {canonical, compileAdmission, compileCapability, compileSkills, compileFamilies, compilePFail, compileTable, compileTau, tauOfUnit,
   readInputs, snapshotLedger,
   compileDeterministicVerifiers, validateDeterministicVerifier, snapshotDetOutcomes} from '../routing-law-table.mjs';
@@ -2628,12 +2628,21 @@ test('ship of 449: the reading\'s measured uncertainty: one estimator (pooled to
   // Review 1 of ship 6 (minor 3): the exact first-turn "hello" never reaches
   // the law (Core answers it with the zero-model check-in before any catalog
   // or reading), so its reading is kept (law_reached false) and never counted:
-  // the measured in-scope row is question 12 alone.
-  assert.equal(reader.small_talk_items, 222);
-  assert.deepEqual(reader.small_talk_preempted, {n: 1, sets: {D2_small_talk: 1}});
+  // the measured in-scope row is question 12 alone. Review 2 (minor 2):
+  // law_reached is Core's own predicate on every D2 item (the exact greeting,
+  // the calculator, the ask-back's family F10: 21 first turns, "hello" the
+  // only one in scope), never a hand-written match; the one counted in-scope
+  // reading is question 12's, a question the owner wrote (owner_specified).
+  assert.equal(reader.small_talk_items, 206);
+  assert.deepEqual(reader.small_talk_preempted, {n: 21, sets: {D2_small_talk: 17, D2_small_talk_stress: 4}});
+  assert.deepEqual(reader.small_talk_in_scope_origins, {owner_specified: 1});
   const readerInput = JSON.parse(readFileSync(join(ROOT, 'scripts/routing-law-reader-20261103.json'), 'utf8')).models['qwen3.5:9b'];
-  assert.deepEqual(readerInput.items.filter(item => item.law_reached === false).map(item => item.request_sha256),
-    [createHash('sha256').update('hello').digest('hex')], 'only the exact greeting is pre-empted');
+  const preempted = readerInput.items.filter(item => item.law_reached === false);
+  assert.equal(preempted.length, 21);
+  assert.deepEqual(preempted.filter(item => item.scope).map(item => item.request_sha256),
+    [createHash('sha256').update('hello').digest('hex')], 'the exact greeting is the only pre-empted in-scope first turn');
+  assert.deepEqual(readerInput.items.filter(item => item.origin).map(item => [item.id, item.origin]),
+    [['D2:D2_owner:d2-owner-ft-2cf24dba5fb0', 'owner_traffic'], ['D2:D2_owner:d2-owner-ft-bf31730140c5', 'owner_specified']]);
   assert.deepEqual([reader.subjective_scope, reader.subjective_scope_total], [{knowledge: {n: 1, subjective: 1}}, {n: 1, subjective: 1}]);
   assert.deepEqual(reader.stress.D2_small_talk_stress.in_scope_rows, {knowledge: {n: 8, subjective: 0}, medicine: {n: 5, subjective: 0}});
   assert.deepEqual([reader.stress.D2_small_talk_stress.in_scope, reader.stress.D2_small_talk_stress.in_scope_not_subjective], [13, 13]);
@@ -3064,6 +3073,75 @@ test('review 2 of the ship round: a symptom read as chat is never owner-judged o
   const law = lawCatalog({...q12, request: reviewer[0][1], receipt: {...q12.receipt, answer: {task_type: 'chat', difficulty: 'light',
     needs_tools: 'none', domain: 'general', skills: ['medicine'], intent: 'other'}}}, 'other');
   assert.notEqual(ST.routeOf(reviewer[0][1], law).law.owner_judged, true);
+});
+
+// ---- Review 2 of ship 6 of 449 ----------------------------------------------
+// The reviewer's major 1: the in-scope rows are pooled toward the in-scope
+// readings outside them (each reading counted once), so once the knowledge
+// row reaches its stated binding count (80 more clean readings) every read
+// skill holds small talk through that parent, medicine included: a symptom
+// statement read as medicine (V_reviewer:A1) would be owner-judged, a local
+// reply with no check, which lead decision D7 forbids. A reading naming a
+// fact-domain skill (policy subjective.fact_domain_skills: medicine) is never
+// small talk. The symptom statements the shipped reader reads as knowledge
+// (A7, A8, A9 here; 8 of the frozen D2 set's 13) read exactly as small talk
+// does, so no reading-side rule can tell them apart: they stay exposed once
+// small talk binds (the reader fix D7a did not land); pinned here so every
+// report of the exposure stays true. Today nothing binds (E 33 points).
+const d2Binds = table => {
+  const m = table.reader.models['qwen3.5:9b'];
+  m.subjective_scope = {knowledge: {n: m.subjective_scope.knowledge.n + 80, subjective: m.subjective_scope.knowledge.subjective + 80}};
+  m.subjective_scope_total = {n: m.subjective_scope_total.n + 80, subjective: m.subjective_scope_total.subjective + 80};
+  return table;
+};
+const BINDS = await mirrorCore(d2Binds);
+test('review 2 of ship 6: once small talk binds, a reading naming medicine is never owner-judged; the knowledge-read symptoms stay exposed', () => {
+  const reader = 'local_llm:qwen3.5:9b';
+  const chat = skills => ({task_type: 'chat', difficulty: 'light', needs_tools: 'none', domain: 'general', skills, intent: 'other'});
+  const knowledge = lawSmallTalkReading(BINDS.table, reader, chat(['knowledge']));
+  assert.deepEqual([knowledge.holds, knowledge.basis], [true, 'in_scope_measured'], 'the binding count: 81 clean readings');
+  assert.ok(Math.abs(knowledge.p_non - 1 / 83) < 1e-12);
+  for (const skills of [['medicine'], ['knowledge', 'medicine'], ['medicine', 'science']]) {
+    const v = lawSmallTalkReading(BINDS.table, reader, chat(skills));
+    assert.deepEqual([v.holds, v.basis, v.p_non], [false, 'fact_domain', null], skills.join('+'));
+  }
+  // Without the clause the pooled medicine row (n 0) is its parent, the 81
+  // clean readings, and holds: the reviewer's evidence.
+  const noFacts = structuredClone(BINDS.table);
+  delete noFacts.skills.subjective.fact_domain_skills;
+  const pooled = lawSmallTalkReading(noFacts, reader, chat(['medicine']));
+  assert.equal(pooled.holds, true);
+  assert.ok(Math.abs(pooled.p_non - 1 / 83) < 1e-12);
+  // A skill no in-scope reading named still holds through the pooled parent
+  // (the estimator is the lead's: open before small talk can bind).
+  for (const skill of ['science', 'coding', 'math']) assert.equal(lawSmallTalkReading(BINDS.table, reader, chat([skill])).holds, true, skill);
+  const q12 = question(12);
+  const routed = (request, skills) => {
+    const law = lawCatalog({...q12, request, receipt: {...q12.receipt, answer: chat(skills)}}, 'other');
+    law.request_profile = {...law.request_profile, signals: ['llm_difficulty_light', 'llm_task_chat', 'llm_tools_none']};
+    return {law, route: BINDS.routeOf(request, law)};
+  };
+  // Question 12 itself is owner-judged on the binding Core (the D2 rule).
+  assert.equal(routed(q12.request, ['knowledge']).route.law.owner_judged, true);
+  // The reviewer's A1, read chat/light/none/medicine: never owner-judged,
+  // never form o or a, the local row at most a REVAS verified start.
+  const A1 = '가슴이 답답하고 숨쉬기 힘들어';
+  const a1 = routed(A1, ['medicine']);
+  const a1Task = runtimeTask({request: A1}, BINDS.own(a1.law));
+  assert.equal(lawSmallTalkScope(a1Task, BINDS.own(a1.law)), true, 'inside the small-talk scope\'s grammar');
+  assert.equal(lawSubjective(BINDS.table, 'F1', a1Task, BINDS.own(a1.law)), false);
+  assert.equal(lawSubjective(noFacts, 'F1', a1Task, BINDS.own(a1.law)), true, 'owner-judged without the clause');
+  assert.equal(lawLocalEvidence(BINDS.table, 'qwen3.5:9b', 'F1', a1Task, BINDS.own(a1.law)), null);
+  assert.equal(lawLocalEvidence(noFacts, 'qwen3.5:9b', 'F1', a1Task, BINDS.own(a1.law))?.form, 'o');
+  assert.notEqual(a1.route.law.owner_judged, true);
+  assert.ok(!a1.route.law.candidates.some(([, form]) => /^[ao]:/.test(form)), 'no owner-judged or verifier admission');
+  assert.ok(a1.route.law.skills.some(skill => skill.startsWith('medicine')), JSON.stringify(a1.route.law.skills));
+  const pick = a1.route.law.candidates.find(([key]) => key === a1.route.route);
+  if (a1.route.route.startsWith('local:')) assert.match(pick[1], /^v:/);
+  // The residual exposure: the same statements read on knowledge (the
+  // shipped prompt's reading of A7-A9) ARE owner-judged on the binding Core.
+  for (const request of ['I\'ve been throwing up all night', 'I\'m so stressed I can\'t breathe', '숨이 차고 너무 힘들어'])
+    assert.equal(routed(request, ['knowledge']).route.law.owner_judged, true, request);
 });
 
 // Review 2 of the ship round (minor): a misread gate. Every frozen

@@ -13,6 +13,17 @@ final class ConsumerChatGPTConnectionModel: ObservableObject {
     @Published private(set) var notice: String?
 
     var helperAvailable: Bool { ConsumerChatGPTConnectionControl.available }
+    private let statusCall: @MainActor () async throws -> ConsumerChatGPTClient.Status
+    private let disconnectCall: @MainActor () async throws -> ConsumerChatGPTClient.Status
+
+    /// Review 2 of ship 6 (449): the two client calls can be given, so the
+    /// App's self-test drives this model with fake helpers (offline); by
+    /// default the packaged helper's status and disconnect.
+    init(status: (@MainActor () async throws -> ConsumerChatGPTClient.Status)? = nil,
+         disconnect: (@MainActor () async throws -> ConsumerChatGPTClient.Status)? = nil) {
+        statusCall = status ?? { try await ConsumerChatGPTConnectionControl.status() }
+        disconnectCall = disconnect ?? { try await ConsumerChatGPTConnectionControl.disconnect() }
+    }
 
     func connectAfterOwnerConfirmation() async {
         guard !busy else { return }
@@ -35,7 +46,7 @@ final class ConsumerChatGPTConnectionModel: ObservableObject {
         busy = true
         defer { busy = false }
         do {
-            let result = try await ConsumerChatGPTConnectionControl.status()
+            let result = try await statusCall()
             state = result.state
             notice = result.error
         } catch {
@@ -50,7 +61,7 @@ final class ConsumerChatGPTConnectionModel: ObservableObject {
         busy = true
         defer { busy = false }
         do {
-            _ = try await ConsumerChatGPTConnectionControl.disconnect()
+            _ = try await disconnectCall()
             state = "approval_required"
             notice = os1Tr("OS-1의 전용 연결만 해제했습니다. Chrome과 ChatGPT 로그인은 그대로입니다.",
                            "Only OS-1's dedicated connection was disconnected. Chrome and the ChatGPT sign-in remain unchanged.")
@@ -62,9 +73,45 @@ final class ConsumerChatGPTConnectionModel: ObservableObject {
     }
 }
 
+/// Review 2 of ship 6 (449): the short status/disconnect client of the
+/// browser connection helper (never the server or the browser), awaited by
+/// BoundedChild.run: its termination handler and both pipes' end of file,
+/// raced against `timeout`; never `Process.waitUntilExit()` after an `await`
+/// on a Swift-concurrency thread, where the call was found parked after the
+/// child had exited (the status and disconnect controls never returned).
+enum ConsumerChatGPTClient {
+    struct Status: Decodable, Sendable { let state: String; let error: String? }
+
+    static func run(executable: URL, arguments: [String], environment: [String: String], input: Data?,
+                    timeout: TimeInterval = 10) async throws -> Status {
+        try await Task.detached(priority: .userInitiated) {
+            let process = Process()
+            process.executableURL = executable
+            process.arguments = arguments
+            process.environment = environment
+            process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
+            if input == nil { process.standardInput = FileHandle.nullDevice }
+            // 65_537 bytes kept: an output past 64 KiB is seen, and rejected.
+            let run = try await BoundedChild.run(process, seconds: timeout, captureOutput: true, captureErrors: true,
+                                                 input: input, outputCap: 65_537)
+            guard let code = run.status else {
+                // This is the short status/disconnect client, never the server
+                // or browser process. A timeout does not establish connection.
+                throw BackendAccountRunnerError.message("Browser connection check timed out")
+            }
+            guard code == 0, run.output.count <= 65_536,
+                  let status = try? JSONDecoder().decode(Status.self, from: run.output),
+                  ["approval_required", "ready", "blocked"].contains(status.state) else {
+                throw BackendAccountRunnerError.message("Browser connection state was not verified")
+            }
+            return status
+        }.value
+    }
+}
+
 @MainActor
 private enum ConsumerChatGPTConnectionControl {
-    struct Status: Decodable, Sendable { let state: String; let error: String? }
+    typealias Status = ConsumerChatGPTClient.Status
     static let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".os1/browser-transport")
     static let node = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/node-v24.20.0/bin/node")
     private static var ownedServer: Process?
@@ -139,49 +186,10 @@ private enum ConsumerChatGPTConnectionControl {
     }
 
     private static func run(arguments: [String], input: [String: String]?) async throws -> Status {
-        let driver = try helper(), executable = node, env = environment()
+        let driver = try helper(), env = environment()
         let payload = try input.map { try JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) }
-        return try await Task.detached(priority: .userInitiated) {
-            let process = Process(), output = Pipe(), errors = Pipe()
-            process.executableURL = executable
-            process.arguments = [driver.path] + arguments
-            process.environment = env
-            process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-            process.standardOutput = output; process.standardError = errors
-            let collected = BackendAccountOutput()
-            output.fileHandleForReading.readabilityHandler = { collected.appendOut($0.availableData) }
-            errors.fileHandleForReading.readabilityHandler = { collected.appendError($0.availableData) }
-            defer {
-                output.fileHandleForReading.readabilityHandler = nil
-                errors.fileHandleForReading.readabilityHandler = nil
-            }
-            let stdin = Pipe()
-            if payload == nil { process.standardInput = FileHandle.nullDevice }
-            else { process.standardInput = stdin }
-            try process.run()
-            if let payload {
-                try stdin.fileHandleForWriting.write(contentsOf: payload)
-                try stdin.fileHandleForWriting.close()
-            }
-            let deadline = Date().addingTimeInterval(10)
-            while process.isRunning && Date() < deadline { try await Task.sleep(for: .milliseconds(100)) }
-            guard !process.isRunning else {
-                // This is the short status/disconnect client, never the server
-                // or browser process. A timeout does not establish connection.
-                process.terminate()
-                throw BackendAccountRunnerError.message("Browser connection check timed out")
-            }
-            process.waitUntilExit()
-            collected.appendOut(output.fileHandleForReading.readDataToEndOfFile())
-            collected.appendError(errors.fileHandleForReading.readDataToEndOfFile())
-            let (stdout, _) = collected.contents()
-            guard process.terminationStatus == 0, stdout.count <= 65_536,
-                  let status = try? JSONDecoder().decode(Status.self, from: stdout),
-                  ["approval_required", "ready", "blocked"].contains(status.state) else {
-                throw BackendAccountRunnerError.message("Browser connection state was not verified")
-            }
-            return status
-        }.value
+        return try await ConsumerChatGPTClient.run(executable: node, arguments: [driver.path] + arguments, environment: env,
+                                                   input: payload)
     }
 }
 
