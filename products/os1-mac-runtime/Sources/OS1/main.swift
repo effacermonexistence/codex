@@ -20369,13 +20369,17 @@ func rccLocalClassification(taskID: String, requestSHA256: String, request: Stri
     // Ship review 3 of 449: the reader's own recorded floor (its fastest
     // adopted reading on this machine) cuts a reading at once when its bound
     // has less time left. Build 449 live check: a reading that names self_test
-    // is confirmed by a call with a bound of its own (at most twice the bound).
+    // is confirmed by a call with a bound of its own (at most twice the bound),
+    // and a model Ollama does not hold in memory is loaded first (its own
+    // bound), so the owner's first request after an idle unload is read.
     let receipt = await LocalRequestClassifier.classify(request, inventory: { LocalRouterBridge.installedModelNames() },
                                                         hints: hints.hints, statusHeard: statusHeard,
                                                         readsIntent: readsIntent, readsSkills: readsIntent,
                                                         queue: .shared(home: home),
                                                         floorMS: LocalRequestClassifier.recordedFloorMS(directory: directory,
-                                                                                                       model: LocalModelSelection.active.name))
+                                                                                                       model: LocalModelSelection.active.name),
+                                                        resident: LocalRequestClassifier.ollamaResidency,
+                                                        load: LocalRequestClassifier.ollamaLoader)
     LocalRequestClassifier.store(receipt, key: key, directory: directory)
     return receipt
 }

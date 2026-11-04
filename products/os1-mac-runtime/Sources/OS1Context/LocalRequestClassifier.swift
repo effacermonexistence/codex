@@ -49,9 +49,28 @@ public enum LocalRequestClassifier {
     /// Build 449 live check: under the law, a reading that names self_test is
     /// confirmed by a second call with a bound of its own (this `timeout`,
     /// from its own start), so that path's worst case is twice the bound;
-    /// every other reading keeps the one bound.
+    /// every other reading keeps the one bound. A model Ollama does not hold
+    /// in memory is loaded first on the reading's turn (`coldLoadTimeout`,
+    /// outside this bound) when the host passes `resident` and `load`.
     public static let timeout: TimeInterval = 12
     public static let inventoryTimeout: TimeInterval = 1.5
+    /// Build 449 live check (2026-11-04): the bound on loading a model Ollama
+    /// does not hold in memory before the reading (the turn's own load, the
+    /// keep-warm's no-generation call). Measured on this Air: 9.6 s (install
+    /// day, 02:41), and the comment above's 10-16 s cold loads; twice the
+    /// typical load, as `timeout` is twice a warm reading. Without it the
+    /// owner's first request after the model unloaded (keepAlive, or overnight)
+    /// spent the reading's 12 s loading, was cut unread and took the
+    /// reference (gpt-6-astra max) for "야 너 되냐 지금?".
+    public static let coldLoadTimeout: TimeInterval = 20
+    /// The models Ollama holds in memory (nil: unknown) and the load of one,
+    /// for the turn's cold-load step (`classify`).
+    public typealias Residency = @Sendable () async -> [RoutingOrderInterpreter.LoadedModel]?
+    public typealias Loader = @Sendable (_ model: String) async -> Bool
+    public static let ollamaResidency: Residency = { await RoutingOrderInterpreter.ollamaLoadedModels() }
+    public static let ollamaLoader: Loader = { model in
+        await RoutingOrderInterpreter.ollamaLoad(model: model, keepAlive: LocalRequestClassifier.keepAlive,
+                                                 timeout: LocalRequestClassifier.coldLoadTimeout) }
     /// Model residency between requests (Ollama `keep_alive`).
     public static let keepAlive = "30m"
     /// Output bound: the compact three-key answer is about 25 tokens (v2).
@@ -458,6 +477,10 @@ public enum LocalRequestClassifier {
         /// 2 of the ship round: the wait is inside the reading's one bound and
         /// inside `latencyMS` (the owner-facing wall time).
         public var queueMS: Int?
+        /// Build 449 live check: how long the turn's load of a model Ollama
+        /// did not hold in memory took (inside `latencyMS`, outside the
+        /// reading's own bound); nil when the model was resident.
+        public var loadMS: Int?
         public init(model: String?, answer: Answer?, outcome: String, latencyMS: Int,
                     promptVersion: String = LocalRequestClassifier.promptVersion, domainOutcome: String? = nil,
                     domainLatencyMS: Int? = nil, hintCount: Int? = nil, subjectOutcome: String? = nil,
@@ -476,6 +499,7 @@ public enum LocalRequestClassifier {
             case intentOutcome = "intent_outcome", intentLatencyMS = "intent_latency_ms"
             case skillsOutcome = "skills_outcome", skillsLatencyMS = "skills_latency_ms"
             case queueMS = "queue_ms"
+            case loadMS = "load_ms"
         }
         /// The adopted reading, or nil.
         public var adopted: (answer: Answer, model: String)? {
@@ -494,7 +518,8 @@ public enum LocalRequestClassifier {
                     (intentLatencyMS.map { " \($0) ms" } ?? "") } ?? "") +
                 (skillsOutcome.map { ", skills \($0)" + (answer?.skills.map { " " + $0.map(\.rawValue).joined(separator: "+") } ?? "") +
                     (skillsLatencyMS.map { " \($0) ms" } ?? "") } ?? "") +
-                (queueMS.map { ", queued \($0) ms" } ?? "") + " (\(promptVersion))"
+                (queueMS.map { ", queued \($0) ms" } ?? "") + (loadMS.map { ", loaded \($0) ms" } ?? "") +
+                " (\(promptVersion))"
         }
     }
 
@@ -586,7 +611,9 @@ public enum LocalRequestClassifier {
                                 askSkills: @escaping AskFor = ollamaSkillsAsk(),
                                 askReading: @escaping AskFor = ollamaReadingAsk(),
                                 active: LocalModelSelection.Candidate = LocalModelSelection.active,
-                                queue: LocalReadingQueue? = nil, floorMS: Int? = nil) async -> Receipt {
+                                queue: LocalReadingQueue? = nil, floorMS: Int? = nil,
+                                resident: Residency? = nil, load: Loader? = nil,
+                                loadTimeout: TimeInterval = coldLoadTimeout) async -> Receipt {
         let started = Date()
         func elapsed() -> Int { max(0, Int(Date().timeIntervalSince(started) * 1000)) }
         func failure(_ error: Error) -> String {
@@ -621,9 +648,9 @@ public enum LocalRequestClassifier {
         let floor = floorMS.map { min(timeout, Double(max(0, $0)) / 1000) } ?? 0
         if let queue {
             // Build 449 live check: a holder keeps the turn for its reading, a
-            // self_test reading's confirmation (a bound of its own) and the
-            // inventory read; past that it is stuck.
-            switch await queue.turn(until: started.addingTimeInterval(timeout - floor), holderBound: 2 * timeout + inventoryTimeout) {
+            // self_test reading's confirmation (a bound of its own), a cold
+            // model's load and the inventory read; past that it is stuck.
+            switch await queue.turn(until: started.addingTimeInterval(timeout - floor), holderBound: 2 * timeout + loadTimeout + inventoryTimeout) {
             case .turn(let held): turn = held; waitedMS = held.waitedMS
             case .unqueued: break
             case .deadline(let waited):
@@ -633,8 +660,31 @@ public enum LocalRequestClassifier {
             }
         }
         defer { turn?.release() }
-        func queued(_ receipt: Receipt) -> Receipt { var copy = receipt; copy.queueMS = waitedMS; return copy }
-        let remaining = timeout - Date().timeIntervalSince(started)
+        // Build 449 live check: a model Ollama does not hold in memory (it
+        // unloaded `keepAlive` after its last use, or overnight) is loaded
+        // first, on this turn, with a bound of its own (`loadTimeout`, default
+        // `coldLoadTimeout`);
+        // the reading's bound then counts from the loaded model, so a cold
+        // start is read instead of cut unread (the reference). The owner's
+        // priorities (quality, quota, latency): the load's ~10 s buys a read
+        // request instead of a reference answer that takes longer anyway.
+        var loadedMS: Int? = nil
+        if let resident, let load, let held = await resident(), !held.contains(where: { $0.name == model }) {
+            let loadStarted = Date()
+            let done = try? await RoutingOrderInterpreter.bounded(loadTimeout) { await load(model) ? "loaded" : "failed" }
+            loadedMS = max(0, Int(Date().timeIntervalSince(loadStarted) * 1000))
+            // A load cut at its bound routes unread; a load Ollama refused
+            // ("failed") leaves the reading to try within its own bound.
+            if done == nil {
+                var cut = Receipt(model: model, answer: nil, outcome: "model_load_timeout", latencyMS: elapsed())
+                cut.queueMS = waitedMS; cut.loadMS = loadedMS
+                return cut
+            }
+        }
+        // The reading's clock: its start, moved past the load.
+        let clock = started.addingTimeInterval(Double(loadedMS ?? 0) / 1000)
+        func queued(_ receipt: Receipt) -> Receipt { var copy = receipt; copy.queueMS = waitedMS; copy.loadMS = loadedMS; return copy }
+        let remaining = timeout - Date().timeIntervalSince(clock)
         guard remaining > 0 else { return queued(Receipt(model: model, answer: nil, outcome: "model_timeout", latencyMS: elapsed())) }
         guard floor <= 0 || remaining >= floor else {
             return queued(Receipt(model: model, answer: nil, outcome: "budget_below_floor", latencyMS: elapsed()))
@@ -695,7 +745,7 @@ public enum LocalRequestClassifier {
             receipt.answer = answer
             if needsSubject(answer, statusHeard: statusHeard) {
                 let subjectStarted = Date()
-                let left = timeout - Date().timeIntervalSince(started)
+                let left = timeout - Date().timeIntervalSince(clock)
                 if left <= 0 {
                     receipt.subjectOutcome = "model_timeout"; receipt.subjectLatencyMS = 0
                 } else {
@@ -727,7 +777,7 @@ public enum LocalRequestClassifier {
         // asks for no skills.
         if needsIntent(answer, readsIntent: readsIntent) {
             let intentStarted = Date()
-            let intentLeft = timeout - Date().timeIntervalSince(started)
+            let intentLeft = timeout - Date().timeIntervalSince(clock)
             if intentLeft <= 0 {
                 receipt.intentOutcome = "model_timeout"; receipt.intentLatencyMS = 0
             } else {
@@ -753,7 +803,7 @@ public enum LocalRequestClassifier {
             } else {
                 receipt.hintCount = matched.count
                 let skillsStarted = Date()
-                let left = timeout - Date().timeIntervalSince(started)
+                let left = timeout - Date().timeIntervalSince(clock)
                 if left <= 0 {
                     receipt.skillsOutcome = "model_timeout"; receipt.skillsLatencyMS = 0
                 } else {
@@ -775,7 +825,7 @@ public enum LocalRequestClassifier {
             receipt.hintCount = matched.count
             let domainStarted = Date()
             func domainMS() -> Int { max(0, Int(Date().timeIntervalSince(domainStarted) * 1000)) }
-            let left = timeout - Date().timeIntervalSince(started)
+            let left = timeout - Date().timeIntervalSince(clock)
             if left <= 0 {
                 receipt.domainOutcome = "model_timeout"; receipt.domainLatencyMS = 0
             } else {
@@ -794,7 +844,7 @@ public enum LocalRequestClassifier {
         // Build 446: the subject of a status-shaped request the reading would clear.
         if needsSubject(answer, statusHeard: statusHeard) {
             let subjectStarted = Date()
-            let left = timeout - Date().timeIntervalSince(started)
+            let left = timeout - Date().timeIntervalSince(clock)
             if left <= 0 {
                 receipt.subjectOutcome = "model_timeout"; receipt.subjectLatencyMS = 0
             } else {
@@ -943,7 +993,8 @@ public enum LocalRequestClassifier {
         for name in names where name.hasSuffix(".json") && !name.hasPrefix(".") {
             guard let receipt = cachedReceipt(key: String(name.dropLast(5)), directory: directory, now: now),
                   receipt.outcome == "adopted", receipt.model == model, receipt.skillsOutcome != nil else { continue }
-            let call = receipt.latencyMS - (receipt.queueMS ?? 0) - (receipt.intentLatencyMS ?? 0) - (receipt.subjectLatencyMS ?? 0)
+            let call = receipt.latencyMS - (receipt.queueMS ?? 0) - (receipt.loadMS ?? 0) - (receipt.intentLatencyMS ?? 0) -
+                (receipt.subjectLatencyMS ?? 0)
             guard call > 0 else { continue }
             floor = min(floor ?? call, call)
         }

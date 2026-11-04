@@ -1696,7 +1696,11 @@ check(swift_reading_keys is not None and core_reading_keys is not None and
 # model, arrival order; review 2: the wait is inside the reading's one bound), the queue derived from the classifier's own bounds.
 QUEUE = (ROOT / "Sources/OS1Context/LocalReadingQueue.swift").read_text()
 check("readsIntent: readsIntent, readsSkills: readsIntent,\n                                                        queue: .shared(home: home),\n                                                        floorMS: LocalRequestClassifier.recordedFloorMS(directory: directory," in MAIN and
-      "switch await queue.turn(until: started.addingTimeInterval(timeout - floor), holderBound: 2 * timeout + inventoryTimeout)" in classifier_source and
+      "switch await queue.turn(until: started.addingTimeInterval(timeout - floor), holderBound: 2 * timeout + loadTimeout + inventoryTimeout)" in classifier_source and
+      "loadTimeout: TimeInterval = coldLoadTimeout) async -> Receipt {" in classifier_source and
+      "resident: LocalRequestClassifier.ollamaResidency,\n                                                        load: LocalRequestClassifier.ollamaLoader)" in MAIN and
+      'outcome: "model_load_timeout"' in classifier_source and "let remaining = timeout - Date().timeIntervalSince(clock)" in classifier_source and
+      "timeout - Date().timeIntervalSince(started)" not in classifier_source and
       "try await RoutingOrderInterpreter.bounded(timeout) {\n                            try await askIntent(model)(intentSystemPrompt, userMessage(text)) }" in classifier_source and
       'outcome: "budget_below_floor"' in classifier_source and "public static func recordedFloorMS(" in classifier_source and
       'outcome: "queue_timeout"' in classifier_source and "let started = Date()" in classifier_source and

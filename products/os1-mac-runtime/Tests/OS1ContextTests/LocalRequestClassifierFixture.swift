@@ -369,6 +369,52 @@ func runLocalRequestClassifierFixtures() throws {
     try check(hungCut.answer?.intent == .other && hungCut.intentOutcome == "unconfirmed_model_timeout" &&
               Date().timeIntervalSince(hungStart) < 2,
               "a hung confirmation is still cut at its own bound and answers the request")
+    // Build 449 live check (2026-11-04, the owner's "야 너 되냐 지금?" at 06:32):
+    // a model Ollama no longer held (unloaded overnight) spent the reading's
+    // bound loading, was cut unread and took the reference (gpt-6-astra max).
+    // A model the turn finds not resident is loaded first, with a bound of its
+    // own; the reading's bound counts from the loaded model.
+    final class Loads: @unchecked Sendable { var models: [String] = [] }
+    let coldLoads = Loads()
+    let coldLoad: L.Loader = { model in coldLoads.models.append(model); order.calls.append("load")
+        try? await Task.sleep(for: .milliseconds(600), tolerance: .milliseconds(5)); return true }
+    let readAfterLoad: L.AskFor = { _ in { _, _ in order.calls.append("reading")
+        try await Task.sleep(for: .milliseconds(600), tolerance: .milliseconds(5))
+        return #"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"other"}"# } }
+    order.calls = []
+    let coldRead = run {
+        await L.classify("야 너 되냐 지금?", timeout: 1.0, inventory: installed, ask: never, readsIntent: true, readsSkills: true,
+                         askReading: readAfterLoad, resident: { [] }, load: coldLoad, loadTimeout: 2.0)
+    }
+    try check(order.calls == ["load", "reading"] && coldRead.outcome == "adopted" && (coldRead.loadMS ?? 0) >= 550 &&
+              coldRead.latencyMS >= 1100 && coldLoads.models == [coldRead.model ?? "?"] && coldRead.publicLine.contains(", loaded "),
+              "a cold model is loaded first and the request is read (the reading's bound after the load): \(order.calls) \(coldRead.publicLine)")
+    order.calls = []
+    let warmRead = run {
+        await L.classify("야 너 되냐 지금?", timeout: 1.0, inventory: installed, ask: never, readsIntent: true, readsSkills: true,
+                         askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"other"}"#),
+                         resident: { [RoutingOrderInterpreter.LoadedModel(name: coldRead.model ?? "?", expiresAt: nil)] }, load: coldLoad, loadTimeout: 2.0)
+    }
+    try check(order.calls == ["reading"] && warmRead.outcome == "adopted" && warmRead.loadMS == nil && coldLoads.models.count == 1,
+              "a resident model is not loaded again: \(order.calls)")
+    order.calls = []
+    let stuckLoad: L.Loader = { _ in order.calls.append("load"); try? await Task.sleep(for: .seconds(30)); return true }
+    let stuckLoadStart = Date()
+    let stuckRead = run {
+        await L.classify("야 너 되냐 지금?", timeout: 1.0, inventory: installed, ask: never, readsIntent: true, readsSkills: true,
+                         askReading: readAfterLoad, resident: { [] }, load: stuckLoad, loadTimeout: 0.3)
+    }
+    try check(order.calls == ["load"] && stuckRead.outcome == "model_load_timeout" && stuckRead.answer == nil && stuckRead.loadMS != nil &&
+              Date().timeIntervalSince(stuckLoadStart) < 2,
+              "a load cut at its own bound routes unread, never waits past it: \(order.calls) \(stuckRead.outcome)")
+    order.calls = []
+    let unknownRead = run {
+        await L.classify("야 너 되냐 지금?", timeout: 1.0, inventory: installed, ask: never, readsIntent: true, readsSkills: true,
+                         askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"other"}"#),
+                         resident: { nil }, load: coldLoad, loadTimeout: 2.0)
+    }
+    try check(order.calls == ["reading"] && unknownRead.outcome == "adopted" && unknownRead.loadMS == nil,
+              "unknown residency (Ollama's /api/ps did not answer) reads as before, no load: \(order.calls)")
     let badSkills = run {
         await L.classify("투자자 메일 써줘", inventory: installed, ask: never, readsIntent: true, readsSkills: true,
                          askReading: reading(#"{"task_type":"write","difficulty":"standard","needs_tools":"none","skills":["physics"],"intent":"other"}"#))
