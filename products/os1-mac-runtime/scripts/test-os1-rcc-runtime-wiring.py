@@ -1159,7 +1159,11 @@ def string_set(text, start):
 
 JS_REASONS = string_set(RUNTIME, "const EXCLUSION_REASONS = new Set([")
 SWIFT_REASONS = string_set(TICKET_CONTRACT, "public static let reasons: Set<String> = [")
-check(JS_REASONS == SWIFT_REASONS and "unclassified_model" in JS_REASONS and len(JS_REASONS) == 13,
+# Owner order 2026-11-05: probes_deferred, a host build bound without its
+# provider probes (a zero-model first reading); Core binds the full catalog
+# before it plans anything but that local answer.
+check(JS_REASONS == SWIFT_REASONS and "unclassified_model" in JS_REASONS and "probes_deferred" in JS_REASONS and
+      len(JS_REASONS) == 14,
       "JS EXCLUSION_REASONS and Swift Exclusion.reasons are the same set (K14)")
 check(string_set(RUNTIME, "const INFORMATIONAL_EXCLUSIONS = new Set([") ==
       string_set(TICKET_CONTRACT, "public static let informational: Set<String> = [") == {"unclassified_model"},
@@ -1750,5 +1754,31 @@ check("static func correctArguments(_ arguments: [String]) throws -> (taskID: St
       "registerRCCRuntime" in (ROOT / "scripts/fixtures/owner-correction-gateway.mjs").read_text() and
       'python3 "$script_dir/test-rcc-gateway-client-fixture.py"' in RELEASE,
       "the owner's correction runs CLI arguments -> Gateway -> os1.rcc.correct -> Core -> receipt offline, in the release build")
+
+# Owner order 2026-11-05 (the objective function: quality, then quota, then
+# latency): the build that takes a task's first reading binds without its
+# provider probes when that reading names a zero-model family; the probes it
+# no longer needs are stopped; Core answers locally or binds the full catalog
+# before planning anything else.
+check("let readsFirst = consultLocal && lawReads &&" in MAIN and
+      "LocalRequestClassifier.cachedReceipt(key: readingKey, directory: readingDirectory) == nil" in MAIN and
+      "RCCNativeCatalogBuilder.defersProviderProbes(trial, firstReading: true)" in MAIN and
+      "await rccStopDeferredProbes(probes)" in MAIN and
+      "if !probesDeferred, let codexProbe {" in MAIN and "if !probesDeferred, let claudeProbe {" in MAIN and
+      "if !probesDeferred, let quotaProbe {" in MAIN and
+      "for (provider, authProbe) in authProbes where !probesDeferred {" in MAIN and
+      "input.providerProbesDeferred = probesDeferred" in MAIN and
+      "proc_listchildpids(getpid(), &pids," in MAIN,
+      "the host defers its provider probes only on a task's first zero-model reading, and stops them")
+check('public static func defersProviderProbes(_ input: Input, firstReading: Bool) -> Bool {' in BUILDER and
+      'let intent = input.routingLaw?.reading?.intent, ["self_test", "check_in"].contains(intent) else { return false }' in BUILDER and
+      'if input.providerProbesDeferred { exclude(profile.provider, "probes_deferred"); continue }' in BUILDER,
+      "a deferred build offers only the local row and records every admitted profile probes_deferred")
+check("export function catalogProbesDeferred(catalog) {" in RUNTIME and
+      "if (catalogProbesDeferred(catalog)) {" in RUNTIME and
+      "if (catalogProbesDeferred(full)) { this._hold(taskID, 'catalog_probes_deferred_twice'); return; }" in RUNTIME and
+      RUNTIME.index("const checkIn = lawCheckIn(task, catalog);") < RUNTIME.index("if (catalogProbesDeferred(catalog)) {") <
+      RUNTIME.index("// The task the plan binds: the submitted one"),
+      "Core binds the full catalog after the local answers and before it plans anything else")
 
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

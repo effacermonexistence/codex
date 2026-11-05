@@ -259,6 +259,55 @@ func runRoutingLawFixtures() throws {
         tiledHeavy.providerPreference = tile
         try check(!B.autoLocalRowEligible(tiledHeavy), "a standard reading under the \(tile) tile is not offered the local row")
     }
+    // Owner order 2026-11-05 (the objective function: quality, then quota,
+    // then latency): only the build that took the first reading, and only
+    // for a zero-model reading (check_in, or a self_test the 447 call
+    // confirmed) with the local row offered, binds without its provider
+    // probes; the builder then offers the local row alone and records every
+    // admitted profile probes_deferred, never a sign-in, model or quota
+    // verdict nobody observed. Every other build waits for the probes.
+    var deferCheckIn = light
+    deferCheckIn.routingLaw?.reading?.taskType = "chat"
+    deferCheckIn.routingLaw?.reading?.intent = "check_in"
+    var deferSelfTest = deferCheckIn
+    deferSelfTest.routingLaw?.reading?.intent = "self_test"
+    var otherIntent = deferCheckIn
+    otherIntent.routingLaw?.reading?.intent = "other"
+    try check(B.defersProviderProbes(deferCheckIn, firstReading: true) && B.defersProviderProbes(deferSelfTest, firstReading: true),
+              "a first check_in or self_test reading binds without the provider probes")
+    try check(!B.defersProviderProbes(deferCheckIn, firstReading: false) && !B.defersProviderProbes(otherIntent, firstReading: true),
+              "a later build, or any other intent, waits for the probes")
+    var deferUnread = deferCheckIn
+    deferUnread.routingLaw?.reading = nil
+    var withMaterial = deferCheckIn
+    withMaterial.hasMaterialRefs = true
+    var routeTest = deferCheckIn
+    routeTest.explicitRouteSurfaces = ["local"]
+    var heavyCheckIn = deferCheckIn
+    heavyCheckIn.routingLaw?.reading?.difficulty = "standard"
+    try check(!B.defersProviderProbes(deferUnread, firstReading: true) && !B.defersProviderProbes(withMaterial, firstReading: true) &&
+              !B.defersProviderProbes(routeTest, firstReading: true) && !B.defersProviderProbes(heavyCheckIn, firstReading: true),
+              "no reading, material, a route test or a reading with no local row never defers")
+    var deferredInput = deferCheckIn
+    deferredInput.localModel = .init(ready: true, at: now)
+    deferredInput.providerProbesDeferred = true
+    let deferredOutput = try B.build(deferredInput)
+    try check(deferredOutput.candidates.count == 1 && deferredOutput.candidates[0]["surface"] as? String == "local",
+              "a deferred build offers the local row alone, though the fixture's providers are signed in")
+    try check(Set(deferredOutput.exclusions.map(\.provider)) == ["claude", "codex"] &&
+              deferredOutput.exclusions.allSatisfy { $0.reason == "probes_deferred" && $0.count >= 1 },
+              "every admitted profile is recorded probes_deferred, per provider")
+    let deferredData = try B.catalogData(deferredOutput, taskID: deferredInput.taskID, requestSHA256: deferredInput.requestSHA256)
+    let deferredCatalog = try C.decodeCatalog(deferredData, request: nil)
+    try check(deferredCatalog.routingLaw?.reading?.intent == "check_in" &&
+              deferredCatalog.exclusions?.allSatisfy { $0.reason == "probes_deferred" } == true,
+              "the strict contract decodes a deferred catalog with its reading")
+    var undeferred = deferredInput
+    undeferred.providerProbesDeferred = false
+    let undeferredOutput = try B.build(undeferred)
+    try check(!undeferredOutput.candidates.filter { $0["surface"] as? String != "local" }.isEmpty &&
+              !undeferredOutput.exclusions.contains { $0.reason == "probes_deferred" },
+              "the same input with its probes is the full catalog (the rows Core binds when it does not answer locally)")
 
     // ---- The intent call: only under the law, only for light tool-free chat/explain; strict schema.
     try check(L.needsIntent(.init(taskType: .chat, difficulty: .light, needsTools: .none), readsIntent: true) &&

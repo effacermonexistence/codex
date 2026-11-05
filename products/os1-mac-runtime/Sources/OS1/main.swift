@@ -20129,6 +20129,14 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // Build 446 (DESIGN-5 §A.5): a status question the reading may clear
     // also asks the local model what it is about.
     let statusHeard = keywordProfile.signals.contains("soft_status")
+    // Owner order 2026-11-05: whether this build takes the task's first local
+    // reading (none stored yet); only that build may bind without its provider
+    // probes (RCCNativeCatalogBuilder.defersProviderProbes), and every later
+    // build of the task reuses the reading and waits for them.
+    let readingKey = LocalRequestClassifier.cacheKey(taskID: readingTaskID, requestSHA256: readingSHA256)
+    let readingDirectory = LocalRequestClassifier.cacheDirectory()
+    let readsFirst = consultLocal && lawReads &&
+        LocalRequestClassifier.cachedReceipt(key: readingKey, directory: readingDirectory) == nil
     let localReading = consultLocal ? Task.detached {
         await rccLocalClassification(taskID: readingTaskID, requestSHA256: readingSHA256, request: readingText,
                                      statusHeard: statusHeard, readsIntent: lawReads)
@@ -20231,7 +20239,29 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // an exhausted or cooled row is a recorded quota_zero / quota_backoff,
     // and an exhausted frontier model is the pool's reference_unavailable
     // (no deep work or escalation there), never a lower model standing in.
-    if let codexProbe {
+    // Owner order 2026-11-05 (the objective function: quality, then quota,
+    // then latency): the first reading is awaited first. When it names a
+    // zero-model family Core answers with no model (the ask-back's confirmed
+    // self_test, the local check-in's check_in), this build binds without the
+    // probes, which took 13-23 s on the owner's Air (2026-11-05), longer than
+    // the reading: they are stopped, and Core binds a full catalog before it
+    // plans anything but that local answer.
+    var probesDeferred = false
+    if readsFirst, let localReading {
+        let reading = await localReading.value
+        var trial = input
+        trial.routingLaw = RoutingLaw.catalogLaw(policy: lawSelection.policy, receipt: reading)
+        probesDeferred = LocalRequestClassifier.cachedReceipt(key: readingKey, directory: readingDirectory) != nil &&
+            RCCNativeCatalogBuilder.defersProviderProbes(trial, firstReading: true)
+    }
+    if probesDeferred {
+        let probes: [@Sendable () async -> Void] = [{ _ = await codexProbe?.value }, { _ = await claudeProbe?.value },
+                                                    { _ = await quotaProbe?.value }] +
+            authProbes.map { probe in { @Sendable in _ = await probe.1.value } }
+        await rccStopDeferredProbes(probes)
+        FileHandle.standardError.write(Data("os1 rcc-catalog: provider probes deferred (a zero-model first reading)\n".utf8))
+    }
+    if !probesDeferred, let codexProbe {
         let codex = await codexProbe.value
         let shaped = RCCNativeCatalogBuilder.codexInventory(
             available: codex.models.map { .init(slug: $0.slug, supportedEfforts: $0.supportedEfforts, priority: $0.priority) },
@@ -20240,7 +20270,7 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         input.codexQuotaExhaustedModels = shaped.quotaExhausted
         input.codexQuota = codex.quotaSnapshot
     }
-    if let claudeProbe {
+    if !probesDeferred, let claudeProbe {
         // `configured`, not `routable`: a cooled family stays in the inventory
         // and the builder excludes it with quota_backoff (claudeQuotaBackoffFamilies).
         let claude = await claudeProbe.value
@@ -20251,7 +20281,7 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         input.claudeModels = (native.map { ModelAvailability.inventoryOrdered(claude, native: $0.map(\.model)) } ?? claude)
             .map { .init(model: $0.model, supportedEfforts: $0.supportedEfforts, nativeRank: ranks[$0.model]) }
     }
-    if let quotaProbe {
+    if !probesDeferred, let quotaProbe {
         // The shared observation: fresh, or retained after a failed refresh
         // (the builder then offers a discounted estimate, never unknown just
         // because the usage endpoint refused one refresh). The basis and the
@@ -20263,7 +20293,7 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     }
     // Authentication is provider state, not per-model state. Observe each
     // probed native account once per catalog snapshot.
-    for (provider, authProbe) in authProbes {
+    for (provider, authProbe) in authProbes where !probesDeferred {
         guard let observed = await authProbe.value else { continue }
         input.auth[provider] = observed.signedIn == false ? .signedOut
             : observed.mode == .subscription && observed.billing == .includedSubscription ? .subscription : .nonSubscription
@@ -20318,6 +20348,7 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // freshly probed Codex row an observed-but-invalid quota and the whole
     // catalog a contract failure in build 376).
     input.now = Date()
+    input.providerProbesDeferred = probesDeferred
     let output: RCCNativeCatalogBuilder.Output
     do { output = try RCCNativeCatalogBuilder.build(input) }
     catch RCCNativeCatalogBuilder.Failure.exceedsBound {
@@ -20384,6 +20415,35 @@ func rccLocalClassification(taskID: String, requestSHA256: String, request: Stri
                                                         load: LocalRequestClassifier.ollamaLoader)
     LocalRequestClassifier.store(receipt, key: key, directory: directory)
     return receipt
+}
+
+/// Owner order 2026-11-05: a catalog build that binds without its provider
+/// probes stops them, so none outlives the build (the gateway reads the build
+/// until its process exits) and each runs its own cleanup (capture files,
+/// pipes). While `os1 rcc-catalog` builds, its only child processes are those
+/// probes (the Codex app-servers and the Claude reads; the local reading is
+/// HTTP to Ollama): each poll signals every current child, including one a
+/// probe started late, until every probe task has returned or the bound ends.
+private func rccStopDeferredProbes(_ probes: [@Sendable () async -> Void], within seconds: TimeInterval = 2) async {
+    final class Returned: @unchecked Sendable {
+        private let lock = NSLock(); private var value = false
+        var done: Bool { lock.lock(); defer { lock.unlock() }; return value }
+        func finish() { lock.lock(); value = true; lock.unlock() }
+    }
+    let returned = Returned()
+    Task.detached { for probe in probes { await probe() }; returned.finish() }
+    func signalChildren() {
+        var pids = [pid_t](repeating: 0, count: 256)
+        let count = proc_listchildpids(getpid(), &pids, Int32(MemoryLayout<pid_t>.stride * pids.count))
+        for pid in pids.prefix(max(0, min(Int(count), pids.count))) where pid > 0 { kill(pid, SIGTERM) }
+    }
+    let deadline = Date().addingTimeInterval(seconds)
+    repeat {
+        signalChildren()
+        if returned.done { return }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+    } while Date() < deadline
+    signalChildren()
 }
 
 /// A continuation inherits the SAME task's private executed receipt, never a

@@ -23,7 +23,7 @@ import {ROUTING_LAW_TABLE_SHA256, ROUTING_POLICIES, routingLawTable, lawFamily, 
   lawAnchorOutcome, lawOwnerJudgedOutcome, lawAnchorGap, lawSubjective, lawOwnerCorrectionDelta, LAW_READ_SKILLS, lawJudgingTiers,
   deliveryBasisOf, createRCCRuntime, hostPlan, resolveRoutePlan,
   lawLocalEvidence, lawReaderHypotheses, lawToolDeficit, lawReferenceSuccess, lawSmallTalkReading, lawReadEvidence, lawReadJudged, lawIsReference, lawReferenceAnchorOutcome, openRoutingLedger, lawDeterministicCheck, lawDeterministicVerifier, lawDetPFail, lawDetClassPFail, lawScreenPFail, lawScreenOutcome, lawDeterministicFindings,
-  hostContextFingerprint, lawSmallTalkScope} from '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs';
+  hostContextFingerprint, lawSmallTalkScope, catalogProbesDeferred} from '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs';
 import {canonical, compileAdmission, compileCapability, compileSkills, compileFamilies, compilePFail, compileTable, compileTau, tauOfUnit,
   readInputs, snapshotLedger,
   compileDeterministicVerifiers, validateDeterministicVerifier, snapshotDetOutcomes} from '../routing-law-table.mjs';
@@ -1663,6 +1663,74 @@ test('Core: the check-in returns locally with no dispatch, unverified, recorded 
   const second = await harness(t, medicine, routedMedicine, ticket => completed(ticket));
   assert.equal(second.tickets.length, 1);
   assert.notEqual(second.saved.plan_provenance, 'local_reading_check_in');
+});
+
+test('Core: a catalog bound without its provider probes answers its zero-model reading at once, else binds the full catalog first (owner order 2026-11-05)', async t => {
+  // The host's deferred build (Swift RCCNativeCatalogBuilder.defersProviderProbes):
+  // the local row alone, every admitted profile recorded probes_deferred.
+  const deferredOf = full => {
+    const counts = {};
+    for (const row of full.candidates) if (row.surface !== 'local') {
+      const provider = row.quota_pool === 'openai_codex' ? 'codex' : 'claude';
+      counts[provider] = (counts[provider] ?? 0) + 1;
+    }
+    // As the host emits it: empty tier and reference-effort maps (no
+    // provider row), no quota scores.
+    const {quota_scores: _scores, ...rest} = full;
+    return {...rest, candidates: full.candidates.filter(row => row.surface === 'local'), model_tiers: {}, native_reference_efforts: {},
+      exclusions: Object.entries(counts).sort().map(([provider, count]) => ({provider, reason: 'probes_deferred', count}))};
+  };
+  const run = async (q, catalogs, execute) => {
+    const dir = await mkdtemp(join(tmpdir(), 'os1-law-deferred-')); await chmod(dir, 0o700);
+    const workspace = await mkdtemp(join(tmpdir(), 'os1-law-deferred-ws-')); await chmod(workspace, 0o700);
+    const now = Date.now();
+    const fresh = catalog => ({...catalog, candidates: catalog.candidates.map(row => ({...row,
+      ...(row.availability_observed_at_ms === null ? {} : {availability_observed_at_ms: now, availability_valid_until_ms: now + 600000}),
+      ...(row.quota_observed_at_ms === null ? {} : {quota_observed_at_ms: now, quota_valid_until_ms: now + 600000})}))});
+    let calls = 0;
+    const tickets = [];
+    const runtime = await createRCCRuntime({stateDir: dir, hostAutoPlan: true,
+      catalog: async () => fresh(catalogs[Math.min(calls++, catalogs.length - 1)]),
+      execute: async ticket => { tickets.push(ticket); return execute(ticket); }});
+    t.after(async () => { await runtime.close(); await rm(dir, {recursive: true, force: true});
+      await rm(workspace, {recursive: true, force: true}); });
+    const task = runtimeTask(q, catalogs[0], workspace);
+    await runtime.submit(task);
+    const done = await runtime.wait({schema: 1, task_id: task.task_id}, {timeoutMs: 6000});
+    return {done, tickets, calls: () => calls, saved: runtime._load(task.task_id)};
+  };
+  const q = {...question(12), request: '야 너 되냐 지금?'};
+  const read = (request, skills, intent = 'check_in') => lawOf(question(12), c => ({...c,
+    request_sha256: createHash('sha256').update(request).digest('hex'),
+    routing_law: {...c.routing_law, reading: {...c.routing_law.reading, skills, intent}}}));
+  const full = read(q.request, ['knowledge']);
+  assert.ok(full.candidates.some(row => row.surface === 'local'), 'the fixture offers the local row');
+  const deferred = deferredOf(full);
+  assert.equal(catalogProbesDeferred(deferred), true);
+  assert.equal(catalogProbesDeferred(full), false);
+  // The check-in is answered on the deferred catalog: one catalog, no dispatch.
+  const answered = await run(q, [deferred, full], () => { throw new Error('never dispatched'); });
+  assert.equal(answered.calls(), 1);
+  assert.equal(answered.tickets.length, 0);
+  assert.equal(answered.done.result.output, '응, 지금 OS-1 로컬 요청·응답 경로는 살아 있어.');
+  assert.equal(answered.saved.law_receipt.family, 'F15');
+  // A check_in reading naming medicine (lead decision D7) is never answered
+  // locally: Core binds the full catalog before planning and dispatches the
+  // route the undeferred catalog gives.
+  const symptom = {...q, request: '허리가 너무 아파서 못 일어나겠어'};
+  const symptomFull = read(symptom.request, ['medicine']);
+  const expected = routeOf(symptom.request, symptomFull);
+  assert.notEqual(expected.kind, 'check_in');
+  const rebound = await run(symptom, [deferredOf(symptomFull), symptomFull], ticket => completed(ticket));
+  assert.equal(rebound.calls(), 2, 'the full catalog is bound before anything is planned');
+  assert.deepEqual(rebound.tickets.map(tuple), [expected.route]);
+  assert.equal(catalogProbesDeferred(rebound.saved.catalog), false, 'the plan was bound to the full catalog');
+  // A host that defers again is held, never planned on the local row alone.
+  const twice = await run(symptom, [deferredOf(symptomFull)], () => { throw new Error('never dispatched'); });
+  assert.equal(twice.calls(), 2);
+  assert.equal(twice.tickets.length, 0);
+  assert.equal(twice.done.state, 'held');
+  assert.equal(twice.done.error, 'catalog_probes_deferred_twice');
 });
 
 test('Core: the ask-back returns locally with no dispatch, unverified, and records the local reading that decided it', async t => {

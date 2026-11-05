@@ -315,7 +315,11 @@ public enum RCCRuntimeContract {
     public struct Exclusion: Codable, Equatable, Sendable {
         public static let reasons: Set<String> = ["signed_out", "non_subscription", "model_unavailable", "quota_zero",
             "capacity_zero", "codex_hidden", "effort_requires_explicit_request", "explicit_constraint_unavailable",
-            "chat_gate_refused", "gpt_dropped", "quota_backoff", "reference_unavailable", "unclassified_model"]
+            "chat_gate_refused", "gpt_dropped", "quota_backoff", "reference_unavailable", "unclassified_model",
+            // Owner order 2026-11-05: a build that bound without its provider
+            // probes (RCCNativeCatalogBuilder.defersProviderProbes); Core binds
+            // a full catalog before planning anything but a local answer.
+            "probes_deferred"]
         public static let informational: Set<String> = ["unclassified_model"]
         public static let providers: Set<String> = ["codex", "claude"]
         public var provider: String

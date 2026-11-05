@@ -172,6 +172,13 @@ public enum RCCNativeCatalogBuilder {
         /// The local model's readiness, probed only when an explicit route
         /// names the local surface; nil otherwise (no local row).
         public var localModel: LocalModelObservation? = nil
+        /// Owner order 2026-11-05 (the objective function's third priority,
+        /// latency, at no cost to the first two): this build did not wait for
+        /// its provider probes (`defersProviderProbes`). Every profile the
+        /// request admits is then recorded `probes_deferred` (never a sign-in,
+        /// model or quota verdict nobody observed) and only the local row is
+        /// offered; Core answers the reading locally or binds a full catalog.
+        public var providerProbesDeferred: Bool = false
         /// Build 407 (R2): the host's `ownerRequestRunsReadOnly` verdict for
         /// the request. Nil (callers before 407) emits no admission facts.
         public var ownerScope: RCCRuntimeContract.Scope? = nil
@@ -606,6 +613,10 @@ public enum RCCNativeCatalogBuilder {
             case .intentFiltered: intentFiltered[profile.provider, default: 0] += 1; continue
             case .admitted: break
             }
+            // Owner order 2026-11-05: no probe ran for this build, so an
+            // admitted profile is neither available nor excluded by sign-in,
+            // model or quota; it is deferred to the full catalog.
+            if input.providerProbesDeferred { exclude(profile.provider, "probes_deferred"); continue }
             switch input.auth[profile.provider] {
             case .subscription: break
             case .nonSubscription: exclude(profile.provider, "non_subscription"); continue
@@ -859,6 +870,26 @@ public enum RCCNativeCatalogBuilder {
     static func lawMayAnswerLocally(_ input: Input) -> Bool {
         guard let reading = input.routingLaw?.reading else { return false }
         return reading.needsTools == "none" && reading.difficulty == "light"
+    }
+    /// Owner order 2026-11-05 (the objective function: quality, then quota,
+    /// then latency): whether a catalog build binds without waiting for its
+    /// provider probes (Codex app-server, Claude inventory, quota and sign-in
+    /// reads; 13-23 s on the owner's Air, 2026-11-05, longer than the local
+    /// reading itself). Only the build that took the task's first local
+    /// reading (`firstReading`: the host stored it, so every later build of
+    /// the task reuses it and waits for the probes), only when that reading
+    /// names a zero-model family Core answers with no model at all (a
+    /// self_test the 447 intent call confirmed: the ask-back; a check_in: the
+    /// local check-in; the reading's intent is nothing else), and only when
+    /// the local row is offered, so the catalog is never empty. Quality and
+    /// quota are unchanged: when Core does not answer such a reading locally
+    /// (a later turn, a quality or reference request, material), it binds a
+    /// full catalog before anything is planned, the same catalog an
+    /// undeferred build gives.
+    public static func defersProviderProbes(_ input: Input, firstReading: Bool) -> Bool {
+        guard firstReading, input.explicitRouteSurfaces == nil, !input.hasMaterialRefs,
+              let intent = input.routingLaw?.reading?.intent, ["self_test", "check_in"].contains(intent) else { return false }
+        return autoLocalRowEligible(input)
     }
     /// The local execution row of an explicit route test that names the local
     /// surface, or (build 441 part 2) of an Auto chat request

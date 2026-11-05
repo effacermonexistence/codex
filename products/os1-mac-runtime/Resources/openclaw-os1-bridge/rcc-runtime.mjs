@@ -63,7 +63,17 @@ import { LOCAL_MODEL as LOCAL_WORKER_MODEL } from './resource-usage.mjs';
 const EXCLUSION_PROVIDERS = new Set(['codex', 'claude']);
 const EXCLUSION_REASONS = new Set(['signed_out', 'non_subscription', 'model_unavailable', 'quota_zero',
   'capacity_zero', 'codex_hidden', 'effort_requires_explicit_request', 'explicit_constraint_unavailable',
-  'chat_gate_refused', 'gpt_dropped', 'quota_backoff', 'reference_unavailable', 'unclassified_model']);
+  'chat_gate_refused', 'gpt_dropped', 'quota_backoff', 'reference_unavailable', 'unclassified_model',
+  // Owner order 2026-11-05: a host build bound without its provider probes
+  // (Swift RCCNativeCatalogBuilder.defersProviderProbes): catalogProbesDeferred.
+  'probes_deferred']);
+/** Owner order 2026-11-05: whether the host bound this catalog without its
+ * provider probes (a first reading naming a zero-model family): it offers no
+ * provider row, so only a local answer may be decided on it; anything else
+ * binds the full catalog first (RCCRuntime planning). Pure. */
+export function catalogProbesDeferred(catalog) {
+  return Array.isArray(catalog?.exclusions) && catalog.exclusions.some(item => item?.reason === 'probes_deferred');
+}
 // K14: an informational exclusion explains no hold. `unclassified_model` says
 // the pool offers a model OS-1 cannot classify (no provider-stated tier and not
 // a known untiered model): it stays isolated by tier routing and the old
@@ -8517,7 +8527,7 @@ class RCCRuntime {
     if (this._load(taskID).cancel_requested) { this._markCancelled(taskID); return; }
     // The time this catalog was bound. Host resolution after planning ranks
     // against this instant, so planner latency never changes the pool.
-    const boundAt = Date.now();
+    let boundAt = Date.now();
     this._update(taskID, 'catalog_bound', snapshot => {
       snapshot.catalog = catalog; snapshot.catalog_bound_at_ms = boundAt;
     });
@@ -8556,6 +8566,25 @@ class RCCRuntime {
       // (F15) is answered by the local check-in, as the ask-back is.
       const checkIn = lawCheckIn(task, catalog);
       if (checkIn !== null) { this._completeLocalExact(taskID, 'local_check_in', checkIn.output, checkIn.receipt); return; }
+    }
+    // Owner order 2026-11-05 (the objective function: quality, then quota,
+    // then latency): the host bound this catalog without its provider probes
+    // because the first reading named a zero-model family (Swift
+    // RCCNativeCatalogBuilder.defersProviderProbes). Answered above, nothing
+    // waited for them; not answered (a later turn, a quality or reference
+    // request), the full catalog is bound now, before anything is planned
+    // (the host reuses the stored reading and waits for the probes), so the
+    // plan, its quality and its quota are the undeferred ones.
+    if (catalogProbesDeferred(catalog)) {
+      let full;
+      try { full = validateCatalog(await this.catalog(immutable(task)), task); }
+      catch (error) { this._hold(taskID, error instanceof RCCRuntimeError ? error.code : 'catalog_failed'); return; }
+      if (catalogProbesDeferred(full)) { this._hold(taskID, 'catalog_probes_deferred_twice'); return; }
+      if (this._load(taskID).cancel_requested) { this._markCancelled(taskID); return; }
+      catalog = full; boundAt = Date.now();
+      this._update(taskID, 'catalog_bound', snapshot => {
+        snapshot.catalog = catalog; snapshot.catalog_bound_at_ms = boundAt;
+      });
     }
     // The task the plan binds: the submitted one, or (a best-effort route
     // test with a route that cannot run now) the routes that run.
