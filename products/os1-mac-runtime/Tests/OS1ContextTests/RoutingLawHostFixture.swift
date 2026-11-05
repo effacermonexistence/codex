@@ -63,6 +63,26 @@ func runRoutingLawHostFixtures() throws {
     do { _ = try RCCRuntimeContract.decodeSnapshot(build447); try check(false, "the 447 ask-back snapshot must stay rejected") }
     catch let rejection as RCCRuntimeContract.Rejection { try check(rejection == .invalidSnapshot, "447's ask-back: invalidSnapshot") }
 
+    // ---- Owner order 2026-11-04 ("야 너 되냐 지금?" is a liveness check, like
+    // "hello"): read with the dedicated intent call's check_in, the local
+    // check-in answers it (family F15), no dispatch, delivered to the owner;
+    // the same check_in on a reading that names medicine is never a check-in
+    // (lead decision D7): it is routed and dispatched.
+    let checkIn = try coreFlow("check_in", root: root)
+    try check(checkIn.dispatches == 0, "the check-in dispatches nothing")
+    let checkInPath = try hostPath(checkIn.snapshot, "check_in")
+    try check(checkInPath.state == .returnedUnverified && checkInPath.result?.output == "응, 지금 OS-1 로컬 요청·응답 경로는 살아 있어." &&
+              checkInPath.result?.executionVerified == false && checkInPath.result?.nativeReceipt == nil,
+              "the owner sees the local check-in, no verified execution claimed: \(checkInPath.result?.output ?? "nil")")
+    try check(checkIn.object["family"] as? String == "F15" && checkIn.object["provenance"] as? String == "local_reading_check_in" &&
+              checkInPath.children.count == 1 && checkInPath.children[0].selectedConfig?.model == "none",
+              "one local-core child, no model, recorded as the reading's check-in (F15)")
+    let symptom = try coreFlow("check_in_medicine", root: root)
+    try check(symptom.dispatches == 1 && symptom.object["family"] is NSNull &&
+              (symptom.object["routes"] as? [String])?.first?.hasPrefix("local:") == false,
+              "a symptom statement read with medicine is never a check-in: one cloud dispatch")
+    _ = try hostPath(symptom.snapshot, "check_in_medicine")
+
     // ---- Build 448 (DESIGN-8 step 5): a REVAS verified start of the local row
     // (owner question 11, the live q2 request). A passed check delivers the
     // local draft as produced (its own row); a failed one delivers the repair

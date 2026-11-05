@@ -281,6 +281,11 @@ func runLocalRequestClassifierFixtures() throws {
     // of the task type), never knowledge alone.
     let readOK = L.decodeReading(#"{"task_type":"write","difficulty":"standard","needs_tools":"none","skills":["writing_document"],"intent":"other"}"#)
     let readBadSkill = L.decodeReading(#"{"task_type":"write","difficulty":"standard","needs_tools":"none","skills":["physics"],"intent":"other"}"#)
+    // Owner order 2026-11-04: the reading never names check_in (only the
+    // check-in call does); a check_in in the reading's place is no intent.
+    let readCheckIn = L.decodeReading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"check_in"}"#)
+    try check(readCheckIn?.answer.intent == nil && readCheckIn?.answer.taskType == .chat,
+              "a reading that names check_in is read with no intent (the reading's schema has none)")
     try check(readOK?.answer.skills == [.writingDocument] && readOK?.skillsAdopted == true && readOK?.answer.intent == .other &&
               readBadSkill?.answer.skills == nil && readBadSkill?.skillsAdopted == false && readBadSkill?.answer.taskType == .write &&
               L.decodeReading(#"{"task_type":"write","difficulty":"standard","needs_tools":"none","skills":["math"]}"#) == nil &&
@@ -291,21 +296,111 @@ func runLocalRequestClassifierFixtures() throws {
     @Sendable func reading(_ json: String) -> L.AskFor { { _ in { system, text in order.calls.append("reading"); order.system = system
         order.text = text; return json } } }
     let never: L.AskFor = { _ in { _, _ in order.calls.append("other"); return "never" } }
+    // A check-in call that answers other and records nothing (owner order
+    // 2026-11-04): fixtures that are not about the check-in never reach the
+    // real local model through the check-in call's default client.
+    let quietOther: L.AskFor = { _ in { _, _ in #"{"intent":"other"}"# } }
+    // Owner order 2026-11-04: an ask-back-shaped reading (a light, tool-free
+    // chat or explanation) that names other also asks the check-in call (its
+    // check_in is the local check-in); its other stands.
+    final class Probed: @unchecked Sendable { var system: String?; var text: String? }
+    let probed = Probed()
+    let probing: L.AskFor = { _ in { system, text in order.calls.append("intent"); probed.system = system; probed.text = text
+        return #"{"intent":"other"}"# } }
     let lawRead = run {
         await L.classify("쉐딩 방정식 풀이 과정 설명해줘", inventory: installed, ask: never, askDomain: never,
-                         readsIntent: true, askIntent: never, readsSkills: true, askSkills: never,
+                         readsIntent: true, askCheckIn: probing, readsSkills: true, askSkills: never,
                          askReading: reading(#"{"task_type":"explain","difficulty":"light","needs_tools":"none","skills":["math","knowledge"],"intent":"other"}"#))
     }
-    try check(order.calls == ["reading"] && lawRead.outcome == "adopted" && lawRead.answer?.skills == [.math, .knowledge] &&
+    try check(order.calls == ["reading", "intent"] && lawRead.outcome == "adopted" && lawRead.answer?.skills == [.math, .knowledge] &&
               lawRead.answer?.intent == .other && lawRead.answer?.domain == .general && lawRead.skillsOutcome == "adopted" &&
-              lawRead.intentOutcome == "adopted" && lawRead.domainOutcome == "not_needed" && lawRead.hintCount == 1 &&
+              lawRead.intentOutcome == "probed" && lawRead.intentPromptVersion == L.checkInPromptVersion &&
+              lawRead.intentLatencyMS != nil && lawRead.domainOutcome == "not_needed" && lawRead.hintCount == 1 &&
               order.system == L.readingSystemPrompt &&
               order.text == L.domainMessage("쉐딩 방정식 풀이 과정 설명해줘", hints: LocalClassifierHints.compiled) &&
-              lawRead.publicLine.contains(", skills adopted math+knowledge"),
-              "under the law: one reading call (with the owner's hints after the data), nothing else: \(order.calls) \(lawRead.publicLine)")
+              probed.system == L.checkInSystemPrompt && probed.text == L.userMessage("쉐딩 방정식 풀이 과정 설명해줘") &&
+              lawRead.publicLine.contains(", skills adopted math+knowledge") && lawRead.publicLine.contains("(\(L.checkInPromptVersion))"),
+              "under the law: one reading call (with the owner's hints after the data) and, on the ask-back's shape, the intent call: \(order.calls) \(lawRead.publicLine)")
+    // The check-in: the reading names other, the call names check_in.
+    order.calls = []
+    let checkingIn: L.AskFor = { _ in { _, _ in order.calls.append("intent"); return #"{"intent":"check_in"}"# } }
+    let alive = run {
+        await L.classify("야 너 되냐 지금?", inventory: installed, ask: never, readsIntent: true, askCheckIn: checkingIn, readsSkills: true,
+                         askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"other"}"#))
+    }
+    try check(order.calls == ["reading", "intent"] && alive.answer?.intent == .checkIn && alive.intentOutcome == "check_in" &&
+              alive.answer?.skills == [.knowledge],
+              "a liveness check the intent call names is adopted on the ask-back's shape: \(order.calls) \(alive.publicLine)")
+    // A medicine reading with the call's check_in: the host carries the
+    // reading as read (skills medicine, intent check_in); Core never answers
+    // it with the check-in (lead decision D7: Core lawCheckIn, the F15 rule's
+    // fact_domain clause; RoutingLawHostFixture check_in_medicine).
+    order.calls = []
+    let symptom = run {
+        await L.classify("허리가 너무 아파서 못 일어나겠어", inventory: installed, ask: never, readsIntent: true, askCheckIn: checkingIn,
+                         readsSkills: true,
+                         askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["medicine"],"intent":"other"}"#))
+    }
+    let symptomLaw = RoutingLaw.catalogLaw(policy: .law447, receipt: symptom)
+    try check(symptom.answer?.skills == [.medicine] && symptomLaw?.reading?.skills == ["medicine"] &&
+              symptomLaw?.reading?.intent == "check_in" && symptomLaw?.reading?.valid == true,
+              "a medicine reading travels with its skills, so Core keeps it out of the check-in")
+    // Not the ask-back's shape: no intent call, no check-in.
+    order.calls = []
+    let standard = run {
+        await L.classify("양자 얽힘 설명해줘", inventory: installed, ask: never, readsIntent: true, askCheckIn: checkingIn, readsSkills: true,
+                         askReading: reading(#"{"task_type":"explain","difficulty":"standard","needs_tools":"none","skills":["science"],"intent":"other"}"#))
+    }
+    try check(order.calls == ["reading"] && standard.answer?.intent == nil && standard.intentOutcome == nil &&
+              standard.intentPromptVersion == nil, "a standard explanation asks no intent call: \(order.calls)")
+    // Two readers for the ask-back (unchanged): the call alone never makes a self-test.
+    order.calls = []
+    let selfTestingCall: L.AskFor = { _ in { _, _ in order.calls.append("intent"); return #"{"intent":"self_test"}"# } }
+    let oneReader = run {
+        await L.classify("심심한데 뭐 하지", inventory: installed, ask: never, readsIntent: true, askCheckIn: selfTestingCall, readsSkills: true,
+                         askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"other"}"#))
+    }
+    try check(order.calls == ["reading", "intent"] && oneReader.answer?.intent == .other && oneReader.intentOutcome == "probed_self_test",
+              "the call's self_test alone is no self-test (the reading AND the call must name it)")
+    // A reading's self_test is confirmed by the 447 intent call only (its
+    // schema has no check-in), never by the check-in call: a check_in there is
+    // no check-in and no ask-back.
+    order.calls = []
+    let checkInOverSelfTest = run {
+        await L.classify("야 너 살아있냐", inventory: installed, ask: never, readsIntent: true, askIntent: checkingIn, askCheckIn: never,
+                         readsSkills: true,
+                         askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"self_test"}"#))
+    }
+    try check(order.calls == ["reading", "intent"] && checkInOverSelfTest.answer?.intent == .other &&
+              checkInOverSelfTest.intentOutcome == "overruled" && checkInOverSelfTest.intentPromptVersion == nil,
+              "a read self-test goes to the 447 call only; no check-in from it: \(order.calls)")
+    // A failed probe answers the request (no check-in).
+    order.calls = []
+    let unprobed = run {
+        await L.classify("야 너 되냐 지금?", inventory: installed, ask: never, readsIntent: true,
+                         askCheckIn: { _ in { _, _ in throw RoutingOrderInterpreter.Failure.transport("connection") } }, readsSkills: true,
+                         askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"other"}"#))
+    }
+    try check(unprobed.answer?.intent == .other && unprobed.intentOutcome == "unprobed_model_transport:connection" &&
+              unprobed.intentPromptVersion == L.checkInPromptVersion, "a failed check-in probe answers the request")
+    let malformed = run {
+        await L.classify("야 너 되냐 지금?", inventory: installed, ask: never, readsIntent: true, askCheckIn: never, readsSkills: true,
+                         askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"other"}"#))
+    }
+    try check(malformed.answer?.intent == .other && malformed.intentOutcome == "probed_schema_mismatch",
+              "an off-schema probe answers the request")
+    // The 447 intent call's bytes are unchanged; the check-in call's are
+    // frozen (tuned on its own development split, measured once per frozen
+    // candidate on the frozen held-out sets: artifacts law449/checkin).
+    try check(digest(L.intentSystemPrompt) == "57979a5fce2b5041bb06ac40a0300d996d44e2dc5618d62b9e072f81bb4faf97" && digest(L.intentSchemaJSON) == "d11261c0f8171ff337c9293552fd6575657c7f843bc1fda1feb33dcf8790e86f" &&
+              L.maximumIntentTokens == 24 &&
+              digest(L.checkInSystemPrompt) == "1a0c37a4b49a5d11dc165623f8645e261266335beb639ce26c2f4df2e6f75ca0" && digest(L.checkInSchemaJSON) == "1f317b5b600b966c781debf63ab49de43c50c8ca7b36a9daadeda9e075aa918c" &&
+              L.checkInPromptVersion == "local_chk_v1_c7" && L.maximumCheckInTokens == 24 &&
+              L.Intent.allCases.map(\.rawValue) == ["self_test", "check_in", "other"],
+              "the 447 intent call unchanged; the check-in call's frozen prompt and schema")
     order.calls = []
     let deepRead = run {
-        await L.classify("QMGR 통합하게 스키마 좀 짜봐", inventory: installed, ask: never, readsIntent: true, readsSkills: true,
+        await L.classify("QMGR 통합하게 스키마 좀 짜봐", inventory: installed, ask: never, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
                          askReading: reading(#"{"task_type":"design","difficulty":"deep","needs_tools":"none","skills":["hard_reasoning","science"],"intent":"self_test"}"#))
     }
     try check(order.calls == ["reading"] && deepRead.answer?.intent == nil && deepRead.intentOutcome == nil &&
@@ -315,7 +410,7 @@ func runLocalRequestClassifierFixtures() throws {
     let confirming: L.AskFor = { _ in { system, _ in order.calls.append("intent"); order.system = system; return #"{"intent":"self_test"}"# } }
     let tested = run {
         await L.classify("자 이제 네가 얼마나 잘하는지 보자", inventory: installed, ask: never, readsIntent: true, askIntent: confirming,
-                         readsSkills: true,
+                         askCheckIn: quietOther, readsSkills: true,
                          askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"self_test"}"#))
     }
     try check(order.calls == ["reading", "intent"] && order.system == L.intentSystemPrompt && tested.answer?.intent == .selfTest &&
@@ -325,14 +420,14 @@ func runLocalRequestClassifierFixtures() throws {
     let overruling: L.AskFor = { _ in { _, _ in order.calls.append("intent"); return #"{"intent":"other"}"# } }
     let named = run {
         await L.classify("자 이제 네가 얼마나 잘하는지 보자, 피보나치 수열 설명해봐", inventory: installed, ask: never, readsIntent: true,
-                         askIntent: overruling, readsSkills: true,
+                         askIntent: overruling, askCheckIn: quietOther, readsSkills: true,
                          askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["math"],"intent":"self_test"}"#))
     }
     try check(order.calls == ["reading", "intent"] && named.answer?.intent == .other && named.intentOutcome == "overruled",
               "a self-test the dedicated call does not confirm answers the request")
     let unconfirmed = run {
         await L.classify("자 이제 보자", inventory: installed, ask: never, readsIntent: true,
-                         askIntent: { _ in { _, _ in throw RoutingOrderInterpreter.Failure.transport("connection") } }, readsSkills: true,
+                         askIntent: { _ in { _, _ in throw RoutingOrderInterpreter.Failure.transport("connection") } }, askCheckIn: quietOther, readsSkills: true,
                          askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"self_test"}"#))
     }
     try check(unconfirmed.answer?.intent == .other && unconfirmed.intentOutcome == "unconfirmed_model_transport:connection",
@@ -353,7 +448,7 @@ func runLocalRequestClassifierFixtures() throws {
         return #"{"intent":"self_test"}"# } }
     let late = run {
         await L.classify("자 이제 네가 얼마나 잘하는지 보자", timeout: 1.0, inventory: installed, ask: never, readsIntent: true,
-                         askIntent: lateConfirming, readsSkills: true, askReading: lateReading)
+                         askIntent: lateConfirming, askCheckIn: quietOther, readsSkills: true, askReading: lateReading)
     }
     try check(order.calls == ["reading", "intent"] && late.outcome == "adopted" && late.answer?.intent == .selfTest &&
               late.intentOutcome == "confirmed" && (late.intentLatencyMS ?? 0) >= 550,
@@ -363,7 +458,7 @@ func runLocalRequestClassifierFixtures() throws {
     let hungStart = Date()
     let hungCut = run {
         await L.classify("자 이제 보자", timeout: 0.3, inventory: installed, ask: never, readsIntent: true,
-                         askIntent: hung, readsSkills: true,
+                         askIntent: hung, askCheckIn: quietOther, readsSkills: true,
                          askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"self_test"}"#))
     }
     try check(hungCut.answer?.intent == .other && hungCut.intentOutcome == "unconfirmed_model_timeout" &&
@@ -383,7 +478,7 @@ func runLocalRequestClassifierFixtures() throws {
         return #"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"other"}"# } }
     order.calls = []
     let coldRead = run {
-        await L.classify("야 너 되냐 지금?", timeout: 1.0, inventory: installed, ask: never, readsIntent: true, readsSkills: true,
+        await L.classify("야 너 되냐 지금?", timeout: 1.0, inventory: installed, ask: never, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
                          askReading: readAfterLoad, resident: { [] }, load: coldLoad, loadTimeout: 2.0)
     }
     try check(order.calls == ["load", "reading"] && coldRead.outcome == "adopted" && (coldRead.loadMS ?? 0) >= 550 &&
@@ -391,7 +486,7 @@ func runLocalRequestClassifierFixtures() throws {
               "a cold model is loaded first and the request is read (the reading's bound after the load): \(order.calls) \(coldRead.publicLine)")
     order.calls = []
     let warmRead = run {
-        await L.classify("야 너 되냐 지금?", timeout: 1.0, inventory: installed, ask: never, readsIntent: true, readsSkills: true,
+        await L.classify("야 너 되냐 지금?", timeout: 1.0, inventory: installed, ask: never, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
                          askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"other"}"#),
                          resident: { [RoutingOrderInterpreter.LoadedModel(name: coldRead.model ?? "?", expiresAt: nil)] }, load: coldLoad, loadTimeout: 2.0)
     }
@@ -401,7 +496,7 @@ func runLocalRequestClassifierFixtures() throws {
     let stuckLoad: L.Loader = { _ in order.calls.append("load"); try? await Task.sleep(for: .seconds(30)); return true }
     let stuckLoadStart = Date()
     let stuckRead = run {
-        await L.classify("야 너 되냐 지금?", timeout: 1.0, inventory: installed, ask: never, readsIntent: true, readsSkills: true,
+        await L.classify("야 너 되냐 지금?", timeout: 1.0, inventory: installed, ask: never, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
                          askReading: readAfterLoad, resident: { [] }, load: stuckLoad, loadTimeout: 0.3)
     }
     try check(order.calls == ["load"] && stuckRead.outcome == "model_load_timeout" && stuckRead.answer == nil && stuckRead.loadMS != nil &&
@@ -409,33 +504,33 @@ func runLocalRequestClassifierFixtures() throws {
               "a load cut at its own bound routes unread, never waits past it: \(order.calls) \(stuckRead.outcome)")
     order.calls = []
     let unknownRead = run {
-        await L.classify("야 너 되냐 지금?", timeout: 1.0, inventory: installed, ask: never, readsIntent: true, readsSkills: true,
+        await L.classify("야 너 되냐 지금?", timeout: 1.0, inventory: installed, ask: never, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
                          askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"other"}"#),
                          resident: { nil }, load: coldLoad, loadTimeout: 2.0)
     }
     try check(order.calls == ["reading"] && unknownRead.outcome == "adopted" && unknownRead.loadMS == nil,
               "unknown residency (Ollama's /api/ps did not answer) reads as before, no load: \(order.calls)")
     let badSkills = run {
-        await L.classify("투자자 메일 써줘", inventory: installed, ask: never, readsIntent: true, readsSkills: true,
+        await L.classify("투자자 메일 써줘", inventory: installed, ask: never, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
                          askReading: reading(#"{"task_type":"write","difficulty":"standard","needs_tools":"none","skills":["physics"],"intent":"other"}"#))
     }
     try check(badSkills.outcome == "adopted" && badSkills.answer?.skills == nil && badSkills.skillsOutcome == "schema_mismatch",
               "skills off the schema keep the reading with no skills (Core: the task type's material skills)")
     let fourSkills = run {
-        await L.classify("투자자 메일 써줘", inventory: { ["qwen3.5:4b"] }, ask: never, readsIntent: true, readsSkills: true,
+        await L.classify("투자자 메일 써줘", inventory: { ["qwen3.5:4b"] }, ask: never, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
                          askReading: reading(#"{"task_type":"write","difficulty":"standard","needs_tools":"none","skills":["writing_deliverable"],"intent":"other"}"#),
                          active: four)
     }
     try check(fourSkills.outcome == "adopted" && fourSkills.skillsOutcome == "model_reads_no_skills" && fourSkills.answer?.skills == nil,
               "the 4B model's skills are not read")
     let lawOffSchema = run {
-        await L.classify("투자자 메일 써줘", inventory: installed, ask: never, readsIntent: true, readsSkills: true,
+        await L.classify("투자자 메일 써줘", inventory: installed, ask: never, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
                          askReading: reading(#"{"task_type":"write","difficulty":"standard"}"#))
     }
     try check(lawOffSchema.outcome == "schema_mismatch" && lawOffSchema.adopted == nil, "an off-schema reading is no reading (Core: family U)")
     let lawSlowStarted = Date()
     let lawSlow = run {
-        await L.classify("투자자 메일 써줘", timeout: 0.3, inventory: installed, ask: never, readsIntent: true, readsSkills: true,
+        await L.classify("투자자 메일 써줘", timeout: 0.3, inventory: installed, ask: never, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
                          askReading: { _ in { _, _ in try await Task.sleep(nanoseconds: 5_000_000_000); return "late" } })
     }
     try check(lawSlow.outcome == "model_timeout" && lawSlow.adopted == nil && Date().timeIntervalSince(lawSlowStarted) < 2,
@@ -444,7 +539,7 @@ func runLocalRequestClassifierFixtures() throws {
     let statusRead = run {
         await L.classify("빌드 됐어?", inventory: installed, ask: never, statusHeard: true,
                          askSubject: { _ in { _, _ in order.calls.append("subject"); return #"{"subject":"assistant_state"}"# } },
-                         readsIntent: true, readsSkills: true,
+                         readsIntent: true, askCheckIn: quietOther, readsSkills: true,
                          askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"other"}"#))
     }
     try check(order.calls == ["reading", "subject"] && statusRead.answer?.subject == .assistantState && statusRead.subjectOutcome == "adopted",
@@ -1093,7 +1188,7 @@ func runLocalRequestClassifierFixtures() throws {
         userInfo: [NSLocalizedDescriptionKey: "the holder's turn"]) }
     DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { holder.release() }
     let queuedRead = run {
-        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 1, inventory: installed, readsIntent: true, readsSkills: true,
+        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 1, inventory: installed, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
                          askReading: slowReading(readingJSON), queue: queue)
     }
     try check(queuedRead.outcome == "adopted" && (queuedRead.queueMS ?? 0) >= 50 &&
@@ -1104,14 +1199,14 @@ func runLocalRequestClassifierFixtures() throws {
         userInfo: [NSLocalizedDescriptionKey: "the long holder's turn"]) }
     DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { longHolder.release() }
     let cutRead = run {
-        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 0.25, inventory: installed, readsIntent: true, readsSkills: true,
+        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 0.25, inventory: installed, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
                          askReading: slowReading(readingJSON), queue: queue)
     }
     try check(cutRead.outcome == "queue_timeout" && cutRead.answer == nil && (cutRead.queueMS ?? 0) >= 200 &&
               cutRead.latencyMS < 600, "a reading whose bound runs out in the queue is cut: \(cutRead.publicLine)")
     Thread.sleep(forTimeInterval: 0.5)
     let unqueued = run {
-        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 5, inventory: installed, readsIntent: true, readsSkills: true,
+        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 5, inventory: installed, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
                          askReading: slowReading(#"{"task_type":"explain","difficulty":"standard","needs_tools":"none","skills":["science"],"intent":"other"}"#))
     }
     try check(unqueued.outcome == "adopted" && unqueued.queueMS == nil && !unqueued.publicLine.contains("queued"),
@@ -1128,7 +1223,7 @@ func runLocalRequestClassifierFixtures() throws {
         return json } } }
     let r3DeafStart = Date()
     let r3Deaf = run {
-        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 0.3, inventory: installed, readsIntent: true, readsSkills: true,
+        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 0.3, inventory: installed, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
                          askReading: deafReading(readingJSON))
     }
     let r3DeafWall = Date().timeIntervalSince(r3DeafStart)
@@ -1144,7 +1239,7 @@ func runLocalRequestClassifierFixtures() throws {
     let r3Calls = FloorCalls()
     let r3FloorStart = Date()
     let r3Cut = run {
-        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 1, inventory: installed, readsIntent: true, readsSkills: true,
+        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 1, inventory: installed, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
                          askReading: { _ in { _, _ in r3Calls.count += 1; return readingJSON } }, queue: queue, floorMS: 700)
     }
     let r3FloorWall = Date().timeIntervalSince(r3FloorStart)
@@ -1152,7 +1247,7 @@ func runLocalRequestClassifierFixtures() throws {
               "a reading that cannot get its recorded floor leaves the queue at once, no call: \(r3Cut.publicLine), \(r3FloorWall) s")
     Thread.sleep(forTimeInterval: 0.3)
     let r3Skipped = run {
-        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 0.5, inventory: installed, readsIntent: true, readsSkills: true,
+        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 0.5, inventory: installed, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
                          askReading: { _ in { _, _ in r3Calls.count += 1; return readingJSON } }, floorMS: 700)
     }
     try check(r3Skipped.outcome == "budget_below_floor" && r3Calls.count == 0 && r3Skipped.latencyMS < 300,

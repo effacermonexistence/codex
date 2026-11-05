@@ -75,14 +75,16 @@
     "F7": {"name": "workspace edit / shell / build", "shape": "agentic", "tools": "agent"},
     "F7w": {"name": "workspace prose document", "shape": "agentic", "tools": "agent"},
     "F10": {"name": "routing self-test without a task (ask back)", "shape": "answer", "tools": "none", "tiers": []},
+    "F15": {"name": "liveness check-in without a task (local check-in)", "shape": "answer", "tools": "none", "tiers": []},
     "F12": {"name": "short text operation / short writing", "shape": "answer", "tools": "none"},
     "F13": {"name": "prose deliverable, read-only", "shape": "answer", "tools": "none"},
     "U": {"name": "unread (no local reading)", "shape": "answer", "tools": "none", "tiers": "every_skill"}
   },
-  "families_source": "DESIGN-9: a family is the request's structural class (its cost shape, tool need, local candidacy and p_fail key); its benchmark tiers come from the reading's skills and band (skills, skill_rules), never 'always'. Review of 449: F1 is every chat, light, tool-free reading; only a request inside the subjective scope (subjective below) has no tier, any other keeps its skills. U (no reading): the request may need any skill at any band and the constraint holds on each, so every skill's tiers at every band judge it ('every_skill', derived by the compiler from skills; with the pools' current evidence only the references are admissible: Claude publishes no graduate-science tier, Codex no math tier); no hand-picked floor. F10 (the ask-back) has none",
+  "families_source": "DESIGN-9: a family is the request's structural class (its cost shape, tool need, local candidacy and p_fail key); its benchmark tiers come from the reading's skills and band (skills, skill_rules), never 'always'. Review of 449: F1 is every chat, light, tool-free reading; only a request inside the subjective scope (subjective below) has no tier, any other keeps its skills. U (no reading): the request may need any skill at any band and the constraint holds on each, so every skill's tiers at every band judge it ('every_skill', derived by the compiler from skills; with the pools' current evidence only the references are admissible: Claude publishes no graduate-science tier, Codex no math tier); no hand-picked floor. F10 (the ask-back) has none. F15 (owner order 2026-11-04: \"야 너 되냐 지금?\" is a liveness check, like \"hello\"): the local check-in, answered with no model call (Core lawCheckIn: the response-path check-in reply), has none; its rule reads the dedicated intent call's check_in (Swift LocalRequestClassifier: asked on a light, tool-free chat or explanation, the ask-back's shape) on that shape only, and its fact_domain clause (lead decision D7: subjective.fact_domain_skills, medicine) keeps a reading that names a fact-domain skill out of it, whatever the intent call said",
   "family_rules": [
     {"family": "U", "when": {"reading": "absent"}},
     {"family": "F10", "when": {"intent": ["self_test"]}},
+    {"family": "F15", "when": {"intent": ["check_in"], "task_type": ["chat", "explain"], "difficulty": ["light"], "needs_tools": ["none"], "fact_domain": [false]}},
     {"family": "F5a", "when": {"needs_tools": ["current_facts"], "difficulty": ["light"]}},
     {"family": "F5b", "when": {"needs_tools": ["current_facts"]}},
     {"family": "F8", "when": {"task_type": ["action"], "skills": ["tool_automation", "tool_gui"]}},

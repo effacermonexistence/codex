@@ -936,7 +936,7 @@ check('public static let promptVersion = "local_cls_v5_read1_sub2"' in classifie
       # the non-law enum path; a read self-test is confirmed by the dedicated intent call.
       classifier_source.index("if readsSkills {") < classifier_source.index("let call = ask(model)") and
       "try await askReading(model)(readingSystemPrompt, domainMessage(text, hints: hints))" in classifier_source and
-      "try await askIntent(model)(intentSystemPrompt, userMessage(text)) }" in classifier_source and
+      "confirming ? try await askIntent(model)(intentSystemPrompt, userMessage(text))" in classifier_source and
       'home.appendingPathComponent(".os1/local-classifier/asr-hints.json")' in (ROOT / "Sources/OS1Context/LocalClassifierHints.swift").read_text() and
       "static let deepFloorPatterns = [" in profile_source and "let difficulty: Difficulty = quality || deepFloor(request) ? .deep : read" in profile_source and
       # Review of 442: the floor reads a proof, derivation or rigour asked for, never 증명사진 or 전자기 유도.
@@ -1278,7 +1278,7 @@ check("export const ROUTING_POLICIES = Object.freeze(['law_446', 'law_447']);" i
       "headroom_threshold" not in RUNTIME.replace(section(RUNTIME, "const ROUTING_LAW_TABLE_TEXT = ", "export const ROUTING_LAW_TABLE_SHA256"), "") and
       "|| lawAnswersLocally(node, task, catalog, learned)), 'local_agent_node_not_explicit');" in RUNTIME and
       "law.reference_request === true;" in RUNTIME and
-      "snapshot.plan_provenance = askBack ? 'local_reading_ask_back' : 'deterministic_no_model';" in RUNTIME and
+      "snapshot.plan_provenance = askBack ? 'local_reading_' + step1 : 'deterministic_no_model';" in RUNTIME and
       # DESIGN-9 section 4.6: a tie goes to the lower effort.
       "const ranked = [...admissible].sort((a, b) => (Math.abs(a.eq - b.eq) > 1e-12 ? a.eq - b.eq : 0) ||\n      (effortRank(a) - effortRank(b)) ||" in RUNTIME and
       "'law_argmin_reference'" in RUNTIME and "law:[A-Za-z0-9-]{1,16}" in RUNTIME and
@@ -1289,6 +1289,34 @@ check("export const ROUTING_POLICIES = Object.freeze(['law_446', 'law_447']);" i
       (ROOT / "scripts/fixtures/openclaw-rcc-routing-law.test.mjs").is_file() and
       (ROOT / "scripts/fixtures/routing-law-owner-questions.json").is_file(),
       "447: Core prices each admissible candidate (E[Q] at the derived exchange, p_fail inherited) and binds the argmin with a receipt; the ask-back is local; release-gated")
+# Owner order 2026-11-04 ("야 너 되냐 지금?" is a liveness check, like "hello", answered locally at zero quota): the
+# check-in call (its own prompt version and schema, separate from the 447 intent call, which with the reading's prompt is
+# byte for byte unchanged) names check_in on an ask-back-shaped law reading that names other, with a bound of its own;
+# the 447 call still confirms a reading's self_test; Core answers a first
+# turn of the F15 family with the local check-in (lawCheckIn), never a reading naming a fact-domain skill (D7).
+check('public static let checkInPromptVersion = "local_chk_v1_c7"' in classifier_source and
+      'public static let intentSchemaJSON = #"{"type":"object","properties":{"intent":{"type":"string","enum":["self_test","other"]}},"required":["intent"]}"#' in classifier_source and
+      'public static let checkInSchemaJSON = #"{"type":"object","properties":{"intent":{"type":"string","enum":["self_test","check_in","other"]}},"required":["intent"]}"#' in classifier_source and
+      "askCheckIn: @escaping AskFor = ollamaCheckInAsk()," in classifier_source and
+      ": try await askCheckIn(model)(checkInSystemPrompt, userMessage(text)) }" in classifier_source and
+      "enumLines[1], enumLines[2], enumLines[3], skillLines[1], skillLines[2], intentLines[1]," in classifier_source and
+      '"greetings and small talk; a bare liveness check such as \'are you there?\', \'너 되냐?\' or \'살아있어?\'; " +' in classifier_source and
+      'case selfTest = "self_test", checkIn = "check_in", other' in classifier_source and
+      ".flatMap { $0 == .checkIn ? nil : $0 }" in classifier_source and
+      "answer.intent = confirming ? (called == .selfTest ? .selfTest : .other) : (called == .checkIn ? .checkIn : .other)" in classifier_source and
+      "if !confirming { receipt.intentPromptVersion = checkInPromptVersion }" in classifier_source and
+      "static let intents: Set<String> = Set(LocalRequestClassifier.Intent.allCases.map(\\.rawValue))" in (ROOT / "Sources/OS1Context/RCCRuntimeContract.swift").read_text() and
+      "intent: new Set(['self_test', 'check_in', 'other'])});" in RUNTIME and
+      "key === 'fact_domain' ? values.includes(lawNamesFactDomain(table, reading)) :" in RUNTIME and
+      "if (task?.mode !== 'auto' || lawFamily(law.reading, table) !== 'F15' || lawNamesFactDomain(table, law.reading)) return null;" in RUNTIME and
+      "return {output: localResponsePathOutput(task.request)," in RUNTIME and
+      "const checkIn = lawCheckIn(task, catalog);" in RUNTIME and
+      "this._completeLocalExact(taskID, 'local_check_in', checkIn.output, checkIn.receipt)" in RUNTIME and
+      RUNTIME.index("const askBack = lawAskBack(task, catalog);") < RUNTIME.index("const checkIn = lawCheckIn(task, catalog);") and
+      '"fact_domain": [false]' in (ROOT / "scripts/routing-law-policy.json").read_text() and
+      "async check_in() {" in (ROOT / "scripts/fixtures/routing-law-host-snapshots.mjs").read_text() and
+      'try coreFlow("check_in_medicine", root: root)' in (ROOT / "Tests/OS1ContextTests/RoutingLawHostFixture.swift").read_text(),
+      "check-in: a separate check-in call names a liveness check (own prompt version and schema, its own bound; the 447 intent call and the reading prompt unchanged) and Core answers F15 locally, never a medicine reading")
 # Build 448 (DESIGN-8 step 5, DESIGN-6 O5, ledger p_fail learning; live q1/q2 on 447).
 HOST_FIXTURE = (ROOT / "Tests/OS1ContextTests/RoutingLawHostFixture.swift").read_text()
 LAW_FIXTURE = (ROOT / "Tests/OS1ContextTests/RoutingLawFixture.swift").read_text()
@@ -1701,7 +1729,7 @@ check("readsIntent: readsIntent, readsSkills: readsIntent,\n                    
       "resident: LocalRequestClassifier.ollamaResidency,\n                                                        load: LocalRequestClassifier.ollamaLoader)" in MAIN and
       'outcome: "model_load_timeout"' in classifier_source and "let remaining = timeout - Date().timeIntervalSince(clock)" in classifier_source and
       "timeout - Date().timeIntervalSince(started)" not in classifier_source and
-      "try await RoutingOrderInterpreter.bounded(timeout) {\n                            try await askIntent(model)(intentSystemPrompt, userMessage(text)) }" in classifier_source and
+      "try await RoutingOrderInterpreter.bounded(timeout) {\n                            confirming ? try await askIntent(model)(intentSystemPrompt, userMessage(text))\n                                : try await askCheckIn(model)(checkInSystemPrompt, userMessage(text)) }" in classifier_source and
       'outcome: "budget_below_floor"' in classifier_source and "public static func recordedFloorMS(" in classifier_source and
       'outcome: "queue_timeout"' in classifier_source and "let started = Date()" in classifier_source and
       "started = Date()" not in classifier_source.replace("let started = Date()", "") and

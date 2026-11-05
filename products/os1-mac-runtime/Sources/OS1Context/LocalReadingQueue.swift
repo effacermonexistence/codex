@@ -6,7 +6,9 @@ import Foundation
 /// A TIME, in arrival order, and no reading's wall time (its wait for a turn
 /// plus the reading itself) passes the classifier's one bound (build 449 live
 /// check: a reading that names self_test then adds its confirmation, a call
-/// with a bound of its own, so at most twice that bound).
+/// with a bound of its own, so at most twice that bound; owner order
+/// 2026-11-04: the same call runs on every light, tool-free chat or
+/// explanation reading, for the check-in).
 ///
 /// Measured 2026-11-03 on the owner's Air (Ollama 0.35.1, qwen3.5:9b, the
 /// host's Swift path, artifacts law449/ship2/bench): the server runs one slot
@@ -26,7 +28,9 @@ import Foundation
 /// whose own mark is older than one holder bound (a reading bound plus the
 /// inventory bound: the classifier's existing bounds, no new constant) is
 /// stuck (build 449 live check: the holder bound also covers a self_test
-/// reading's confirmation, 2 x timeout + the inventory bound): the reading then runs unqueued (build 449's behaviour). A crashed
+/// reading's confirmation, 2 x timeout + the inventory bound; owner order
+/// 2026-11-04: one second call, the confirmation or the check-in probe, on
+/// any ask-back-shaped reading): the reading then runs unqueued (build 449's behaviour). A crashed
 /// holder's lock is released by the kernel. A reading behind a local
 /// GENERATION (one slot, no preemption) still waits for it inside Ollama.
 public struct LocalReadingQueue: Sendable {
@@ -71,7 +75,9 @@ public struct LocalReadingQueue: Sendable {
 
     /// Waits for the turn, after every earlier waiter, until `deadline`.
     /// `holderBound`: how long one holder may keep the turn (its reading
-    /// bound, a self_test reading's confirmation bound and the inventory
+    /// bound, the second call's bound (a self_test reading's confirmation;
+    /// owner order 2026-11-04: any other ask-back-shaped reading's check-in
+    /// probe) and the inventory
     /// bound), read from the holder's own mark; a
     /// holder past it is stuck. `poll` is the wait's granularity.
     public func turn(until deadline: Date, holderBound: TimeInterval, poll: TimeInterval = 0.05) async -> Wait {

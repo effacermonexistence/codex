@@ -680,11 +680,11 @@ export function compileSkills(policy, evidence, capability) {
     subjective: policy.subjective ?? null, bands: policy.bands ?? null};
 }
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-function validSkillWhen(when, label, agentic = true) {
+function validSkillWhen(when, label, agentic = true, predicates = PREDICATE_KEYS) {
   if (!plain(when) || !Object.keys(when).length) throw new Error('bad skill rule ' + label);
   for (const [key, value] of Object.entries(when)) {
     if (key === 'agentic' && agentic) { if (value !== true) throw new Error('bad agentic clause ' + label); continue; }
-    if (!PREDICATE_KEYS[key] || !Array.isArray(value) || !value.length || !value.every(v => PREDICATE_KEYS[key].includes(v)))
+    if (!predicates[key] || !Array.isArray(value) || !value.length || !value.every(v => predicates[key].includes(v)))
       throw new Error('bad skill rule key ' + key + ' ' + label);
   }
 }
@@ -1255,14 +1255,19 @@ const PREDICATE_KEYS = Object.freeze({task_type: ['chat', 'explain', 'design', '
   domain: ['knowledge', 'science', 'medicine', 'math', 'coding', 'writing', 'tool_use', 'general'],
   // Review of 449: the skills the reader names (Core LAW_READ_SKILLS); null:
   // a reading whose skills were not read.
-  skills: [...LAW_READ_SKILLS, null], intent: ['self_test', 'other']});
+  skills: [...LAW_READ_SKILLS, null], intent: ['self_test', 'check_in', 'other']});
+// Owner order 2026-11-04 (the local check-in, F15): a FAMILY rule may also
+// read whether the reading names a fact-domain skill (Core
+// lawNamesFactDomain: subjective.fact_domain_skills); a skill rule may not.
+const FAMILY_PREDICATE_KEYS = Object.freeze({...PREDICATE_KEYS, fact_domain: [true, false]});
 /** DESIGN-9: a family is the request's structural class: its cost shape, its
  * tool need, whether the local row is a candidate (a tool-free answer family,
  * build 448's capability floor, never an admission) and its p_fail key. Its
  * benchmark tiers are the reading's skills at its band (Core lawSkills,
  * lawTiers), never a family list and never 'always'; only U (no reading: its
- * explicit floor), F1 (subjective conversation: the owner judges, no tier)
- * and F10 (the ask-back) name theirs. */
+ * explicit floor), F1 (subjective conversation: the owner judges, no tier),
+ * F10 (the ask-back) and F15 (the local check-in, owner order 2026-11-04)
+ * name theirs. */
 export function compileFamilies(evidence, policy) {
   const out = {};
   // Review of 449: 'every_skill' (U, no reading): every skill's tiers at
@@ -1282,7 +1287,7 @@ export function compileFamilies(evidence, policy) {
   for (const rule of policy.family_rules ?? []) {
     if (!out[rule.family]) throw new Error('family rule names an unknown family ' + rule.family);
     if (rule.when?.reading === 'absent') continue;
-    if (Object.keys(rule.when ?? {}).length) validSkillWhen(rule.when, 'family ' + rule.family, false);
+    if (Object.keys(rule.when ?? {}).length) validSkillWhen(rule.when, 'family ' + rule.family, false, FAMILY_PREDICATE_KEYS);
   }
   return out;
 }

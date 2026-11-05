@@ -19,7 +19,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {lawCatalog, routeOf, routeOf as routeOfShipped, clockOf, OWNER_QUESTIONS, priceRoute, atHeadroom, regimeHeadroom, constraintOf} from '../routing-law-replay.mjs';
 import {ROUTING_LAW_TABLE_SHA256, ROUTING_POLICIES, routingLawTable, lawFamily, lawEvidence, lawQuota, lawPFail,
   lawJudgedOutcome, lawLearnedPFail, revasVerdict, revasCheckInstruction, revasRepairInstruction, revasPrefix,
-  lawPoolPrice, lawExpectedQuota, lawAskBack, lawKey, lawTiers, lawSkills, lawBand, lawAnchor, lawDeficit, lawOwnerPFail,
+  lawPoolPrice, lawExpectedQuota, lawAskBack, lawCheckIn, lawNamesFactDomain, lawKey, lawTiers, lawSkills, lawBand, lawAnchor, lawDeficit, lawOwnerPFail,
   lawAnchorOutcome, lawOwnerJudgedOutcome, lawAnchorGap, lawSubjective, lawOwnerCorrectionDelta, LAW_READ_SKILLS, lawJudgingTiers,
   deliveryBasisOf, createRCCRuntime, hostPlan, resolveRoutePlan,
   lawLocalEvidence, lawReaderHypotheses, lawToolDeficit, lawReferenceSuccess, lawSmallTalkReading, lawReadEvidence, lawReadJudged, lawIsReference, lawReferenceAnchorOutcome, openRoutingLedger, lawDeterministicCheck, lawDeterministicVerifier, lawDetPFail, lawDetClassPFail, lawScreenPFail, lawScreenOutcome, lawDeterministicFindings,
@@ -573,6 +573,19 @@ test('step 1: the family is the reading through the table\'s first-match rules (
     ({task_type, difficulty, needs_tools, domain: 'general', ...(skills ? {skills} : {}), ...(intent ? {intent} : {})});
   assert.equal(lawFamily(null), 'U');
   assert.equal(lawFamily(r('chat', 'light', 'none', null, 'self_test')), 'F10');
+  // Owner order 2026-11-04: the dedicated intent call's check_in on the
+  // ask-back's shape is the local check-in (F15); a reading that names a
+  // fact-domain skill (medicine) never is (lead decision D7), nor is any
+  // other shape.
+  assert.equal(lawFamily(r('chat', 'light', 'none', ['knowledge'], 'check_in')), 'F15');
+  assert.equal(lawFamily(r('explain', 'light', 'none', ['knowledge'], 'check_in')), 'F15');
+  assert.equal(lawFamily(r('chat', 'light', 'none', null, 'check_in')), 'F15');
+  assert.equal(lawFamily(r('chat', 'light', 'none', ['medicine'], 'check_in')), 'F1');
+  assert.equal(lawFamily(r('explain', 'light', 'none', ['knowledge', 'medicine'], 'check_in')), 'F2');
+  assert.equal(lawFamily(r('chat', 'standard', 'none', ['knowledge'], 'check_in')), 'F4');
+  assert.equal(lawFamily(r('chat', 'light', 'current_facts', ['web_research'], 'check_in')), 'F5a');
+  assert.equal(lawNamesFactDomain(TABLE, r('chat', 'light', 'none', ['medicine'])), true);
+  assert.equal(lawNamesFactDomain(TABLE, r('chat', 'light', 'none', ['knowledge'])), false);
   assert.equal(lawFamily(r('chat', 'light', 'none')), 'F1');
   assert.equal(lawFamily(r('explain', 'light', 'none', ['knowledge'])), 'F2');
   assert.equal(lawFamily(r('explain', 'standard', 'none', ['science'])), 'F4');
@@ -593,7 +606,7 @@ test('step 1: the family is the reading through the table\'s first-match rules (
   assert.deepEqual(lawTiers(TABLE, 'F8', r('action', 'standard', 'execution', ['tool_automation'])), ['U1']);
   assert.deepEqual(lawTiers(TABLE, 'F3x', r('explain', 'standard', 'workspace', ['writing_document'])), ['W1']);
   assert.deepEqual(Object.entries(TABLE.families).filter(([, f]) => Array.isArray(f.tiers)).map(([id, f]) => [id, f.tier_basis]),
-    [['F10', 'policy'], ['U', 'every_skill']]);
+    [['F10', 'policy'], ['F15', 'policy'], ['U', 'every_skill']]);
 });
 
 test('DESIGN-9 step 1: the skills the reader names map to tiers by skill and band, never \'always\'', () => {
@@ -1288,6 +1301,40 @@ test('ask-back: a first-turn self-test with no task asks one free question in th
     reading: {...c.routing_law.reading, intent: 'other'}}}))), null);
 });
 
+test('check-in (owner order 2026-11-04): a first-turn liveness check the intent call named is answered by the local check-in', () => {
+  // Owner question 12's host facts, read with the dedicated call's check_in.
+  const q = question(12);
+  const read = (skills, intent = 'check_in', mutate = c => c) => lawOf(q, c => mutate({...c,
+    routing_law: {...c.routing_law, reading: {...c.routing_law.reading, skills, intent}}}));
+  const ko = lawCheckIn({mode: 'auto', request: '야 너 되냐 지금?'}, read(['knowledge']));
+  assert.equal(ko.output, '응, 지금 OS-1 로컬 요청·응답 경로는 살아 있어.');
+  assert.equal(ko.receipt.family, 'F15');
+  assert.equal(ko.receipt.argmin, 'local:check_in');
+  assert.deepEqual(ko.receipt.candidates, [['local:check_in', 'step1_reading', 0, 0, null]]);
+  assert.equal(lawCheckIn({mode: 'auto', request: 'you there?'}, read(['knowledge'])).output,
+    'Yes. This local OS-1 request-and-response path is working.');
+  // Zero quota: the replay routes it to the local check-in, priced at nothing.
+  const routed = routeOf('야 너 되냐 지금?', read(['knowledge']));
+  assert.equal(routed.route, 'local:check_in');
+  assert.equal(priceRoute(routed, read(['knowledge']), 'answer').q, 0);
+  // Lead decision D7: a reading that names medicine is never a check-in,
+  // whatever the intent call said; it is routed on its skills.
+  assert.equal(lawCheckIn({mode: 'auto', request: '허리가 너무 아파서 못 일어나겠어'}, read(['medicine'])), null);
+  assert.equal(lawCheckIn({mode: 'auto', request: '허리가 너무 아파서 못 일어나겠어'}, read(['knowledge', 'medicine'])), null);
+  const symptom = routeOf('허리가 너무 아파서 못 일어나겠어', read(['medicine']));
+  assert.notEqual(symptom.kind, 'check_in');
+  assert.notEqual(symptom.law?.family, 'F15');
+  // Another intent, the owner's reference words, the rollback: no check-in.
+  assert.equal(lawCheckIn({mode: 'auto', request: '야 너 되냐 지금?'}, read(['knowledge'], 'other')), null);
+  assert.equal(lawCheckIn({mode: 'auto', request: '야 너 되냐 지금?'}, read(['knowledge'], 'check_in',
+    c => ({...c, routing_law: {...c.routing_law, reference_request: true}}))), null);
+  assert.equal(lawCheckIn({mode: 'auto', request: '야 너 되냐 지금?'}, q.catalog), null);
+  assert.equal(lawCheckIn({mode: 'explicit_routing_test', request: '야 너 되냐 지금?'}, read(['knowledge'])), null);
+  // The reading's shape is the rule's: a standard check_in is no check-in.
+  assert.equal(lawCheckIn({mode: 'auto', request: '야 너 되냐 지금?'}, read(['knowledge'], 'check_in',
+    c => ({...c, routing_law: {...c.routing_law, reading: {...c.routing_law.reading, difficulty: 'standard'}}}))), null);
+});
+
 test('the catalog contract: routing_law travels only well-formed and beside the admission facts', () => {
   const q = question(2);
   const good = lawOf(q).routing_law;
@@ -1595,6 +1642,27 @@ test('Core: a failed screen on a read-only law route escalates exactly once to t
   assert.equal(ledger[1].delivery_basis, 'reference_escalated');
   assert.equal(ledger[1].law.argmin, routed.route, 'the escalated attempt keeps the decision that led to it');
   assert.equal(auditDeliveryPolicy({ledgers: [{path: 'fixture', text}]}).verdict, 'PASS');
+});
+
+test('Core: the check-in returns locally with no dispatch, unverified, recorded as the reading that decided it (owner order 2026-11-04)', async t => {
+  const q = {...question(12), request: '야 너 되냐 지금?'};
+  const catalog = lawOf(question(12), c => ({...c, request_sha256: createHash('sha256').update(q.request).digest('hex'),
+    routing_law: {...c.routing_law, reading: {...c.routing_law.reading, skills: ['knowledge'], intent: 'check_in'}}}));
+  const {done, tickets, saved} = await harness(t, q, catalog, () => { throw new Error('never dispatched'); });
+  assert.equal(tickets.length, 0);
+  assert.equal(done.state, 'returned_unverified');
+  assert.equal(done.result.output, '응, 지금 OS-1 로컬 요청·응답 경로는 살아 있어.');
+  assert.equal(done.result.execution_verified, false);
+  assert.equal(saved.law_receipt.family, 'F15');
+  assert.equal(saved.plan_provenance, 'local_reading_check_in');
+  assert.equal(saved.resource_events[0].reason, 'host_local_reading_check_in:' + catalog.routing_law.reader);
+  // The same reading naming medicine (lead decision D7) is routed and dispatched.
+  const medicine = {...q, request: '허리가 너무 아파서 못 일어나겠어'};
+  const routedMedicine = lawOf(question(12), c => ({...c, request_sha256: createHash('sha256').update(medicine.request).digest('hex'),
+    routing_law: {...c.routing_law, reading: {...c.routing_law.reading, skills: ['medicine'], intent: 'check_in'}}}));
+  const second = await harness(t, medicine, routedMedicine, ticket => completed(ticket));
+  assert.equal(second.tickets.length, 1);
+  assert.notEqual(second.saved.plan_provenance, 'local_reading_check_in');
 });
 
 test('Core: the ask-back returns locally with no dispatch, unverified, and records the local reading that decided it', async t => {

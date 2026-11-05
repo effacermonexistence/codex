@@ -17,6 +17,13 @@
  * Flows:
  *  - ask_back: owner question 8 (a self-test with no task); the executor throws
  *    if called. Prints {flow, dispatches, snapshot}.
+ *  - check_in / check_in_medicine (owner order 2026-11-04): the owner's
+ *    liveness check "야 너 되냐 지금?" on owner question 12's host facts, read
+ *    chat/light/none/knowledge with the dedicated intent call's check_in: the
+ *    local check-in answers it, no dispatch (the executor throws if called);
+ *    a symptom statement read with medicine and the same check_in is never a
+ *    check-in (lead decision D7): it is routed and dispatched. Prints {flow,
+ *    dispatches, snapshot, provenance, family, routes}.
  *  - verified_pass / verified_repair: a law local verified start (build 448)
  *    whose REVAS check passes (the local draft is delivered) or fails (repair
  *    mode at the next frontier step). Prints {flow, dispatches, snapshot}.
@@ -186,7 +193,27 @@ const poolsExhausted = catalog => {
   return {...catalog, routing_law: {...catalog.routing_law, pools: {anthropic_shared: spent(0.2), openai_codex: spent(0.6)}},
     candidates: catalog.candidates.map(row => row.surface === 'local' ? row : {...row, availability: 'unavailable'})};
 };
+/** Owner question 12's host facts for another first-turn request, read with
+ * the dedicated intent call's check_in (owner order 2026-11-04). */
+const checkInQuestion = (request, skills) => {
+  const q = question(12);
+  return {...q, request, receipt: {...q.receipt, answer: {...q.receipt.answer, intent: 'check_in', skills}}, intent: 'check_in'};
+};
+const boundTo = request => catalog => ({...catalog, request_sha256: sha(request)});
 export const FLOWS = {
+  async check_in() {
+    const q = checkInQuestion('야 너 되냐 지금?', ['knowledge']);
+    const {snapshot, tickets, saved} = await runFlow(q, freshCatalog(q, boundTo(q.request)), () => { throw new Error('never dispatched'); });
+    return {flow: 'check_in', dispatches: tickets.length, snapshot, provenance: saved?.plan_provenance ?? null,
+      family: saved?.law_receipt?.family ?? null, routes: routesOf(tickets)};
+  },
+  async check_in_medicine() {
+    const q = checkInQuestion('허리가 너무 아파서 못 일어나겠어', ['medicine']);
+    const {snapshot, tickets, saved} = await runFlow(q, freshCatalog(q, boundTo(q.request)), ticket =>
+      completed(ticket, {output: '많이 아프시겠어요. 통증이 심하면 진료를 받아 보세요.'}));
+    return {flow: 'check_in_medicine', dispatches: tickets.length, snapshot, provenance: saved?.plan_provenance ?? null,
+      family: saved?.law_receipt?.family ?? null, routes: routesOf(tickets)};
+  },
   async ask_back() {
     const q = question(8);
     const {snapshot, tickets} = await runFlow(q, freshCatalog(q), () => { throw new Error('never dispatched'); });

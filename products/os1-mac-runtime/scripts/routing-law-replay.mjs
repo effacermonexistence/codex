@@ -92,7 +92,7 @@ import {dirname, join} from 'node:path';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const core = await import(pathToFileURL(join(ROOT, 'Resources/openclaw-os1-bridge/rcc-runtime.mjs')).href);
 const {hostPlan, resolveRoutePlan, deliveryBasisOf, hostContextFingerprint, zeroModelArithmetic, configureLocalModel,
-  routingLawTable, lawFamily, lawQuota, lawPFail, lawScreenPFail, lawAskBack, lawPoolPrice, dispatchable,
+  routingLawTable, lawFamily, lawQuota, lawPFail, lawScreenPFail, lawAskBack, lawCheckIn, lawPoolPrice, dispatchable,
   lawDeterministicCheck, lawDeterministicVerifier, lawSkills, lawEvidence, lawReferenceSuccess, ROUTING_LAW_TABLE_SHA256} = core;
 configureLocalModel(process.env.LOCAL_MODEL ?? 'qwen3.5:9b');
 const sha = text => createHash('sha256').update(text).digest('hex');
@@ -174,13 +174,16 @@ export function clockOf(catalog) {
   return Math.max(...catalog.candidates.map(c => c.availability_observed_at_ms ?? 0)) + 1;
 }
 
-/** One request's route: calculator, ask-back, or Core's bound row. */
+/** One request's route: calculator, ask-back, local check-in (owner order
+ * 2026-11-04), or Core's bound row. */
 export function routeOf(request, catalog) {
   const exact = zeroModelArithmetic(request);
   if (exact !== null) return {route: 'calculator:' + exact, kind: 'calculator', candidate: null};
   const task = taskOf(request, catalog);
   const ask = catalog.routing_law ? lawAskBack(task, catalog) : null;
   if (ask) return {route: 'local:ask_back', kind: 'ask_back', candidate: null, law: ask.receipt};
+  const checkIn = catalog.routing_law ? lawCheckIn(task, catalog) : null;
+  if (checkIn) return {route: 'local:check_in', kind: 'check_in', candidate: null, law: checkIn.receipt};
   const plan = hostPlan(task, catalog);
   const at = clockOf(catalog);
   const {decisions, routes} = resolveRoutePlan(plan, task, catalog, at);
@@ -395,7 +398,7 @@ export function armsOf(row, intent, headroom = null, table = routingLawTable()) 
   };
   const mine = attempt(row.request, law);
   const theirs = attempt(row.request, b446);
-  const allRef = mine.kind === 'calculator' || mine.kind === 'ask_back' ? mine :
+  const allRef = ['calculator', 'ask_back', 'check_in'].includes(mine.kind) ? mine :
     attempt(row.request, {...law, routing_law: {...law.routing_law, reference_request: true}});
   // The law's family (P for the owner's reference words) and the cost shape
   // the law priced the request with (the same work for every arm).
@@ -442,6 +445,8 @@ export function constraintOf(result, labeled, table = routingLawTable()) {
   if (!labeled) return null;
   const route = result?.route ?? '';
   if (labeled.kind === 'ask_back') return {ok: result.kind === 'ask_back', why: result.kind === 'ask_back' ? 'ask_back' : 'not_ask_back:' + route};
+  // Owner order 2026-11-04: a liveness check is answered by the local check-in.
+  if (labeled.kind === 'check_in') return {ok: result.kind === 'check_in', why: result.kind === 'check_in' ? 'check_in' : 'not_check_in:' + route};
   if (labeled.kind === 'calculator' && result.kind === 'calculator') return {ok: true, why: 'calculator'};
   const reference = (model, effort) => Object.entries(table.references).some(([pool, ref]) =>
     ref === model && (table.reference_efforts?.[pool] ?? []).includes(effort));
@@ -601,7 +606,7 @@ function extrasOf(perRow, totals, astra, rates) {
   for (const {family, arms} of perRow) {
     if (family !== 'F1') continue;
     const res = arms.law447.result;
-    const cls = res.kind === 'calculator' || res.kind === 'ask_back' ? res.kind : res.error ? 'no_route' :
+    const cls = ['calculator', 'ask_back', 'check_in'].includes(res.kind) ? res.kind : res.error ? 'no_route' :
       res.candidate?.surface === 'local' ? 'local' :
       res.kind === 'reference' ? 'reference' : res.ladder?.verifier?.kind === 'deterministic' ? 'cloud_non_reference_det' : 'cloud_non_reference';
     f1[cls] = (f1[cls] ?? 0) + 1;
@@ -697,7 +702,7 @@ export function replay(catalogRows, routes446, intents = {}, headroom = null, dr
       core_errors: Object.fromEntries(ARMS.map(arm => [arm, rows.filter(r => r[arm].route.startsWith('core_error')).length])),
       // Round 3 (lead decision 4): the all-reference arm binds pool references
       // only (an owner-constrained explicit route to a reference model included).
-      all_reference_non_reference: rows.filter(r => !['calculator', 'ask_back'].includes(r.all_reference.kind) &&
+      all_reference_non_reference: rows.filter(r => !['calculator', 'ask_back', 'check_in'].includes(r.all_reference.kind) &&
         !r.all_reference.route.startsWith('core_error') &&
         !Object.values(table.references).includes(r.all_reference.route.split(':')[1]?.split('@')[0]))
         .map(r => ({index: r.index, route: r.all_reference.route, kind: r.all_reference.kind})),

@@ -444,7 +444,9 @@ public enum RCCRuntimeContract {
             public var difficulty: String
             public var needsTools: String
             public var domain: String
-            /// The intent call's reading (`self_test` / `other`), nil when not read.
+            /// The intent call's reading (`self_test` / `check_in` / `other`;
+            /// owner order 2026-11-04: check_in, a bare liveness check, from the
+            /// check-in call only), nil when not read.
             public var intent: String?
             /// Review of 449: the skills call's reading (DESIGN-9 section 4.1),
             /// nil when not read (absent from the wire).
@@ -461,7 +463,7 @@ public enum RCCRuntimeContract {
             static let difficulties: Set<String> = ["light", "standard", "deep"]
             static let toolNeeds: Set<String> = ["none", "current_facts", "workspace", "execution"]
             static let domains: Set<String> = ["knowledge", "science", "math", "coding", "writing", "tool_use", "general"]
-            static let intents: Set<String> = ["self_test", "other"]
+            static let intents: Set<String> = Set(LocalRequestClassifier.Intent.allCases.map(\.rawValue))
             static let skillNames: Set<String> = Set(LocalRequestClassifier.Skill.allCases.map(\.rawValue))
             public var valid: Bool {
                 Self.taskTypes.contains(taskType) && Self.difficulties.contains(difficulty) &&
