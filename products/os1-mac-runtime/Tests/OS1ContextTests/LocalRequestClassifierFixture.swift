@@ -101,6 +101,28 @@ func runLocalRequestClassifierFixtures() throws {
     let catalogInvalid = CatalogReadingDeadline(startedAt: 100, minimum: .nan, maximum: .infinity)
     try check(catalogInvalid.minimum == 12 && catalogInvalid.maximum == 30,
               "invalid configured durations cannot create an unbounded classifier")
+    let coldEarlyDeadline = CatalogReadingDeadline(startedAt: 100, minimum: 12, maximum: 30)
+    try check(coldEarlyDeadline.beginColdLoad(maximum: 20, at: 104), "actual cold load starts before deadline")
+    coldEarlyDeadline.discoveryFinished(at: 105)
+    try check(coldEarlyDeadline.remaining(at: 110) == 8, "active load does not consume the reading allowance")
+    coldEarlyDeadline.endColdLoad(at: 114)
+    try check(coldEarlyDeadline.remaining(at: 115) == 7 && coldEarlyDeadline.remaining(at: 122) == 0,
+              "a completed10s load preserves12s reading budget; actual discovery time unchanged")
+    coldEarlyDeadline.endColdLoad(at: 119)
+    try check(coldEarlyDeadline.remaining(at: 115) == 7 && !coldEarlyDeadline.beginColdLoad(at: 115),
+              "duplicate load events cannot repeatedly extend the deadline")
+    let coldLateDeadline = CatalogReadingDeadline(startedAt: 100, minimum: 12, maximum: 30)
+    _ = coldLateDeadline.beginColdLoad(at: 104); coldLateDeadline.endColdLoad(at: 114)
+    coldLateDeadline.discoveryFinished(at: 125)
+    try check(coldLateDeadline.remaining(at: 125) == 0,
+              "a125 discovery cutoff is not shifted to135 by a parallel10s load")
+    let cappedLoadDeadline = CatalogReadingDeadline(startedAt: 100, minimum: 12, maximum: 30)
+    _ = cappedLoadDeadline.beginColdLoad(maximum: 90, at: 101)
+    try check(cappedLoadDeadline.remaining(at: 149) == 1 && cappedLoadDeadline.remaining(at: 150) == 0,
+              "even an invalidly long load cannot expand a30s reading ceiling beyond50s")
+    let expiredLoadDeadline = CatalogReadingDeadline(startedAt: 100, minimum: 12, maximum: 30)
+    expiredLoadDeadline.discoveryFinished(at: 101)
+    try check(!expiredLoadDeadline.beginColdLoad(at: 112), "a cold load cannot revive an expired reading")
     // Review of 446: the selection (RAM and the pinned store) is
     // LocalModelSelection's alone; the classifier asks that one model when the
     // live inventory lists it at its pinned digest, and never chooses again.
@@ -517,13 +539,30 @@ func runLocalRequestClassifierFixtures() throws {
     try check(order.calls == ["load", "reading"] && coldRead.outcome == "adopted" && (coldRead.loadMS ?? 0) >= 550 &&
               coldRead.latencyMS >= 1100 && coldLoads.models == [coldRead.model ?? "?"] && coldRead.publicLine.contains(", loaded "),
               "a cold model is loaded first and the request is read (the reading's bound after the load): \(order.calls) \(coldRead.publicLine)")
+    // The real catalog also supplies an overallDeadline. Loading must stay
+    // outside its reading budget, not merely outside classify's Date clock.
+    order.calls = []
+    let sharedColdDeadline = CatalogReadingDeadline(minimum: 0.9, maximum: 0.9)
+    sharedColdDeadline.discoveryFinished()
+    let sharedCold = run {
+        let reader = Task {
+            await L.classify("야 너 되냐 지금?", timeout: 1.0, inventory: installed, ask: never, readsIntent: true,
+                askCheckIn: quietOther, readsSkills: true, askReading: readAfterLoad,
+                resident: { [] }, load: coldLoad, loadTimeout: 2.0, overallDeadline: sharedColdDeadline)
+        }
+        let watchdog = Task { if await sharedColdDeadline.waitForCutoff() { reader.cancel() } }
+        let value = await reader.value; watchdog.cancel(); return value
+    }
+    try check(order.calls == ["load", "reading"] && sharedCold.outcome == "adopted" &&
+              (sharedCold.loadMS ?? 0) >= 550 && sharedCold.latencyMS >= 1100,
+              "catalog cold load preserves subsequent reading; no remote call: \(sharedCold.publicLine)")
     order.calls = []
     let warmRead = run {
         await L.classify("야 너 되냐 지금?", timeout: 1.0, inventory: installed, ask: never, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
                          askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"other"}"#),
                          resident: { [RoutingOrderInterpreter.LoadedModel(name: coldRead.model ?? "?", expiresAt: nil)] }, load: coldLoad, loadTimeout: 2.0)
     }
-    try check(order.calls == ["reading"] && warmRead.outcome == "adopted" && warmRead.loadMS == nil && coldLoads.models.count == 1,
+    try check(order.calls == ["reading"] && warmRead.outcome == "adopted" && warmRead.loadMS == nil && coldLoads.models.count == 2,
               "a resident model is not loaded again: \(order.calls)")
     order.calls = []
     let stuckLoad: L.Loader = { _ in order.calls.append("load"); try? await Task.sleep(for: .seconds(30)); return true }
@@ -535,6 +574,37 @@ func runLocalRequestClassifierFixtures() throws {
     try check(order.calls == ["load"] && stuckRead.outcome == "model_load_timeout" && stuckRead.answer == nil && stuckRead.loadMS != nil &&
               Date().timeIntervalSince(stuckLoadStart) < 2,
               "a load cut at its own bound routes unread, never waits past it: \(order.calls) \(stuckRead.outcome)")
+    order.calls = []
+    let sharedHungDeadline = CatalogReadingDeadline(minimum: 0.1, maximum: 0.2)
+    sharedHungDeadline.discoveryFinished()
+    let sharedHungStart = Date()
+    let sharedHung = run {
+        let reader = Task {
+            await L.classify("야 너 되냐 지금?", timeout: 1.0, inventory: installed, ask: never, readsIntent: true,
+                askCheckIn: quietOther, readsSkills: true, askReading: readAfterLoad,
+                resident: { [] }, load: stuckLoad, loadTimeout: 0.3, overallDeadline: sharedHungDeadline)
+        }
+        let watchdog = Task { if await sharedHungDeadline.waitForCutoff() { reader.cancel() } }
+        let value = await reader.value; watchdog.cancel(); return value
+    }
+    try check(order.calls == ["load"] && sharedHung.outcome == "model_load_timeout" && sharedHung.adopted == nil &&
+              sharedHung.latencyMS >= 250 && Date().timeIntervalSince(sharedHungStart) < 1,
+              "catalog grants no unbounded load extension; load is cut by its own300ms bound")
+    order.calls = []
+    let sharedWarmDeadline = CatalogReadingDeadline(minimum: 0.1, maximum: 0.2)
+    sharedWarmDeadline.discoveryFinished()
+    let sharedWarm = run {
+        let reader = Task {
+            await L.classify("야 너 되냐 지금?", timeout: 1.0, inventory: installed, ask: never, readsIntent: true,
+                askCheckIn: quietOther, readsSkills: true, askReading: readAfterLoad,
+                resident: { [RoutingOrderInterpreter.LoadedModel(name: "qwen3.5:9b", expiresAt: nil)] },
+                load: coldLoad, loadTimeout: 2, overallDeadline: sharedWarmDeadline)
+        }
+        let watchdog = Task { if await sharedWarmDeadline.waitForCutoff() { reader.cancel() } }
+        let value = await reader.value; watchdog.cancel(); return value
+    }
+    try check(order.calls == ["reading"] && sharedWarm.outcome == "catalog_deadline" && sharedWarm.loadMS == nil && sharedWarm.adopted == nil,
+              "a resident model gets no cold-load extension and retains its actual catalog cutoff")
     order.calls = []
     let unknownRead = run {
         await L.classify("야 너 되냐 지금?", timeout: 1.0, inventory: installed, ask: never, readsIntent: true, askCheckIn: quietOther, readsSkills: true,

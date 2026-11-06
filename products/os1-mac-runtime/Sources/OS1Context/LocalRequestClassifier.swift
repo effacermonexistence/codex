@@ -6,6 +6,8 @@ import Foundation
 /// All times are monotonic uptime, not wall-clock notification timestamps.
 /// Until discovery finishes the ceiling applies; afterwards the cutoff is
 /// max(start + minimum, discoveryFinished), capped at start + maximum.
+/// Only actual bounded cold-loading time is excluded from those two reading
+/// allowances; discovery's real timestamp remains unchanged.
 /// The host cancels its reading task when `waitForCutoff` returns true.
 public final class CatalogReadingDeadline: @unchecked Sendable {
     public let startedAt: TimeInterval
@@ -13,6 +15,11 @@ public final class CatalogReadingDeadline: @unchecked Sendable {
     public let maximum: TimeInterval
     private let lock = NSLock()
     private var discoveredAt: TimeInterval?
+    private var coldLoadStartedAt: TimeInterval?
+    private var coldLoadBound: TimeInterval = 0
+    private var excludedColdLoad: TimeInterval = 0
+    private var coldLoadWasStarted = false
+    private var expired = false
 
     public init(startedAt: TimeInterval = ProcessInfo.processInfo.systemUptime,
                 minimum: TimeInterval = LocalRequestClassifier.timeout, maximum: TimeInterval = 30) {
@@ -25,17 +32,51 @@ public final class CatalogReadingDeadline: @unchecked Sendable {
         // First completion is authoritative; repeated notifications cannot extend a deadline.
         if discoveredAt == nil { discoveredAt = max(startedAt, at) }
     }
-    public func remaining(at: TimeInterval = ProcessInfo.processInfo.systemUptime) -> TimeInterval {
-        lock.lock(); let observed = discoveredAt; lock.unlock()
-        let cutoff = min(startedAt + maximum, max(startedAt + minimum, observed ?? startedAt + maximum))
+    /// Only an actual cold-model load may pause the reading clock, once.
+    /// The load itself retains its independent finite bound (at most 20 s).
+    /// Admission and watchdog expiration share this lock: a load cannot begin
+    /// after a watchdog has claimed expiration, nor can the watchdog use a
+    /// stale pre-load cutoff after the pause was admitted.
+    public func beginColdLoad(maximum: TimeInterval = LocalRequestClassifier.coldLoadTimeout,
+                              at: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !expired, !coldLoadWasStarted, remainingLocked(at: at) > 0,
+              maximum.isFinite, maximum > 0 else { return false }
+        coldLoadWasStarted = true
+        coldLoadStartedAt = at
+        coldLoadBound = min(maximum, LocalRequestClassifier.coldLoadTimeout)
+        return true
+    }
+    public func endColdLoad(at: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        lock.lock(); defer { lock.unlock() }
+        guard let start = coldLoadStartedAt else { return }
+        excludedColdLoad = min(coldLoadBound, max(0, at - start))
+        coldLoadStartedAt = nil
+    }
+    private func remainingLocked(at: TimeInterval) -> TimeInterval {
+        guard !expired else { return 0 }
+        let load = excludedColdLoad + (coldLoadStartedAt.map { min(coldLoadBound, max(0, at - $0)) } ?? 0)
+        // Shift only the reading allowance, NOT the real discovery timestamp:
+        // load and discovery run concurrently, so shifting both counts twice.
+        let ceiling = startedAt + maximum + load
+        let cutoff = min(ceiling, max(startedAt + minimum + load, discoveredAt ?? ceiling))
         return max(0, cutoff - at)
+    }
+    public func remaining(at: TimeInterval = ProcessInfo.processInfo.systemUptime) -> TimeInterval {
+        lock.lock(); defer { lock.unlock() }
+        return remainingLocked(at: at)
+    }
+    private func claimCutoff(at: TimeInterval) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if remainingLocked(at: at) <= 0 { expired = true; return true }
+        return false
     }
     /// `false` means the watcher itself was cancelled (e.g. reading already returned).
     public func waitForCutoff() async -> Bool {
         while !Task.isCancelled {
+            if claimCutoff(at: ProcessInfo.processInfo.systemUptime) { return true }
             let left = remaining()
-            if left <= 0 { return true }
-            do { try await Task.sleep(for: .seconds(min(0.05, left)), tolerance: .milliseconds(5), clock: .continuous) }
+            do { try await Task.sleep(for: .seconds(min(0.05, max(0.001, left))), tolerance: .milliseconds(5), clock: .continuous) }
             catch { return false }
         }
         return false
@@ -802,8 +843,17 @@ public enum LocalRequestClassifier {
         // request instead of a reference answer that takes longer anyway.
         var loadedMS: Int? = nil
         if let resident, let load, let held = await resident(), !held.contains(where: { $0.name == model }) {
+            // Catalog discovery and loading run in parallel. Exclude only
+            // this actual bounded load, retaining the original reading budget.
+            let loadBound = overallDeadline == nil ? loadTimeout : min(loadTimeout, coldLoadTimeout)
+            if let overallDeadline, !overallDeadline.beginColdLoad(maximum: loadBound) {
+                var cut = Receipt(model: model, answer: nil, outcome: "catalog_deadline", latencyMS: elapsed())
+                cut.queueMS = waitedMS
+                return cut
+            }
             let loadStarted = Date()
-            let done = try? await RoutingOrderInterpreter.bounded(loadTimeout) { await load(model) ? "loaded" : "failed" }
+            let done = try? await RoutingOrderInterpreter.bounded(loadBound) { await load(model) ? "loaded" : "failed" }
+            overallDeadline?.endColdLoad()
             loadedMS = max(0, Int(Date().timeIntervalSince(loadStarted) * 1000))
             // A load cut at its bound routes unread; a load Ollama refused
             // ("failed") leaves the reading to try within its own bound.
