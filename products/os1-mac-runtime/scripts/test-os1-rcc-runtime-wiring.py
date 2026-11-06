@@ -845,7 +845,7 @@ check("let readingDeadline = CatalogReadingDeadline(minimum: lawReads ? 30 : Loc
       "deadline: readingDeadline" in MAIN and
       "if await readingDeadline.waitForCutoff() { reading.cancel() }" in MAIN and
       "readingDeadline.discoveryFinished()" in MAIN and
-      "overallDeadline: deadline" in MAIN and
+      "overallDeadline: readsIntent ? nil : deadline" in MAIN and
       "let transportTimeout = timeout + inventoryTimeout" in classifier_source and
       "ollamaReadingAsk(timeout: transportTimeout)" in classifier_source,
       "catalog reader uses one bounded discovery window, cancels at cutoff, and passes the bound into its HTTP transport")
@@ -939,7 +939,7 @@ check('public static let promptVersion = "local_cls_v5_read1_sub2"' in classifie
       "} else if !needsDomain(answer, request: text, readsSkills: readsSkills) {" in classifier_source and
       "let hints = LocalClassifierHints.load(home: home)" in MAIN and "hints: hints.hints, statusHeard: statusHeard," in MAIN and
       # Build 447: the intent call under the routing law only.
-      "readsIntent: readsIntent, readsSkills: readsIntent," in MAIN and "if needsIntent(answer, readsIntent: readsIntent) {" in classifier_source and
+      "readsIntent: readsIntent," in MAIN and "readsSkills: readsIntent," in MAIN and "if needsIntent(answer, readsIntent: readsIntent) {" in classifier_source and
       # Ship round of 449: under the law the reading is ONE call (task, band, tools, skills, intent), before
       # the non-law enum path; a read self-test is confirmed by the dedicated intent call.
       classifier_source.index("if readsSkills {") < classifier_source.index("let call = ask(model)") and
@@ -1736,10 +1736,10 @@ check(swift_reading_keys is not None and core_reading_keys is not None and
 # Ship review of 449 (majors 4 and 6): the host's reading takes the shared reading queue (one turn on the local
 # model, arrival order; review 2: the wait is inside the reading's one bound), the queue derived from the classifier's own bounds.
 QUEUE = (ROOT / "Sources/OS1Context/LocalReadingQueue.swift").read_text()
-check("readsIntent: readsIntent, readsSkills: readsIntent,\n                                                        queue: .shared(home: home),\n                                                        floorMS: LocalRequestClassifier.recordedFloorMS(directory: directory," in MAIN and
+check("readsSkills: readsIntent,\n                                                        queue: .shared(home: home),\n                                                        floorMS: LocalRequestClassifier.recordedFloorMS(directory: directory," in MAIN and
       "switch await queue.turn(until: started.addingTimeInterval(timeout - floor), holderBound: 2 * timeout + loadTimeout + inventoryTimeout)" in classifier_source and
       "overallDeadline: CatalogReadingDeadline? = nil) async -> Receipt {" in classifier_source and
-      "resident: LocalRequestClassifier.ollamaResidency,\n                                                        load: LocalRequestClassifier.ollamaLoader,\n                                                        overallDeadline: deadline)" in MAIN and
+      "resident: LocalRequestClassifier.ollamaResidency,\n                                                        load: LocalRequestClassifier.ollamaLoader,\n                                                        overallDeadline: readsIntent ? nil : deadline)" in MAIN and
       'outcome: "model_load_timeout"' in classifier_source and "let remaining = min(timeout - Date().timeIntervalSince(clock), overallDeadline?.remaining() ?? timeout)" in classifier_source and
       "timeout - Date().timeIntervalSince(started)" not in classifier_source and
       "try await RoutingOrderInterpreter.bounded(min(timeout, overallDeadline?.remaining() ?? timeout)) {\n                            confirming ? try await askIntent(model)(intentSystemPrompt, userMessage(text))\n                                : try await askCheckIn(model)(checkInSystemPrompt, userMessage(text)) }" in classifier_source and
@@ -1790,4 +1790,5 @@ check("export function catalogProbesDeferred(catalog) {" in RUNTIME and
       RUNTIME.index("// The task the plan binds: the submitted one"),
       "Core binds the full catalog after the local answers and before it plans anything else")
 
+check("let readingWatchdog = !lawReads ? localReading.map" in MAIN and "askCheckIn: LocalRequestClassifier.ollamaCheckInAsk(timeout: LocalRequestClassifier.timeout)" in MAIN and "askIntent: LocalRequestClassifier.ollamaIntentAsk(timeout: LocalRequestClassifier.timeout)" in MAIN, "law reading retains separately bounded 12-second confirmation transport; no shared watchdog can consume it")
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

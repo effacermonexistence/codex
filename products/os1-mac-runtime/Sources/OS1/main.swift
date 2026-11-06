@@ -20149,8 +20149,9 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     let readingDirectory = LocalRequestClassifier.cacheDirectory()
     let readsFirst = consultLocal && lawReads &&
         LocalRequestClassifier.cachedReceipt(key: readingKey, directory: readingDirectory) == nil
-    // Use discovery's already-required time, not another sequential wait.
-    // One monotonic bound includes queueing and the confirmation call.
+    // Legacy readers use discovery's already-required time. The routing-law
+    // reader keeps bounded stages: queued reading, optional cold load, then
+    // a separately bounded confirmation, whose result can save native quota.
     // A genuinely undecided profile can still become a zero-quota local
     // answer. Live acceptance showed that a fast metadata probe could end
     // before the reader/confirmation, cutting it at 12 s and escalating a
@@ -20165,9 +20166,13 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
                                      statusHeard: statusHeard, readsIntent: lawReads,
                                      deadline: readingDeadline)
     } : nil
-    let readingWatchdog = localReading.map { reading in Task.detached {
+    // The law's reader has separately bounded reading/loading/confirmation
+    // stages. Its check-in confirmation must receive its own existing 12 s
+    // allowance, not lose it to time already spent reading. The legacy
+    // discovery-overlap reader retains the shared-window watchdog.
+    let readingWatchdog = !lawReads ? localReading.map { reading in Task.detached {
         if await readingDeadline.waitForCutoff() { reading.cancel() }
-    } }
+    } } : nil
     defer { readingWatchdog?.cancel(); localReading?.cancel() }
     let config = try RuntimeConfig.load()
     let now = Date()
@@ -20447,13 +20452,16 @@ func rccLocalClassification(taskID: String, requestSHA256: String, request: Stri
     let receipt = await LocalRequestClassifier.classify(request, timeout: deadline?.maximum ?? LocalRequestClassifier.timeout,
                                                         inventory: { LocalRouterBridge.installedModelNames() },
                                                         hints: hints.hints, statusHeard: statusHeard,
-                                                        readsIntent: readsIntent, readsSkills: readsIntent,
+                                                        readsIntent: readsIntent,
+                                                        askIntent: LocalRequestClassifier.ollamaIntentAsk(timeout: LocalRequestClassifier.timeout),
+                                                        askCheckIn: LocalRequestClassifier.ollamaCheckInAsk(timeout: LocalRequestClassifier.timeout),
+                                                        readsSkills: readsIntent,
                                                         queue: .shared(home: home),
                                                         floorMS: LocalRequestClassifier.recordedFloorMS(directory: directory,
                                                                                                        model: LocalModelSelection.active.name),
                                                         resident: LocalRequestClassifier.ollamaResidency,
                                                         load: LocalRequestClassifier.ollamaLoader,
-                                                        overallDeadline: deadline)
+                                                        overallDeadline: readsIntent ? nil : deadline)
     LocalRequestClassifier.store(receipt, key: key, directory: directory)
     return receipt
 }
