@@ -267,8 +267,9 @@ if [[ "$release_mode" == development && -f "$identity_file" ]]; then
       *) echo 'Refusing unexpected local signer keychain path.' >&2; exit 1 ;;
     esac
     [[ -f "$signing_keychain" ]] || { echo 'Saved local signer keychain is unavailable.' >&2; exit 1; }
-    signing_keychain_password=$(cat "$keychain_password_file")
-    security unlock-keychain -p "$signing_keychain_password" "$signing_keychain"
+    # Unlocked immediately before signing (below), not here: the build and
+    # its gates outlast the keychain's auto-lock, and a relocked keychain
+    # leaves codesign waiting on a SecurityAgent prompt indefinitely.
     codesign_keychain_options=(--keychain "$signing_keychain")
   fi
 fi
@@ -501,6 +502,12 @@ if find "$stage_dir" -print | grep -Eiq 'private-core|os1_local_core|darwin_rout
 fi
 
 xattr -cr "$stage_dir"
+# Build 449 (2026-11-06): a release build measured 36 min from its start to
+# this step; the keychain unlocked at the start had relocked, and codesign
+# sat for 1 h 40 min on a SecurityAgent prompt. Unlock right before signing.
+if [[ -n "${signing_keychain:-}" ]]; then
+  security unlock-keychain -p "$(cat "$keychain_password_file")" "$signing_keychain"
+fi
 # Under `set -u` an empty array expands to an unbound-variable error on the
 # CI runner (no signing keychain), so guard the expansion.
 codesign_options=(--force --sign "$codesign_identity" ${codesign_keychain_options[@]+"${codesign_keychain_options[@]}"} --options runtime)
