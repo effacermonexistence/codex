@@ -1777,8 +1777,12 @@ check("let readsFirst = consultLocal && lawReads &&" in MAIN and
       "if !probesDeferred, let quotaProbe {" in MAIN and
       "for (provider, authProbe) in authProbes where !probesDeferred {" in MAIN and
       "input.providerProbesDeferred = probesDeferred" in MAIN and
-      "proc_listchildpids(getpid(), &pids," in MAIN,
-      "the host defers its provider probes only on a task's first zero-model reading, and stops them")
+      "proc_listchildpids(getpid(), &pids," in MAIN and
+      # Build 449 review (2026-11-06): only discovery still running is deferred.
+      "let discovered = readingDeadline.discoveryHasFinished" in MAIN and
+      "probesDeferred = zeroModel && !discovered" in MAIN and
+      "readingDeadline.discoveryFinished()" in MAIN,
+      "the host defers its provider probes only on a task's first zero-model reading while discovery still runs, and stops them")
 check('public static func defersProviderProbes(_ input: Input, firstReading: Bool) -> Bool {' in BUILDER and
       'let intent = input.routingLaw?.reading?.intent, ["self_test", "check_in"].contains(intent) else { return false }' in BUILDER and
       'if input.providerProbesDeferred { exclude(profile.provider, "probes_deferred"); continue }' in BUILDER,

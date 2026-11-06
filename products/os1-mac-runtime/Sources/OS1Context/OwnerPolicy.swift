@@ -100,6 +100,24 @@ public struct OwnerPolicySnapshot: Codable, Equatable, Sendable {
     public func verifyOriginal(root: URL = Self.defaultRoot) throws {
         _ = try originalText(root: root)
     }
+    /// Build 449 review (2026-11-06): a task admitted under this snapshot
+    /// (with Notes slow, a last-certified one) stops at its next native
+    /// dispatch once a later certification observed a change or revocation
+    /// (refresh-status.json blocked, or a marker no reader accepts) or
+    /// certified different content. Recertifying the same content (a newer
+    /// checkedAt) is not a change, and age is an admission rule (`load`),
+    /// not checked again inside a running task.
+    public func verifyStillCurrent(root: URL = Self.defaultRoot, now: Date = Date()) throws {
+        try Self.verifyRefreshStatus(root: root, now: now)
+        let url = root.appendingPathComponent("active.json")
+        var info = stat()
+        guard Darwin.lstat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_size > 0, info.st_size <= 64_000 else { throw Failure.invalid }
+        let current = try JSONDecoder().decode(Self.self, from: try Data(contentsOf: url))
+        guard current.sourceSHA256 == sourceSHA256, current.projectionSHA256 == projectionSHA256 else {
+            throw Failure.invalid
+        }
+    }
     /// The original's text, only when it still matches the pinned digest.
     public func originalText(root: URL = Self.defaultRoot) throws -> String {
         let file = root.appendingPathComponent(sourceFile)

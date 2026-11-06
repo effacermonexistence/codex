@@ -32,6 +32,13 @@ public final class CatalogReadingDeadline: @unchecked Sendable {
         // First completion is authoritative; repeated notifications cannot extend a deadline.
         if discoveredAt == nil { discoveredAt = max(startedAt, at) }
     }
+    /// Whether provider discovery has already finished (build 449 review,
+    /// 2026-11-06: a first reading that names a zero-model family defers
+    /// only discovery still running; finished probes are bound, not discarded).
+    public var discoveryHasFinished: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return discoveredAt != nil
+    }
     /// Only an actual cold-model load may pause the reading clock, once.
     /// The load itself retains its independent finite bound (at most 20 s).
     /// Admission and watchdog expiration share this lock: a load cannot begin

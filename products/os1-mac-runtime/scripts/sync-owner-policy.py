@@ -235,51 +235,99 @@ def refresh_status(root):
     return result
 
 
+def live_refresh_status(root):
+    # Build 449 review (2026-11-06): live certification is the only repair for
+    # a marker nothing else may rewrite (copied 0644, another owner, a clock
+    # stepped back past observedAt). On the live path such a marker counts as
+    # a block with no cooldown, and a successful certification replaces it.
+    # Cached use (verified_snapshot) and Swift's load still refuse it.
+    try: return refresh_status(root)
+    except (ValueError, OSError): return {'outcome': 'invalid', 'cacheBlocked': True}
+
+
 def mark_status(root, outcome, now, *, blocked=False):
-    # A transport failure never clears a previously observed change/revocation.
-    previous = refresh_status(root)
+    # A transport failure never clears a previously observed change/revocation;
+    # an unreadable previous marker counts as one.
+    previous = live_refresh_status(root)
     blocked = blocked or (previous.get('cacheBlocked') is True and outcome != 'certified')
     write(root, 'refresh-status.json', json.dumps(dict(schema=1, outcome=outcome,
         cacheBlocked=blocked, observedAt=now()), separators=(',', ':'))+'\n')
 
 
-def acquire_refresh_lock(root, clock, sleep):
+def acquire_refresh_lock(root, clock, sleep, until=None, state=None):
+    # No Notes query is sent while waiting. `until` bounds the wait (default
+    # LOCK_WAIT_SECONDS); `state['waited']` records that another certifier
+    # held the lock, so the caller can reuse what it certified.
     path = root/'sync.lock'
     if path.is_symlink(): raise ValueError('Policy lock must not be a symlink')
     fd = os.open(path, os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW, 0o600)
     lock = os.fdopen(fd, 'a')
-    deadline = clock()+LOCK_WAIT_SECONDS
+    deadline = until if until is not None else clock()+LOCK_WAIT_SECONDS
     while True:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX|fcntl.LOCK_NB)
             return lock
         except BlockingIOError:
+            if state is not None: state['waited'] = True
             if clock() >= deadline:
                 lock.close()
                 raise RefreshInProgress('Policy certification already in progress; no Notes query sent')
             sleep(0.05)
 
 
+def certified_during_wait(root, since, now):
+    # Another certifier held sync.lock while this call waited: when it
+    # certified (a 'certified' marker written after this call began, not
+    # blocked) and the snapshot verifies, reuse it with no Notes query.
+    try: status = refresh_status(root)
+    except (ValueError, OSError): return None
+    observed = status.get('observedAt')
+    if status.get('outcome') != 'certified' or status.get('cacheBlocked') is not False \
+            or isinstance(observed, bool) or not isinstance(observed, (int,float)) \
+            or not math.isfinite(observed) or observed < since:
+        return None
+    try: p = verified_snapshot(root, now)
+    except (ValueError, OSError): return None
+    return {k:p[k] for k in ['sourceSHA256','projectionSHA256','checkedAt']}
+
+
 def refresh(root, run_osa=None, now=time.time, sleep=time.sleep, clock=time.monotonic,
-            report=lambda line: print(line, file=sys.stderr, flush=True)):
+            report=lambda line: print(line, file=sys.stderr, flush=True), targeted=None, osa_runner=osa):
+    # `targeted` (default: the real transport) and `osa_runner` let fixtures
+    # run the production path with a fake osascript: no fixture reaches Notes.
     deadline = clock() + REFRESH_BUDGET_SECONDS
+    started_at = now()
     real_transport = run_osa is None
-    if run_osa is None: run_osa = bounded_osa(deadline, clock)
+    if targeted is None: targeted = real_transport
+    if run_osa is None: run_osa = bounded_osa(deadline, clock, run=osa_runner)
     private_root(root)
-    if real_transport:
-        status = refresh_status(root)
+    def respect_cooldown():
+        status = live_refresh_status(root)
         observed = status.get('observedAt')
         if status.get('outcome') == 'unavailable' and isinstance(observed, (int,float)) \
                 and not isinstance(observed, bool) and math.isfinite(observed) \
                 and 0 <= now()-observed < REFRESH_COOLDOWN_SECONDS:
             raise RefreshCooldown('Notes unavailable; certification cooldown active; no Notes query sent')
+    if real_transport: respect_cooldown()
     retried = False
     trace = {'sent': 0, 'swallowed': None}
     while True:
         try:
-            with acquire_refresh_lock(root, clock, sleep):
+            # Build 449 review (2026-11-06): a concurrent certifier (the
+            # background recertifier, the app's warmup, a parallel run) is
+            # waited for, not failed after 1 s, leaving this refresh time for
+            # one bounded query of its own; what it certified is reused.
+            waiting = {'waited': False}
+            with acquire_refresh_lock(root, clock, sleep, until=deadline-OSA_TIMEOUT_SECONDS, state=waiting):
+                if waiting['waited']:
+                    reused = certified_during_wait(root, started_at, now)
+                    if reused is not None: return reused
+                    # The holder could not reach Notes just now: no query piles
+                    # onto Notes' queue inside the cooldown (the original
+                    # backlog failure mode), the same as before the wait.
+                    if real_transport: respect_cooldown()
                 try:
-                    result = refresh_locked(root, run_osa, now, trace, targeted=real_transport)
+                    result = refresh_locked(root, run_osa, now, trace, targeted=targeted)
                     mark_status(root, 'certified', now)
                     return result
                 except (ValueError, SystemExit):
@@ -402,6 +450,7 @@ def refresh_locked(ROOT, run_osa, now=time.time, trace=None, targeted=False):
     source = verified_cached_source(ROOT, old) if old else None
     script = cached_latest_script(old.get('sourceID'), old.get('sourceModified'))
     certified = False
+    known_gone = False
     if targeted and script is not None and source is not None:
         # Exact ID lookup first: known note changes/deletion/permission failures
         # are surfaced before any global latest-note query. This is not enough
@@ -411,15 +460,29 @@ def refresh_locked(ROOT, run_osa, now=time.time, trace=None, targeted=False):
             metadata = ask(cached_note_metadata_script(old['sourceID'], old['sourceModified']),
                            'the known note metadata')
         except subprocess.CalledProcessError as error:
-            if any(code in (error.stderr or '') for code in ['(-1728)', '(-1743)']):
+            stderr = error.stderr or ''
+            if '(-1743)' in stderr:
                 mark_status(ROOT, 'observed_change', now, blocked=True)
-            raise
-        if metadata == 'not_canonical':
+                raise
+            if '(-1728)' not in stderr: raise
+            # Build 449 review (2026-11-06): the certified identity no longer
+            # resolves here (the note was deleted, the Notes store rebuilt, or
+            # active.json came from another Mac whose local IDs differ). The
+            # cache stays blocked and the current canonical note is selected
+            # and captured below, as the release-gated fallback test requires;
+            # stopping here left every later run refused with no repair.
             mark_status(ROOT, 'observed_change', now, blocked=True)
-            raise ValueError('Canonical note was renamed or revoked')
-        if latest_note(metadata) != (old['sourceID'], old['sourceModified']):
-            mark_status(ROOT, 'observed_change', now, blocked=True)
-    if script is not None and source is not None:
+            known_gone = True
+        else:
+            if metadata == 'not_canonical':
+                # Renamed out of the canonical name: blocked, then the current
+                # canonical note (if any remains) is selected below. None left
+                # stays fail-closed ('No canonical RCC engine note available').
+                mark_status(ROOT, 'observed_change', now, blocked=True)
+                known_gone = True
+            elif latest_note(metadata) != (old['sourceID'], old['sourceModified']):
+                mark_status(ROOT, 'observed_change', now, blocked=True)
+    if not known_gone and script is not None and source is not None:
         try:
             returned = ask(script, 'the cached certification')
             # No deduplication, inferred type conversion, whitespace repair,

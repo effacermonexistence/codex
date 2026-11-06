@@ -11466,9 +11466,13 @@ func refreshOwnerPolicy(helper: URL, root: URL,
     }
     let metadata = (try? JSONSerialization.jsonObject(with: output)) as? [String: Any]
     if metadata?["mode"] as? String == "last_verified_snapshot" {
+        // Build 449 review (2026-11-06): the background certifier (or another
+        // run's) may recertify the same content between the helper's read and
+        // this load. The same source and projection with a newer certification
+        // is that, not a change; different content or an older one still stops.
         guard metadata?["sourceSHA256"] as? String == policy.sourceSHA256,
               metadata?["projectionSHA256"] as? String == policy.projectionSHA256,
-              metadata?["checkedAt"] as? Double == policy.checkedAt else {
+              let helperCheckedAt = metadata?["checkedAt"] as? Double, policy.checkedAt >= helperCheckedAt else {
             record("certification_changed", status: status, stderr: tail)
             throw OwnerPolicyRefreshFailure()
         }
@@ -11603,6 +11607,54 @@ func ownerPolicyRefreshSelfTest() throws {
     let noteTail = try diagnostic()?.entry["stderr_tail"] as? [String] ?? []
     try check(noteTail.count == 1 && noteTail[0].contains("(-1728)") && noteTail[0].count <= NativeStepLabel.maximumCharacters,
               "a capped stderr line lost its error code: \(noteTail)")
+    // 6c. Build 449 review (2026-11-06): a cached (last-verified) answer is
+    // adopted when the loaded snapshot has the same source and projection and
+    // the same or a NEWER certification (the background certifier recertified
+    // it between the helper's read and this load); different content or an
+    // older certification stops before any model call.
+    let projectionDigest = OwnerPolicySnapshot.digest(Data("route\nprojection".utf8))
+    let cachedAt = (Date().timeIntervalSince1970 - 120).rounded(.down)
+    func writeActive(checkedAt: Double, projection: String = "projection") throws {
+        try JSONSerialization.data(withJSONObject: ["schema": 1, "sourceSHA256": digest, "sourceFile": digest + ".txt",
+            "projectionSHA256": OwnerPolicySnapshot.digest(Data(("route\n" + projection).utf8)), "routing": "route",
+            "projection": projection, "sourceID": "fixture", "sourceModified": "1",
+            "checkedAt": checkedAt]).write(to: policy.appendingPathComponent("active.json"))
+    }
+    func cachedHelper(checkedAt: Double) throws -> URL {
+        try helper("print('{\"mode\": \"last_verified_snapshot\", \"sourceSHA256\": \"\(digest)\", "
+            + "\"projectionSHA256\": \"\(projectionDigest)\", \"checkedAt\": \(Int(checkedAt))}')")
+    }
+    try writeActive(checkedAt: cachedAt)
+    let cachedSame = refresh(try cachedHelper(checkedAt: cachedAt))
+    try check((try? cachedSame.get())?.checkedAt == cachedAt, "a matching cached certification must be adopted")
+    try check(try diagnostic()?.entry["outcome"] as? String == "last_verified_snapshot", "cached adoption not recorded")
+    try writeActive(checkedAt: cachedAt + 60)
+    try check((try? refresh(try cachedHelper(checkedAt: cachedAt)).get())?.checkedAt == cachedAt + 60,
+              "the same content recertified after the helper's read must be adopted")
+    try check(try diagnostic()?.entry["outcome"] as? String == "last_verified_snapshot", "recertified adoption not recorded")
+    try writeActive(checkedAt: cachedAt)
+    try check(refused(refresh(try cachedHelper(checkedAt: cachedAt + 60))), "an older certification than the helper read must stop")
+    try check(try diagnostic()?.entry["outcome"] as? String == "certification_changed", "older certification not recorded")
+    try writeActive(checkedAt: cachedAt, projection: "projection-2")
+    try check(refused(refresh(try cachedHelper(checkedAt: cachedAt))), "different projected content must stop")
+    try check(try diagnostic()?.entry["outcome"] as? String == "certification_changed", "changed content not recorded")
+    // 6d. A task admitted under a snapshot stops at its next native dispatch
+    // once a later certification observed a change (blocked marker) or
+    // certified different content; the same content recertified does not.
+    try writeActive(checkedAt: cachedAt)
+    guard let pinned = try OwnerPolicySnapshot.load(root: policy) else {
+        throw OS1Error.message("Owner-policy refresh: the fixture snapshot did not load")
+    }
+    try writeActive(checkedAt: cachedAt + 60)
+    try check((try? pinned.verifyStillCurrent(root: policy)) != nil, "a same-content recertification must not stop a task")
+    let marker = policy.appendingPathComponent("refresh-status.json")
+    try Data("{\"schema\":1,\"outcome\":\"observed_change\",\"cacheBlocked\":true,\"observedAt\":\(Int(cachedAt))}".utf8).write(to: marker)
+    try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: marker.path)
+    try check((try? pinned.verifyStillCurrent(root: policy)) == nil, "an observed change must stop the next dispatch")
+    try check((try? rccPinnedOwnerPolicyStillCurrent(nil)) != nil, "a task with no enrolled policy is unaffected")
+    try fileManager.removeItem(at: marker)
+    try writeActive(checkedAt: cachedAt + 90, projection: "projection-2")
+    try check((try? pinned.verifyStillCurrent(root: policy)) == nil, "different certified content must stop the next dispatch")
     // 7. `os1 run` tells the app this stop spent nothing.
     try check(cliExitStatus(for: OwnerPolicyRefreshFailure()) == OwnerPolicyRefresh.preModelFailureExitStatus
               && cliExitStatus(for: OS1Error.message("other")) == 1, "pre-model exit status")
@@ -20294,8 +20346,17 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         let reading = await localReading.value
         var trial = input
         trial.routingLaw = RoutingLaw.catalogLaw(policy: lawSelection.policy, receipt: reading)
-        probesDeferred = LocalRequestClassifier.cachedReceipt(key: readingKey, directory: readingDirectory) != nil &&
+        let zeroModel = LocalRequestClassifier.cachedReceipt(key: readingKey, directory: readingDirectory) != nil &&
             RCCNativeCatalogBuilder.defersProviderProbes(trial, firstReading: true)
+        // Build 449 review (2026-11-06): the law's reading may now outlast
+        // discovery (its stages run up to 30 s each). Probes that already
+        // finished are bound, never discarded: deferring them only made Core
+        // run a second full catalog build whenever it needed the catalog.
+        let discovered = readingDeadline.discoveryHasFinished
+        probesDeferred = zeroModel && !discovered
+        if zeroModel && discovered {
+            FileHandle.standardError.write(Data("os1 rcc-catalog: provider probes already finished; full catalog bound (a zero-model first reading)\n".utf8))
+        }
     }
     if probesDeferred {
         let probes: [@Sendable () async -> Void] = [{ _ = await codexProbe?.value }, { _ = await claudeProbe?.value },
@@ -20734,6 +20795,15 @@ private func rccNativeExactAnswerInstructionsSelfTest() throws {
     print("RCC native exact-answer instructions: \(checks) checks PASS; model calls 0")
 }
 
+/// Build 449 review (2026-11-06): the owner policy a task was admitted under
+/// (`OwnerPolicySnapshot.verifyStillCurrent`) is re-checked before each native
+/// dispatch: a change or revocation a later certification observed stops this
+/// task before any model call (the pre-model exit status), never mid-call.
+func rccPinnedOwnerPolicyStillCurrent(_ pinned: OwnerPolicySnapshot?) throws {
+    guard let pinned else { return }
+    do { try pinned.verifyStillCurrent() } catch { throw OwnerPolicyRefreshFailure() }
+}
+
 private func rccNativeLocalPreflight(_ bytes: Data) throws -> Data {
     let ticket = try RCCRuntimeContract.decodeTicket(bytes)
     guard let host = ticket.hostContext, ticket.selectedConfig.surface == .codex,
@@ -20742,6 +20812,7 @@ private func rccNativeLocalPreflight(_ bytes: Data) throws -> Data {
         let original = ticket.originalRequest, RCCRuntimeContract.digest(Data(original.utf8)) == ticket.requestSHA256,
         let boundary = try RCCOperationalQuality.localEffectsBoundary(ticket: ticket) else { throw RCCOperationalQuality.Failure.binding }
     try host.ownerPolicy?.verifyOriginal()
+    try rccPinnedOwnerPolicyStillCurrent(host.ownerPolicy)
     let profile = try RCCNativeLocalQualityProfile(ticket: ticket, workspace: host.workspace, boundary: boundary)
     let deadline = Date().addingTimeInterval(90)
     return try RCCNativeLocalQualityProfile.Context.$current.withValue(profile) {
@@ -20768,6 +20839,7 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
           sha256Hex(try RCCRuntimeContract.encode(h)) == t.sourceFingerprint else { throw OS1Error.message("RCC source binding failed") }
     let policy = h.ownerPolicy
     try policy?.verifyOriginal()
+    try rccPinnedOwnerPolicyStillCurrent(policy)
     let config = try RuntimeConfig.load()
     let policyText = policy.map { $0.routing + "\n" + $0.projection } ?? config.executorContract.directives.joined(separator: "\n")
     guard sha256Hex(Data(policyText.utf8)) == t.policySHA256,

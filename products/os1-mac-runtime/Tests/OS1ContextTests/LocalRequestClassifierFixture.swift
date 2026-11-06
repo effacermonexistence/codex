@@ -85,7 +85,10 @@ func runLocalRequestClassifierFixtures() throws {
     // local answer at 12 s while the same catalog still waits on probes.
     let catalogEarly = CatalogReadingDeadline(startedAt: 100, minimum: 12, maximum: 30)
     try check(catalogEarly.remaining(at: 100) == 30, "without discovery the catalog has a finite ceiling")
+    // Build 449 review (2026-11-06): the host defers only discovery still running.
+    try check(!catalogEarly.discoveryHasFinished, "discovery is unfinished until its signal")
     catalogEarly.discoveryFinished(at: 104)
+    try check(catalogEarly.discoveryHasFinished, "the discovery signal is observable to the host")
     try check(catalogEarly.remaining(at: 110) == 2 && catalogEarly.remaining(at: 112) == 0,
               "fast discovery retains the original minimum allowance")
     let catalogLate = CatalogReadingDeadline(startedAt: 100, minimum: 12, maximum: 30)

@@ -102,6 +102,9 @@ python3 "$script_dir/test-backend-window-focus.py"
 python3 "$script_dir/test-os1-source-confinement-wiring.py"
 python3 "$script_dir/test-harness-profile-wiring.py"
 python3 "$script_dir/test-owner-policy-sync.py"
+# Build 449 review (2026-11-06): the last-certified cache, the targeted
+# production path and the lock wait are gated too (fake osascript only).
+python3 "$script_dir/test-owner-policy-cache.py"
 python3 "$script_dir/test-local-controller-provisioning.py"
 python3 "$script_dir/test-client-scan-policy.py"
 python3 "$script_dir/test-os1-openclaw-sidecar-wiring.py"

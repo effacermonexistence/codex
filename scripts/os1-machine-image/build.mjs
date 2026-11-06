@@ -30,7 +30,11 @@ const FLEET_PLIST = 'Library/LaunchAgents/com.os1.fleet-agent.plist';
 export const HOME_ADJUSTED = [FLEET_PLIST, '.claude/settings.json', '.claude/settings.local.json', '.claude/CLAUDE.md',
   '.codex/config.toml', '.codex/hooks.json', '.codex/AGENTS.md'];
 // Runtime-only names: never captured, and never moved aside on the target.
-export const KEEP_NAMES = ['.DS_Store', '.claude', '.cc-writes', 'sync.lock', '.ledger.lock'];
+// Build 449 review (2026-11-06): the owner-policy refresh marker and the
+// background certifier's lock are per-Mac state like sync.lock: a source
+// Mac's unblocked marker must never replace (or move aside) a target's
+// observed change/revocation block. Each Mac certifies its own Notes.
+export const KEEP_NAMES = ['.DS_Store', '.claude', '.cc-writes', 'sync.lock', '.ledger.lock', 'refresh-status.json', 'certifier.lock'];
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../..');

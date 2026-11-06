@@ -97,13 +97,93 @@ class CacheTests(unittest.TestCase):
         finally:
             for child in children:child.wait(timeout=5)
     def test_busy_sync_lock_is_bounded_and_sends_no_query(self):
+        # Build 449 review (2026-11-06): a concurrent certifier is waited for
+        # (bounded, leaving one query's time inside the budget), not failed
+        # after 1 s; nothing is sent to Notes while waiting.
         calls=[];clock=[0.0]
         with open(self.root/'sync.lock','a') as lock:
             m.fcntl.flock(lock,m.fcntl.LOCK_EX)
             def sleep(t):clock[0]+=t
             with self.assertRaises(m.RefreshInProgress):
                 m.refresh(self.root,lambda script:calls.append(script),clock=lambda:clock[0],sleep=sleep)
-        self.assertLessEqual(clock[0],1.1);self.assertEqual(calls,[])
+        bound=m.REFRESH_BUDGET_SECONDS-m.OSA_TIMEOUT_SECONDS
+        self.assertGreaterEqual(clock[0],bound);self.assertLessEqual(clock[0],bound+0.1);self.assertEqual(calls,[])
+    def test_waiting_for_a_concurrent_certifier_reuses_its_result_without_query(self):
+        calls=[];sleeps=[]
+        lock=open(self.root/'sync.lock','a');m.fcntl.flock(lock,m.fcntl.LOCK_EX)
+        try:
+            def sleep(t):
+                sleeps.append(t)
+                if len(sleeps)==1:
+                    # The holder certifies after this call began, then releases the lock.
+                    m.mark_status(self.root,'certified',lambda:NOW+130)
+                    m.fcntl.flock(lock,m.fcntl.LOCK_UN)
+            result=m.refresh(self.root,lambda script:calls.append(script),now=lambda:NOW+120,sleep=sleep,clock=lambda:0.0)
+        finally:lock.close()
+        self.assertEqual((calls,result['checkedAt']),([],NOW))
+    def test_waiting_for_a_failed_certifier_certifies_on_its_own(self):
+        lock=open(self.root/'sync.lock','a');m.fcntl.flock(lock,m.fcntl.LOCK_EX);sleeps=[]
+        old=json.loads((self.root/'active.json').read_text())
+        latest=m.cached_latest_script(old['sourceID'],old['sourceModified']);calls=[]
+        try:
+            def sleep(t):
+                sleeps.append(t)
+                if len(sleeps)==1:
+                    m.mark_status(self.root,'unavailable',lambda:NOW+130)   # the holder could not reach Notes
+                    m.fcntl.flock(lock,m.fcntl.LOCK_UN)
+            def query(script):
+                calls.append(script)
+                if script==latest:return f.FAST_ID
+                self.fail('unexpected Notes query')
+            result=m.refresh(self.root,query,now=lambda:NOW+120,sleep=sleep,clock=lambda:0.0)
+        finally:lock.close()
+        self.assertEqual((calls,result['sourceSHA256']),([latest],old['sourceSHA256']))
+    def test_waiting_on_a_certifier_that_could_not_reach_notes_keeps_the_cooldown(self):
+        lock=open(self.root/'sync.lock','a');m.fcntl.flock(lock,m.fcntl.LOCK_EX);sleeps=[]
+        try:
+            def sleep(t):
+                sleeps.append(t)
+                if len(sleeps)==1:
+                    m.mark_status(self.root,'unavailable',lambda:NOW+130)
+                    m.fcntl.flock(lock,m.fcntl.LOCK_UN)
+            def notes(text,timeout):self.fail('no query may pile onto an unavailable Notes')
+            with self.assertRaises(m.RefreshCooldown):
+                m.refresh(self.root,now=lambda:NOW+131,sleep=sleep,clock=lambda:0.0,osa_runner=notes)
+        finally:lock.close()
+    def test_invalid_marker_is_repaired_only_by_live_certification(self):
+        # A marker nothing else may rewrite (here observedAt beyond the clock
+        # skew bound) keeps cached use closed, and the live path certifies and
+        # replaces it, on a fake osascript (never the owner's Notes).
+        (self.root/'refresh-status.json').write_text(json.dumps(dict(schema=1,outcome='certified',
+            cacheBlocked=False,observedAt=m.time.time()+10_000)))
+        with self.assertRaises(ValueError):m.verified_snapshot(self.root,now=lambda:NOW+120)
+        old=json.loads((self.root/'active.json').read_text());calls=[]
+        lookup=m.cached_note_metadata_script(old['sourceID'],old['sourceModified'])
+        latest=m.cached_latest_script(old['sourceID'],old['sourceModified'])
+        def notes(text,timeout):
+            calls.append(text)
+            if text==lookup:return f.FAST_INDEX
+            if text==latest:return f.FAST_ID
+            self.fail('unexpected Notes query')
+        m.refresh(self.root,now=lambda:NOW+4000,osa_runner=notes)
+        self.assertEqual(calls,[lookup,latest])
+        self.assertEqual(m.refresh_status(self.root)['outcome'],'certified')
+        self.assertEqual(m.verified_snapshot(self.root,now=lambda:NOW+4001)['checkedAt'],NOW+4000)
+    def test_targeted_note_gone_falls_back_to_current_canonical_note(self):
+        old=json.loads((self.root/'active.json').read_text());calls=[]
+        lookup=m.cached_note_metadata_script(old['sourceID'],old['sourceModified'])
+        replacement=f.OTHER_ID+'\t99'
+        def notes(text,timeout):
+            calls.append(text)
+            if text==lookup:raise f.NOTE_GONE
+            if text==m.INDEX_SCRIPT:return replacement
+            if 'plaintext' in text:return f.SOURCE
+            self.fail('unexpected Notes query')
+        m.refresh(self.root,now=lambda:NOW+4000,osa_runner=notes)
+        current=json.loads((self.root/'active.json').read_text())
+        self.assertEqual((current['sourceID'],current['sourceSHA256']),(f.OTHER_ID,old['sourceSHA256']))
+        self.assertFalse(m.refresh_status(self.root)['cacheBlocked'])
+        self.assertEqual(m.verified_snapshot(self.root,now=lambda:NOW+4001)['sourceID'],f.OTHER_ID)
     def test_targeted_cached_note_metadata_precedes_any_global_scan(self):
         calls=[];old=json.loads((self.root/'active.json').read_text())
         targeted=m.cached_note_metadata_script(old['sourceID'],old['sourceModified'])
@@ -152,11 +232,13 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(len(calls),2)  # no full index, body or immediate retry
         self.assertEqual((self.root/'active.json').read_bytes(),before)
 
-    def test_targeted_rename_or_revoke_blocks_cache(self):
+    def test_targeted_rename_with_no_canonical_note_left_blocks_cache(self):
+        # Renamed out of the canonical name and no other canonical note: the
+        # index finds none, so the cache stays blocked (fail-closed).
         calls=[]
-        with self.assertRaisesRegex(ValueError,'renamed or revoked'):
+        with self.assertRaisesRegex(ValueError,'No canonical'):
             m.refresh_locked(self.root,lambda script:calls.append(script) or 'not_canonical',now=lambda:NOW+120,targeted=True)
-        self.assertEqual(len(calls),1)
+        self.assertEqual(len(calls),2)  # the known note's metadata, then the canonical index
         self.assertTrue(m.refresh_status(self.root)['cacheBlocked'])
     def test_targeted_timeout_sends_no_full_index(self):
         calls=[]
@@ -175,8 +257,11 @@ class CacheTests(unittest.TestCase):
         self.assertTrue(m.refresh_status(self.root)['cacheBlocked'])
         with self.assertRaises(ValueError):m.verified_snapshot(self.root,now=lambda:NOW+121)
     def test_unavailable_cooldown_before_real_notes_query(self):
+        # The production transport path, with osascript replaced: a cooldown
+        # regression fails this test instead of sending an Apple event to Notes.
         m.mark_status(self.root,'unavailable',lambda:NOW+100)
-        with self.assertRaises(m.RefreshCooldown):m.refresh(self.root,now=lambda:NOW+101)
+        def notes(text,timeout):self.fail('the cooldown must stop before any osascript call')
+        with self.assertRaises(m.RefreshCooldown):m.refresh(self.root,now=lambda:NOW+101,osa_runner=notes)
     def test_launch_failure_does_not_relabel_cache_as_live_or_extend_it(self):
         result=m.cached_if_valid(self.root,now=lambda:NOW+120,
             launch=lambda *a,**kw:(_ for _ in ()).throw(OSError('spawn failed')))

@@ -86,6 +86,8 @@ function populateSource(home) {
   write(path.join(home, '.os1/owner-policy/active.json'), JSON.stringify({ schema: 1, sourceSHA256: policySHA, sourceFile: `${policySHA}.txt`,
     projectionSHA256: 'p', projection: 'proj', sourceID: 'x-coredata://AIR/ICNote/p1', sourceModified: '100', checkedAt: 1000.5, routing: 'r' }), 0o600);
   write(path.join(home, '.os1/owner-policy/sync.lock'), '');
+  write(path.join(home, '.os1/owner-policy/refresh-status.json'), '{"schema":1,"outcome":"certified","cacheBlocked":false,"observedAt":1000.5}\n', 0o600);
+  write(path.join(home, '.os1/owner-policy/certifier.lock'), '');
   write(path.join(home, '.os1/owner-policy/.claude/.cc-writes/x'), 'runtime');
   write(path.join(home, '.claude/CLAUDE.md'), `# instructions\nengine at ${home}/.claude/OMAR_LUA_RCC_ENGINE_v26_CURRENT.txt\n`);
   write(path.join(home, '.claude/OMAR_LUA_RCC_ENGINE_v26_CLEAN_CONSOLIDATED.txt'), 'engine clean');
@@ -121,6 +123,7 @@ function populateTarget(home) {
   write(path.join(home, '.codex/auth.json'), '{"never":"touched"}', 0o600);
   write(path.join(home, 'Library/Application Support/OS-1/sessions.json'), '{"sessions":[],"queued":[],"inFlight":[]}');
   write(path.join(home, 'Library/Application Support/OS-1/drift-policy/.ledger.lock'), 'pro-lock');
+  write(path.join(home, '.os1/owner-policy/refresh-status.json'), 'pro-blocked-marker', 0o600);
   const source = fs.readFileSync(path.join(srcHome, '.os1/owner-policy/active.json'), 'utf8');
   const policy = JSON.parse(source); policy.checkedAt = 2000.25; policy.sourceID = 'x-coredata://PRO/ICNote/p9';
   write(path.join(home, '.os1/owner-policy/active.json'), JSON.stringify(policy), 0o600);
@@ -162,6 +165,7 @@ check(summary.os1_build === '294' && summary.parts === 1 && summary.scanned_arch
 const image = JSON.parse(fs.readFileSync(path.join(out, 'os1-machine/IMAGE.json'), 'utf8'));
 const paths = new Set(image.entries.map(e => e.path));
 check(!paths.has('.os1/owner-policy/sync.lock') && !paths.has('.os1/owner-policy/.claude') && !paths.has('Library/Application Support/OS-1/drift-policy/.ledger.lock'), 'runtime-only files captured');
+check(!paths.has('.os1/owner-policy/refresh-status.json') && !paths.has('.os1/owner-policy/certifier.lock'), 'per-Mac owner-policy refresh state captured');
 check(![...paths].some(p => p.includes('auth.json') || p === '.claude.json'), 'credentials or Claude state captured');
 check(image.claude_user_mcp_servers['cloudflare-api'].url === 'https://mcp.cloudflare.com/mcp', 'user MCP server not captured');
 check(image.entries.find(e => e.path === '.local/bin/claude').home_relative === true, 'claude link not marked home-relative');
@@ -207,6 +211,7 @@ check(!fs.existsSync(path.join(dstHome, 'Applications/OS-1 CLODEX.app/Contents/R
 check(fs.readFileSync(path.join(dstHome, '.codex/auth.json'), 'utf8') === '{"never":"touched"}', 'login file touched');
 check(JSON.parse(fs.readFileSync(path.join(dstHome, '.os1/owner-policy/active.json'), 'utf8')).sourceID === 'x-coredata://PRO/ICNote/p9', 'equal owner policy was rewritten');
 check(fs.readFileSync(path.join(dstHome, 'Library/Application Support/OS-1/drift-policy/.ledger.lock'), 'utf8') === 'pro-lock', 'runtime lock moved');
+check(fs.readFileSync(path.join(dstHome, '.os1/owner-policy/refresh-status.json'), 'utf8') === 'pro-blocked-marker', 'target owner-policy refresh marker replaced or moved');
 const claudeState = JSON.parse(fs.readFileSync(path.join(dstHome, '.claude.json'), 'utf8'));
 check(claudeState.oauthAccount.emailAddress === 'pro-account' && claudeState.numStartups === 3 && claudeState.mcpServers['cloudflare-api'], 'Claude state not merged correctly');
 const recovery = fs.readdirSync(path.join(dstHome, '.os1/recovery')).filter(n => n.startsWith('machine-sync-'));

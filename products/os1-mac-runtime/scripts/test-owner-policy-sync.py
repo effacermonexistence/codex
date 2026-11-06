@@ -147,6 +147,48 @@ class Tests(unittest.TestCase):
             self.fast_refresh(returned,[replacement,replacement])
             self.assertEqual((self.fast_reads,self.index_reads,self.exports),(1,2,1))
             self.assertEqual(json.loads((self.root/'active.json').read_text())['sourceID'],OTHER_ID)
+    # Build 449 review (2026-11-06): production always takes the targeted
+    # exact-ID lookup first (refresh with the real transport). Its fallback is
+    # gated here on a fake osascript, the same way the legacy path is above.
+    def targeted_refresh(self, metadata, indexes, source=SOURCE, now=None):
+        record=json.loads((self.root/'active.json').read_text())
+        lookup=m.cached_note_metadata_script(record['sourceID'],record['sourceModified'])
+        answers=iter(indexes);self.metadata_reads=0;self.index_reads=0;self.exports=0
+        def call(script):
+            if script==lookup:
+                self.metadata_reads+=1
+                if isinstance(metadata,BaseException):raise metadata
+                return metadata
+            if script==m.INDEX_SCRIPT:self.index_reads+=1;return next(answers)
+            if 'plaintext' in script:self.exports+=1;return source
+            self.fail('unexpected Notes query on the targeted path')
+        return m.refresh(self.root,call,now or m.time.time,targeted=True)
+    def test_targeted_deleted_renamed_and_changed_id_fallback(self):
+        # Deleted, rebuilt store, or active.json from another Mac (-1728), or
+        # renamed out of the canonical name: the current canonical note is
+        # captured and certified, and that certification clears the block.
+        for metadata in [NOTE_GONE,'not_canonical']:
+            self.seed_fast();replacement=OTHER_ID+'\t99'
+            self.targeted_refresh(metadata,[replacement,replacement])
+            self.assertEqual((self.metadata_reads,self.index_reads,self.exports),(1,2,1))
+            self.assertEqual(json.loads((self.root/'active.json').read_text())['sourceID'],OTHER_ID)
+            self.assertFalse(m.refresh_status(self.root)['cacheBlocked'])
+    def test_targeted_same_policy_under_another_identity_keeps_digest(self):
+        self.seed_fast();before=json.loads((self.root/'active.json').read_text())
+        moved=OTHER_ID+'\t100'
+        self.targeted_refresh(NOTE_GONE,[moved,moved])
+        after=json.loads((self.root/'active.json').read_text())
+        self.assertEqual((after['sourceID'],after['sourceSHA256']),(OTHER_ID,before['sourceSHA256']))
+    def test_targeted_no_canonical_note_left_stays_blocked(self):
+        self.seed_fast();p=self.root/'active.json';before=p.read_bytes()
+        with self.assertRaisesRegex(ValueError,'No canonical'):self.targeted_refresh('not_canonical',[''])
+        self.assertEqual((self.metadata_reads,self.index_reads,self.exports,p.read_bytes()),(1,1,0,before))
+        self.assertTrue(m.refresh_status(self.root)['cacheBlocked'])
+    def test_targeted_permission_denial_blocks_without_index(self):
+        self.seed_fast();p=self.root/'active.json';before=p.read_bytes()
+        with self.assertRaises(subprocess.CalledProcessError):self.targeted_refresh(AUTOMATION_DENIED,[])
+        self.assertEqual((self.metadata_reads,self.index_reads,p.read_bytes()),(1,0,before))
+        self.assertTrue(m.refresh_status(self.root)['cacheBlocked'])
     def test_fast_new_note_tie_preserves_pointer(self):
         self.seed_fast();p=self.root/'active.json';before=p.read_bytes()
         with self.assertRaises(ValueError):self.fast_refresh(FAST_ID+'\n'+OTHER_ID,[FAST_INDEX+'\n'+OTHER_ID+'\t100'])
@@ -374,4 +416,6 @@ AUTOMATION_DENIED=subprocess.CalledProcessError(1, ['/usr/bin/osascript'], outpu
     stderr='execution error: Not authorized to send Apple events to Notes. (-1743)\n')
 INDEX_CHANGED_DURING_READ=subprocess.CalledProcessError(1, ['/usr/bin/osascript'], output='',
     stderr='execution error: Canonical index changed during bulk read (-2700)\n')
+NOTE_GONE=subprocess.CalledProcessError(1, ['/usr/bin/osascript'], output='',
+    stderr='execution error: Notes got an error: Can’t get note id "x-coredata://00000000-0000-0000-0000-000000000001/ICNote/p1". (-1728)\n')
 if __name__=='__main__': unittest.main()
