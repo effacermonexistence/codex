@@ -604,9 +604,13 @@ try {
     ['composer', path.join(app, 'Contents/MacOS/OS1App'), ['--self-test-composer']],
     ['steering', path.join(app, 'Contents/MacOS/OS1App'), ['--self-test-steering']],
   ]) {
-    // The complete model-free CLI suite now takes ~60s on the measured Air.
+    // A hang guard, not a pass criterion. Measured passing runs on the Air
+    // (receipts 2026-11-04/05): runtime 84-134 s, app 48-99 s, the rest under
+    // 23 s; the slowest ran at load 18-32. The app suite's former 60 s bound
+    // failed the fab611aa install under load 32 (binary rollback) although the
+    // same suite passed. Every suite gets 3x the slowest measured run.
     // This bound is ONLY local validation; never change provider/action deadlines.
-    const validationTimeoutMS = label === 'runtime' ? 180000 : 60000;
+    const validationTimeoutMS = 420000;
     const validationStarted = Date.now();
     fs.writeFileSync(path.join(recovery, `${label}-test.log`), run(exe, args, validationTimeoutMS), { mode: 0o600 });
     (receipt.validationTimings ??= {})[label] = { elapsedMS: Date.now() - validationStarted, timeoutMS: validationTimeoutMS };
