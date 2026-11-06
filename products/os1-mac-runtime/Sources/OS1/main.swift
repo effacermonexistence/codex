@@ -20154,10 +20154,11 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // A genuinely undecided profile can still become a zero-quota local
     // answer. Live acceptance showed that a fast metadata probe could end
     // before the reader/confirmation, cutting it at 12 s and escalating a
-    // check-in needlessly. Preserve the bounded 30 s reading allowance when
-    // its result can change the route; fast successful reads still return
-    // immediately. Hard rails keep the discovery-overlap deadline.
-    let readingDeadline = CatalogReadingDeadline(minimum: profileConsults ? 30 : LocalRequestClassifier.timeout,
+    // check-in needlessly. Under the routing law EVERY reading can change
+    // routing, even when permission rails lock the profile (a status rail
+    // does not decide the law's check-in family). Use lawReads, not the
+    // permission-only profileConsults flag. Successful reads return at once.
+    let readingDeadline = CatalogReadingDeadline(minimum: lawReads ? 30 : LocalRequestClassifier.timeout,
                                                  maximum: 30)
     let localReading = consultLocal ? Task.detached {
         await rccLocalClassification(taskID: readingTaskID, requestSHA256: readingSHA256, request: readingText,

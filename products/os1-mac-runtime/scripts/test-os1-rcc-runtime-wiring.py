@@ -841,7 +841,7 @@ check("RoutingOrderInterpreter.ollamaAsk(endpoint: endpoint, model: model, timeo
       "URLSession(" not in classifier_source and "public static let chatEndpoint = RoutingOrderInterpreter.endpoint" in classifier_source and
       "inventory: { LocalRouterBridge.installedModelNames() }" in MAIN,
       "part 2: one Ollama client (the interpreter's), the machine's one model, a 12 s bound, resident 30 minutes")
-check("let readingDeadline = CatalogReadingDeadline(minimum: profileConsults ? 30 : LocalRequestClassifier.timeout," in MAIN and
+check("let readingDeadline = CatalogReadingDeadline(minimum: lawReads ? 30 : LocalRequestClassifier.timeout," in MAIN and
       "deadline: readingDeadline" in MAIN and
       "if await readingDeadline.waitForCutoff() { reading.cancel() }" in MAIN and
       "readingDeadline.discoveryFinished()" in MAIN and
