@@ -46,6 +46,43 @@ func runOwnerPolicyFixtures() throws {
     try FileManager.default.createSymbolicLink(at: linkedBase, withDestinationURL: baseFile)
     precondition(!LeanBackendInstructions.codexFileHolds("projection", file: linkedBase))
     precondition(!LeanBackendInstructions.codexFileHolds("projection", file: root.appendingPathComponent("missing.md")))
+    // A known-change marker defeats an otherwise valid cached snapshot.
+    // Legacy marker absence and transport-only unavailability remain usable.
+    let statusURL = root.appendingPathComponent("refresh-status.json")
+    func status(_ value: [String: Any]) throws {
+        try JSONSerialization.data(withJSONObject: value).write(to: statusURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: statusURL.path)
+    }
+    func rejectStatus() throws {
+        do { _ = try OwnerPolicySnapshot.load(root: root, now: now); preconditionFailure("invalid refresh marker accepted") }
+        catch { }
+    }
+    let healthy: [String: Any] = ["schema": 1, "outcome": "unavailable", "cacheBlocked": false,
+                                   "observedAt": now.timeIntervalSince1970]
+    try status(healthy)
+    let transportOnlySnapshot = try OwnerPolicySnapshot.load(root: root, now: now)
+    precondition(transportOnlySnapshot == loaded)
+    for value in [true, "false", 0, NSNull()] as [Any] {
+        var bad = healthy; bad["cacheBlocked"] = value; try status(bad); try rejectStatus()
+    }
+    for (key, value) in [("schema", 2 as Any), ("outcome", "unknown" as Any),
+                         ("observedAt", now.timeIntervalSince1970 + 61 as Any)] {
+        var bad = healthy; bad[key] = value; try status(bad); try rejectStatus()
+    }
+    try Data("corrupt".utf8).write(to: statusURL); try rejectStatus()
+    try Data(repeating: 0x20, count: 4_097).write(to: statusURL); try rejectStatus()
+    try status(healthy)
+    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: statusURL.path)
+    try rejectStatus()
+    try FileManager.default.removeItem(at: statusURL)
+    let markerTarget = root.appendingPathComponent("marker-target.json")
+    try JSONSerialization.data(withJSONObject: healthy).write(to: markerTarget)
+    try FileManager.default.createSymbolicLink(at: statusURL, withDestinationURL: markerTarget)
+    try rejectStatus()
+    try FileManager.default.removeItem(at: statusURL)
+    try FileManager.default.createSymbolicLink(at: statusURL, withDestinationURL: root.appendingPathComponent("missing-marker"))
+    try rejectStatus()
+    try FileManager.default.removeItem(at: statusURL)
     try loaded.verifyOriginal(root: root)
     for key in ["sourceFile", "sourceSHA256", "projection", "routing", "projectionSHA256"] {
         var bad = record; bad[key] = "../changed"; try reject(bad)
@@ -81,5 +118,5 @@ func runOwnerPolicyFixtures() throws {
                  && !tail[0].contains("fixture-credential") && NativeStepLabel.isDisplayable(tail[0]), "capped line lost its end: \(tail)")
     precondition(tail[1] == NativeStepLabel.redact("short cause (-1712)"), "a line within the cap must redact as before")
     precondition(tail.allSatisfy { NativeStepLabel.redact($0) == $0 }, "a kept tail must stay stable under redaction")
-    print("Owner policy: absent, integrity, freshness, path, symlink, pre/post mutation and task-local custody passed")
+    print("Owner policy: absent, integrity, freshness, known-change marker, path, symlink, pre/post mutation and task-local custody passed")
 }

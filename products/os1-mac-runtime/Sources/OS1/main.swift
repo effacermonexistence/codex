@@ -11392,15 +11392,16 @@ private func ownerPolicyEnrolled(root: URL) throws -> Bool {
     return true
 }
 
-// Refresh the enrolled device owner policy before dispatch. A workflow pins
-// one verified version through every stage.
+// Adopt an integrity-checked, unexpired owner certification before dispatch.
+// One bounded background Notes refresh recertifies it; a workflow pins one
+// verified version through every stage. Known change/revocation is blocking.
 func loadCurrentOwnerPolicy() throws -> OwnerPolicySnapshot? {
     if let pinned = OwnerPolicyContext.snapshot { try pinned.verifyOriginal(); return pinned }
     let root = OwnerPolicySnapshot.defaultRoot
     // This Notes-backed source is an explicitly enrolled owner extension, not
     // a prerequisite every third-party OS-1 install can possess. A clean Mac
     // without that private state uses the validated public executor contract and
-    // RCC route/REVAS gates. Once a policy directory exists, keep its refresh
+    // RCC route/REVAS gates. Once a policy directory exists, keep certification
     // fail-closed; losing active.json or Python must not silently downgrade an
     // enrolled owner to the public baseline.
     guard try ownerPolicyEnrolled(root: root) else { return nil }
@@ -11431,10 +11432,10 @@ func cliExitStatus(for error: Error) -> Int32 {
     error is OwnerPolicyRefreshFailure ? OwnerPolicyRefresh.preModelFailureExitStatus : 1
 }
 
-/// Runs the policy helper and loads what it certified; still fail-closed (no
-/// fallback to an older snapshot). A failed refresh, or one that needed its
-/// Notes retry, leaves a bounded local diagnostic — exit status and the
-/// helper's last stderr lines — so the cause is on record, not guessed.
+/// The helper verifies the last certification within its existing 24-hour
+/// validity, while recertifying Notes outside dispatch. Expired/invalid cache
+/// requires live certification; known change/revocation blocks. Diagnostics
+/// distinguish cache use from fresh certification and never contain policy text.
 func refreshOwnerPolicy(helper: URL, root: URL,
                         diagnostics: URL = FileManager.default.homeDirectoryForCurrentUser
                             .appendingPathComponent("Library/Application Support/OS-1/diagnostics", isDirectory: true),
@@ -11444,9 +11445,9 @@ func refreshOwnerPolicy(helper: URL, root: URL,
         recordOwnerPolicyRefresh(outcome: outcome, status: status, stderr: stderr,
                                  duration: Date().timeIntervalSince(started), root: diagnostics)
     }
-    let status: Int32, errorOutput: Data
+    let status: Int32, output: Data, errorOutput: Data
     do {
-        (status, _, errorOutput) = try commandOutput("/usr/bin/python3", [helper.path], timeout: timeout)
+        (status, output, errorOutput) = try commandOutput("/usr/bin/python3", [helper.path, "--cached-if-valid"], timeout: timeout)
     } catch OS1Error.backendBlocked(let blocker) where blocker == .cancelled {
         throw OS1Error.backendBlocked(.cancelled)
     } catch {
@@ -11463,7 +11464,18 @@ func refreshOwnerPolicy(helper: URL, root: URL,
         record("snapshot_invalid", status: status, stderr: tail)
         throw OwnerPolicyRefreshFailure()
     }
-    if !tail.isEmpty { record("certified_with_notice", status: status, stderr: tail) }
+    let metadata = (try? JSONSerialization.jsonObject(with: output)) as? [String: Any]
+    if metadata?["mode"] as? String == "last_verified_snapshot" {
+        guard metadata?["sourceSHA256"] as? String == policy.sourceSHA256,
+              metadata?["projectionSHA256"] as? String == policy.projectionSHA256,
+              metadata?["checkedAt"] as? Double == policy.checkedAt else {
+            record("certification_changed", status: status, stderr: tail)
+            throw OwnerPolicyRefreshFailure()
+        }
+        // checkedAt is the original certification, never this cache read.
+        // The helper schedules one bounded refresh off the dispatch path.
+        record("last_verified_snapshot", status: status, stderr: tail)
+    } else if !tail.isEmpty { record("certified_with_notice", status: status, stderr: tail) }
     return policy
 }
 
@@ -20137,10 +20149,18 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     let readingDirectory = LocalRequestClassifier.cacheDirectory()
     let readsFirst = consultLocal && lawReads &&
         LocalRequestClassifier.cachedReceipt(key: readingKey, directory: readingDirectory) == nil
+    // Use discovery's already-required time, not another sequential wait.
+    // One monotonic bound includes queueing and the confirmation call.
+    let readingDeadline = CatalogReadingDeadline()
     let localReading = consultLocal ? Task.detached {
         await rccLocalClassification(taskID: readingTaskID, requestSHA256: readingSHA256, request: readingText,
-                                     statusHeard: statusHeard, readsIntent: lawReads)
+                                     statusHeard: statusHeard, readsIntent: lawReads,
+                                     deadline: readingDeadline)
     } : nil
+    let readingWatchdog = localReading.map { reading in Task.detached {
+        if await readingDeadline.waitForCutoff() { reading.cancel() }
+    } }
+    defer { readingWatchdog?.cancel(); localReading?.cancel() }
     let config = try RuntimeConfig.load()
     let now = Date()
     // Without a local reading: the keyword profile, a keyword unknown with no
@@ -20234,6 +20254,16 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     let authProbes = probe.sorted().map { provider in
         (provider, Task.detached { observeNativeSurfaceAuth(provider: provider, workspace: host.workspace, book: book) })
     }
+    // Mark completion even while readsFirst awaits the reader. Waiting to
+    // mark it below that await would incorrectly spend the full 30 seconds.
+    let discoveryMonitor = Task.detached {
+        _ = await codexProbe?.value
+        _ = await claudeProbe?.value
+        _ = await quotaProbe?.value
+        for (_, auth) in authProbes { _ = await auth.value }
+        readingDeadline.discoveryFinished()
+    }
+    defer { discoveryMonitor.cancel() }
     // The general catalogs strip a quota-exhausted Codex slug and a cooled
     // Claude family for every other caller. The builder must still see them:
     // an exhausted or cooled row is a recorded quota_zero / quota_backoff,
@@ -20381,6 +20411,7 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
 /// keyword profile.
 func rccLocalClassification(taskID: String, requestSHA256: String, request: String, statusHeard: Bool = false,
                             readsIntent: Bool = false,
+                            deadline: CatalogReadingDeadline? = nil,
                             home: URL = FileManager.default.homeDirectoryForCurrentUser) async -> LocalRequestClassifier.Receipt {
     let directory = LocalRequestClassifier.cacheDirectory(home: home)
     let key = LocalRequestClassifier.cacheKey(taskID: taskID, requestSHA256: requestSHA256)
@@ -20405,14 +20436,16 @@ func rccLocalClassification(taskID: String, requestSHA256: String, request: Stri
     // chat or explanation reading, whose check_in Core answers locally),
     // and a model Ollama does not hold in memory is loaded first (its own
     // bound), so the owner's first request after an idle unload is read.
-    let receipt = await LocalRequestClassifier.classify(request, inventory: { LocalRouterBridge.installedModelNames() },
+    let receipt = await LocalRequestClassifier.classify(request, timeout: deadline?.maximum ?? LocalRequestClassifier.timeout,
+                                                        inventory: { LocalRouterBridge.installedModelNames() },
                                                         hints: hints.hints, statusHeard: statusHeard,
                                                         readsIntent: readsIntent, readsSkills: readsIntent,
                                                         queue: .shared(home: home),
                                                         floorMS: LocalRequestClassifier.recordedFloorMS(directory: directory,
                                                                                                        model: LocalModelSelection.active.name),
                                                         resident: LocalRequestClassifier.ollamaResidency,
-                                                        load: LocalRequestClassifier.ollamaLoader)
+                                                        load: LocalRequestClassifier.ollamaLoader,
+                                                        overallDeadline: deadline)
     LocalRequestClassifier.store(receipt, key: key, directory: directory)
     return receipt
 }

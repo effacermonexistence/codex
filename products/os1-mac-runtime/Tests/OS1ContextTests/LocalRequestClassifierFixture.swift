@@ -81,6 +81,26 @@ func runLocalRequestClassifierFixtures() throws {
               L.maximumDomainTokens == 24, "the domain call: one closed enum, the data boundary, a small bound")
     // Build 446 (DESIGN-5 §B): the machine's ONE local model, by RAM and the installed set.
     try check(L.timeout == 12 && L.keepAlive == "30m", "a 12 s bound; resident 30 minutes")
+    // Catalog discovery is concurrent work, not a reason to discard a
+    // local answer at 12 s while the same catalog still waits on probes.
+    let catalogEarly = CatalogReadingDeadline(startedAt: 100, minimum: 12, maximum: 30)
+    try check(catalogEarly.remaining(at: 100) == 30, "without discovery the catalog has a finite ceiling")
+    catalogEarly.discoveryFinished(at: 104)
+    try check(catalogEarly.remaining(at: 110) == 2 && catalogEarly.remaining(at: 112) == 0,
+              "fast discovery retains the original minimum allowance")
+    let catalogLate = CatalogReadingDeadline(startedAt: 100, minimum: 12, maximum: 30)
+    catalogLate.discoveryFinished(at: 123)
+    try check(catalogLate.remaining(at: 112) == 11 && catalogLate.remaining(at: 123) == 0,
+              "slow discovery lets the same local call use the already-paid wait")
+    catalogLate.discoveryFinished(at: 129)
+    try check(catalogLate.remaining(at: 124) == 0, "repeated discovery signals cannot extend the cutoff")
+    let catalogHung = CatalogReadingDeadline(startedAt: 100, minimum: 12, maximum: 30)
+    catalogHung.discoveryFinished(at: 190)
+    try check(catalogHung.remaining(at: 129) == 1 && catalogHung.remaining(at: 130) == 0,
+              "a hung discovery never removes the absolute ceiling")
+    let catalogInvalid = CatalogReadingDeadline(startedAt: 100, minimum: .nan, maximum: .infinity)
+    try check(catalogInvalid.minimum == 12 && catalogInvalid.maximum == 30,
+              "invalid configured durations cannot create an unbounded classifier")
     // Review of 446: the selection (RAM and the pinned store) is
     // LocalModelSelection's alone; the classifier asks that one model when the
     // live inventory lists it at its pinned digest, and never chooses again.
@@ -453,6 +473,19 @@ func runLocalRequestClassifierFixtures() throws {
     try check(order.calls == ["reading", "intent"] && late.outcome == "adopted" && late.answer?.intent == .selfTest &&
               late.intentOutcome == "confirmed" && (late.intentLatencyMS ?? 0) >= 550,
               "a self-test read late in the bound is still confirmed (its own bound): \(order.calls) \(late.intentOutcome ?? "nil")")
+    // In a catalog the confirmation is not an additional full allowance:
+    // 600 ms reading + 600 ms confirmation cannot exceed a 900 ms window.
+    order.calls = []
+    let sharedDeadline = CatalogReadingDeadline(minimum: 0.9, maximum: 0.9)
+    let catalogStarted = Date()
+    let catalogCut = run {
+        await L.classify("자 이제 네가 얼마나 잘하는지 보자", timeout: 1.0, inventory: installed, ask: never, readsIntent: true,
+                         askIntent: lateConfirming, askCheckIn: quietOther, readsSkills: true, askReading: lateReading,
+                         overallDeadline: sharedDeadline)
+    }
+    try check(catalogCut.answer?.intent == .other && catalogCut.intentOutcome == "unconfirmed_catalog_deadline" &&
+              Date().timeIntervalSince(catalogStarted) < 1.15,
+              "catalog confirmation shares the same absolute deadline, not a second full budget")
     order.calls = []
     let hung: L.AskFor = { _ in { _, _ in order.calls.append("intent"); try await Task.sleep(for: .seconds(30)); return #"{"intent":"self_test"}"# } }
     let hungStart = Date()
@@ -1271,5 +1304,65 @@ func runLocalRequestClassifierFixtures() throws {
     r3Stored(1_500, skills: nil)           // not the one-call reading
     try check(L.recordedFloorMS(directory: r3Store, model: "qwen3.5:9b") == 2_900,
               "the floor is the fastest adopted one-call reading of this model: \(String(describing: L.recordedFloorMS(directory: r3Store, model: "qwen3.5:9b")))")
+    let cutoff = CatalogReadingDeadline(minimum: 0.1, maximum: 0.6)
+    let cutoffStart = Date()
+    let cancelled = run {
+        let reader = Task {
+            await L.classify("회귀 테스트를 고쳐", timeout: 0.6, inventory: installed, ask: never, readsSkills: true,
+                askReading: { _ in { _, _ in try await Task.sleep(for: .seconds(30)); return readingJSON } },
+                overallDeadline: cutoff)
+        }
+        let watchdog = Task { if await cutoff.waitForCutoff() { reader.cancel() } }
+        cutoff.discoveryFinished()
+        let value = await reader.value
+        watchdog.cancel()
+        return value
+    }
+    try check(cancelled.outcome == "catalog_deadline" && cancelled.adopted == nil && Date().timeIntervalSince(cutoffStart) < 0.4,
+              "provider completion cancels unfinished reading and transport at the shared cutoff: \(cancelled.publicLine)")
+    let earlyTransportDeadline = CatalogReadingDeadline(minimum: 1, maximum: 1)
+    let earlyTransport = run {
+        await L.classify("회귀 테스트를 고쳐", timeout: 1, inventory: installed, ask: never, readsSkills: true,
+            askReading: { _ in { _, _ in throw RoutingOrderInterpreter.Failure.timeout } },
+            overallDeadline: earlyTransportDeadline)
+    }
+    try check(earlyTransport.outcome == "model_timeout" && earlyTransport.adopted == nil,
+              "a transport timeout before the catalog cutoff retains its real failure class")
+    // Discovery completes AFTER the bounded read has entered. Its original
+    // timer is still 600 ms away; this proves watchdog cancellation, not just
+    // a coincident bounded-call timer returning at 100 ms.
+    actor EnteredReading {
+        var continuation: CheckedContinuation<Void, Never>?
+        var entered = false
+        func enter() { entered = true; continuation?.resume(); continuation = nil }
+        func wait() async { if !entered { await withCheckedContinuation { continuation = $0 } } }
+    }
+    let enteredReading = EnteredReading()
+    let discoveredDuringRead = CatalogReadingDeadline(minimum: 0.1, maximum: 0.6)
+    let cancelledAfterDiscovery = run {
+        let reader = Task {
+            await L.classify("회귀 테스트를 고쳐", timeout: 0.6, inventory: installed, ask: never, readsSkills: true,
+                askReading: { _ in { _, _ in await enteredReading.enter(); try await Task.sleep(for: .seconds(30)); return readingJSON } },
+                overallDeadline: discoveredDuringRead)
+        }
+        let watchdog = Task { if await discoveredDuringRead.waitForCutoff() { reader.cancel() } }
+        await enteredReading.wait()
+        discoveredDuringRead.discoveryFinished()
+        let value = await reader.value
+        watchdog.cancel()
+        return value
+    }
+    try check(cancelledAfterDiscovery.outcome == "catalog_deadline" && cancelledAfterDiscovery.adopted == nil &&
+              cancelledAfterDiscovery.latencyMS < 400,
+              "discovery after read entry cancels the actual work ahead of its original timeout")
+    // Cancelling a watcher after a successful reading must not later cancel
+    // a reused task or leave its timer behind.
+    let stoppedWatcher = run {
+        let watcher = Task { await CatalogReadingDeadline(minimum: 10, maximum: 30).waitForCutoff() }
+        watcher.cancel()
+        let reached = await watcher.value
+        return L.Receipt(model: nil, answer: nil, outcome: reached ? "bad" : "watcher_cancelled", latencyMS: 0)
+    }
+    try check(stoppedWatcher.outcome == "watcher_cancelled", "successful catalog can cancel its deadline watcher immediately")
     print("Local request classifier fixtures: \(checks) checks OK; model calls 0")
 }

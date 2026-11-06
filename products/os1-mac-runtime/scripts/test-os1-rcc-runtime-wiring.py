@@ -838,9 +838,17 @@ check("RoutingOrderInterpreter.ollamaAsk(endpoint: endpoint, model: model, timeo
       "active: LocalModelSelection.Candidate = LocalModelSelection.active" in classifier_source and
       "public static let timeout: TimeInterval = 12" in classifier_source and
       'public static let keepAlive = "30m"' in classifier_source and
-      "URLSession" not in classifier_source and "public static let chatEndpoint = RoutingOrderInterpreter.endpoint" in classifier_source and
+      "URLSession(" not in classifier_source and "public static let chatEndpoint = RoutingOrderInterpreter.endpoint" in classifier_source and
       "inventory: { LocalRouterBridge.installedModelNames() }" in MAIN,
       "part 2: one Ollama client (the interpreter's), the machine's one model, a 12 s bound, resident 30 minutes")
+check("let readingDeadline = CatalogReadingDeadline()" in MAIN and
+      "deadline: readingDeadline" in MAIN and
+      "if await readingDeadline.waitForCutoff() { reading.cancel() }" in MAIN and
+      "readingDeadline.discoveryFinished()" in MAIN and
+      "overallDeadline: deadline" in MAIN and
+      "let transportTimeout = timeout + inventoryTimeout" in classifier_source and
+      "ollamaReadingAsk(timeout: transportTimeout)" in classifier_source,
+      "catalog reader uses one bounded discovery window, cancels at cutoff, and passes the bound into its HTTP transport")
 tier_route = section(RUNTIME, "function tierRouteCandidate(", "/** Null when something in an allowed scope can run;")
 check("export const DEEP_POLICY = 'reference_first';" in RUNTIME and
       "export const GRADED_LISTS = Object.freeze({" in RUNTIME and
@@ -1301,7 +1309,8 @@ check("export const ROUTING_POLICIES = Object.freeze(['law_446', 'law_447']);" i
 check('public static let checkInPromptVersion = "local_chk_v1_c7"' in classifier_source and
       'public static let intentSchemaJSON = #"{"type":"object","properties":{"intent":{"type":"string","enum":["self_test","other"]}},"required":["intent"]}"#' in classifier_source and
       'public static let checkInSchemaJSON = #"{"type":"object","properties":{"intent":{"type":"string","enum":["self_test","check_in","other"]}},"required":["intent"]}"#' in classifier_source and
-      "askCheckIn: @escaping AskFor = ollamaCheckInAsk()," in classifier_source and
+      "askCheckIn: AskFor? = nil," in classifier_source and
+      "let askCheckIn = askCheckIn ?? ollamaCheckInAsk(timeout: transportTimeout)" in classifier_source and
       ": try await askCheckIn(model)(checkInSystemPrompt, userMessage(text)) }" in classifier_source and
       "enumLines[1], enumLines[2], enumLines[3], skillLines[1], skillLines[2], intentLines[1]," in classifier_source and
       '"greetings and small talk; a bare liveness check such as \'are you there?\', \'너 되냐?\' or \'살아있어?\'; " +' in classifier_source and
@@ -1729,11 +1738,11 @@ check(swift_reading_keys is not None and core_reading_keys is not None and
 QUEUE = (ROOT / "Sources/OS1Context/LocalReadingQueue.swift").read_text()
 check("readsIntent: readsIntent, readsSkills: readsIntent,\n                                                        queue: .shared(home: home),\n                                                        floorMS: LocalRequestClassifier.recordedFloorMS(directory: directory," in MAIN and
       "switch await queue.turn(until: started.addingTimeInterval(timeout - floor), holderBound: 2 * timeout + loadTimeout + inventoryTimeout)" in classifier_source and
-      "loadTimeout: TimeInterval = coldLoadTimeout) async -> Receipt {" in classifier_source and
-      "resident: LocalRequestClassifier.ollamaResidency,\n                                                        load: LocalRequestClassifier.ollamaLoader)" in MAIN and
-      'outcome: "model_load_timeout"' in classifier_source and "let remaining = timeout - Date().timeIntervalSince(clock)" in classifier_source and
+      "overallDeadline: CatalogReadingDeadline? = nil) async -> Receipt {" in classifier_source and
+      "resident: LocalRequestClassifier.ollamaResidency,\n                                                        load: LocalRequestClassifier.ollamaLoader,\n                                                        overallDeadline: deadline)" in MAIN and
+      'outcome: "model_load_timeout"' in classifier_source and "let remaining = min(timeout - Date().timeIntervalSince(clock), overallDeadline?.remaining() ?? timeout)" in classifier_source and
       "timeout - Date().timeIntervalSince(started)" not in classifier_source and
-      "try await RoutingOrderInterpreter.bounded(timeout) {\n                            confirming ? try await askIntent(model)(intentSystemPrompt, userMessage(text))\n                                : try await askCheckIn(model)(checkInSystemPrompt, userMessage(text)) }" in classifier_source and
+      "try await RoutingOrderInterpreter.bounded(min(timeout, overallDeadline?.remaining() ?? timeout)) {\n                            confirming ? try await askIntent(model)(intentSystemPrompt, userMessage(text))\n                                : try await askCheckIn(model)(checkInSystemPrompt, userMessage(text)) }" in classifier_source and
       'outcome: "budget_below_floor"' in classifier_source and "public static func recordedFloorMS(" in classifier_source and
       'outcome: "queue_timeout"' in classifier_source and "let started = Date()" in classifier_source and
       "started = Date()" not in classifier_source.replace("let started = Date()", "") and

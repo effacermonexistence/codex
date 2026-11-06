@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Darwin
 
 /// Device-owned, content-addressed policy. Not a replacement for platform or
 /// backend permissions. The original is never silently replaced by its projection.
@@ -17,7 +18,38 @@ public struct OwnerPolicySnapshot: Codable, Equatable, Sendable {
     public static func digest(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
+    /// A live certifier publishes known policy changes/revocations before capture.
+    /// Its absence is legacy-compatible; its presence must be a private, intact
+    /// record. A transient Notes outage may retain the last-certified version,
+    /// but must never erase a previously observed invalid/change marker.
+    private struct RefreshStatus: Decodable {
+        let schema: Int
+        let outcome: String
+        let cacheBlocked: Bool
+        let observedAt: Double
+    }
+    private static func verifyRefreshStatus(root: URL, now: Date) throws {
+        let url = root.appendingPathComponent("refresh-status.json")
+        var info = stat()
+        if Darwin.lstat(url.path, &info) != 0 {
+            if errno == ENOENT { return }
+            throw Failure.invalid
+        }
+        guard (info.st_mode & S_IFMT) == S_IFREG, info.st_uid == getuid(),
+              (info.st_mode & 0o077) == 0, info.st_size > 0, info.st_size <= 4_096 else {
+            throw Failure.invalid
+        }
+        let data = try Data(contentsOf: url)
+        guard data.count <= 4_096 else { throw Failure.invalid }
+        let status = try JSONDecoder().decode(RefreshStatus.self, from: data)
+        guard status.schema == 1,
+              ["certified", "unavailable", "invalid", "observed_change"].contains(status.outcome),
+              status.observedAt.isFinite, status.observedAt > 0,
+              status.observedAt <= now.timeIntervalSince1970 + 60,
+              !status.cacheBlocked else { throw Failure.invalid }
+    }
     public static func load(root: URL, now: Date = Date()) throws -> Self? {
+        try verifyRefreshStatus(root: root, now: now)
         let url = root.appendingPathComponent("active.json")
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let data = try Data(contentsOf: url)

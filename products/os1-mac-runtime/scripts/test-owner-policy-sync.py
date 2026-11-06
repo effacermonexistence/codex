@@ -123,9 +123,19 @@ class Tests(unittest.TestCase):
     def test_fast_unsupported_and_error_fallback(self):
         self.seed_fast()
         for error in [OSError('unavailable'),ValueError('unsupported'),
-                      subprocess.CalledProcessError(1,'osascript'),subprocess.TimeoutExpired('osascript',20)]:
+                      subprocess.CalledProcessError(1,'osascript')]:
             self.fast_refresh(error=error)
             self.assertEqual((self.fast_reads,self.index_reads,self.exports),(1,1,0))
+    def test_timeout_does_not_fall_through_to_index_or_retry(self):
+        for error in [APPLE_EVENT_TIMEOUT, subprocess.TimeoutExpired('osascript',20)]:
+            self.seed_fast(); before=(self.root/'active.json').read_bytes()
+            with self.assertRaises(type(error)): self.fast_refresh(error=error)
+            self.assertEqual((self.fast_reads,self.index_reads,self.exports),(1,0,0))
+            self.assertEqual((self.root/'active.json').read_bytes(),before)
+            status=json.loads((self.root/'refresh-status.json').read_text())
+            self.assertEqual(status['outcome'],'unavailable')
+            self.assertFalse(status['cacheBlocked'])
+
     def test_fast_changed_time_full_capture_recheck(self):
         self.seed_fast();newer=FAST_ID+'\t101'
         self.fast_refresh('',[newer,newer])
@@ -181,9 +191,9 @@ class Tests(unittest.TestCase):
         tied=[(FAST_ID,100.025636),(OTHER_ID,100.999541)]
         self.assertEqual(selected(tied),[FAST_ID,OTHER_ID])
         with self.assertRaises(ValueError):m.latest_note('\n'.join(note+'\t'+str(int(date)) for note,date in tied))
-    # A Notes query that times out right after login (2026-10-05: two 15 s
-    # AppleEvent timeouts while Notes finished its iCloud start-up) is retried
-    # once; an integrity failure never is, and a second failure fails closed.
+    # A disconnected/not-running transport may retry once. A timeout must
+    # never send another immediate query to a potentially still-busy Notes app;
+    # integrity and permission failures remain fail-closed.
     def notes(self, answers, source=SOURCE):
         self.sleeps=[]; self.reports=[]; self.index_reads=0; self.exports=0; queue=iter(answers)
         def call(script):
@@ -202,7 +212,7 @@ class Tests(unittest.TestCase):
         return m.refresh(self.root, self.notes(answers, source), m.time.time, sleep=sleep,
                          clock=clock or (lambda: 0.0), report=self.reports.append)
     def test_transient_notes_failure_retries_once_then_certifies(self):
-        for error in [APPLE_EVENT_TIMEOUT, NOT_RUNNING, CONNECTION_INVALID, subprocess.TimeoutExpired('osascript', 20)]:
+        for error in [NOT_RUNNING, CONNECTION_INVALID]:
             self.capture(); record=json.loads((self.root/'active.json').read_text())
             result=self.retrying_refresh([error, INDEX])
             self.assertEqual((self.sleeps, self.index_reads, self.exports), ([15], 2, 0))
@@ -210,7 +220,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(len(self.reports), 1)
             self.assertIn('retrying once', self.reports[0])
     def test_transient_failure_before_first_capture_retries(self):
-        result=self.retrying_refresh([APPLE_EVENT_TIMEOUT, INDEX, INDEX])
+        result=self.retrying_refresh([NOT_RUNNING, INDEX, INDEX])
         self.assertEqual((self.sleeps, self.index_reads, self.exports), ([15], 3, 1))
         self.assertEqual(result['sourceSHA256'], m.sha(SOURCE+'\n'))
     def test_integrity_failure_is_never_retried(self):
@@ -232,12 +242,12 @@ class Tests(unittest.TestCase):
     def test_second_transient_failure_fails_closed(self):
         self.capture(); p=self.root/'active.json'; before=p.read_bytes()
         with self.assertRaises(subprocess.CalledProcessError):
-            self.retrying_refresh([APPLE_EVENT_TIMEOUT, APPLE_EVENT_TIMEOUT, INDEX])
+            self.retrying_refresh([NOT_RUNNING, CONNECTION_INVALID, INDEX])
         self.assertEqual((self.sleeps, self.index_reads, p.read_bytes()), ([15], 2, before))
-        with self.assertRaises(subprocess.CalledProcessError) as raised:
+        with self.assertRaises(subprocess.TimeoutExpired) as raised:
             self.retrying_refresh([subprocess.TimeoutExpired('osascript', 20), APPLE_EVENT_TIMEOUT, INDEX])
-        self.assertIn('retried once', m.failure_message(raised.exception, raised.exception.os1_retried))
-        self.assertEqual((self.sleeps, self.index_reads, p.read_bytes()), ([15], 2, before))
+        self.assertNotIn('retried once', m.failure_message(raised.exception, raised.exception.os1_retried))
+        self.assertEqual((self.sleeps, self.index_reads, p.read_bytes()), ([], 1, before))
     def test_retry_stays_inside_the_refresh_budget(self):
         self.capture(); p=self.root/'active.json'; before=p.read_bytes()
         ticks=[0.0, m.REFRESH_BUDGET_SECONDS-m.RETRY_DELAY_SECONDS-m.OSA_TIMEOUT_SECONDS+1]
@@ -265,7 +275,7 @@ class Tests(unittest.TestCase):
         now=[0.0]; calls=[]; sleeps=[]
         def run(text, timeout):
             calls.append(timeout)
-            raise APPLE_EVENT_TIMEOUT
+            raise NOT_RUNNING
         def sleep(seconds):
             sleeps.append(seconds); now[0]=m.REFRESH_BUDGET_SECONDS   # the retry wait used up the budget
         with self.assertRaises(m.RefreshBudgetExhausted) as raised:
@@ -290,11 +300,11 @@ class Tests(unittest.TestCase):
     def test_exhausted_budget_names_the_swallowed_notes_timeout(self):
         # 2026-10-05 review, reproduced with the module's own refresh and
         # bounded_osa on a simulated clock: a cached snapshot exists; the
-        # first attempt's cached certification times out (swallowed), INDEX
-        # answers slowly with a newer note, the capture times out (retried);
-        # after the 15 s wait the certification times out again (swallowed)
+        # first attempt's cached certification has a reconnect failure (swallowed), INDEX
+        # answers slowly with a newer note, the capture disconnects (retried);
+        # after the 15 s wait the certification disconnects again (swallowed)
         # and INDEX has 0.5 s left. Notes was queried four times; the cause
-        # must say Notes timed out, not that nothing was queried.
+        # must name the actual Notes disconnect, not say nothing was queried.
         self.capture([FAST_INDEX, FAST_INDEX])
         p=self.root/'active.json'; before=p.read_bytes()
         record=json.loads(before)
@@ -307,7 +317,7 @@ class Tests(unittest.TestCase):
                 if index_calls[0]==1:
                     now[0]+=19.5; log.append('index'); return newer
             now[0]+=timeout; log.append('capture' if 'plaintext' in text else 'cached-certification')
-            raise subprocess.TimeoutExpired('osascript', timeout)
+            raise CONNECTION_INVALID
         def sleep(seconds): now[0]+=seconds
         clock=lambda: now[0]
         with self.assertRaises(m.RefreshBudgetExhausted) as raised:
@@ -316,7 +326,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(log, ['cached-certification', 'index', 'capture', 'cached-certification'])
         self.assertTrue(raised.exception.os1_retried)
         message=m.failure_message(raised.exception, raised.exception.os1_retried)
-        self.assertTrue(message.startswith('RefreshBudgetExhausted: Notes query timed out (cached certification); '
+        self.assertTrue(message.startswith('RefreshBudgetExhausted: Notes query failed with osascript error -609 (cached certification); '
                                            'refresh time budget then exhausted before the index query'), message)
         self.assertNotIn('before querying Notes', message); self.assertIn('retried once', message)
         self.assertEqual(p.read_bytes(), before)
@@ -336,9 +346,9 @@ class Tests(unittest.TestCase):
         # The retry notice leads with the cause too.
         timeout=subprocess.CalledProcessError(1, ['/usr/bin/osascript'], output='',
             stderr=quoted.replace('Can’t get note id', 'AppleEvent timed out while reading note id').replace('(-1728)', '(-1712)')+'\n')
-        self.retrying_refresh([timeout, INDEX, INDEX])
+        self.retrying_refresh([NOT_RUNNING, INDEX, INDEX])
         self.assertEqual(len(self.reports), 1)
-        self.assertTrue(self.reports[0].startswith('osascript error -1712 (exit 1): '), self.reports[0])
+        self.assertTrue(self.reports[0].startswith('osascript error -600 (exit 1): '), self.reports[0])
         self.assertIn('retrying once', self.reports[0])
         # A stderr line far longer than the bound keeps its end, where the code is.
         flood=subprocess.CalledProcessError(1, ['/usr/bin/osascript'], output='', stderr='x'*900+' (-1743)\n')

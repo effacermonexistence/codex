@@ -1,6 +1,47 @@
 import CryptoKit
 import Foundation
 
+/// The catalog can spend time already required by its independent provider
+/// discovery on the local reading, but never wait indefinitely for either.
+/// All times are monotonic uptime, not wall-clock notification timestamps.
+/// Until discovery finishes the ceiling applies; afterwards the cutoff is
+/// max(start + minimum, discoveryFinished), capped at start + maximum.
+/// The host cancels its reading task when `waitForCutoff` returns true.
+public final class CatalogReadingDeadline: @unchecked Sendable {
+    public let startedAt: TimeInterval
+    public let minimum: TimeInterval
+    public let maximum: TimeInterval
+    private let lock = NSLock()
+    private var discoveredAt: TimeInterval?
+
+    public init(startedAt: TimeInterval = ProcessInfo.processInfo.systemUptime,
+                minimum: TimeInterval = LocalRequestClassifier.timeout, maximum: TimeInterval = 30) {
+        self.startedAt = startedAt
+        self.minimum = minimum.isFinite ? max(0, minimum) : LocalRequestClassifier.timeout
+        self.maximum = maximum.isFinite ? max(self.minimum, maximum) : max(self.minimum, 30)
+    }
+    public func discoveryFinished(at: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        lock.lock(); defer { lock.unlock() }
+        // First completion is authoritative; repeated notifications cannot extend a deadline.
+        if discoveredAt == nil { discoveredAt = max(startedAt, at) }
+    }
+    public func remaining(at: TimeInterval = ProcessInfo.processInfo.systemUptime) -> TimeInterval {
+        lock.lock(); let observed = discoveredAt; lock.unlock()
+        let cutoff = min(startedAt + maximum, max(startedAt + minimum, observed ?? startedAt + maximum))
+        return max(0, cutoff - at)
+    }
+    /// `false` means the watcher itself was cancelled (e.g. reading already returned).
+    public func waitForCutoff() async -> Bool {
+        while !Task.isCancelled {
+            let left = remaining()
+            if left <= 0 { return true }
+            do { try await Task.sleep(for: .seconds(min(0.05, left)), tolerance: .milliseconds(5), clock: .continuous) }
+            catch { return false }
+        }
+        return false
+    }
+}
+
 /// Build 441 part 2 (owner order 2026-10-27): the owner's request read by the
 /// LOCAL model. It is free (no subscription quota) and it was installed for
 /// this job. The keyword `RequestProfile` cannot read "QMGR 통합하게 스키마 좀
@@ -587,49 +628,49 @@ public enum LocalRequestClassifier {
     public typealias AskFor = @Sendable (_ model: String) -> RoutingOrderInterpreter.Ask
 
     /// The live classification call (the shared Ollama client).
-    public static func ollamaAsk(endpoint: URL = chatEndpoint) -> AskFor {
+    public static func ollamaAsk(endpoint: URL = chatEndpoint, timeout: TimeInterval = timeout) -> AskFor {
         { model in
             RoutingOrderInterpreter.ollamaAsk(endpoint: endpoint, model: model, timeout: timeout, schema: schemaJSON,
                                               maximumTokens: maximumAnswerTokens, keepAlive: keepAlive)
         }
     }
     /// DESIGN-4 §9: the domain call through the same client.
-    public static func ollamaDomainAsk(endpoint: URL = chatEndpoint) -> AskFor {
+    public static func ollamaDomainAsk(endpoint: URL = chatEndpoint, timeout: TimeInterval = timeout) -> AskFor {
         { model in
             RoutingOrderInterpreter.ollamaAsk(endpoint: endpoint, model: model, timeout: timeout, schema: domainSchemaJSON,
                                               maximumTokens: maximumDomainTokens, keepAlive: keepAlive)
         }
     }
     /// Build 446: the subject call through the same client.
-    public static func ollamaSubjectAsk(endpoint: URL = chatEndpoint) -> AskFor {
+    public static func ollamaSubjectAsk(endpoint: URL = chatEndpoint, timeout: TimeInterval = timeout) -> AskFor {
         { model in
             RoutingOrderInterpreter.ollamaAsk(endpoint: endpoint, model: model, timeout: timeout, schema: subjectSchemaJSON,
                                               maximumTokens: maximumSubjectTokens, keepAlive: keepAlive)
         }
     }
     /// Review of 449: the skills call through the same client.
-    public static func ollamaSkillsAsk(endpoint: URL = chatEndpoint) -> AskFor {
+    public static func ollamaSkillsAsk(endpoint: URL = chatEndpoint, timeout: TimeInterval = timeout) -> AskFor {
         { model in
             RoutingOrderInterpreter.ollamaAsk(endpoint: endpoint, model: model, timeout: timeout, schema: skillsSchemaJSON,
                                               maximumTokens: maximumSkillsTokens, keepAlive: keepAlive)
         }
     }
     /// Ship round of 449: the one reading call through the same client.
-    public static func ollamaReadingAsk(endpoint: URL = chatEndpoint) -> AskFor {
+    public static func ollamaReadingAsk(endpoint: URL = chatEndpoint, timeout: TimeInterval = timeout) -> AskFor {
         { model in
             RoutingOrderInterpreter.ollamaAsk(endpoint: endpoint, model: model, timeout: timeout, schema: readingSchemaJSON,
                                               maximumTokens: maximumReadingTokens, keepAlive: keepAlive)
         }
     }
     /// Build 447: the intent call through the same client.
-    public static func ollamaIntentAsk(endpoint: URL = chatEndpoint) -> AskFor {
+    public static func ollamaIntentAsk(endpoint: URL = chatEndpoint, timeout: TimeInterval = timeout) -> AskFor {
         { model in
             RoutingOrderInterpreter.ollamaAsk(endpoint: endpoint, model: model, timeout: timeout, schema: intentSchemaJSON,
                                               maximumTokens: maximumIntentTokens, keepAlive: keepAlive)
         }
     }
     /// Owner order 2026-11-04: the check-in call through the same client.
-    public static func ollamaCheckInAsk(endpoint: URL = chatEndpoint) -> AskFor {
+    public static func ollamaCheckInAsk(endpoint: URL = chatEndpoint, timeout: TimeInterval = timeout) -> AskFor {
         { model in
             RoutingOrderInterpreter.ollamaAsk(endpoint: endpoint, model: model, timeout: timeout, schema: checkInSchemaJSON,
                                               maximumTokens: maximumCheckInTokens, keepAlive: keepAlive)
@@ -667,26 +708,42 @@ public enum LocalRequestClassifier {
     /// `subject` nil: the status rail then stands, as in build 445.
     public static func classify(_ request: String, timeout: TimeInterval = timeout,
                                 inventory: @escaping Inventory,
-                                ask: @escaping AskFor = ollamaAsk(),
-                                askDomain: @escaping AskFor = ollamaDomainAsk(),
+                                ask: AskFor? = nil,
+                                askDomain: AskFor? = nil,
                                 hints: [LocalClassifierHints.Hint] = LocalClassifierHints.compiled,
                                 statusHeard: Bool = false,
-                                askSubject: @escaping AskFor = ollamaSubjectAsk(),
+                                askSubject: AskFor? = nil,
                                 readsIntent: Bool = false,
-                                askIntent: @escaping AskFor = ollamaIntentAsk(),
-                                askCheckIn: @escaping AskFor = ollamaCheckInAsk(),
+                                askIntent: AskFor? = nil,
+                                askCheckIn: AskFor? = nil,
                                 readsSkills: Bool = false,
-                                askSkills: @escaping AskFor = ollamaSkillsAsk(),
-                                askReading: @escaping AskFor = ollamaReadingAsk(),
+                                askSkills: AskFor? = nil,
+                                askReading: AskFor? = nil,
                                 active: LocalModelSelection.Candidate = LocalModelSelection.active,
                                 queue: LocalReadingQueue? = nil, floorMS: Int? = nil,
                                 resident: Residency? = nil, load: Loader? = nil,
-                                loadTimeout: TimeInterval = coldLoadTimeout) async -> Receipt {
+                                loadTimeout: TimeInterval = coldLoadTimeout,
+                                overallDeadline: CatalogReadingDeadline? = nil) async -> Receipt {
         let started = Date()
+        // Outer bounds own the deadline. Keep URLSession's resource timeout
+        // outside it, rather than silently retaining the factory's old 12 s.
+        let transportTimeout = timeout + inventoryTimeout
+        let ask = ask ?? ollamaAsk(timeout: transportTimeout)
+        let askDomain = askDomain ?? ollamaDomainAsk(timeout: transportTimeout)
+        let askSubject = askSubject ?? ollamaSubjectAsk(timeout: transportTimeout)
+        let askIntent = askIntent ?? ollamaIntentAsk(timeout: transportTimeout)
+        let askCheckIn = askCheckIn ?? ollamaCheckInAsk(timeout: transportTimeout)
+        let askSkills = askSkills ?? ollamaSkillsAsk(timeout: transportTimeout)
+        let askReading = askReading ?? ollamaReadingAsk(timeout: transportTimeout)
         func elapsed() -> Int { max(0, Int(Date().timeIntervalSince(started) * 1000)) }
         func failure(_ error: Error) -> String {
+            if error is CancellationError { return overallDeadline == nil ? "cancelled" : "catalog_deadline" }
             switch error as? RoutingOrderInterpreter.Failure {
-            case .timeout?: return "model_timeout"
+            case .timeout?:
+                // The bounded-call timer and catalog cancellation can finish
+                // together. Report the same controlling deadline whichever
+                // scheduler wins; an earlier transport timeout stays distinct.
+                return overallDeadline.map { $0.remaining() <= 0 } == true ? "catalog_deadline" : "model_timeout"
             case .modelNotReady?: return "model_not_ready"
             case .transport(let detail)?: return "model_transport:" + detail
             case nil: return "model_error"
@@ -730,6 +787,11 @@ public enum LocalRequestClassifier {
             }
         }
         defer { turn?.release() }
+        if Task.isCancelled {
+            var cut = Receipt(model: model, answer: nil, outcome: overallDeadline == nil ? "cancelled" : "catalog_deadline", latencyMS: elapsed())
+            cut.queueMS = waitedMS
+            return cut
+        }
         // Build 449 live check: a model Ollama does not hold in memory (it
         // unloaded `keepAlive` after its last use, or overnight) is loaded
         // first, on this turn, with a bound of its own (`loadTimeout`, default
@@ -754,8 +816,9 @@ public enum LocalRequestClassifier {
         // The reading's clock: its start, moved past the load.
         let clock = started.addingTimeInterval(Double(loadedMS ?? 0) / 1000)
         func queued(_ receipt: Receipt) -> Receipt { var copy = receipt; copy.queueMS = waitedMS; copy.loadMS = loadedMS; return copy }
-        let remaining = timeout - Date().timeIntervalSince(clock)
-        guard remaining > 0 else { return queued(Receipt(model: model, answer: nil, outcome: "model_timeout", latencyMS: elapsed())) }
+        let remaining = min(timeout - Date().timeIntervalSince(clock), overallDeadline?.remaining() ?? timeout)
+        guard remaining > 0 else { return queued(Receipt(model: model, answer: nil,
+            outcome: overallDeadline.map { $0.remaining() <= 0 } == true ? "catalog_deadline" : "model_timeout", latencyMS: elapsed())) }
         guard floor <= 0 || remaining >= floor else {
             return queued(Receipt(model: model, answer: nil, outcome: "budget_below_floor", latencyMS: elapsed()))
         }
@@ -810,7 +873,7 @@ public enum LocalRequestClassifier {
                     let confirming = read == .selfTest
                     var called: Intent? = nil
                     do {
-                        let rawIntent = try await RoutingOrderInterpreter.bounded(timeout) {
+                        let rawIntent = try await RoutingOrderInterpreter.bounded(min(timeout, overallDeadline?.remaining() ?? timeout)) {
                             confirming ? try await askIntent(model)(intentSystemPrompt, userMessage(text))
                                 : try await askCheckIn(model)(checkInSystemPrompt, userMessage(text)) }
                         called = decodeIntent(rawIntent)
@@ -839,7 +902,7 @@ public enum LocalRequestClassifier {
             receipt.answer = answer
             if needsSubject(answer, statusHeard: statusHeard) {
                 let subjectStarted = Date()
-                let left = timeout - Date().timeIntervalSince(clock)
+                let left = min(timeout - Date().timeIntervalSince(clock), overallDeadline?.remaining() ?? timeout)
                 if left <= 0 {
                     receipt.subjectOutcome = "model_timeout"; receipt.subjectLatencyMS = 0
                 } else {
@@ -871,7 +934,7 @@ public enum LocalRequestClassifier {
         // asks for no skills.
         if needsIntent(answer, readsIntent: readsIntent) {
             let intentStarted = Date()
-            let intentLeft = timeout - Date().timeIntervalSince(clock)
+            let intentLeft = min(timeout - Date().timeIntervalSince(clock), overallDeadline?.remaining() ?? timeout)
             if intentLeft <= 0 {
                 receipt.intentOutcome = "model_timeout"; receipt.intentLatencyMS = 0
             } else {
@@ -897,7 +960,7 @@ public enum LocalRequestClassifier {
             } else {
                 receipt.hintCount = matched.count
                 let skillsStarted = Date()
-                let left = timeout - Date().timeIntervalSince(clock)
+                let left = min(timeout - Date().timeIntervalSince(clock), overallDeadline?.remaining() ?? timeout)
                 if left <= 0 {
                     receipt.skillsOutcome = "model_timeout"; receipt.skillsLatencyMS = 0
                 } else {
@@ -919,7 +982,7 @@ public enum LocalRequestClassifier {
             receipt.hintCount = matched.count
             let domainStarted = Date()
             func domainMS() -> Int { max(0, Int(Date().timeIntervalSince(domainStarted) * 1000)) }
-            let left = timeout - Date().timeIntervalSince(clock)
+            let left = min(timeout - Date().timeIntervalSince(clock), overallDeadline?.remaining() ?? timeout)
             if left <= 0 {
                 receipt.domainOutcome = "model_timeout"; receipt.domainLatencyMS = 0
             } else {
@@ -938,7 +1001,7 @@ public enum LocalRequestClassifier {
         // Build 446: the subject of a status-shaped request the reading would clear.
         if needsSubject(answer, statusHeard: statusHeard) {
             let subjectStarted = Date()
-            let left = timeout - Date().timeIntervalSince(clock)
+            let left = min(timeout - Date().timeIntervalSince(clock), overallDeadline?.remaining() ?? timeout)
             if left <= 0 {
                 receipt.subjectOutcome = "model_timeout"; receipt.subjectLatencyMS = 0
             } else {
