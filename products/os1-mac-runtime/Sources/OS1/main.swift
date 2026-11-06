@@ -20449,12 +20449,18 @@ func rccLocalClassification(taskID: String, requestSHA256: String, request: Stri
     // chat or explanation reading, whose check_in Core answers locally),
     // and a model Ollama does not hold in memory is loaded first (its own
     // bound), so the owner's first request after an idle unload is read.
-    let receipt = await LocalRequestClassifier.classify(request, timeout: deadline?.maximum ?? LocalRequestClassifier.timeout,
+    // Every stage uses the admitted bound. A shorter hard-coded HTTP timeout
+    // must not silently cut confirmation while its outer bound still allows it.
+    // Actual UI 2026-11-06: the 12 s HTTP cap cut confirmation after a 29.8 s
+    // reading and escalated a bare check-in. Preserve the independent finite
+    // stage, using the same admitted transport ceiling as its verifier.
+    let stageTimeout = deadline?.maximum ?? LocalRequestClassifier.timeout
+    let receipt = await LocalRequestClassifier.classify(request, timeout: stageTimeout,
                                                         inventory: { LocalRouterBridge.installedModelNames() },
                                                         hints: hints.hints, statusHeard: statusHeard,
                                                         readsIntent: readsIntent,
-                                                        askIntent: LocalRequestClassifier.ollamaIntentAsk(timeout: LocalRequestClassifier.timeout),
-                                                        askCheckIn: LocalRequestClassifier.ollamaCheckInAsk(timeout: LocalRequestClassifier.timeout),
+                                                        askIntent: LocalRequestClassifier.ollamaIntentAsk(timeout: stageTimeout),
+                                                        askCheckIn: LocalRequestClassifier.ollamaCheckInAsk(timeout: stageTimeout),
                                                         readsSkills: readsIntent,
                                                         queue: .shared(home: home),
                                                         floorMS: LocalRequestClassifier.recordedFloorMS(directory: directory,

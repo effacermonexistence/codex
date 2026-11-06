@@ -1790,5 +1790,5 @@ check("export function catalogProbesDeferred(catalog) {" in RUNTIME and
       RUNTIME.index("// The task the plan binds: the submitted one"),
       "Core binds the full catalog after the local answers and before it plans anything else")
 
-check("let readingWatchdog = !lawReads ? localReading.map" in MAIN and "askCheckIn: LocalRequestClassifier.ollamaCheckInAsk(timeout: LocalRequestClassifier.timeout)" in MAIN and "askIntent: LocalRequestClassifier.ollamaIntentAsk(timeout: LocalRequestClassifier.timeout)" in MAIN, "law reading retains separately bounded 12-second confirmation transport; no shared watchdog can consume it")
+check("let readingWatchdog = !lawReads ? localReading.map" in MAIN and "let stageTimeout = deadline?.maximum ?? LocalRequestClassifier.timeout" in MAIN and "askCheckIn: LocalRequestClassifier.ollamaCheckInAsk(timeout: stageTimeout)" in MAIN and "askIntent: LocalRequestClassifier.ollamaIntentAsk(timeout: stageTimeout)" in MAIN, "law confirmation uses its admitted finite stage ceiling, without a hidden shorter HTTP cap or shared watchdog")
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")
