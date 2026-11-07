@@ -20516,8 +20516,23 @@ func rccLocalClassification(taskID: String, requestSHA256: String, request: Stri
     // reading and escalated a bare check-in. Preserve the independent finite
     // stage, using the same admitted transport ceiling as its verifier.
     let stageTimeout = deadline?.maximum ?? LocalRequestClassifier.timeout
+    // Build 449 live check (2026-11-06, after a restart, 16 GiB under swap):
+    // the inventory read is a stage too. Its 1.5 s cap read a loopback Ollama
+    // that answered slowly as absent ("ollama_unavailable", 1541 and 1563 ms),
+    // and "야 너 되냐 지금?" went unread to the reference twice (23-26k
+    // tokens each). It now gets the reading's admitted bound (the legacy
+    // reader's shared window caps it); a refused connection still fails at
+    // once. Run off the cooperative pool: the read waits on a semaphore.
+    let inventoryDeadline = readsIntent ? nil : deadline
     let receipt = await LocalRequestClassifier.classify(request, timeout: stageTimeout,
-                                                        inventory: { LocalRouterBridge.installedModelNames() },
+                                                        inventory: {
+                                                            let bound = max(0.1, min(stageTimeout, inventoryDeadline?.remaining() ?? stageTimeout))
+                                                            return await withCheckedContinuation { done in
+                                                                DispatchQueue.global(qos: .userInitiated).async {
+                                                                    done.resume(returning: LocalRouterBridge.installedModelNames(timeout: bound))
+                                                                }
+                                                            }
+                                                        },
                                                         hints: hints.hints, statusHeard: statusHeard,
                                                         readsIntent: readsIntent,
                                                         askIntent: LocalRequestClassifier.ollamaIntentAsk(timeout: stageTimeout),

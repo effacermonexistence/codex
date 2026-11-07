@@ -839,8 +839,15 @@ check("RoutingOrderInterpreter.ollamaAsk(endpoint: endpoint, model: model, timeo
       "public static let timeout: TimeInterval = 12" in classifier_source and
       'public static let keepAlive = "30m"' in classifier_source and
       "URLSession(" not in classifier_source and "public static let chatEndpoint = RoutingOrderInterpreter.endpoint" in classifier_source and
-      "inventory: { LocalRouterBridge.installedModelNames() }" in MAIN,
+      "done.resume(returning: LocalRouterBridge.installedModelNames(timeout: bound))" in MAIN,
       "part 2: one Ollama client (the interpreter's), the machine's one model, a 12 s bound, resident 30 minutes")
+# Build 449 live check (2026-11-06): the catalog reader's inventory read gets
+# the reading's admitted bound (the legacy shared window caps it), not the
+# 1.5 s default that read a slow loopback Ollama as absent.
+check("let inventoryDeadline = readsIntent ? nil : deadline" in MAIN and
+      "let bound = max(0.1, min(stageTimeout, inventoryDeadline?.remaining() ?? stageTimeout))" in MAIN and
+      "inventory: { LocalRouterBridge.installedModelNames() }" not in MAIN,
+      "catalog reader's inventory read uses the admitted stage bound, off the cooperative pool")
 check("let readingDeadline = CatalogReadingDeadline(minimum: lawReads ? 30 : LocalRequestClassifier.timeout," in MAIN and
       "deadline: readingDeadline" in MAIN and
       "if await readingDeadline.waitForCutoff() { reading.cancel() }" in MAIN and
