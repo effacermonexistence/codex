@@ -886,11 +886,16 @@ check("export function localWorkerStyle(ticket)" in PLUGIN and "style: localWork
       'node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-local-surface.test.mjs"' in RELEASE and
       (ROOT / "scripts/fixtures/openclaw-rcc-local-surface.test.mjs").is_file(),
       "part 3: an Auto local chat ticket is answered conversationally; explicit routes and arithmetic keep the exact prompt (release-gated)")
-check("await self?.keepRequestClassifierWarm()" in APP and APP.count("await self?.keepRequestClassifierWarm()") == 2 and
-      "LocalRequestClassifier.keepWarm(idle: idle, memoryPressure: pressure, lastOwnerActivity: activity, now: now," in APP and
-      "ownerActivityAt = submitTimestamp" in APP and "public static func ollamaLoad(model: String, keepAlive: String" in
+# Owner order 2026-11-06: OS-1 on means the reader's model on. The App loads
+# it first thing at launch and checks it every minute on its own loop (the
+# frontier poll no longer carries it); owner activity is no longer a gate.
+check("await self?.keepRequestClassifierWarm()" in APP and APP.count("await self?.keepRequestClassifierWarm()") == 1 and
+      "classifierWarmTask = Task { [weak self] in" in APP and
+      "try? await Task.sleep(for: .seconds(LocalRequestClassifier.warmPollInterval))" in APP and
+      "LocalRequestClassifier.keepWarm(idle: idle, memoryPressure: pressure, now: now," in APP and
+      "ownerActivityAt" not in APP and "public static func ollamaLoad(model: String, keepAlive: String" in
       (ROOT / "Sources/OS1Context/RoutingOrderInterpreter.swift").read_text(),
-      "part 3: the frontier monitor's poll keeps the classifier warm (no new loop), through the one Ollama client")
+      "the App keeps the reader's model resident from launch on its own one-minute loop, through the one Ollama client")
 # Build 441 review: both idle jobs use the self-update gate's busy predicate
 # (runs, starts, a stop, a Fleet job) at the start and again before they act.
 check("func idleJobsBusy() -> Bool {" in APP and

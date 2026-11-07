@@ -10242,10 +10242,9 @@ private final class SessionStore: ObservableObject {
     /// In-process guard for the daily list-price refresh: one attempt a day
     /// even when its receipt could not be written.
     private var modelPriceRefreshAttemptedAt: Date?
-    /// Build 441 part 3: when the owner last used OS-1 here (opened the App or
-    /// sent a request); the local request classifier stays warm only within
-    /// `LocalRequestClassifier.warmActivityWindow` of it.
-    private var ownerActivityAt: Date?
+    /// Owner order 2026-11-06: the local reader's model loads as the App
+    /// starts and stays resident while it runs (`keepRequestClassifierWarm`).
+    private var classifierWarmTask: Task<Void, Never>?
 
     let voiceDictation: VoiceDictationController
 
@@ -10295,17 +10294,24 @@ private final class SessionStore: ObservableObject {
         if storageRoot == nil {
             let monitor = FrontierNewsMonitor()
             frontierMonitor = monitor
-            ownerActivityAt = Date()
+            // Owner order 2026-11-06 ("OS-1 이 켜지면 로컬 모델도 같이 켜져야지"):
+            // the local reader's model loads first thing at launch, not after
+            // the frontier fetch, and is checked every minute while the App runs.
+            classifierWarmTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    await self?.keepRequestClassifierWarm()
+                    try? await Task.sleep(for: .seconds(LocalRequestClassifier.warmPollInterval))
+                    guard self != nil else { return }
+                }
+            }
             frontierMonitorTask = Task { [weak self] in
                 await self?.refreshFrontierSignals()
                 await self?.refreshModelPricesIfDue()
-                await self?.keepRequestClassifierWarm()
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(FrontierNewsMonitor.defaultPollInterval))
                     guard !Task.isCancelled, self != nil else { return }
                     await self?.refreshFrontierSignals()
                     await self?.refreshModelPricesIfDue()
-                    await self?.keepRequestClassifierWarm()
                 }
             }
         }
@@ -10388,19 +10394,20 @@ private final class SessionStore: ObservableObject {
         if report.receipt.outcome == ModelPriceRefresh.deferredOutcome { modelPriceRefreshAttemptedAt = nil }
     }
 
-    /// Build 441 part 3: the local request classifier kept resident while the
-    /// owner uses OS-1, on the frontier monitor's poll (no new loop), only
-    /// while nothing runs (`idleJobsBusy`, at the start and again just before
-    /// the load) and memory pressure is normal (`LocalRequestClassifier.keepWarm`).
+    /// The local request classifier kept resident while the App runs (owner
+    /// order 2026-11-06; build 441 part 3 kept it only within two hours of the
+    /// owner's activity and only under normal memory pressure). A running task
+    /// (`idleJobsBusy`, at the start and again just before the load; its own
+    /// reading loads the model) or critical memory pressure postpones the
+    /// load to the next minute (`LocalRequestClassifier.keepWarm`).
     /// The Ollama reads and the one no-generation load run off the main actor;
     /// a load's receipt line goes to this process's stderr.
     func keepRequestClassifierWarm(now: Date = Date()) async {
         guard customStorageRoot == nil else { return }
         let idle = !idleJobsBusy()
         let pressure = memoryPressureSampler()
-        let activity = ownerActivityAt
         let receipt = await Task.detached(priority: .utility) {
-            await LocalRequestClassifier.keepWarm(idle: idle, memoryPressure: pressure, lastOwnerActivity: activity, now: now,
+            await LocalRequestClassifier.keepWarm(idle: idle, memoryPressure: pressure, now: now,
                                                   stillIdle: { @MainActor [weak self] in
                                                       guard let self else { return false }
                                                       return !self.idleJobsBusy()
@@ -11727,7 +11734,6 @@ private final class SessionStore: ObservableObject {
     func send() {
         refreshRunAdmissionPressure()
         let submitTimestamp = Date()
-        ownerActivityAt = submitTimestamp
         // Permission is not a recording. Finalization/transcription, however,
         // accepts one send intent instead of dropping an immediate Return.
         guard voiceDictation.phase != .authorizing else { return }

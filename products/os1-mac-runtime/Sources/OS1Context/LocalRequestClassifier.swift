@@ -1098,10 +1098,24 @@ public enum LocalRequestClassifier {
     // (an explicit local route, a local chat answer) costs the next
     // classification one reload (about 4-5 s from the page cache), which the
     // 12 s bound still admits.
+    //
+    // Owner order 2026-11-06 ("OS-1 이 켜지면 로컬 모델도 같이 켜져야지"):
+    // the activity window and the normal-pressure gate are gone. After a
+    // restart the reader's model was not resident, and memory-pressured cold
+    // loads past the 20 s bound sent "야 너 되냐 지금?" unread to the
+    // reference (23-26k tokens each). The App now loads the model as it
+    // starts and keeps it resident while it runs, on its own loop
+    // (`warmPollInterval`). Only a running task (whose own reading loads the
+    // model) and critical memory pressure (where the kernel starts ending
+    // the owner's apps) postpone a load, to the next minute.
 
-    /// The owner activity that keeps the classifier warm.
-    public static let warmActivityWindow: TimeInterval = 2 * 3600
-    /// Residency left below which the poll extends it (twice the 5-minute poll).
+    /// The App's warm-keeping cadence. Clients that send no keep_alive get the
+    /// server default (this Mac's Ollama: OLLAMA_KEEP_ALIVE=5m), so the model
+    /// can be left with five minutes; a one-minute check with the
+    /// `warmRefreshMargin` below re-extends every such expiry before it lapses.
+    public static let warmPollInterval: TimeInterval = 60
+    /// Residency left below which the poll extends it (twice the server's
+    /// five-minute default keep-alive).
     public static let warmRefreshMargin: TimeInterval = 10 * 60
 
     /// What the poll does this time, and why.
@@ -1110,23 +1124,19 @@ public enum LocalRequestClassifier {
         case load(model: String, refresh: Bool)
     }
     /// The host facts alone: why no load may happen now, or nil.
-    static func warmGate(idle: Bool, memoryPressure: RunAdmission.MemoryPressure, lastOwnerActivity: Date?,
-                         now: Date) -> String? {
+    static func warmGate(idle: Bool, memoryPressure: RunAdmission.MemoryPressure) -> String? {
         guard idle else { return "busy" }
-        guard memoryPressure == .normal else { return "memory_pressure" }
-        guard let activity = lastOwnerActivity, now >= activity, now.timeIntervalSince(activity) <= warmActivityWindow else {
-            return "owner_inactive"
-        }
+        guard memoryPressure != .critical else { return "memory_pressure" }
         return nil
     }
-    /// The pure decision: nothing runs, normal memory pressure, the owner
-    /// active within the window, an installed classifier model, and that model
-    /// not resident for at least `warmRefreshMargin` more.
-    public static func warmDecision(idle: Bool, memoryPressure: RunAdmission.MemoryPressure, lastOwnerActivity: Date?,
+    /// The pure decision: nothing runs, memory pressure below critical, an
+    /// installed classifier model, and that model not resident for at least
+    /// `warmRefreshMargin` more.
+    public static func warmDecision(idle: Bool, memoryPressure: RunAdmission.MemoryPressure,
                                     installed: [String]?, loaded: [RoutingOrderInterpreter.LoadedModel]?,
                                     now: Date = Date(),
                                     active: LocalModelSelection.Candidate = LocalModelSelection.active) -> WarmDecision {
-        if let reason = warmGate(idle: idle, memoryPressure: memoryPressure, lastOwnerActivity: lastOwnerActivity, now: now) {
+        if let reason = warmGate(idle: idle, memoryPressure: memoryPressure) {
             return .skip(reason)
         }
         guard let installed, let loaded else { return .skip("ollama_unavailable") }
@@ -1157,7 +1167,7 @@ public enum LocalRequestClassifier {
     /// review: `stillIdle` is the host's busy gate asked again just before the
     /// load (a run that started during the reads wins: no load); a load already
     /// under way is not cancelled.
-    public static func keepWarm(idle: Bool, memoryPressure: RunAdmission.MemoryPressure, lastOwnerActivity: Date?,
+    public static func keepWarm(idle: Bool, memoryPressure: RunAdmission.MemoryPressure,
                                 now: Date = Date(),
                                 installed: @Sendable () async -> [String]? = { await RoutingOrderInterpreter.ollamaInstalledModels() },
                                 loaded: @Sendable () async -> [RoutingOrderInterpreter.LoadedModel]? = {
@@ -1165,10 +1175,10 @@ public enum LocalRequestClassifier {
                                 stillIdle: @Sendable () async -> Bool = { true },
                                 load: @Sendable (String) async -> Bool = { model in
                                     await RoutingOrderInterpreter.ollamaLoad(model: model, keepAlive: LocalRequestClassifier.keepAlive) }) async -> WarmReceipt {
-        if let reason = warmGate(idle: idle, memoryPressure: memoryPressure, lastOwnerActivity: lastOwnerActivity, now: now) {
+        if let reason = warmGate(idle: idle, memoryPressure: memoryPressure) {
             return WarmReceipt(decision: .skip(reason), loaded: nil, latencyMS: 0)
         }
-        let decision = warmDecision(idle: idle, memoryPressure: memoryPressure, lastOwnerActivity: lastOwnerActivity,
+        let decision = warmDecision(idle: idle, memoryPressure: memoryPressure,
                                     installed: await installed(), loaded: await loaded(), now: now)
         guard case .load(let model, _) = decision else { return WarmReceipt(decision: decision, loaded: nil, latencyMS: 0) }
         guard await stillIdle() else { return WarmReceipt(decision: .skip("busy"), loaded: nil, latencyMS: 0) }

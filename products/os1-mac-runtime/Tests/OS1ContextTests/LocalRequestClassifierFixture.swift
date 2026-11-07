@@ -1023,14 +1023,15 @@ func runLocalRequestClassifierFixtures() throws {
     // ---- Build 441 part 3: the classifier kept warm (pure decision, fake Ollama).
     let now = Date()
     typealias LM = RoutingOrderInterpreter.LoadedModel
-    func decide(idle: Bool = true, pressure: RunAdmission.MemoryPressure = .normal, activity: Date? = now,
+    func decide(idle: Bool = true, pressure: RunAdmission.MemoryPressure = .normal,
                 installed: [String]? = ["qwen3.5:4b", "qwen3.5:9b"], loaded: [LM]? = []) -> L.WarmDecision {
-        L.warmDecision(idle: idle, memoryPressure: pressure, lastOwnerActivity: activity, installed: installed, loaded: loaded, now: now)
+        L.warmDecision(idle: idle, memoryPressure: pressure, installed: installed, loaded: loaded, now: now)
     }
-    try check(L.warmActivityWindow == 7200 && L.warmRefreshMargin == 600, "warm within two hours of the owner; refresh with 10 minutes left")
-    try check(decide() == .load(model: "qwen3.5:9b", refresh: false), "idle, normal, active, not resident: load the 9B")
+    try check(L.warmPollInterval == 60 && L.warmRefreshMargin == 600,
+              "owner order 2026-11-06: checked every minute while the App runs; refresh with 10 minutes left")
+    try check(decide() == .load(model: "qwen3.5:9b", refresh: false), "idle, normal, not resident: load the 9B")
     try check(decide(installed: ["qwen3.5:4b"]) == .skip("model_absent") &&
-              L.warmDecision(idle: true, memoryPressure: .normal, lastOwnerActivity: now, installed: ["qwen3.5:4b", "qwen3.5:9b"],
+              L.warmDecision(idle: true, memoryPressure: .normal, installed: ["qwen3.5:4b", "qwen3.5:9b"],
                              loaded: [], now: now, active: four) == .load(model: "qwen3.5:4b", refresh: false),
               "the warm-keeper loads the machine's one selected model only, never another listed model (review of 446)")
     try check(decide(loaded: [LM(name: "qwen3.5:9b", expiresAt: now.addingTimeInterval(1500))]) == .skip("warm"),
@@ -1039,21 +1040,22 @@ func runLocalRequestClassifierFixtures() throws {
               "resident for 5 more minutes: extend it")
     try check(decide(loaded: [LM(name: "qwen3.5:4b", expiresAt: now.addingTimeInterval(1500))]) == .load(model: "qwen3.5:9b", refresh: false),
               "OpenClaw's 4B resident: the classifier model is still loaded")
-    try check(decide(idle: false) == .skip("busy") && decide(pressure: .warning) == .skip("memory_pressure") &&
-              decide(pressure: .critical) == .skip("memory_pressure") && decide(pressure: .unknown) == .skip("memory_pressure") &&
-              decide(activity: nil) == .skip("owner_inactive") &&
-              decide(activity: now.addingTimeInterval(-7201)) == .skip("owner_inactive") &&
-              decide(activity: now.addingTimeInterval(60)) == .skip("owner_inactive") &&
+    try check(decide(idle: false) == .skip("busy") && decide(pressure: .critical) == .skip("memory_pressure") &&
               decide(installed: nil) == .skip("ollama_unavailable") && decide(loaded: nil) == .skip("ollama_unavailable") &&
               decide(installed: ["llama3:8b"]) == .skip("model_absent"),
-              "never while busy, under memory pressure, with the owner away, Ollama down or no classifier model")
+              "postponed only while a task runs, at critical memory pressure, with Ollama down or no classifier model")
+    // Owner order 2026-11-06: OS-1 on means the reader's model on. Warning or
+    // unsampled pressure no longer keeps it cold, and owner activity is no gate.
+    try check(decide(pressure: .warning) == .load(model: "qwen3.5:9b", refresh: false) &&
+              decide(pressure: .unknown) == .load(model: "qwen3.5:9b", refresh: false),
+              "warning or unknown memory pressure still loads the reader's model")
     final class Calls: @unchecked Sendable { var reads = 0; var loads: [String] = [] }
     func warm(idle: Bool, installed: [String]?, loaded: [LM]?, ok: Bool, stillIdle: Bool = true) -> (L.WarmReceipt, Calls) {
         let calls = Calls()
         final class Box: @unchecked Sendable { var value: L.WarmReceipt? }
         let box = Box(), done = DispatchSemaphore(value: 0)
         Task.detached {
-            box.value = await L.keepWarm(idle: idle, memoryPressure: .normal, lastOwnerActivity: now, now: now,
+            box.value = await L.keepWarm(idle: idle, memoryPressure: .normal, now: now,
                 installed: { calls.reads += 1; return installed }, loaded: { calls.reads += 1; return loaded },
                 stillIdle: { stillIdle }, load: { model in calls.loads.append(model); return ok })
             done.signal()
