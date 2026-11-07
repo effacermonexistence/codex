@@ -1812,6 +1812,20 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     let unavailableV2 = try B.build(migrated)
     try check(unavailableV2.candidates.isEmpty && reasons(unavailableV2).contains(where: { $0.contains("explicit_constraint_unavailable") }),
               "unavailable signed tuple is explained hold not model/effort substitution")
+    // 2026-11-07 (every pool at quota_zero): an empty v2 catalog still binds
+    // as an explained hold. It carries model_tiers (empty) beside
+    // routing_intent_v2, and the contract accepts it against the v2 request
+    // instead of failing as invalidObservation.
+    let emptyV2Data = try B.catalogData(unavailableV2, taskID: migrated.taskID, requestSHA256: migrated.requestSHA256)
+    let emptyV2Wire = try JSONSerialization.jsonObject(with: emptyV2Data) as! [String: Any]
+    let emptyV2Request = C.Request(taskID: migrated.taskID, request: migrated.request, requestSHA256: migrated.requestSHA256,
+        objective: migrated.request, policySHA256: C.digest(Data("p".utf8)), sourceFingerprint: C.digest(Data("s".utf8)),
+        mode: .auto, materialRefs: [], budget: .init(maxAttempts: 2, maxParallel: 4, maxCostUnits: nil, maxDurationMS: 60_000),
+        routingIntentPolicyVersion: C.RoutingIntentV2.version)
+    let emptyV2Catalog = try C.decodeCatalog(emptyV2Data, request: emptyV2Request)
+    try check(emptyV2Catalog.candidates.isEmpty && (emptyV2Wire["model_tiers"] as? [String: Any])?.isEmpty == true &&
+              emptyV2Wire["routing_intent_v2"] != nil && emptyV2Catalog.exclusions?.isEmpty == false,
+              "an empty v2 catalog carries empty model_tiers and validates as an explained hold")
     migrated.routingIntentPolicyVersion = "future-v9"
     try check(B.providersToProbe(migrated).isEmpty, "unknown migration version cannot probe")
     migrated.routingIntentPolicyVersion = nil; migrated.enableRoutingIntentV2 = true

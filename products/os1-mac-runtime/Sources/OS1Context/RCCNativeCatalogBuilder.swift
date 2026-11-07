@@ -936,7 +936,14 @@ public enum RCCNativeCatalogBuilder {
             object["routing_intent"] = ["effort": output.intent.effort.map { $0 as Any } ?? NSNull(),
                                         "model_family": output.intent.modelFamily.map { $0 as Any } ?? NSNull()]
         }
-        if !output.candidates.isEmpty { object["model_tiers"] = output.modelTiers }
+        // A routing-intent v2 catalog always carries model_tiers (both
+        // validators require it beside routing_intent_v2), even when every
+        // pool is excluded. 2026-11-07: with Claude at 100% of its week and
+        // Codex at 100% until its weekly reset, "슈뢰딩거 방정식 설명해봐" built
+        // an empty catalog, explained by quota_zero. Without the key it failed
+        // as invalidObservation (catalog_failed) instead of Core's explained
+        // no_routable_candidate:quota_zero hold.
+        if !output.candidates.isEmpty || output.intentV2 != nil { object["model_tiers"] = output.modelTiers }
         // Fresh catalogs attest the native ceiling separately from executable
         // rows, including named-family and fan-out routes. Older stored
         // catalogs remain valid without this optional field.

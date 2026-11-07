@@ -6878,6 +6878,14 @@ private func rccCoreBoundaryHeadline(_ core: RCCRuntimeContract.Snapshot) -> Str
         return os1Tr("일반 ChatGPT 경로 연결 불가 · 원래 요청과 작업 분기는 보존됨",
                      "Ordinary ChatGPT route unavailable · original request and task branches preserved")
     }
+    // 2026-11-07: every provider pool excluded with quota_zero (Claude's week
+    // and Codex's week both used up) is Core's explained empty-catalog hold.
+    // Say so in the owner's words instead of the raw code.
+    if core.state == .held, let error = core.error, error.hasPrefix("no_routable_candidate:"),
+       error.dropFirst("no_routable_candidate:".count).split(separator: ",").contains("quota_zero") {
+        return os1Tr("지금 보낼 수 있는 모델이 없어요 · Codex·Claude 사용량이 소진됨 · 사용량이 다시 생기면 같은 요청을 다시 보내 주세요",
+                     "No model can take this now · Codex and Claude usage is used up · send the request again once usage resets")
+    }
     return os1Tr("OpenClaw 작업 상태: ", "OpenClaw task state: ") + core.state.rawValue +
         (core.error.map { " · " + $0 } ?? "")
 }
@@ -25545,6 +25553,12 @@ private func routeLanesSelfTest() throws {
         ChatMessage(role: .system, text: rccCoreBoundaryHeadline(held)!)], queuedSubmissions: [], isRunning: false, workspace: "/tmp")
     try check(plainDocument.string.contains(os1Tr("OpenClaw 작업 상태: ", "OpenClaw task state: ")),
         "a turn without lanes lost Core's state line")
+    // 2026-11-07: an all-pools quota_zero hold names the used-up usage, not the raw code.
+    var quotaHeld = held; quotaHeld.error = "no_routable_candidate:model_unavailable,quota_zero"
+    var otherHeld = held; otherHeld.error = "no_routable_candidate:signed_out"
+    try check(rccCoreBoundaryHeadline(quotaHeld).map { $0.contains("Codex") && !$0.contains("no_routable_candidate") } == true &&
+        rccCoreBoundaryHeadline(otherHeld).map { $0.contains("no_routable_candidate:signed_out") } == true,
+        "a quota_zero hold names the used-up usage; another hold keeps Core's code")
 
     // Live: the run's mark and disclosure fold into the lanes' first line.
     let run = LiveRunPresentation(activity: activity, started: liveBase, now: now)
