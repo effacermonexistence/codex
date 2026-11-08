@@ -10407,9 +10407,12 @@ private final class SessionStore: ObservableObject {
     /// owner's activity and only under normal memory pressure). A running task
     /// (`idleJobsBusy`, at the start and again just before the load; its own
     /// reading loads the model) or critical memory pressure postpones the
-    /// load to the next minute (`LocalRequestClassifier.keepWarm`).
-    /// The Ollama reads and the one no-generation load run off the main actor;
-    /// a load's receipt line goes to this process's stderr.
+    /// load to the next minute (`LocalRequestClassifier.keepWarm`). Owner
+    /// order 2026-11-07: a resident model is touched (one reading call cut at
+    /// one token) so its weights stay in memory between readings.
+    /// The Ollama reads and the one load or touch run off the main actor; a
+    /// load's, a failed touch's or a slow touch's receipt line goes to this
+    /// process's stderr.
     func keepRequestClassifierWarm(now: Date = Date()) async {
         guard customStorageRoot == nil else { return }
         let idle = !idleJobsBusy()
@@ -10421,8 +10424,9 @@ private final class SessionStore: ObservableObject {
                                                       return !self.idleJobsBusy()
                                                   })
         }.value
-        // Only a load or refresh is worth a line; a skip recurs every poll.
-        if case .load = receipt.decision {
+        // A load, and a touch that failed or found the weights paged out, is
+        // worth a line; a skip or a quick touch recurs every poll.
+        if receipt.worthRecording {
             FileHandle.standardError.write(Data(("os1 app: " + receipt.publicLine + "\n").utf8))
         }
     }

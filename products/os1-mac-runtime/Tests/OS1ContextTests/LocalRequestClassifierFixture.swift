@@ -1027,46 +1027,75 @@ func runLocalRequestClassifierFixtures() throws {
                 installed: [String]? = ["qwen3.5:4b", "qwen3.5:9b"], loaded: [LM]? = []) -> L.WarmDecision {
         L.warmDecision(idle: idle, memoryPressure: pressure, installed: installed, loaded: loaded, now: now)
     }
-    try check(L.warmPollInterval == 60 && L.warmRefreshMargin == 600,
-              "owner order 2026-11-06: checked every minute while the App runs; refresh with 10 minutes left")
-    try check(decide() == .load(model: "qwen3.5:9b", refresh: false), "idle, normal, not resident: load the 9B")
+    try check(L.warmPollInterval == 60 && L.warmTouchTimeout == 60 && L.warmTouchRequest == "ok",
+              "owner orders 2026-11-06/07: checked every minute while the App runs; a touch has the load's bound")
+    try check(decide() == .load(model: "qwen3.5:9b"), "idle, normal, not resident: load the 9B")
     try check(decide(installed: ["qwen3.5:4b"]) == .skip("model_absent") &&
               L.warmDecision(idle: true, memoryPressure: .normal, installed: ["qwen3.5:4b", "qwen3.5:9b"],
-                             loaded: [], now: now, active: four) == .load(model: "qwen3.5:4b", refresh: false),
+                             loaded: [], now: now, active: four) == .load(model: "qwen3.5:4b"),
               "the warm-keeper loads the machine's one selected model only, never another listed model (review of 446)")
-    try check(decide(loaded: [LM(name: "qwen3.5:9b", expiresAt: now.addingTimeInterval(1500))]) == .skip("warm"),
-              "resident for 25 more minutes: nothing to do")
-    try check(decide(loaded: [LM(name: "qwen3.5:9b", expiresAt: now.addingTimeInterval(300))]) == .load(model: "qwen3.5:9b", refresh: true),
-              "resident for 5 more minutes: extend it")
-    try check(decide(loaded: [LM(name: "qwen3.5:4b", expiresAt: now.addingTimeInterval(1500))]) == .load(model: "qwen3.5:9b", refresh: false),
+    // Owner order 2026-11-07: resident is not in memory. A resident model is
+    // touched every poll, however long its residency still runs (each touch
+    // renews it with the reader's own keep_alive).
+    try check(decide(loaded: [LM(name: "qwen3.5:9b", expiresAt: now.addingTimeInterval(1500))]) == .touch(model: "qwen3.5:9b") &&
+              decide(loaded: [LM(name: "qwen3.5:9b", expiresAt: now.addingTimeInterval(300))]) == .touch(model: "qwen3.5:9b") &&
+              decide(loaded: [LM(name: "qwen3.5:9b", expiresAt: nil)]) == .touch(model: "qwen3.5:9b"),
+              "resident: touch it, whatever its expiry")
+    try check(decide(loaded: [LM(name: "qwen3.5:4b", expiresAt: now.addingTimeInterval(1500))]) == .load(model: "qwen3.5:9b"),
               "OpenClaw's 4B resident: the classifier model is still loaded")
     try check(decide(idle: false) == .skip("busy") && decide(pressure: .critical) == .skip("memory_pressure") &&
               decide(installed: nil) == .skip("ollama_unavailable") && decide(loaded: nil) == .skip("ollama_unavailable") &&
-              decide(installed: ["llama3:8b"]) == .skip("model_absent"),
-              "postponed only while a task runs, at critical memory pressure, with Ollama down or no classifier model")
+              decide(installed: ["llama3:8b"]) == .skip("model_absent") &&
+              decide(idle: false, loaded: [LM(name: "qwen3.5:9b", expiresAt: nil)]) == .skip("busy") &&
+              decide(pressure: .critical, loaded: [LM(name: "qwen3.5:9b", expiresAt: nil)]) == .skip("memory_pressure"),
+              "postponed only while a task runs, at critical memory pressure, with Ollama down or no classifier model; a touch too")
     // Owner order 2026-11-06: OS-1 on means the reader's model on. Warning or
     // unsampled pressure no longer keeps it cold, and owner activity is no gate.
-    try check(decide(pressure: .warning) == .load(model: "qwen3.5:9b", refresh: false) &&
-              decide(pressure: .unknown) == .load(model: "qwen3.5:9b", refresh: false),
-              "warning or unknown memory pressure still loads the reader's model")
-    final class Calls: @unchecked Sendable { var reads = 0; var loads: [String] = [] }
-    func warm(idle: Bool, installed: [String]?, loaded: [LM]?, ok: Bool, stillIdle: Bool = true) -> (L.WarmReceipt, Calls) {
+    try check(decide(pressure: .warning) == .load(model: "qwen3.5:9b") &&
+              decide(pressure: .unknown) == .load(model: "qwen3.5:9b") &&
+              decide(pressure: .warning, loaded: [LM(name: "qwen3.5:9b", expiresAt: nil)]) == .touch(model: "qwen3.5:9b"),
+              "warning or unknown memory pressure still loads, and touches, the reader's model")
+    final class Calls: @unchecked Sendable { var reads = 0; var loads: [String] = []; var touches: [String] = [] }
+    func warm(idle: Bool, installed: [String]?, loaded: [LM]?, ok: Bool, stillIdle: Bool = true,
+              touchMS: UInt64 = 0) -> (L.WarmReceipt, Calls) {
         let calls = Calls()
         final class Box: @unchecked Sendable { var value: L.WarmReceipt? }
         let box = Box(), done = DispatchSemaphore(value: 0)
         Task.detached {
             box.value = await L.keepWarm(idle: idle, memoryPressure: .normal, now: now,
                 installed: { calls.reads += 1; return installed }, loaded: { calls.reads += 1; return loaded },
-                stillIdle: { stillIdle }, load: { model in calls.loads.append(model); return ok })
+                stillIdle: { stillIdle }, load: { model in calls.loads.append(model); return ok },
+                touch: { model in
+                    calls.touches.append(model)
+                    if touchMS > 0 { try? await Task.sleep(nanoseconds: touchMS * 1_000_000) }
+                    return ok })
             done.signal()
         }
         done.wait()
         return (box.value!, calls)
     }
     let (loadedReceipt, loadCalls) = warm(idle: true, installed: ["qwen3.5:9b"], loaded: [], ok: true)
-    try check(loadedReceipt.decision == .load(model: "qwen3.5:9b", refresh: false) && loadedReceipt.loaded == true &&
-              loadCalls.loads == ["qwen3.5:9b"] && loadedReceipt.publicLine.hasPrefix("local classifier warm: load qwen3.5:9b ok"),
+    try check(loadedReceipt.decision == .load(model: "qwen3.5:9b") && loadedReceipt.loaded == true &&
+              loadCalls.loads == ["qwen3.5:9b"] && loadCalls.touches.isEmpty && loadedReceipt.worthRecording &&
+              loadedReceipt.publicLine.hasPrefix("local classifier warm: load qwen3.5:9b ok"),
               "the poll loads the classifier once: \(loadedReceipt.publicLine)")
+    // Owner order 2026-11-07: a resident model is touched once, never loaded
+    // again; a quick touch is not recorded, a failed or slow one is.
+    let resident = [LM(name: "qwen3.5:9b", expiresAt: now.addingTimeInterval(1500))]
+    let (touchedReceipt, touchCalls) = warm(idle: true, installed: ["qwen3.5:9b"], loaded: resident, ok: true)
+    try check(touchedReceipt.decision == .touch(model: "qwen3.5:9b") && touchedReceipt.loaded == true &&
+              touchCalls.touches == ["qwen3.5:9b"] && touchCalls.loads.isEmpty && !touchedReceipt.worthRecording &&
+              touchedReceipt.publicLine.hasPrefix("local classifier warm: touch qwen3.5:9b ok"),
+              "the poll touches a resident classifier once: \(touchedReceipt.publicLine)")
+    let (failedTouch, _) = warm(idle: true, installed: ["qwen3.5:9b"], loaded: resident, ok: false)
+    try check(failedTouch.loaded == false && failedTouch.worthRecording && failedTouch.publicLine.contains("touch qwen3.5:9b failed"),
+              "a failed touch is recorded, never retried in the poll")
+    try check(L.WarmReceipt(decision: .touch(model: "qwen3.5:9b"), loaded: true, latencyMS: 12_001).worthRecording &&
+              !L.WarmReceipt(decision: .touch(model: "qwen3.5:9b"), loaded: true, latencyMS: 12_000).worthRecording &&
+              !L.WarmReceipt(decision: .skip("busy"), loaded: nil, latencyMS: 0).worthRecording,
+              "a touch slower than one reading call's bound is recorded (the weights were paged out)")
+    let (slowTouch, _) = warm(idle: true, installed: ["qwen3.5:9b"], loaded: resident, ok: true, touchMS: 30)
+    try check(slowTouch.latencyMS >= 30, "a touch's latency is measured: \(slowTouch.latencyMS) ms")
     let (busyReceipt, busyCalls) = warm(idle: false, installed: ["qwen3.5:9b"], loaded: [], ok: true)
     try check(busyReceipt.decision == .skip("busy") && busyCalls.reads == 0 && busyCalls.loads.isEmpty,
               "busy: Ollama is not even read")
@@ -1074,6 +1103,9 @@ func runLocalRequestClassifierFixtures() throws {
     let (lateReceipt, lateCalls) = warm(idle: true, installed: ["qwen3.5:9b"], loaded: [], ok: true, stillIdle: false)
     try check(lateReceipt.decision == .skip("busy") && lateCalls.reads == 2 && lateCalls.loads.isEmpty && lateReceipt.loaded == nil,
               "busy again just before the load: no load")
+    let (lateTouch, lateTouchCalls) = warm(idle: true, installed: ["qwen3.5:9b"], loaded: resident, ok: true, stillIdle: false)
+    try check(lateTouch.decision == .skip("busy") && lateTouchCalls.touches.isEmpty && lateTouch.loaded == nil,
+              "busy again just before the touch: no touch")
     let (failedReceipt, _) = warm(idle: true, installed: ["qwen3.5:9b"], loaded: [], ok: false)
     try check(failedReceipt.loaded == false && failedReceipt.publicLine.contains("failed"), "a failed load is recorded, never retried in the poll")
     try check(RoutingOrderInterpreter.ollamaDate("2026-10-27T18:49:35.842119-07:00") ==

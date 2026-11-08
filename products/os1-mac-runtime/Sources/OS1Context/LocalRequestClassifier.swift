@@ -1085,8 +1085,8 @@ public enum LocalRequestClassifier {
     // resident while the owner uses OS-1: when nothing runs, memory pressure
     // is normal, and the owner sent a request (or opened the App) within
     // `warmActivityWindow`, it loads the model if `/api/ps` does not list it,
-    // or extends its residency when it would expire within
-    // `warmRefreshMargin`; one tiny no-generation request, never a prompt.
+    // or extends its residency when it would expire within ten minutes; one
+    // tiny no-generation request, never a prompt (2026-11-07: see the touch below).
     //
     // Memory, measured 2026-10-27 on this 16 GB Mac (Ollama 0.35.1): the 9B
     // classifier holds 5.63 GB resident at its 4096-token context and
@@ -1108,20 +1108,40 @@ public enum LocalRequestClassifier {
     // (`warmPollInterval`). Only a running task (whose own reading loads the
     // model) and critical memory pressure (where the kernel starts ending
     // the owner's apps) postpone a load, to the next minute.
+    //
+    // Owner order 2026-11-07 ("어 그것도 고쳐"): resident is not in memory.
+    // On this 16 GB Mac (8.4 GB of swap in use) the kernel paged the resident
+    // model's weights out between readings, and each reading paid them back:
+    // Ollama evaluated 4 prompt tokens in 16.4 s and 26.5 s, and of the
+    // owner's seven readings on 2026-11-07 two hit the 30 s bound and went
+    // unread to the reference (Astra max), most others took 18-29 s; the
+    // readings that found the weights in memory took 3.9 s and 6.6 s. So a
+    // poll that finds the model resident now TOUCHES it: one reading call
+    // with the reader's own system prompt, schema, context and residency, of
+    // a fixed request, cut at one token (`warmTouch`). Its forward pass reads
+    // every weight, so the weights stay in memory, and it leaves the reading
+    // prompt's shared prefix in the server's prompt cache, so the next real
+    // reading restores it. Each touch also renews the model's residency, so
+    // the refresh-near-expiry step is gone. The owner accepted the cost: the
+    // model keeps about 6.7 GB in memory and other apps page more.
 
     /// The App's warm-keeping cadence. Clients that send no keep_alive get the
     /// server default (this Mac's Ollama: OLLAMA_KEEP_ALIVE=5m), so the model
-    /// can be left with five minutes; a one-minute check with the
-    /// `warmRefreshMargin` below re-extends every such expiry before it lapses.
+    /// can be left with five minutes; every poll's load or touch carries the
+    /// reader's own `keepAlive`, so its residency never lapses while the App runs.
     public static let warmPollInterval: TimeInterval = 60
-    /// Residency left below which the poll extends it (twice the server's
-    /// five-minute default keep-alive).
-    public static let warmRefreshMargin: TimeInterval = 10 * 60
+    /// The fixed request a touch reads (never decoded, never recorded).
+    public static let warmTouchRequest = "ok"
+    /// A touch's bound: the no-generation load's own (`ollamaLoad`'s 60 s),
+    /// since a touch that finds the weights paged out pays the same reads.
+    public static let warmTouchTimeout: TimeInterval = 60
 
     /// What the poll does this time, and why.
     public enum WarmDecision: Equatable, Sendable {
         case skip(String)
-        case load(model: String, refresh: Bool)
+        case load(model: String)
+        /// The model is resident: read one token through it (owner order 2026-11-07).
+        case touch(model: String)
     }
     /// The host facts alone: why no load may happen now, or nil.
     static func warmGate(idle: Bool, memoryPressure: RunAdmission.MemoryPressure) -> String? {
@@ -1130,8 +1150,8 @@ public enum LocalRequestClassifier {
         return nil
     }
     /// The pure decision: nothing runs, memory pressure below critical, an
-    /// installed classifier model, and that model not resident for at least
-    /// `warmRefreshMargin` more.
+    /// installed classifier model: load it when `/api/ps` does not list it,
+    /// otherwise touch it (owner order 2026-11-07: resident is not in memory).
     public static func warmDecision(idle: Bool, memoryPressure: RunAdmission.MemoryPressure,
                                     installed: [String]?, loaded: [RoutingOrderInterpreter.LoadedModel]?,
                                     now: Date = Date(),
@@ -1141,32 +1161,55 @@ public enum LocalRequestClassifier {
         }
         guard let installed, let loaded else { return .skip("ollama_unavailable") }
         guard let model = choose(installed: installed, active: active) else { return .skip("model_absent") }
-        guard let resident = loaded.first(where: { $0.name == model }) else { return .load(model: model, refresh: false) }
-        if let expiry = resident.expiresAt, expiry.timeIntervalSince(now) > warmRefreshMargin { return .skip("warm") }
-        return .load(model: model, refresh: true)
+        guard loaded.contains(where: { $0.name == model }) else { return .load(model: model) }
+        return .touch(model: model)
     }
 
     /// One receipt line for the App's private log: the decision and, for a
-    /// load, whether Ollama answered and how long it took.
+    /// load or a touch, whether Ollama answered and how long it took.
     public struct WarmReceipt: Equatable, Sendable {
         public var decision: WarmDecision
         public var loaded: Bool?
         public var latencyMS: Int
+        public init(decision: WarmDecision, loaded: Bool?, latencyMS: Int) {
+            self.decision = decision; self.loaded = loaded; self.latencyMS = latencyMS
+        }
         public var publicLine: String {
             switch decision {
             case .skip(let reason): return "local classifier warm: skip \(reason)"
-            case .load(let model, let refresh):
-                return "local classifier warm: \(refresh ? "refresh" : "load") \(model) " +
-                    "\(loaded == true ? "ok" : "failed") \(latencyMS) ms"
+            case .load(let model):
+                return "local classifier warm: load \(model) \(loaded == true ? "ok" : "failed") \(latencyMS) ms"
+            case .touch(let model):
+                return "local classifier warm: touch \(model) \(loaded == true ? "ok" : "failed") \(latencyMS) ms"
+            }
+        }
+        /// Whether the App records this poll: every load, and a touch that
+        /// failed or took longer than one reading call's own bound (`timeout`:
+        /// the weights were paged out far enough to cut a reading).
+        public var worthRecording: Bool {
+            switch decision {
+            case .skip: return false
+            case .load: return true
+            case .touch: return loaded != true || latencyMS > Int(LocalRequestClassifier.timeout * 1000)
             }
         }
     }
+    /// One touch (owner order 2026-11-07): the reader's own reading call
+    /// (`readingSystemPrompt`, `readingSchemaJSON`, the shared context, the
+    /// reader's `keepAlive`) of `warmTouchRequest`, cut at one token. True when
+    /// Ollama answered; the token is discarded.
+    public static func warmTouch(model: String, endpoint: URL = chatEndpoint,
+                                 timeout: TimeInterval = warmTouchTimeout) async -> Bool {
+        let ask = RoutingOrderInterpreter.ollamaAsk(endpoint: endpoint, model: model, timeout: timeout,
+                                                    schema: readingSchemaJSON, maximumTokens: 1, keepAlive: keepAlive)
+        return (try? await ask(readingSystemPrompt, userMessage(warmTouchRequest))) != nil
+    }
     /// The poll's step: read Ollama's inventory and residency (fail fast when
-    /// it is down), decide, and load or refresh through the one Ollama client.
+    /// it is down), decide, and load or touch through the one Ollama client.
     /// Only reads Ollama when the host facts allow a load at all. Build 441
     /// review: `stillIdle` is the host's busy gate asked again just before the
-    /// load (a run that started during the reads wins: no load); a load already
-    /// under way is not cancelled.
+    /// load or touch (a run that started during the reads wins: none); one
+    /// already under way is not cancelled.
     public static func keepWarm(idle: Bool, memoryPressure: RunAdmission.MemoryPressure,
                                 now: Date = Date(),
                                 installed: @Sendable () async -> [String]? = { await RoutingOrderInterpreter.ollamaInstalledModels() },
@@ -1174,16 +1217,24 @@ public enum LocalRequestClassifier {
                                     await RoutingOrderInterpreter.ollamaLoadedModels() },
                                 stillIdle: @Sendable () async -> Bool = { true },
                                 load: @Sendable (String) async -> Bool = { model in
-                                    await RoutingOrderInterpreter.ollamaLoad(model: model, keepAlive: LocalRequestClassifier.keepAlive) }) async -> WarmReceipt {
+                                    await RoutingOrderInterpreter.ollamaLoad(model: model, keepAlive: LocalRequestClassifier.keepAlive) },
+                                touch: @Sendable (String) async -> Bool = { model in
+                                    await LocalRequestClassifier.warmTouch(model: model) }) async -> WarmReceipt {
         if let reason = warmGate(idle: idle, memoryPressure: memoryPressure) {
             return WarmReceipt(decision: .skip(reason), loaded: nil, latencyMS: 0)
         }
         let decision = warmDecision(idle: idle, memoryPressure: memoryPressure,
                                     installed: await installed(), loaded: await loaded(), now: now)
-        guard case .load(let model, _) = decision else { return WarmReceipt(decision: decision, loaded: nil, latencyMS: 0) }
+        let model: String, touching: Bool
+        switch decision {
+        case .skip: return WarmReceipt(decision: decision, loaded: nil, latencyMS: 0)
+        case .load(let name): model = name; touching = false
+        case .touch(let name): model = name; touching = true
+        }
         guard await stillIdle() else { return WarmReceipt(decision: .skip("busy"), loaded: nil, latencyMS: 0) }
         let started = Date()
-        let ok = await load(model)
+        let ok: Bool
+        if touching { ok = await touch(model) } else { ok = await load(model) }
         return WarmReceipt(decision: decision, loaded: ok, latencyMS: max(0, Int(Date().timeIntervalSince(started) * 1000)))
     }
 

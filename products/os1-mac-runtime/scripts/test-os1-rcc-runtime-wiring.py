@@ -912,6 +912,20 @@ check("await self?.keepRequestClassifierWarm()" in APP and APP.count("await self
       "ownerActivityAt" not in APP and "public static func ollamaLoad(model: String, keepAlive: String" in
       (ROOT / "Sources/OS1Context/RoutingOrderInterpreter.swift").read_text(),
       "the App keeps the reader's model resident from launch on its own one-minute loop, through the one Ollama client")
+# Owner order 2026-11-07: resident is not in memory. A resident reader model
+# is touched every poll by one reading call of its own (its system prompt,
+# schema, context and residency) cut at one token, so its weights stay in
+# memory and the reading prompt's prefix stays cached; the App records a load
+# and a failed or slow touch only.
+CLASSIFIER = (ROOT / "Sources/OS1Context/LocalRequestClassifier.swift").read_text()
+check("guard loaded.contains(where: { $0.name == model }) else { return .load(model: model) }\n        return .touch(model: model)" in CLASSIFIER and
+      "schema: readingSchemaJSON, maximumTokens: 1, keepAlive: keepAlive)" in CLASSIFIER and
+      "try? await ask(readingSystemPrompt, userMessage(warmTouchRequest))" in CLASSIFIER and
+      "case .touch(let name): model = name; touching = true" in CLASSIFIER and
+      "if touching { ok = await touch(model) } else { ok = await load(model) }" in CLASSIFIER and
+      "warmRefreshMargin" not in CLASSIFIER and
+      "if receipt.worthRecording {" in APP and "if case .load = receipt.decision {" not in APP,
+      "a resident reader model is touched through its own reading call each poll; quick touches are not logged")
 # Build 441 review: both idle jobs use the self-update gate's busy predicate
 # (runs, starts, a stop, a Fleet job) at the start and again before they act.
 check("func idleJobsBusy() -> Bool {" in APP and
