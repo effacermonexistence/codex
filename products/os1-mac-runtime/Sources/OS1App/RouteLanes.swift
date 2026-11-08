@@ -1307,7 +1307,9 @@ enum RouteLanesRenderer {
         // Owner order 2026-11-08: a lane always shows its whole answer. It
         // never folds behind "Show more" / "Show less". Core's summary is cut
         // at 600 characters, so a cut summary says where the full output is.
-        let cutSummary = lane.excerpt != nil && answer.utf16.count >= 600
+        // Measured on Core's own text (the excerpt is the answer shown): the
+        // answer here is trimmed, so a cut ending on a space measured 599.
+        let cutSummary = (lane.excerpt?.utf16.count ?? 0) >= 600
         var shown = answer
         if cutSummary {
             shown += "\n\n" + os1Tr("(Core 요약 · 앞부분 600자 · 전체 출력은 실행 기록)",
