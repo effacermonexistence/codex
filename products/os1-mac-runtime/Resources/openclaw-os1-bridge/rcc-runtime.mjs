@@ -1629,7 +1629,10 @@ export function lawFillSkill(table, skill) {
  * publishes), else (ship 6, lead decision D4) the tiers of its fill skill
  * the pool publishes, each its own or its same-skill substitute (graduate
  * science T2 from knowledge T1 + T1F: every value marked inferred), else none
- * (a residual gap: no score anywhere in the skill). Pure. */
+ * (a residual gap: no score anywhere in the skill). None means the pool
+ * measures nothing of the skill: it has no reference result there, so
+ * (owner order 2026-11-07, lawReadEvidence) the tier is no row's deficit in
+ * the pool and, on the reading the reader returned, no evidence. Pure. */
 export function lawJudgingTiers(table, pool, tier) {
   const publishes = at => Boolean(at !== null && at !== undefined && table?.capability?.tiers?.[at]?.[pool]);
   if (publishes(tier)) return [tier];
@@ -2074,11 +2077,28 @@ export function lawReadJudged(table, family, reading, hypotheses, agentic = fals
  * its scored tiers clamped at 0 (a tier short of coverage included), 0
  * under a passed parity audit (form c), or, for a RESIDUAL gap (section 4.3
  * produces no value: the model has no score anywhere in that skill in its
- * pool), the reference's success there (lawReferenceSuccess: a total
- * failure), never more than that total. Section 4.5's coverage rule stays on
- * the reading the reader returned (the request's own tiers): a short read
- * tier makes the row inadmissible (receipt 'coverage'), never a price. On a
- * TOOL-LESS
+ * pool while the pool measures the skill, e.g. Luna's writing on Codex), the
+ * reference's success there (lawReferenceSuccess: a total failure), never
+ * more than that total. Owner order 2026-11-07 (DESIGN-9 sections 1.2, 4.3
+ * and 5; the Schrodinger route): a tier of a skill the POOL measures nowhere
+ * (lawJudgingTiers empty: no tier, no substitute, no fill; Codex math) gives
+ * the pool no reference result there, so no row of the pool has a deficit on
+ * it. Within section 4.3's same-skill evidence the reference and every other
+ * row of the pool are equally unmeasured there: the expected deficit between
+ * them is 0 (the total failure is only the worst case, never D1's
+ * expectation), and the reference's own admission there is section 4.5's
+ * definition, never evidence. Such a hypothesis is priced on the tiers the
+ * pool measures (none of them measured: 0). Pricing the absence as a total
+ * failure made any misread chance of an unmeasured skill above tau over the
+ * total (about 1.3%) exclude every row but the reference: section 1.2's
+ * proof-or-silence collapse (a standard science explanation read on Codex
+ * went to Astra max, against section 5's grid, Sol 6.1 max). Section 4.5's
+ * coverage rule stays on the reading the reader returned (the request's own
+ * tiers): a short read tier, or a read tier the pool measures nowhere (no
+ * evidence the row gives the reference's result there: section 5's Codex
+ * math is Astra max), makes the row inadmissible (receipt 'coverage'), never
+ * a price; the receipt names the unmeasured tiers a hypothesis carried
+ * (`unmeasured`). On a TOOL-LESS
  * surface (`opts.toolless`: a chat lane, the local row) a hypothesis that
  * the request needs a tool is a total failure, the reference's success there
  * (lawReferenceSuccess). The expectation is bounded from above by the union
@@ -2112,9 +2132,23 @@ export function lawReadEvidence(table, judged, pool, model, effort, family = nul
   // (section 4.3 produces no value: the model has no score anywhere in the
   // skill in its pool) is a total failure, success 0: the reference's
   // success there (lawReferenceSuccess, at most the whole scale), never more.
+  // Owner order 2026-11-07: only where the pool measures the skill. A tier
+  // the pool measures nowhere (lawJudgingTiers empty) has no reference result
+  // in the pool, so it is no row's deficit (the reference and every other row
+  // equally unmeasured there); a hypothesis is priced on its measured tiers,
+  // and one with no measured tier at all costs 0.
   const capOf = h => Math.min(scale, 100 * lawReferenceSuccess(table, h.band, h.tiers, learned, pool) / tau);
-  const deficitOf = (evidence, cap) => evidence.form === 'c' ? 0 :
-    evidence.residual === true || !Number.isFinite(evidence.worst) ? cap : Math.min(cap, Math.max(0, evidence.worst));
+  const residualState = state => state === 'unpublished' || state === 'unscored';
+  const unmeasuredTier = tier => lawJudgingTiers(table, pool, tier).length === 0;
+  const unmeasuredOf = evidence => evidence.tiers.filter(([tier, state]) => residualState(state) && unmeasuredTier(tier))
+    .map(([tier]) => tier);
+  const deficitOf = (evidence, cap) => {
+    if (evidence.form === 'c') return 0;
+    const residual = evidence.tiers.filter(([, state]) => residualState(state));
+    if (residual.some(([tier]) => !unmeasuredTier(tier))) return cap;
+    if (Number.isFinite(evidence.worst)) return Math.min(cap, Math.max(0, evidence.worst));
+    return residual.length > 0 && residual.length === evidence.tiers.length ? 0 : cap;
+  };
   const label = (band, tier) => band === read ? tier : tier + '@' + band;
   const rowsOf = (band, evidence) => evidence.tiers.map(([tier, state, detail]) => [label(band, tier), state,
     typeof detail === 'string' && band !== read && detail.startsWith(tier) ? label(band, tier) + detail.slice(tier.length) : detail]);
@@ -2146,27 +2180,38 @@ export function lawReadEvidence(table, judged, pool, model, effort, family = nul
       deficit: r3(cost), part: r3(part)}));
   const first = rows.find(entry => entry.h === readEntry) ?? rows[0];
   const inferred = rows.some(entry => entry.evidence.form === 'b' && entry.evidence.inferred === true && entry.p !== 0);
+  // Owner order 2026-11-07: the receipt names every tier a weighed hypothesis
+  // carried that the pool measures nowhere (priced as no row's deficit).
+  const unmeasured = [...new Set(rows.flatMap(entry => entry.p === 0 ? [] : unmeasuredOf(entry.evidence)))];
+  const unmeasuredNote = unmeasured.length ? ' unmeasured ' + unmeasured.join('+') : '';
+  const unmeasuredField = unmeasured.length ? {unmeasured} : {};
   // DESIGN-9 section 4.5 (the coverage rule stays): the request's own tiers,
   // the reading the reader returned, are covered by at least min(2,
   // published) benchmarks each, inferred values counted, or a passed parity
   // audit (form c): an admission rule of the reading, never a price (D4
-  // prices a short tier in the expectation at its scored deficit).
+  // prices a short tier in the expectation at its scored deficit). Owner
+  // order 2026-11-07: a read tier the pool measures nowhere is no evidence
+  // that the row gives the reference's result on the request's own tiers
+  // (Codex math read as math: only its reference, section 5), never a price.
   const shortRead = first.evidence.form !== 'c' && first.evidence.tiers.some(([, state]) => state === 'short');
-  if (shortRead && expected <= 1 + 1e-9) {
+  const unmeasuredRead = first.evidence.form === 'c' ? [] : unmeasuredOf(first.evidence);
+  if ((shortRead || unmeasuredRead.length > 0) && expected <= 1 + 1e-9) {
     const short = first.evidence.tiers.filter(([, state]) => state === 'short').map(([tier]) => tier);
+    const uncovered = [...(short.length ? [short.join('+') + ' short'] : []),
+      ...(unmeasuredRead.length ? [unmeasuredRead.join('+') + ' unmeasured'] : [])];
     return {form: 'none', gap: true, residual: false, coverage: false, worst: Number.isFinite(first.evidence.worst) ? first.evidence.worst : null,
-      inferred, tiers: [...rowsOf(first.h.band, first.evidence), ['E', 'pass', 'E:' + shown + 'tau'],
-        ['coverage', 'fail', 'coverage:' + short.join('+') + ' short']], expected: shown, top};
+      inferred, tiers: [...rowsOf(first.h.band, first.evidence), ['E', 'pass', 'E:' + shown + 'tau' + unmeasuredNote],
+        ['coverage', 'fail', 'coverage:' + uncovered.join(',')]], expected: shown, top, ...unmeasuredField};
   }
   if (expected > 1 + 1e-9) {
     const most = top[0] ?? null;
     return {form: 'none', gap: false, worst: Number.isFinite(first.evidence.worst) ? first.evidence.worst : null, inferred,
-      tiers: [...rowsOf(first.h.band, first.evidence), ['E', 'fail', 'E:' + shown + 'tau' + (most ? ' most ' + most.hypothesis : '')]],
-      expected: shown, top, ...(most ? {hypothesis: most.hypothesis, hypothesis_p: most.p} : {})};
+      tiers: [...rowsOf(first.h.band, first.evidence), ['E', 'fail', 'E:' + shown + 'tau' + (most ? ' most ' + most.hypothesis : '') +
+        unmeasuredNote]], expected: shown, top, ...unmeasuredField, ...(most ? {hypothesis: most.hypothesis, hypothesis_p: most.p} : {})};
   }
-  if (first.evidence.form === 'c') return {...first.evidence, expected: shown, top};
+  if (first.evidence.form === 'c') return {...first.evidence, expected: shown, top, ...unmeasuredField};
   return {...first.evidence, form: 'b', gap: false, inferred, tiers: [...rowsOf(first.h.band, first.evidence),
-    ['E', 'pass', 'E:' + shown + 'tau']], expected: shown, top};
+    ['E', 'pass', 'E:' + shown + 'tau' + unmeasuredNote]], expected: shown, top, ...unmeasuredField};
 }
 /** Real quota of a row for a cost shape, in its pool's units, or null. */
 export function lawQuota(table, candidate, shape) {

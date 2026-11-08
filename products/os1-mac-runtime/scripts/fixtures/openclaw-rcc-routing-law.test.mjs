@@ -814,15 +814,23 @@ test('the derived exchange: a scarce pool is priced up by its own windows, never
   assert.ok(eqOf(scarce, 'claude:claude-opus-5-5@max')[3] < eqOf(scarce, 'claude:claude-fable-5-1@max')[3]);
   // Across pools the derived exchange decides. A writer below its reference
   // binds no ladder, so nothing runs after it: its E[Q] is Q alone (round 3
-  // of the 448 review, decision 2), and at 8 per Claude unit opus@max is
-  // still the argmin; at 40 per Claude unit (1% left, 0.4 of the week to
-  // run) the Codex reference (Q alone: the top of the frontier) is.
-  assert.equal(scarce.route, 'claude:claude-opus-5-5@max');
+  // of the 448 review, decision 2). At 2 per Claude unit (20% left, 0.4 of
+  // the week to run) opus@max is still the argmin; at 8 per Claude unit the
+  // Codex row below its reference (Sol 6.1 at ultra, form b: owner order
+  // 2026-11-07, Codex measures no math, so the reader's math misread is no
+  // Codex row's deficit; its medicine and knowledge tiers hold within tau)
+  // is, and at 40 per Claude unit (1% left) still.
+  const tight = routeOf(q.request, pooled(80, 40));
+  assert.equal(tight.route, 'claude:claude-opus-5-5@max');
+  assert.match(tight.reason, /;law_rate_Cw_2\.0000;/);
+  assert.equal(scarce.route, 'codex:gpt-6.1-sol@ultra');
   assert.equal(scarce.law.argmin, scarce.route);
+  assert.match(eqOf(scarce, scarce.route)[1], /^b:.*E=pass\[[0-9.]+tau unmeasured T3M\]/);
+  assert.ok(eqOf(scarce, scarce.route)[3] < eqOf(scarce, 'claude:claude-opus-5-5@max')[3]);
   assert.match(scarce.reason, /;law_rate_Cw_8\.0000;/);
   assert.match(scarce.reason, /;law_rate_Px_1\.1667;/); // 0.7 of the week to run, 60% left
   const scarcer = routeOf(q.request, pooled(99, 40));
-  assert.equal(scarcer.route, 'codex:gpt-6-astra@ultra');
+  assert.equal(scarcer.route, 'codex:gpt-6.1-sol@ultra');
   assert.ok(eqOf(scarcer, scarcer.route)[3] < eqOf(scarcer, 'claude:claude-opus-5-5@max')[3]);
   assert.match(scarcer.reason, /;law_rate_Cw_40\.0000;/);
   // An exhausted pool prices nothing: its rows are excluded, never chosen.
@@ -888,18 +896,27 @@ test('one pricing (round 3 of the 448 review, decision 2): E[Q] prices the runti
   assert.ok(chatRow[4] === null && chatRow[2] === qRow && chatRow[3] > eqRow, JSON.stringify(chatRow));
   assert.ok(routed.law.candidates.every(([, , , eq, excluded]) => excluded !== null || eq >= eqRow - 1e-9));
   // A tie goes to the lower effort (latency is the owner's third priority):
-  // the README explanation (read as science) with the Claude pool scarce:
-  // the Codex references at max and ultra price the same, and max binds.
+  // the README explanation read as math with the Claude pool scarce: Codex
+  // measures no math, so no Codex row below its reference has evidence on
+  // the read tier (owner order 2026-11-07: coverage, never a price) and the
+  // Codex references at max and ultra price the same; max binds.
   const q10 = question(10);
-  const readme = routeOf(q10.request, lawAs(q10, ['science'], {}, c => ({...c, routing_law: {...c.routing_law, pools: {
+  const scarceClaude = c => ({...c, routing_law: {...c.routing_law, pools: {
     anthropic_shared: {observed_at_ms: clockOf(c) - 1, valid_until_ms: clockOf(c) + 600_000,
       windows: [{used_percent: 95, resets_at_ms: clockOf(c) + 0.4 * 604_800_000, window_minutes: 10080}]},
     openai_codex: {observed_at_ms: clockOf(c) - 1, valid_until_ms: clockOf(c) + 600_000,
-      windows: [{used_percent: 38, resets_at_ms: clockOf(c) + 0.4 * 604_800_000, window_minutes: 10080}]}}}})));
+      windows: [{used_percent: 38, resets_at_ms: clockOf(c) + 0.4 * 604_800_000, window_minutes: 10080}]}}}});
+  const readme = routeOf(q10.request, lawAs(q10, ['math'], {}, scarceClaude));
   const tied = readme.law.candidates.filter(([k, , , eq, excluded]) => excluded === null && k.startsWith('codex:gpt-6-astra@') &&
     Math.abs(eq - readme.law.eq) < 1e-9).map(([k]) => k.split('@')[1]);
   assert.deepEqual(tied, ['max', 'ultra']);
   assert.equal(readme.route, 'codex:gpt-6-astra@max');
+  assert.ok(readme.law.candidates.filter(([k]) => k.startsWith('codex:gpt-6.1-sol@')).every(([, form, , , excluded]) =>
+    excluded === 'no_evidence' && /coverage=fail\[T3M unmeasured\]/.test(form)));
+  // Read as science (a standard-band misread of a light explanation, and the
+  // reader's math misread, which no Codex row is priced on): Sol 6.1 at high
+  // gives the light result within tau (DESIGN-9 section 5's Codex grid).
+  assert.equal(routeOf(q10.request, lawAs(q10, ['science'], {}, scarceClaude)).route, 'codex:gpt-6.1-sol@high');
   // The gate is judged on the draw (what the runtime runs), and every owner
   // question's draw is the receipt's E[Q] at the recorded headroom; a
   // writer's next step (its pool reference, which the runtime never runs:
@@ -990,13 +1007,19 @@ test('every pool reference is admissible for every family; current facts follow 
   assert.ok(routed.law.hypotheses.expected > 0.5 && routed.law.hypotheses.expected <= 1);
   assert.equal(routeOf(q.request, lawOf(q)).route, 'claude:claude-opus-5-5@low');
   // Price-monotone substitution: Claude scarce, Codex plentiful moves F5a to
-  // Codex (the Codex reference: no cheaper Codex row holds the standard band).
+  // Codex. Owner order 2026-11-07: Codex measures no math, so the reader's
+  // math misread is no Codex row's deficit (the receipt names T3M
+  // unmeasured), and Sol 6.1 at high holds the light result on knowledge
+  // and web research within tau (DESIGN-9 section 5's Codex grid: light
+  // facts, Sol 6.1 high), below the Codex reference.
   const scarce = lawAs(q, ['science'], {}, c => ({...c, routing_law: {...c.routing_law, pools: {
     anthropic_shared: {observed_at_ms: clockOf(c) - 1, valid_until_ms: clockOf(c) + 600_000,
       windows: [{used_percent: 95, resets_at_ms: clockOf(c) + 0.4 * 604_800_000, window_minutes: 10080}]},
     openai_codex: {observed_at_ms: clockOf(c) - 1, valid_until_ms: clockOf(c) + 600_000,
       windows: [{used_percent: 38, resets_at_ms: clockOf(c) + 0.4 * 604_800_000, window_minutes: 10080}]}}}}));
-  assert.equal(routeOf(q.request, scarce).route, 'codex:gpt-6-astra@max');
+  const moved = routeOf(q.request, scarce);
+  assert.equal(moved.route, 'codex:gpt-6.1-sol@high');
+  assert.match(moved.law.candidates.find(([key]) => key === moved.route)[1], /^b:T1=pass.*U1=pass.*unmeasured T3M/);
   // A family whose reading names no skill (small talk on a later turn, F1):
   // every pool reference stays admissible.
   const chat = lawOf(question(12), c => ({...c, candidates: c.candidates.filter(row => row.surface !== 'local')}));
@@ -2909,26 +2932,29 @@ test('ship of 449: the reading\'s measured uncertainty: one estimator (pooled to
   assert.ok(unmeasured.list.every(x => x.p === null) && unmeasured.list.length === 3);
 });
 
-test('round 5 of 449 (D1, D4): the expected deficit is the whole constraint; a residual gap costs the reference\'s success; a short tier its scored deficit', () => {
+test('round 5 of 449 (D1, D4): the expected deficit is the whole constraint; a residual gap costs the reference\'s success; a short tier its scored deficit; a skill the pool measures nowhere costs no row', () => {
   const tau = TABLE.tau.pct.tau, scale = 100 / tau;
   const read = {kind: 'read', band: 'light', p: 0.99, tiers: ['T1']};
   const passing = lawEvidence(TABLE, ['T1'], 'openai_codex', 'gpt-6.1-sol', 'max', null, {band: 'light'});
   assert.equal(passing.form, 'b');
-  // A gap (no evidence: Codex publishes no math tier, so section 4.3 fills
-  // nothing; ship 6, D4: Claude's graduate science is no longer one) costs
-  // the reference's success there, a total failure, at most the whole scale.
-  const gap = lawEvidence(TABLE, ['T3M'], 'openai_codex', 'gpt-6.1-sol', 'max', null, {band: 'deep'});
-  assert.deepEqual([gap.form, gap.gap, gap.residual], ['none', true, true]);
-  const cap = 100 * lawReferenceSuccess(TABLE, 'deep', ['T3M'], null, 'openai_codex') / tau;
-  assert.ok(cap <= scale + 1e-9);
+  // A residual gap (no evidence: Codex measures hard reasoning, T3's
+  // GeneBench, on Astra only; Sol has no score anywhere in the skill, so
+  // section 4.3 fills nothing; ship 6, D4: Claude's graduate science is no
+  // longer one) costs the reference's success there, a total failure, at
+  // most the whole scale.
+  const gap = lawEvidence(TABLE, ['T3'], 'openai_codex', 'gpt-6.1-sol', 'max', null, {band: 'deep'});
+  assert.deepEqual([gap.form, gap.gap, gap.residual, gap.tiers[0][1]], ['none', true, true, 'unscored']);
+  assert.deepEqual(lawJudgingTiers(TABLE, 'openai_codex', 'T3'), ['T3']);
+  const cap = 100 * lawReferenceSuccess(TABLE, 'deep', ['T3'], null, 'openai_codex') / tau;
+  assert.ok(cap > 1 && cap <= scale + 1e-9);
   const below = (1 - 0.99 * Math.max(0, passing.worst)) / cap;
-  const pass = lawReadEvidence(TABLE, [read, {kind: 'band', band: 'deep', p: below * 0.9, tiers: ['T3M']}],
+  const pass = lawReadEvidence(TABLE, [read, {kind: 'band', band: 'deep', p: below * 0.9, tiers: ['T3']}],
     'openai_codex', 'gpt-6.1-sol', 'max', null, null);
   assert.equal(pass.form, 'b');
   assert.ok(pass.tiers.some(([tier, state]) => tier === 'E' && state === 'pass'));
   // Jointly budgeted: two such hypotheses, each within tau alone, together not.
-  const fail = lawReadEvidence(TABLE, [read, {kind: 'band', band: 'deep', p: below * 0.6, tiers: ['T3M']},
-    {kind: 'band', band: 'standard', p: below * 0.6, tiers: ['T3M']}], 'openai_codex', 'gpt-6.1-sol', 'max', null, null);
+  const fail = lawReadEvidence(TABLE, [read, {kind: 'band', band: 'deep', p: below * 0.6, tiers: ['T3']},
+    {kind: 'band', band: 'standard', p: below * 0.6, tiers: ['T3']}], 'openai_codex', 'gpt-6.1-sol', 'max', null, null);
   assert.equal(fail.form, 'none', JSON.stringify(fail.tiers));
   assert.ok(fail.tiers.some(([tier, state]) => tier === 'E' && state === 'fail'));
   assert.ok(Array.isArray(fail.top) && fail.top.length >= 1);
@@ -2973,15 +2999,60 @@ test('round 5 of 449 (D1, D4): the expected deficit is the whole constraint; a r
     assert.ok(Math.abs(e.expected - Math.round((0.99 * atRead + 0.01 * Math.max(0, atStandard.worst)) * 1000) / 1000) < 2e-3, effort);
   }
   // A residual gap is the total even beside a failing tier (deep knowledge
-  // plus math on Codex: T1 failing at deep and T3M unpublished, nothing in
-  // the math skill to fill it from).
-  const residual = lawEvidence(TABLE, ['T1', 'T1F', 'T3M'], 'openai_codex', 'gpt-6.1-sol', 'low', null, {band: 'deep'});
+  // plus hard reasoning on Codex: T1 failing at deep and T3 unscored for Sol
+  // where the pool measures it, nothing in the skill to fill it from).
+  const residual = lawEvidence(TABLE, ['T1', 'T1F', 'T3'], 'openai_codex', 'gpt-6.1-sol', 'low', null, {band: 'deep'});
   assert.deepEqual([residual.residual, residual.tiers.map(([, state]) => state).includes('fail')], [true, true]);
-  const totalDeep = 100 * lawReferenceSuccess(TABLE, 'deep', ['T1', 'T1F', 'T3M'], null, 'openai_codex') / tau;
-  const withResidual = lawReadEvidence(TABLE, [{...read, p: 0.99}, {kind: 'band', band: 'deep', p: 0.01, tiers: ['T1', 'T1F', 'T3M']}],
+  const totalDeep = 100 * lawReferenceSuccess(TABLE, 'deep', ['T1', 'T1F', 'T3'], null, 'openai_codex') / tau;
+  const withResidual = lawReadEvidence(TABLE, [{...read, p: 0.99}, {kind: 'band', band: 'deep', p: 0.01, tiers: ['T1', 'T1F', 'T3']}],
     'openai_codex', 'gpt-6.1-sol', 'low', null, null);
   const atReadLow = Math.max(0, lawEvidence(TABLE, ['T1'], 'openai_codex', 'gpt-6.1-sol', 'low', null, {band: 'light'}).worst);
   assert.ok(Math.abs(withResidual.expected - Math.round((0.99 * atReadLow + 0.01 * totalDeep) * 1000) / 1000) < 2e-3);
+  // Owner order 2026-11-07 (DESIGN-9 sections 1.2, 4.3 and 5): a tier of a
+  // skill the POOL measures nowhere (Codex math: no T3M, no substitute, no
+  // fill) gives the pool no reference result there, so it is no row's
+  // deficit; the evidence still records the gap (no value), but the
+  // hypothesis is priced on the tiers the pool measures. Deep knowledge plus
+  // math on Codex costs Sol at low its scored deep knowledge deficit, never
+  // the reference's total.
+  assert.deepEqual(lawJudgingTiers(TABLE, 'openai_codex', 'T3M'), []);
+  const unmeasured = lawEvidence(TABLE, ['T1', 'T1F', 'T3M'], 'openai_codex', 'gpt-6.1-sol', 'low', null, {band: 'deep'});
+  assert.deepEqual([unmeasured.residual, unmeasured.tiers.find(([tier]) => tier === 'T3M')[1]], [true, 'unpublished']);
+  const withUnmeasured = lawReadEvidence(TABLE, [{...read, p: 0.99}, {kind: 'band', band: 'deep', p: 0.01, tiers: ['T1', 'T1F', 'T3M']}],
+    'openai_codex', 'gpt-6.1-sol', 'low', null, null);
+  assert.ok(Math.abs(withUnmeasured.expected - Math.round((0.99 * atReadLow + 0.01 * Math.max(0, unmeasured.worst)) * 1000) / 1000) < 2e-3);
+  assert.deepEqual(withUnmeasured.unmeasured, ['T3M']);
+  // A math hypothesis at any probability: one whose every tier the pool
+  // measures nowhere costs 0 (the reference and Sol are equally unmeasured
+  // there: their expected deficit is 0, the total only the worst case).
+  const mathOnly = lawReadEvidence(TABLE, [{...read, p: 0.7}, {kind: 'band', band: 'deep', p: 0.3, tiers: ['T3M']}],
+    'openai_codex', 'gpt-6.1-sol', 'max', null, null);
+  assert.equal(mathOnly.form, 'b');
+  assert.ok(Math.abs(mathOnly.expected - Math.round(0.7 * Math.max(0, passing.worst) * 1000) / 1000) < 2e-3);
+  assert.ok(mathOnly.tiers.some(([tier, state, detail]) => tier === 'E' && state === 'pass' && /unmeasured T3M$/.test(detail)));
+  // The Schrodinger shape (a standard science explanation, the reader's
+  // measured math misread): the misread adds nothing to Sol at max past its
+  // standard knowledge deficit, so E is the read band's.
+  const standardKnowledge = lawEvidence(TABLE, ['T1', 'T1F'], 'openai_codex', 'gpt-6.1-sol', 'max', null, {band: 'standard'});
+  const schrodinger = lawReadEvidence(TABLE, [{kind: 'read', band: 'standard', p: 0.93, tiers: ['T1', 'T1F']},
+    {kind: 'skill', band: 'standard', skill: 'math', p: 0.07, tiers: ['T1', 'T1F', 'T3M']}], 'openai_codex', 'gpt-6.1-sol', 'max', null, null);
+  assert.equal(schrodinger.form, 'b');
+  assert.ok(Math.abs(schrodinger.expected - Math.round(0.93 * Math.max(0, standardKnowledge.worst) * 1000) / 1000) < 2e-3);
+  // Where the pool DOES measure math (Claude: ArXivMath on T3M) its rows are
+  // priced on their measured math deficits, as ever.
+  const claudeMath = lawReadEvidence(TABLE, [{kind: 'read', band: 'standard', p: 0.93, tiers: ['T1']},
+    {kind: 'skill', band: 'standard', skill: 'math', p: 0.07, tiers: ['T1', 'T3M']}], 'anthropic_shared', 'claude-sonnet-5-5', 'low', null, null);
+  const sonnetMath = lawEvidence(TABLE, ['T1', 'T3M'], 'anthropic_shared', 'claude-sonnet-5-5', 'low', null, {band: 'standard'});
+  assert.equal(sonnetMath.residual, false);
+  assert.equal(claudeMath.unmeasured, undefined);
+  // On the reading the reader RETURNED, a tier the pool measures nowhere is
+  // no evidence that the row gives the reference's result (section 4.5's
+  // coverage: only the reference, section 5's Codex math, Astra max), never
+  // a price, however small E.
+  const mathRead = lawReadEvidence(TABLE, [{kind: 'read', band: 'light', p: 1, tiers: ['T3M']}], 'openai_codex',
+    'gpt-6.1-sol', 'max', null, null);
+  assert.deepEqual([mathRead.form, mathRead.coverage, mathRead.expected <= 1], ['none', false, true]);
+  assert.ok(mathRead.tiers.some(([tier, state, detail]) => tier === 'coverage' && state === 'fail' && detail === 'coverage:T3M unmeasured'));
   // Ship 6 of 449 (lead decision D4): Claude's deep science is no residual
   // gap: T2 is filled from Claude's knowledge tier, so the deep hypothesis is
   // priced at its SCORED deficit (Opus 5.5 at low fails T1 at deep), never
