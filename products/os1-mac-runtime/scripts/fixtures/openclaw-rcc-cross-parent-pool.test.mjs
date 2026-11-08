@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import {createHash, randomUUID} from 'node:crypto';
 import {mkdtemp, mkdir, chmod, realpath, symlink, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os'; import {join} from 'node:path'; import test from 'node:test';
-import {createRCCRuntime, hostContextFingerprint} from '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs';
+import {execFileSync} from 'node:child_process'; import {DatabaseSync} from 'node:sqlite';
+import {createRCCRuntime, hostContextFingerprint, readHostBootedAtMs} from '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs';
 const hash=x=>createHash('sha256').update(x).digest('hex'), sleep=ms=>new Promise(r=>setTimeout(r,ms));
 function gate(){let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};}
 async function until(f){const end=Date.now()+6000;while(Date.now()<end){if(f())return;await sleep(10);}throw Error('condition timeout');}
@@ -38,6 +39,71 @@ test('cancelling one parent releases only its settled claim and preserves the ot
 for(const malformed of [false,true])test((malformed?'malformed':'unended')+' member quarantines the pool without losing settled sibling',async t=>{const dir=await setup(t),aGate=gate(),bGate=gate(),started=[];const a=task(await workspace(dir,'a')),b=task(await workspace(dir,'b')),c=task(await workspace(dir,'c'));const rt=await runtime(t,dir,async x=>{started.push(x);if(x.task_id===a.task_id){await aGate.promise;return result(x,{status:'failed',side_effects:malformed?'unknown':'possible',native_turn_terminated:false,error:'lost_transport',execution_verified:false,task_verified:false,task_quality:'execution_only'});}await bGate.promise;return result(x);});t.after(()=>{aGate.resolve();bGate.resolve();});await rt.submit(a);await rt.submit(b);await until(()=>started.length===2);aGate.resolve();assert.equal((await wait(rt,a)).state,'effects_uncertain');bGate.resolve();assert.equal((await wait(rt,b)).state,'completed');await rt.submit(c);const blocked=await wait(rt,c);assert.equal(blocked.state,'held');assert.equal(blocked.error,'quota_pool_effects_uncertain');assert.equal(started.length,2);assert.ok(claims(rt).some(x=>x.task_id===a.task_id&&x.phase==='active'));});
 
 test('restart preserves each uncertain member and legacy quota fence, with no replay',async t=>{const dir=await setup(t),hold=gate(),started=[];const a=task(await workspace(dir,'a')),b=task(await workspace(dir,'b'));const rt=await runtime(t,dir,async x=>{started.push(x);await hold.promise;return result(x);});t.after(hold.resolve);await rt.submit(a);await rt.submit(b);await until(()=>started.length===2);await rt.close({timeoutMs:0});let replay=0;const next=await runtime(t,dir,async x=>{replay++;return result(x);});assert.equal(claims(next).filter(x=>x.phase==='active').length,2);const c=task(await workspace(dir,'c'));await next.submit(c);assert.equal((await wait(next,c)).error,'quota_pool_effects_uncertain');assert.equal(replay,0);hold.resolve();});
+
+// Owner order 2026-11-08: the Mac rebooted while a read-only Codex turn that
+// OS-1 had started in its own app-server was dispatched. The owner start kept
+// its fence, so every later Codex question held quota_pool_effects_uncertain.
+// A reboot ends every provider process OS-1 owned: the fence of such a turn
+// dispatched before the boot is released at owner start. The attempt itself
+// stays effects_uncertain and is never replayed.
+const lastAttempt=(rt,q)=>JSON.parse(rt.db.prepare('SELECT snapshot FROM tasks WHERE task_id=?').get(q.task_id).snapshot).children[0].attempt_history.at(-1);
+const rebootKinds=(rt,q)=>rt.events({schema:1,task_id:q.task_id}).map(e=>e.kind).filter(k=>k==='restart_reboot_ended_read_only_turn');
+test('a host reboot after the dispatch releases each read-only member at owner start, with no replay',async t=>{
+  const dir=await setup(t),hold=gate(),started=[];const a=task(await workspace(dir,'a')),b=task(await workspace(dir,'b'));
+  const rt=await runtime(t,dir,async x=>{started.push(x);await hold.promise;return result(x);});t.after(hold.resolve);
+  await rt.submit(a);await rt.submit(b);await until(()=>started.length===2);
+  for(const q of [a,b])assert.equal(lastAttempt(rt,q).resumed_native_session,false,'a new thread is recorded at dispatch');
+  await rt.close({timeoutMs:0});let replay=0;
+  const next=await runtime(t,dir,async x=>{replay++;return result(x);},{hostBootedAtMs:Date.now()+120000});
+  assert.equal(claims(next).length,0,'no rebooted read-only member holds its pool');
+  assert.equal(next.db.prepare('SELECT count(*) AS n FROM quota_leases').get().n,0);
+  // This owner stopped in order (a stop with no orderly close, the incident,
+  // records restart_active_dispatch_no_replay; both leave the same child).
+  for(const q of [a,b]){const s=next.status({schema:1,task_id:q.task_id});
+    assert.equal(s.state,'effects_uncertain');assert.equal(s.error,'owner_stopped_active_dispatch');
+    assert.equal(rebootKinds(next,q).length,1);const last=lastAttempt(next,q);
+    assert.deepEqual([last.state,last.native_turn_terminated,last.settled_side_effects,last.turn_end_basis],
+      ['effects_uncertain',true,'none','host_rebooted_after_dispatch']);}
+  const c=task(await workspace(dir,'c'));await next.submit(c);
+  assert.equal((await wait(next,c)).state,'completed');assert.equal(replay,1,'only the new question ran');
+  await next.close();const again=await runtime(t,dir,async x=>{replay++;return result(x);},{hostBootedAtMs:Date.now()+120000});
+  for(const q of [a,b])assert.equal(rebootKinds(again,q).length,1,'recorded once');
+  hold.resolve();
+});
+for(const [name,write,session,afterMs] of [['a dispatch inside the margin before the boot',false,false,30000],
+  ['a write',true,false,120000],['a resumed Codex thread, which Codex Desktop may own',false,true,120000],
+  ['an unreadable boot time',false,false,null]])
+test(name+' keeps its fence across a host reboot',async t=>{
+  const dir=await setup(t),hold=gate(),started=[];const q=task(await workspace(dir,'q'),{write,session:session?randomUUID():null});
+  const rt=await runtime(t,dir,async x=>{started.push(x);await hold.promise;return result(x);});t.after(hold.resolve);
+  await rt.submit(q);await until(()=>started.length===1);await rt.close({timeoutMs:0});let replay=0;
+  const next=await runtime(t,dir,async x=>{replay++;return result(x);},{hostBootedAtMs:afterMs===null?null:Date.now()+afterMs});
+  assert.equal(claims(next).filter(x=>x.phase==='active').length,1);assert.equal(rebootKinds(next,q).length,0);
+  assert.equal(lastAttempt(next,q).resumed_native_session,session);
+  const other=task(await workspace(dir,'other'));await next.submit(other);
+  assert.equal((await wait(next,other)).error,'quota_pool_effects_uncertain');assert.equal(replay,0);hold.resolve();
+});
+// The incident's own record predates resumed_native_session: it counts as a
+// new thread only when its task named no Codex thread.
+for(const [name,session,released] of [['named no Codex thread (the incident)',false,true],['named a Codex thread',true,false]])
+test('a record from before resumed_native_session whose task '+name+(released?' is released':' keeps its fence')+' after a reboot',async t=>{
+  const dir=await setup(t),hold=gate(),started=[];const q=task(await workspace(dir,'q'),{session:session?randomUUID():null});
+  const rt=await runtime(t,dir,async x=>{started.push(x);await hold.promise;return result(x);});t.after(hold.resolve);
+  await rt.submit(q);await until(()=>started.length===1);await rt.close({timeoutMs:0});
+  const db=new DatabaseSync(join(dir,'state','rcc-runtime.sqlite'));
+  const s=JSON.parse(db.prepare('SELECT snapshot FROM tasks WHERE task_id=?').get(q.task_id).snapshot);
+  delete s.children[0].attempt_history.at(-1).resumed_native_session;
+  db.prepare('UPDATE tasks SET snapshot=? WHERE task_id=?').run(JSON.stringify(s),q.task_id);db.close();
+  const next=await runtime(t,dir,async x=>result(x),{hostBootedAtMs:Date.now()+120000});
+  assert.equal(claims(next).filter(x=>x.phase==='active').length,released?0:1);assert.equal(rebootKinds(next,q).length,released?1:0);
+  hold.resolve();
+});
+test('the host boot time is kern.boottime in wall-clock ms',t=>{
+  const booted=readHostBootedAtMs();let out='';try{out=execFileSync('/usr/sbin/sysctl',['-n','kern.boottime'],{encoding:'utf8'});}catch{}
+  const sec=/sec = (\d+)/.exec(out)?.[1];
+  if(booted===null||!sec){t.skip('the boot time is unreadable here (a sandbox refuses sysctl)');return;}
+  assert.ok(Math.abs(booted-Number(sec)*1000)<=2000,booted+' vs '+sec);
+});
 
 test('waiting attestation changes rotate token; old release cannot erase a later active claim',async t=>{const dir=await setup(t),hold=gate(),nextHold=gate(),started=[];const a=task(await workspace(dir,'a')),b=task(await workspace(dir,'b'));const rt=await runtime(t,dir,async x=>{started.push(x);await (x.task_id===a.task_id?hold.promise:nextHold.promise);return result(x);},{cap:2,maximum:2});t.after(()=>{hold.resolve();nextHold.resolve();});await rt.submit(a);await until(()=>started.length===1);const admitted=await rt.submit(b);await until(()=>started.length===2);const active=claims(rt).find(x=>x.task_id===b.task_id);const worker=rt.claimReservations.get(active.claim_id);rt._release({...worker,claimID:randomUUID()});assert.ok(claims(rt).some(x=>x.claim_id===active.claim_id));assert.equal(rt.activeWorkers,2);hold.resolve();nextHold.resolve();await wait(rt,a);await wait(rt,b);rt._release(worker);assert.equal(rt.activeWorkers,0);});
 

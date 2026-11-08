@@ -134,6 +134,29 @@ check("ModelAvailability.codexCatalog(workspace: h.workspace, config: config, ti
 check("ModelAvailability.codexCatalog(workspace: host.workspace, config: config, timeout: readingDeadline.maximum)" in
       section(MAIN, "private func rccNativeCatalog(", "\n}\n"),
       "the catalog's Codex probe is bounded by the catalog's own reading window, never the probe's 12 s cap")
+# Owner order 2026-11-08: the post-turn persistence readback (a new reader
+# app-server) had a fixed 20 s. On a memory-starved Mac it expired after
+# gpt-6.1-sol@max had finished its answer, which was marked unverified and
+# escalated. The readback shares the native metadata bound now.
+readback = section(MAIN, "// A live writer's in-memory turn list is not persistence evidence.",
+                   "recordPath = try reader.verifyPersistedTurn(")
+check("let readDeadline = Date().addingTimeInterval(rccNativeMetadataTimeout)" in readback and
+      "addingTimeInterval(20)" not in readback,
+      "the Codex persistence readback shares the native metadata bound, never a fixed 20 s")
+# Owner order 2026-11-08: the Mac rebooted while a read-only Codex turn OS-1
+# owned was dispatched, and its kept lease held every later Codex question.
+# An owner start records each turn a host reboot ended before it releases
+# leases. Each dispatch records whether it resumed a native thread (Codex
+# Desktop may own a resumed one, and a reboot does not stop that turn).
+restart = section(RUNTIME, "  reconcileRestart() {", "  reconcileLedger() {")
+settle_rebooted = "for (const row of rows) this._settleRebootEnded(row.task_id);"
+release_leases = "for (const row of rows) this._releaseSafeLeases(row.task_id, {reconcile: true});"
+check(settle_rebooted in restart and release_leases in restart and
+      restart.index(settle_rebooted) < restart.index(release_leases) and
+      RUNTIME.count("resumed_native_session: ticket.native_resume_session_id !== null") == 2 and
+      "const OWNED_PROVIDER_TRANSPORTS = new Set(['codex_app_server', 'claude_cli']);" in RUNTIME and
+      "hostBootedAtMs = readHostBootedAtMs()} = {}) {" in RUNTIME,
+      "an owner start settles the read-only turns a host reboot ended before it releases leases")
 check("try ModelAvailability.codexCatalog(" in preparation and "try ModelAvailability.claudeCatalogs(" in preparation and
       "try?" not in metadata_preparation and 'source: "unavailable"' not in preparation and
       "inventoryObserved: !catalogs.configured.isEmpty" in preparation and

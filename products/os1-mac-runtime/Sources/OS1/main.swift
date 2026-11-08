@@ -9572,7 +9572,10 @@ private func execute(
             // This new process only reads; it never resumes/starts another turn.
             let reader = try CodexAppServerClient(executable: codex, workspace: codexWorkspace)
             defer { reader.close() }
-            let readDeadline = Date().addingTimeInterval(20)
+            // Owner order 2026-11-08: this readback is app-server metadata
+            // too, so it shares rccNativeMetadataTimeout. Its fixed 20 s let a
+            // finished answer be discarded as unverified on a slow machine.
+            let readDeadline = Date().addingTimeInterval(rccNativeMetadataTimeout)
             try reader.initialize(deadline: readDeadline)
             recordPath = try reader.verifyPersistedTurn(
                 threadID: actualSessionID, turnID: turn.turnID,
@@ -20832,6 +20835,15 @@ func rccPinnedOwnerPolicyStillCurrent(_ pinned: OwnerPolicySnapshot?) throws {
 /// and held a task whose retry later read it in 1.1 s. Nothing is dispatched
 /// before it, so waiting costs latency only while the machine is slow, and
 /// the hold it replaces cost the answer. A read that fails still holds.
+///
+/// Owner order 2026-11-08: the post-turn persistence readback (a new reader
+/// app-server's initialize, thread/read and thread/turns/list) shares this
+/// bound. Its fixed 20 s expired at 08:38 PST, four minutes before the
+/// memory-starved Mac rebooted. gpt-6.1-sol@max had finished its answer in
+/// 86 s, but the readback's timeout marked it unverified. The ladder then
+/// escalated to gpt-6-astra@ultra. The readback starts only after the turn
+/// ended. A longer wait costs latency only while the machine is slow; a
+/// readback that fails still leaves the answer unverified.
 let rccNativeMetadataTimeout: TimeInterval = 90
 
 private func rccNativeLocalPreflight(_ bytes: Data) throws -> Data {

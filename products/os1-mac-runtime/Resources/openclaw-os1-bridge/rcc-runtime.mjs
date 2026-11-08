@@ -5,7 +5,7 @@ import { chmod, lstat, mkdir, open } from 'node:fs/promises';
 import { closeSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync,
   realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
-import { tmpdir } from 'node:os';
+import { tmpdir, uptime } from 'node:os';
 import { validateLocalUsageEvent, summarizeTaskResources, localModelID, isLocalModelID } from './resource-usage.mjs';
 import { decodeAdaptiveRoutingPolicy, adaptivePolicyDisposition } from './adaptive-routing-policy.mjs';
 import { createPlannerHostProjection, compileFreshPlannerProposal, isLivePlanCapability } from './adaptive-plan-host.mjs';
@@ -6750,7 +6750,8 @@ function settleDispatchEntry(child, state) {
  * record alone never qualifies: a Codex Desktop turn may still run after its
  * adapter returned (an observation that failed, a best-effort interrupt). An
  * attempt with no returned record (an executor that threw, a restart while
- * dispatched) never qualifies either. `legacyBefore` (an owner start only): a
+ * dispatched) never qualifies either, unless an owner start recorded that a
+ * host reboot ended its turn (rebootEndedReadOnly). `legacyBefore` (an owner start only): a
  * record from an adapter older than that attestation (neither true nor false
  * recorded; build 378's 'dispatched_failure' no_effects fact) qualifies once
  * it returned before that time, longer ago than its task's whole duration
@@ -6766,6 +6767,45 @@ function settledReadOnly(child, legacyBefore = null) {
  * its task's whole duration budget ago. */
 function legacySettleCutoff(snapshot) {
   return Date.now() - executionTask(snapshot).budget.max_duration_ms;
+}
+/** Owner order 2026-11-08: the transports whose provider process OS-1 itself
+ * starts and owns (the read-only set _settledNativeReadOnlyCancel accepts). A
+ * host reboot ends that process, so no turn of theirs outlives the boot. */
+const OWNED_PROVIDER_TRANSPORTS = new Set(['codex_app_server', 'claude_cli']);
+/** How long before this host's boot a dispatch must be. The boot is read in
+ * whole seconds, and the wall clock may be corrected after boot. A dispatch
+ * inside the margin keeps its lease, as before. */
+const REBOOT_SETTLE_MARGIN_MS = 60_000;
+/** This host's boot in wall-clock ms, or null when unreadable (a sandbox
+ * refuses the read). On macOS os.uptime() is time(NULL) minus kern.boottime,
+ * so it counts sleep. */
+export function readHostBootedAtMs(now = Date.now()) {
+  try { return now - Math.round(uptime() * 1000); } catch { return null; }
+}
+/** A read-only attempt left effects_uncertain with no attestation that its
+ * native turn ended (a restart while it was dispatched, an executor that
+ * threw). It ran in a provider process OS-1 owned and was dispatched over the
+ * margin before this host booted. The reboot ended that process, so no turn of
+ * the attempt still runs. Its remaining doubt is remote billing and its
+ * missing answer, as for a settled read-only attempt (settledReadOnly).
+ *
+ * A Codex turn on a resumed thread may run inside Codex Desktop, which a
+ * reboot does not stop. A new thread always ran in OS-1's own app-server
+ * writer. An entry without resumed_native_session (recorded at dispatch since
+ * this order) counts as new only if its task named no Codex thread and it was
+ * no continuation. Writes, resumed Codex threads and dispatches after this
+ * boot never qualify. */
+function rebootEndedReadOnly(snapshot, child, bootedAtMs) {
+  const config = child?.selected_config, last = child?.attempt_history?.at(-1);
+  if (!Number.isSafeInteger(bootedAtMs) || !plain(config) || !plain(last) || child.state !== 'effects_uncertain' ||
+      last.state !== 'effects_uncertain' || last.native_turn_terminated === true ||
+      config.scope !== 'read_only' || config.permission_profile !== 'read_only' ||
+      !OWNED_PROVIDER_TRANSPORTS.has(config.transport)) return false;
+  if (config.transport === 'codex_app_server' && (Object.hasOwn(last, 'resumed_native_session') ?
+      last.resumed_native_session !== false :
+      executionTask(snapshot)?.host_context?.codex_session_id != null || plain(child.continuation))) return false;
+  const dispatched = Math.max(...[child.dispatched_at_ms, last.ledger?.dispatched_at_ms].filter(Number.isSafeInteger));
+  return Number.isSafeInteger(dispatched) && dispatched + REBOOT_SETTLE_MARGIN_MS <= bootedAtMs;
 }
 /** What a returned record attests about its native turn, on its attempt
  * entry: settled_side_effects only when the adapter attested the turn ended
@@ -6869,8 +6909,10 @@ export async function createRCCRuntime({stateDir, catalog, plan, execute, execut
                                          verifierRegistry = null, hostAutoPlan = false, boundedAutoPlanning = false, ledgerLog = null,
                                          adaptiveRoutingPolicy = null, proposeLocalPlan, jointRouteEvidence = null,
                                          frozenRoutePredictor = null, livePlanCapability = null, calibratedRoutePredictor = null,
-                                         calibratedRouteFixtureExecutor = null, certifiedDescentPolicy = null} = {}) {
+                                         calibratedRouteFixtureExecutor = null, certifiedDescentPolicy = null,
+                                         hostBootedAtMs = readHostBootedAtMs()} = {}) {
   assert(typeof stateDir === 'string' && isAbsolute(stateDir) && !stateDir.includes('/../'), 'state_dir_invalid');
+  assert(hostBootedAtMs === null || Number.isSafeInteger(hostBootedAtMs), 'host_booted_at_invalid');
   // Type misuse only. A malformed policy object is inactive, never an error.
   assert(certifiedDescentPolicy === null || plain(certifiedDescentPolicy), 'certified_descent_policy_invalid');
   const descentPolicy = certifiedDescentPolicy === null ? null : prepareCertifiedDescentPolicy(certifiedDescentPolicy);
@@ -6959,7 +7001,7 @@ export async function createRCCRuntime({stateDir, catalog, plan, execute, execut
                                  transaction, verifierRegistry: registry, hostAutoPlan, boundedAutoPlanning, ledger, ledgerLog,
                                  adaptivePolicy, proposeLocalPlan, jointRouteEvidence, frozenRoutePredictor, livePlanCapability,
                                  calibratedRoutePredictor, calibratedRouteFixture: calibratedRouteFixtureExecutor !== null,
-                                 descentPolicy});
+                                 descentPolicy, hostBootedAtMs});
   runtime.reconcileRestart();
   runtime.reconcileLedger();
   // Build 448: learn from the retained ledger before any task binds; review
@@ -6974,8 +7016,9 @@ class RCCRuntime {
                stageSelfUpdate, reconcileInstallation, cancelInstallation, verifyTask, verifyRetainedOwnerControl, emit,
                maximumWorkers, maximumReadWorkersPerPool, cancelGraceMs, transaction, verifierRegistry, hostAutoPlan, boundedAutoPlanning, ledger,
                ledgerLog, adaptivePolicy, proposeLocalPlan, jointRouteEvidence, frozenRoutePredictor, livePlanCapability,
-               calibratedRoutePredictor, calibratedRouteFixture, descentPolicy}) {
+               calibratedRoutePredictor, calibratedRouteFixture, descentPolicy, hostBootedAtMs}) {
     this.db = db; this.token = token; this.stateDir = stateDir;
+    this.hostBootedAtMs = hostBootedAtMs; // rebootEndedReadOnly; null when unreadable
     this.catalog = catalog; this.plan = plan;
     this.execute = execute; this.executeContinuation = executeContinuation;
     this.decideOperationalQuality = decideOperationalQuality;
@@ -7577,7 +7620,9 @@ class RCCRuntime {
     // Owner start: a lease whose task is terminal, or whose holding attempt
     // settled read-only, is stale (each release records why); a lease of an
     // attempt that may still run (no returned record) is kept. A lease whose
-    // task row does not exist protects nothing.
+    // task row does not exist protects nothing. A read-only turn a host
+    // reboot ended is recorded as settled first (_settleRebootEnded).
+    for (const row of rows) this._settleRebootEnded(row.task_id);
     for (const row of rows) this._releaseSafeLeases(row.task_id, {reconcile: true});
     this.transaction(() => this.db.prepare(
       'DELETE FROM quota_leases WHERE task_id NOT IN (SELECT task_id FROM tasks)').run());
@@ -7632,6 +7677,25 @@ class RCCRuntime {
     }
   }
 
+  /** Owner order 2026-11-08 (the Mac rebooted at 08:43:05 PST while
+   * gpt-6-astra@ultra, read-only, dispatched at 08:39:15, ran in OS-1's own
+   * app-server writer; the owner start kept its lease, so every later Codex
+   * question held quota_pool_effects_uncertain): an owner start records
+   * that a host reboot ended each such turn (rebootEndedReadOnly). The record
+   * goes where the adapter's own attestation would (recordTurnSettlement) and
+   * names its basis. Its lease then releases as settled read-only. The
+   * attempt and its task stay effects_uncertain and are never replayed. */
+  _settleRebootEnded(taskID) {
+    const ended = (snapshot, child) => rebootEndedReadOnly(snapshot, child, this.hostBootedAtMs);
+    const current = this._load(taskID);
+    if (!current?.children.some(child => ended(current, child))) return;
+    this._update(taskID, 'restart_reboot_ended_read_only_turn', snapshot => {
+      for (const child of snapshot.children) if (ended(snapshot, child))
+        Object.assign(child.attempt_history.at(-1), {native_turn_terminated: true, settled_side_effects: 'none',
+          turn_end_basis: 'host_rebooted_after_dispatch', side_effects_basis: 'read_only_profile',
+          host_booted_at_ms: this.hostBootedAtMs});
+    });
+  }
   /** `reconcile`: an owner start, which records why every lease it releases
    * was stale. A routine release records only a settled read-only one. */
   _releaseSafeLeases(taskID, {reconcile = false} = {}) {
@@ -10197,7 +10261,8 @@ class RCCRuntime {
         route = this._pendLedger(state, child, current, continuationAttemptID);
         child.attempt_history.push({attempt_id: continuationAttemptID,
           candidate_id: candidate.id, state: 'continuation_dispatch_started',
-          native_receipt: null, usage: null, ledger: route});
+          native_receipt: null, usage: null, ledger: route,
+          resumed_native_session: ticket.native_resume_session_id !== null});
       });
       if (!dispatchAdmitted) return;
       this.ledgerInflight.set(continuationAttemptID, {taskID, nodeID: node.id, attemptID: continuationAttemptID, route});
@@ -11063,7 +11128,8 @@ class RCCRuntime {
         // at dispatch (a later escalation or re-resolution changes the child).
         route = this._pendLedger(snapshot, child, candidate, attemptID);
         child.attempt_history.push({attempt_id: attemptID, candidate_id: candidate.id,
-          state: qualityContinuation ? 'quality_dispatch_started' : 'dispatch_started', native_receipt: null, usage: null, ledger: route});
+          state: qualityContinuation ? 'quality_dispatch_started' : 'dispatch_started', native_receipt: null, usage: null, ledger: route,
+          resumed_native_session: ticket.native_resume_session_id !== null});
         if (candidate.estimated_cost_units !== null) snapshot.spent_cost_units += candidate.estimated_cost_units;
       });
       if (!dispatchAdmitted) return;
