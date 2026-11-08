@@ -24673,7 +24673,7 @@ private enum RouteLanesFixture {
         격자로 바뀝니다. 마지막으로 실행 중에는 상태가 머리글에 한 번만 나옵니다. 머리글의 실행 세션 표시도 칸이 보여 주는 \
         경로 수를 그대로 말하므로 화면의 두 곳이 서로 다른 말을 하지 않습니다. 영어 화면에서도 모델과 추론은 각각 한 줄씩 차지해 \
         같은 줄의 상태 표시가 모두 같은 높이에 놓입니다. 채택되지 않은 출력은 한 단계 작고 흐리게 그려 상태보다 눈에 띄지 않습니다. \
-        Core 요약이 600자에서 잘리면 칸 안에서 더 보기로 나머지를 열 수 있고, 전체 출력은 실행 기록에 그대로 남아 있습니다.
+        Core 요약이 600자에서 잘리면 칸이 그 사실을 알려 주고, 전체 출력은 실행 기록에 그대로 남아 있습니다.
         """, """
         Diff summary: the conversation renderer now draws one lane per route side by side, each with its route, model, reasoning \
         and a status that changes in place. A short conversation starts just above the composer and grows upward, while a long \
@@ -24709,7 +24709,7 @@ private enum RouteLanesFixture {
         """)
     }
 
-    /// A long answer next to a short one: the long lane folds on "Show more".
+    /// A long answer next to a short one: both lanes show their whole answers.
     static var longAnswer: String {
         (1...14).map { index in
             os1Tr("\(index). 경로 \(index)의 결과를 확인했고 다음 단계에 넘길 내용을 정리했습니다.",
@@ -24729,7 +24729,7 @@ private enum RouteLanesFixture {
 private enum RouteLanesFixtureKind: String, CaseIterable {
     case empty, twoShort = "two-short", long, planning, queued, routed3Live = "routed-3-live", escalated
     case routed4Complete = "routed-4-complete", routed6Complete = "routed-6-complete"
-    case longAnswer = "long-answer", longAnswerOpen = "long-answer-open"
+    case longAnswer = "long-answer"
     case singleRoute = "single-route", bestEffortSingle = "best-effort-single", failedHeld = "failed-held"
 
     var live: Bool { [.planning, .queued, .routed3Live, .escalated].contains(self) }
@@ -24873,7 +24873,7 @@ private func configureRouteLanesFixture(_ store: SessionStore, _ kind: RouteLane
     case .routed6Complete:
         try finished(os1Tr("라우팅 테스트: 경로 6개 모두", "Route test: all six routes"), F.sixRoutes, output: F.joined(F.sixRoutes),
             base: now.addingTimeInterval(-40))
-    case .longAnswer, .longAnswerOpen:
+    case .longAnswer:
         let routes = [
             F.Route(surface: .codex, model: "gpt-6-luna", effort: .medium, instruction: "plan", state: .completed,
                     output: F.longAnswer, started: 0.3, finished: 18.6),
@@ -24941,20 +24941,6 @@ private func renderRouteLanesFixture(_ store: SessionStore, _ kind: RouteLanesFi
         }
     }
     settle()
-    // "Show more", clicked the way the owner clicks it.
-    if kind == .longAnswerOpen, let textView = findTranscriptView(in: host), let storage = textView.textStorage,
-       let coordinator = textView.delegate as? ContinuousTranscriptView.Coordinator {
-        var link: (url: URL, at: Int)?
-        storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
-            guard let url = value as? URL, url.lastPathComponent.hasSuffix("-more") else { return }
-            link = (url, range.location); stop.pointee = true
-        }
-        guard let link else { throw RunnerError.message("Routing lanes [\(kind.rawValue)]: no Show more link to open") }
-        _ = coordinator.textView(textView, clickedOnLink: link.url, at: link.at)
-        settle()
-        if let scroll = textView.enclosingScrollView { textView.scrollToEndOfDocument(nil); scroll.reflectScrolledClipView(scroll.contentView) }
-        settle()
-    }
     guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw SourceContextError.invalid }
     host.cacheDisplay(in: host.bounds, to: bitmap)
     guard let png = bitmap.representation(using: .png, properties: [:]) else { throw SourceContextError.invalid }
@@ -25034,7 +25020,7 @@ private func renderRouteLanesFixture(_ store: SessionStore, _ kind: RouteLanesFi
     case .routed4Complete: expected = [("qwen3.5:4b", .completed), ("gpt-6-luna", .completed),
                                        ("claude-haiku-4-5", .completed), ("claude-haiku-4-5", .completed)]
     case .routed6Complete: expected = RouteLanesFixture.sixRoutes.map { ($0.model, .completed) }
-    case .longAnswer, .longAnswerOpen: expected = [("gpt-6-luna", .completed), ("claude-sonnet-4-5", .completed)]
+    case .longAnswer: expected = [("gpt-6-luna", .completed), ("claude-sonnet-4-5", .completed)]
     case .bestEffortSingle: expected = [("qwen3.5:4b", .completed), ("", .skipped), ("", .skipped)]
     case .singleRoute: expected = [("gpt-6-luna", .completed)]
     case .failedHeld: expected = [("gpt-6-luna", .failed), ("claude-sonnet-4-5", .held), ("qwen3.5:4b", .completed)]
@@ -25135,18 +25121,17 @@ private func renderRouteLanesFixture(_ store: SessionStore, _ kind: RouteLanesFi
         try check(lanes[0].text.contains("gpt-6-mini") && lanes[0].text.contains(RouteLaneAttempt.Outcome.verifierFailed.title),
             "an escalated lane does not show its first attempt")
     case .longAnswer:
-        try check(lanes[0].text.contains(os1Tr("더 보기", "Show more")) && !lanes[0].text.contains("14."),
-            "a long lane answer does not fold")
-    case .longAnswerOpen:
-        try check(lanes[0].text.contains(os1Tr("접기", "Show less")) && lanes[0].text.contains("14."),
-            "a long lane answer does not open")
+        // Owner order 2026-11-08: a lane always shows its whole answer.
+        try check(lanes[0].text.contains("14.") && !lanes[0].text.contains(os1Tr("더 보기", "Show more")) &&
+            !lanes[0].text.contains(os1Tr("접기", "Show less")), "a long lane answer is folded behind Show more")
     case .failedHeld:
         try check(lanes[0].text.contains(RouteLane.reason(for: .failed)!) && lanes[1].text.contains(RouteLane.reason(for: .held)!),
             "a failed or held lane does not say why")
         try check(text.contains("node verifier failed"), "the task's own reason is not shown")
         try check(!text.contains(os1Tr("OpenClaw 작업 상태: ", "OpenClaw task state: ")), "Core's raw state line repeats the lanes' header")
         try check(lanes[1].text.contains(os1Tr("미채택 출력", "Output not adopted")) &&
-            lanes[1].text.contains(os1Tr("더 보기", "Show more")), "the held lane's cut output cannot open")
+            lanes[1].text.contains(os1Tr("Core 요약 · 앞부분 600자", "Core summary · first 600 characters")) &&
+            !lanes[1].text.contains(os1Tr("더 보기", "Show more")), "the held lane's cut output is folded or unexplained")
     case .bestEffortSingle:
         try check(lanes[0].text.components(separatedBy: "\n").contains("2"), "the one route that ran lost its answer")
     case .singleRoute:
@@ -25177,7 +25162,7 @@ private func renderRoutingLanesPreview(to output: URL) throws {
     let now = Date()
     for kind in RouteLanesFixtureKind.allCases {
         for window in RouteLanesFixtureLayout.allCases {
-            // Fresh per window: an opened "Show more" is the view's own state.
+            // Fresh per window: each window renders its own store state.
             try configureRouteLanesFixture(store, kind, now: now)
             let name = "\(kind.rawValue)-\(window.rawValue)-dark.png"
             let rendered = try renderRouteLanesFixture(store, kind, layout: window, saveTo: output.appendingPathComponent(name),

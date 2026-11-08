@@ -958,10 +958,6 @@ enum RouteLanesRenderer {
     static let gap: CGFloat = 10
     /// The conversation column's own width (760) holds four lanes.
     static let defaultCapacity = 4
-    /// Lanes over this many characters (or lines) open on "Show more".
-    static let foldCharacters = 520
-    static let foldLines = 12
-
     /// Lanes a text column `width` points wide holds side by side.
     static func capacity(textWidth width: CGFloat) -> Int {
         guard width > 1 else { return defaultCapacity }
@@ -1308,24 +1304,12 @@ enum RouteLanesRenderer {
                 NSFont.systemFont(ofSize: 10), RouteLanePalette.muted), after: 4)
         }
         let adopted = lane.status == .completed
-        // Core's summary is cut at 600 characters: it can always open to
-        // the rest of what it holds.
+        // Owner order 2026-11-08: a lane always shows its whole answer. It
+        // never folds behind "Show more" / "Show less". Core's summary is cut
+        // at 600 characters, so a cut summary says where the full output is.
         let cutSummary = lane.excerpt != nil && answer.utf16.count >= 600
-        let moreKey = key + "-" + lane.id + "-more"
-        let open = expandAll || expanded.contains(moreKey)
-        let lines = answer.components(separatedBy: "\n")
-        let long = answer.count > foldCharacters || lines.count > foldLines || cutSummary
         var shown = answer
-        if long, !open {
-            var cut = String(answer.prefix(360))
-            if lines.count > 8 { cut = lines.prefix(8).joined(separator: "\n") }
-            if cut.count > 360 { cut = String(cut.prefix(360)) }
-            if let space = cut.lastIndex(where: { $0 == " " || $0 == "\n" }), cut.distance(from: space, to: cut.endIndex) < 40 {
-                cut = String(cut[..<space])
-            }
-            shown = cut.trimmingCharacters(in: .whitespacesAndNewlines) + " …"
-        }
-        if cutSummary, open || !long {
+        if cutSummary {
             shown += "\n\n" + os1Tr("(Core 요약 · 앞부분 600자 · 전체 출력은 실행 기록)",
                                     "(Core summary · first 600 characters · full output in the execution record)")
         }
@@ -1365,11 +1349,7 @@ enum RouteLanesRenderer {
                             RouteLanePalette.muted), before: 2, after: 2)
         }
         content.append(rendered)
-        if long {
-            let link = TranscriptMarkdown.detailLink(open ? os1Tr("접기", "Show less") : os1Tr("더 보기", "Show more"), key: moreKey,
-                color: RouteLanePalette.secondary)
-            paragraph(link, before: 2, after: 10)
-        } else if let last = content.string.last, last == "\n" {
+        if let last = content.string.last, last == "\n" {
             // Breathing room under the answer inside the card.
             let end = (content.string as NSString).paragraphRange(for: NSRange(location: content.length - 1, length: 0))
             if let style = (content.attribute(.paragraphStyle, at: end.location, effectiveRange: nil) as? NSParagraphStyle)?
