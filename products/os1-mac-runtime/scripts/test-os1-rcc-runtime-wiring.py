@@ -915,8 +915,8 @@ check("await self?.keepRequestClassifierWarm()" in APP and APP.count("await self
 # Owner order 2026-11-07: resident is not in memory. A resident reader model
 # is touched every poll by one reading call of its own (its system prompt,
 # schema, context and residency) cut at one token, so its weights stay in
-# memory and the reading prompt's prefix stays cached; the App records a load
-# and a failed or slow touch only.
+# memory (and the runner is never reloaded); the App records a load and a
+# failed or slow touch only.
 CLASSIFIER = (ROOT / "Sources/OS1Context/LocalRequestClassifier.swift").read_text()
 check("guard loaded.contains(where: { $0.name == model }) else { return .load(model: model) }\n        return .touch(model: model)" in CLASSIFIER and
       "schema: readingSchemaJSON, maximumTokens: 1, keepAlive: keepAlive)" in CLASSIFIER and

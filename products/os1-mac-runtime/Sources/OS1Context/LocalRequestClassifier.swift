@@ -1119,11 +1119,17 @@ public enum LocalRequestClassifier {
     // poll that finds the model resident now TOUCHES it: one reading call
     // with the reader's own system prompt, schema, context and residency, of
     // a fixed request, cut at one token (`warmTouch`). Its forward pass reads
-    // every weight, so the weights stay in memory, and it leaves the reading
-    // prompt's shared prefix in the server's prompt cache, so the next real
-    // reading restores it. Each touch also renews the model's residency, so
-    // the refresh-near-expiry step is gone. The owner accepted the cost: the
-    // model keeps about 6.7 GB in memory and other apps page more.
+    // every weight, so the weights stay in memory. Each touch also renews the
+    // model's residency, so the refresh-near-expiry step is gone. The owner
+    // accepted the cost: the model keeps about 6.7 GB in memory and other
+    // apps page more. Measured after the change (2026-11-07 22:33-22:38):
+    // touches every ~61 s at 96-175 ms; the owner's Schrodinger reading took
+    // 8.3 s (its prompt in 3.75 s, its 24 answer tokens in 2.1 s), standard
+    // science, Sol 6.1 max. The touch does not keep the whole prompt cached:
+    // the server restores this hybrid model's prompt cache only at its
+    // context checkpoints, and the touch's own checkpoint holds its fixed
+    // request, so a real reading restores an earlier one (430 of its ~930
+    // prompt tokens) and evaluates the rest.
 
     /// The App's warm-keeping cadence. Clients that send no keep_alive get the
     /// server default (this Mac's Ollama: OLLAMA_KEEP_ALIVE=5m), so the model
