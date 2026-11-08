@@ -680,13 +680,23 @@ enum ModelAvailability {
         catalog.filter { !limited.contains(BackendRecovery.claudeModelFamily($0.model)) }
     }
 
-    static func codexCatalog(workspace: String, config: RuntimeConfig) throws -> ActiveCodexCatalog {
+    /// The Codex inventory probe's own bound: the app-server's start, its
+    /// initialize, and the account/model/quota batch. A warm probe returns in
+    /// about 0.6 s (2026-11-07). The RCC task path passes its stage's bound
+    /// instead (owner order 2026-11-07: right after the App's launch loaded
+    /// the local reader's model on a 16 GB Mac, 8.4 GB of swap in use, the
+    /// same probe passed 12 s and the first Codex task held
+    /// native_pre_dispatch_failed; its retry an hour later read it in 1.1 s).
+    static let codexInventoryTimeout: TimeInterval = 12
+
+    static func codexCatalog(workspace: String, config: RuntimeConfig,
+                             timeout: TimeInterval = codexInventoryTimeout) throws -> ActiveCodexCatalog {
         let accountBook = BackendAccounts.load()
         let accountID = BackendAccounts.active(provider: "codex", in: accountBook).id
         let accountEnvironment = BackendAccounts.environment(provider: "codex", in: accountBook)
         let probe = try CodexAppServerClient(executable: findExecutable("codex"), workspace: workspace)
         defer { probe.close() }
-        let deadline = Date().addingTimeInterval(12)
+        let deadline = Date().addingTimeInterval(timeout.isFinite && timeout > 0 ? timeout : codexInventoryTimeout)
         try probe.initialize(deadline: deadline)
         let metadata = try probe.catalogMetadata(deadline: deadline)
         guard BackendAccounts.active(provider: "codex", in: BackendAccounts.load()).id == accountID,

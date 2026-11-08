@@ -118,6 +118,22 @@ check("providerQuotaContext(codex: observations.codex?.quotaSnapshot, claude: ob
 # Only non-authorizing diagnostic serialization may abstain. Metadata and any
 # future added preparation helper must still throw; don't whitelist all try?.
 metadata_preparation = preparation.replace("try? RCCRuntimeContract.encode(codex.models)", "").replace("try? RCCRuntimeContract.encode(claude)", "")
+# Owner order 2026-11-07: the first Codex task after an App relaunch held
+# native_pre_dispatch_failed when the attempt's inventory read passed the
+# probe's fixed 12 s cap on a slow machine; the attempt's read gets the
+# pre-dispatch metadata bound the local preflight already had, the catalog's
+# read the catalog's own reading window, and the probe's own default stays.
+AVAILABILITY = (ROOT / "Sources/OS1/ModelAvailability.swift").read_text()
+check("ModelAvailability.codexCatalog(workspace: h.workspace, config: config, timeout: rccNativeMetadataTimeout)" in preparation and
+      "let rccNativeMetadataTimeout: TimeInterval = 90" in MAIN and
+      "let deadline = Date().addingTimeInterval(rccNativeMetadataTimeout)" in section(MAIN, "private func rccNativeLocalPreflight(", "private func rccNativeAdapter(") and
+      "static let codexInventoryTimeout: TimeInterval = 12" in AVAILABILITY and
+      "timeout: TimeInterval = codexInventoryTimeout) throws -> ActiveCodexCatalog" in AVAILABILITY and
+      "let deadline = Date().addingTimeInterval(timeout.isFinite && timeout > 0 ? timeout : codexInventoryTimeout)" in AVAILABILITY,
+      "a native attempt's Codex inventory read shares the pre-dispatch metadata bound; the probe's own default is unchanged")
+check("ModelAvailability.codexCatalog(workspace: host.workspace, config: config, timeout: readingDeadline.maximum)" in
+      section(MAIN, "private func rccNativeCatalog(", "\n}\n"),
+      "the catalog's Codex probe is bounded by the catalog's own reading window, never the probe's 12 s cap")
 check("try ModelAvailability.codexCatalog(" in preparation and "try ModelAvailability.claudeCatalogs(" in preparation and
       "try?" not in metadata_preparation and 'source: "unavailable"' not in preparation and
       "inventoryObserved: !catalogs.configured.isEmpty" in preparation and

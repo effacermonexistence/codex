@@ -20309,8 +20309,12 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // observation, each provider's sign-in status). One after another they
     // cost 4.2-6.3 s per build, twice per task (2026-10-19); together a
     // build costs about its slowest probe. Nothing below depends on order.
+    // Owner order 2026-11-07: the Codex probe gets the catalog's own reading
+    // window (the reader may take as long), never the probe's 12 s cap: a
+    // slow app-server right after the App's launch would drop every Codex row.
     let codexProbe = probe.contains("codex") ? Task.detached {
-        (try? ModelAvailability.codexCatalog(workspace: host.workspace, config: config)) ?? ActiveCodexCatalog(models: [], source: "unavailable")
+        (try? ModelAvailability.codexCatalog(workspace: host.workspace, config: config, timeout: readingDeadline.maximum))
+            ?? ActiveCodexCatalog(models: [], source: "unavailable")
     } : nil
     let claudeProbe = probe.contains("claude") ? Task.detached {
         (try? ModelAvailability.claudeCatalogs(workspace: host.workspace, config: config))?.configured ?? []
@@ -20819,6 +20823,17 @@ func rccPinnedOwnerPolicyStillCurrent(_ pinned: OwnerPolicySnapshot?) throws {
     do { try pinned.verifyStillCurrent() } catch { throw OwnerPolicyRefreshFailure() }
 }
 
+/// Owner order 2026-11-07 (the first Codex task after an App relaunch held
+/// native_pre_dispatch_failed): a native attempt's pre-dispatch Codex
+/// app-server metadata reads share one bound, the local preflight's 90 s.
+/// The attempt's inventory read had a fixed 12 s cap: a warm read returns in
+/// about 0.6 s, but right after the App's launch loaded the local reader's
+/// model (16 GB of memory, 8.4 GB of swap in use) the same read passed 12 s
+/// and held a task whose retry later read it in 1.1 s. Nothing is dispatched
+/// before it, so waiting costs latency only while the machine is slow, and
+/// the hold it replaces cost the answer. A read that fails still holds.
+let rccNativeMetadataTimeout: TimeInterval = 90
+
 private func rccNativeLocalPreflight(_ bytes: Data) throws -> Data {
     let ticket = try RCCRuntimeContract.decodeTicket(bytes)
     guard let host = ticket.hostContext, ticket.selectedConfig.surface == .codex,
@@ -20829,7 +20844,7 @@ private func rccNativeLocalPreflight(_ bytes: Data) throws -> Data {
     try host.ownerPolicy?.verifyOriginal()
     try rccPinnedOwnerPolicyStillCurrent(host.ownerPolicy)
     let profile = try RCCNativeLocalQualityProfile(ticket: ticket, workspace: host.workspace, boundary: boundary)
-    let deadline = Date().addingTimeInterval(90)
+    let deadline = Date().addingTimeInterval(rccNativeMetadataTimeout)
     return try RCCNativeLocalQualityProfile.Context.$current.withValue(profile) {
         let executable = try findExecutable("codex")
         let client = try rccLocalQualityAppServer(executable: executable, workspace: host.workspace,
@@ -20921,8 +20936,11 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         // The OpenClaw owner already selected this exact provider/config.
         // Unrelated provider discovery belongs to its catalog, not every
         // native attempt. Keep fresh selected inventory/quota; no substitute.
+        // Owner order 2026-11-07: the pre-dispatch metadata bound, never the
+        // probe's 12 s cap (a slow app-server after the App's launch held the
+        // first task; a read that fails still holds it).
         let observations = try RCCNativePreparation.collect(provider: provider, codex: {
-            try ModelAvailability.codexCatalog(workspace: h.workspace, config: config)
+            try ModelAvailability.codexCatalog(workspace: h.workspace, config: config, timeout: rccNativeMetadataTimeout)
         }, claude: {
             let catalogs = try ModelAvailability.claudeCatalogs(workspace: h.workspace, config: config)
             // Empty configured rows can also be the pre-probe account
