@@ -15352,6 +15352,19 @@ func selfTest() throws {
           resolveR2RetrievalObjective(prompt: "투표 결과 가져와", context: nil) == nil else {
         throw OS1Error.message("spoken R2 (R투) does not resolve to a plain R2 read")
     }
+    // Owner order 2026-11-08 ("그거까지 다 해"): an R2 request that works with
+    // its material names its own source, so rccFreshR2Binding fetches it for
+    // that same request; a pronoun after an R2 read inherits the source, and
+    // rccLocalControl never answers such a request on its own.
+    let r2Turn = "USER:\nR2에서 QMGR 자료 가져와\n\nASSISTANT:\nR2에서 QMGR 자료를 회수했습니다."
+    guard let r2Progress = resolveR2RetrievalObjective(prompt: "R2 자료 보면 QMGR 어디까지 진행됐어?", context: nil),
+          r2Progress.requiresTransformation, !r2Progress.inheritedSource, r2Progress.materialKind == .qmGR,
+          let r2Summary = resolveR2RetrievalObjective(prompt: "R투에서 QMGR 자료 가져와서 요약해줘", context: nil),
+          r2Summary.requiresTransformation, !r2Summary.inheritedSource, r2Summary.materialKind == .qmGR,
+          let r2Pronoun = resolveR2RetrievalObjective(prompt: "이거 확인해봐", context: r2Turn), r2Pronoun.inheritedSource,
+          resolveR2RetrievalObjective(prompt: "이거 확인해봐", context: nil) == nil else {
+        throw OS1Error.message("R2 transformation or inherited-reference classification regression")
+    }
 
     // Fixtures assert exact Korean runtime wording; pin the language so the
     // user's own interface-language setting cannot flip the expectations.
@@ -22191,18 +22204,42 @@ func rccBoundSourceMaterialRefs(request: String, context: String?) throws -> [St
 /// - So does a source status check.
 /// - A plain R2 material read is answered from R2 with no model and no quota.
 ///   Its source is bound to the conversation for a follow-up.
-/// A read that must transform the material still goes to Core. A fresh
-/// source cannot join the same request's bound sources, which
-/// rccNativeCatalog checks against the context.
+/// Only a request that itself names its material answers here. An inherited
+/// reference ("이거 확인해봐" some turns after an R2 read) goes to Core, which
+/// already carries the conversation's bound source; a pronoun must not turn
+/// pasted work into an archive dump. A read that must transform the material
+/// goes to Core with the material bound (rccFreshR2Binding).
 private func rccLocalControl(prompt: String, context: String?, config: RuntimeConfig) throws -> RunSummary? {
     let startedAt = Date()
     if protectedRouteMaterialRequested(prompt, context: context) { return try runProtectedRouteMaterialControl() }
     if sourceStatusRequested(prompt, context: context) { return try runSourceStatusControl(config: config) }
     guard let objective = resolveR2RetrievalObjective(prompt: prompt, context: context), !objective.requiresTransformation,
-          let evidence = try r2RetrievalEvidence(prompt, context: context, objective: objective) else { return nil }
+          !objective.inheritedSource else { return nil }
+    RuntimeActivity.emit(.source)
+    guard let evidence = try r2RetrievalEvidence(prompt, context: context, objective: objective) else { return nil }
     var summary = try runR2RetrievalControl(evidence, objective: objective, startedAt: startedAt)
     summary.sourceContext = try persistSource(evidence)
     return summary
+}
+
+/// Owner order 2026-11-08 ("그거까지 다 해"): an R2 request that must work
+/// with its material ("R2 자료 보면 QMGR 어디까지 진행됐어?", "R2에서 QMGR
+/// 자료 가져와서 요약해줘") reached Core with no material at all since
+/// ed5a008e. OS-1 fetches and verifies that material, stores the snapshot,
+/// and hands RCC a context whose primary source is the snapshot, so the
+/// request's bound refs and rccNativeCatalog's check agree. Only a request
+/// that itself names its material fetches; a follow-up already carries the
+/// bound source. The conversation adopts the snapshot like a plain read.
+private func rccFreshR2Binding(prompt: String, context: String?) throws -> (context: String, source: SourceReference)? {
+    guard let objective = resolveR2RetrievalObjective(prompt: prompt, context: context), objective.requiresTransformation,
+          !objective.inheritedSource else { return nil }
+    RuntimeActivity.emit(.source)
+    guard let evidence = try r2RetrievalEvidence(prompt, context: context, objective: objective) else { return nil }
+    let source = try persistSource(evidence)
+    let handoff = try SessionHandoff.decode(context)
+    let bound = try SessionHandoff(transcript: handoff.transcript, source: source, taskContext: handoff.taskContext,
+        memoryPaging: handoff.memoryPaging, priorMessageCount: handoff.priorMessageCount).encoded()
+    return (bound, source)
 }
 
 func runOpenClawRCCTask(prompt: String, workspace: String, context: String?, surface requestedSurface: ProviderSurface,
@@ -22217,6 +22254,10 @@ func runOpenClawRCCTask(prompt: String, workspace: String, context: String?, sur
     // Owner order 2026-11-08: the deterministic R2 controls answer first, once
     // the owner policy loaded (a refused policy still stops the run).
     if let local = try rccLocalControl(prompt: prompt, context: context, config: cfg) { return local }
+    // The request's own R2 material when it must be transformed: every later
+    // use of the context (bound refs, host context, conversation) reads it.
+    let freshSource = try rccFreshR2Binding(prompt: prompt, context: context)
+    let context = freshSource?.context ?? context
     let text = owner.map { $0.routing + "\n" + $0.projection } ?? cfg.executorContract.directives.joined(separator: "\n")
     var routingNotices = priorNotices
     // GPT is no longer routed (owner, 2026-10-13): a GPT preference runs on
@@ -22324,5 +22365,7 @@ func runOpenClawRCCTask(prompt: String, workspace: String, context: String?, sur
     var summary = RunSummary(status: result.state == RCCRuntimeContract.State.completed ? "complete" : result.state == RCCRuntimeContract.State.returnedUnverified ? "returned_unverified" : "workflow_blocked",
         steps: steps, monitorTaskID: id, workflowBlocker: result.error, agentTask: graph, localRouterReceipt: configuration.identity.pluginDirectory, rccRuntime: result)
     if !routingNotices.isEmpty { summary.routingNotices = routingNotices }
+    // The conversation keeps the material this request fetched, as after a read.
+    if let source = freshSource?.source { summary.sourceContext = source }
     return summary
 }

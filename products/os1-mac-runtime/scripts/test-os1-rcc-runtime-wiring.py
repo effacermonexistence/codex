@@ -146,6 +146,24 @@ check(local_call in rcc_entry and
       "guard let objective = resolveR2RetrievalObjective(prompt: prompt, context: context), !objective.requiresTransformation," in MAIN and
       "func canonicalR2Spelling(_ lowered: String) -> String {" in MAIN,
       "the RCC entry answers protected material, source status and plain R2 reads locally before Core routing")
+# Owner order 2026-11-08 ("그거까지 다 해"): only a request that names its own
+# material answers locally (an inherited "이거 확인해봐" goes to Core, which
+# carries the bound source), and an R2 request that must transform its
+# material reaches Core with that material bound to the same request.
+local_control = section(MAIN, "private func rccLocalControl(", "private func rccFreshR2Binding(")
+fresh_binding = section(MAIN, "private func rccFreshR2Binding(", "func runOpenClawRCCTask(")
+rcc_body = section(MAIN, "func runOpenClawRCCTask(", "\n}\n")
+bind_call = "let freshSource = try rccFreshR2Binding(prompt: prompt, context: context)"
+rebind = "let context = freshSource?.context ?? context"
+check("!objective.inheritedSource else { return nil }" in local_control and
+      "objective.requiresTransformation,\n          !objective.inheritedSource else { return nil }" in fresh_binding and
+      "let source = try persistSource(evidence)" in fresh_binding and
+      "SessionHandoff(transcript: handoff.transcript, source: source, taskContext: handoff.taskContext," in fresh_binding and
+      bind_call in rcc_entry and rebind in rcc_entry and
+      rcc_entry.index(local_call) < rcc_entry.index(bind_call) < rcc_entry.index(rebind) <
+      rcc_entry.index("let attachedSourceRefs = try rccBoundSourceMaterialRefs(request: prompt, context: context)") and
+      rcc_body.rstrip().endswith("if let source = freshSource?.source { summary.sourceContext = source }\n    return summary"),
+      "an inherited reference never answers locally, and a transforming R2 request reaches Core with its material bound")
 # Owner order 2026-11-08: the post-turn persistence readback (a new reader
 # app-server) had a fixed 20 s. On a memory-starved Mac it expired after
 # gpt-6.1-sol@max had finished its answer, which was marked unverified and
