@@ -3726,8 +3726,14 @@ private struct R2RetrievalObjective {
     let contextSHA256: String?
 }
 
+/// Owner order 2026-11-08: speech-to-text writes R2 as "R투" or "R 투"
+/// ("야 그 R투에 QMGR 통합하던 거 가져와 봐."). One spelling for the R2 tests.
+func canonicalR2Spelling(_ lowered: String) -> String {
+    lowered.replacingOccurrences(of: #"(?<![a-z0-9])r\s*투"#, with: "r2", options: .regularExpression)
+}
+
 private func mentionsR2Source(_ value: String) -> Bool {
-    let normalized = withoutR2BackupInfrastructureTalk(value.precomposedStringWithCanonicalMapping.lowercased())
+    let normalized = withoutR2BackupInfrastructureTalk(canonicalR2Spelling(value.precomposedStringWithCanonicalMapping.lowercased()))
     return normalized.range(of: #"(?<![a-z0-9])r\s*2(?![a-z0-9])"#, options: .regularExpression) != nil ||
         normalized.contains("알투") || normalized.contains("알츠") || normalized.contains("omar-private-archive")
 }
@@ -3778,7 +3784,7 @@ private func referencesPriorSource(_ value: String) -> Bool {
 }
 
 private func explicitTextSelectsR2(_ value: String) -> Bool {
-    let normalized = value.precomposedStringWithCanonicalMapping.lowercased()
+    let normalized = canonicalR2Spelling(value.precomposedStringWithCanonicalMapping.lowercased())
     guard mentionsR2Source(normalized) else { return false }
     let excludesR2 = [
         "r2는 쓰지 말고", "r2를 쓰지 말고", "r2 말고", "r2는 제외", "r2를 제외",
@@ -15336,6 +15342,16 @@ func selfTest() throws {
           resolveR2RetrievalObjective(prompt: "R2에서 QMGR 자료 가져와", context: nil) != nil else {
         throw OS1Error.message("owner source authority regression")
     }
+    // Owner order 2026-11-08: the owner's spoken R2 ("R투") is R2, and the
+    // exact request resolves to a plain QMGR read (no model), not a new task.
+    guard let spokenR2 = resolveR2RetrievalObjective(prompt: "야 그 R투에 QMGR 통합하던 거 가져와 봐.", context: nil),
+          spokenR2.materialKind == .qmGR, !spokenR2.requiresTransformation,
+          resolveR2RetrievalObjective(prompt: "R 투에서 QMGR 자료 가져와", context: nil)?.materialKind == .qmGR,
+          canonicalR2Spelling("야 그 r투에") == "야 그 r2에", canonicalR2Spelling("투표 결과") == "투표 결과",
+          canonicalR2Spelling("error투") == "error투",
+          resolveR2RetrievalObjective(prompt: "투표 결과 가져와", context: nil) == nil else {
+        throw OS1Error.message("spoken R2 (R투) does not resolve to a plain R2 read")
+    }
 
     // Fixtures assert exact Korean runtime wording; pin the language so the
     // user's own interface-language setting cannot flip the expectations.
@@ -22167,6 +22183,28 @@ func rccBoundSourceMaterialRefs(request: String, context: String?) throws -> [St
     return try RCCBoundSourceInput.materialRefs(context: context)
 }
 
+/// Owner order 2026-11-08 ("야 그 R투에 QMGR 통합하던 거 가져와 봐." went to
+/// gpt-6-astra@max): the deterministic R2 controls that answered before the
+/// RCC runtime run ahead of Core routing again. They came from runLocalTask,
+/// which nothing has called since ed5a008e, and keep its order:
+/// - A request for protected route material ends on the OS-1 control surface.
+/// - So does a source status check.
+/// - A plain R2 material read is answered from R2 with no model and no quota.
+///   Its source is bound to the conversation for a follow-up.
+/// A read that must transform the material still goes to Core. A fresh
+/// source cannot join the same request's bound sources, which
+/// rccNativeCatalog checks against the context.
+private func rccLocalControl(prompt: String, context: String?, config: RuntimeConfig) throws -> RunSummary? {
+    let startedAt = Date()
+    if protectedRouteMaterialRequested(prompt, context: context) { return try runProtectedRouteMaterialControl() }
+    if sourceStatusRequested(prompt, context: context) { return try runSourceStatusControl(config: config) }
+    guard let objective = resolveR2RetrievalObjective(prompt: prompt, context: context), !objective.requiresTransformation,
+          let evidence = try r2RetrievalEvidence(prompt, context: context, objective: objective) else { return nil }
+    var summary = try runR2RetrievalControl(evidence, objective: objective, startedAt: startedAt)
+    summary.sourceContext = try persistSource(evidence)
+    return summary
+}
+
 func runOpenClawRCCTask(prompt: String, workspace: String, context: String?, surface requestedSurface: ProviderSurface,
     codexSessionID: String?, claudeSessionID: String?, requireReadOnly: Bool, taskID: String?,
     forbidModelGeneration: Bool = false, maxNativeDispatches: Int? = nil, maxParallel: Int? = nil,
@@ -22176,6 +22214,9 @@ func runOpenClawRCCTask(prompt: String, workspace: String, context: String?, sur
     try RCCRoutingIntentIngress.validate(routingIntentPolicyVersion, mode: .auto,
         provider: requestedSurface.rawValue)
     let owner = try loadCurrentOwnerPolicy(), cfg = try RuntimeConfig.load()
+    // Owner order 2026-11-08: the deterministic R2 controls answer first, once
+    // the owner policy loaded (a refused policy still stops the run).
+    if let local = try rccLocalControl(prompt: prompt, context: context, config: cfg) { return local }
     let text = owner.map { $0.routing + "\n" + $0.projection } ?? cfg.executorContract.directives.joined(separator: "\n")
     var routingNotices = priorNotices
     // GPT is no longer routed (owner, 2026-10-13): a GPT preference runs on

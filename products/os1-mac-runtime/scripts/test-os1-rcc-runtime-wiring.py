@@ -134,6 +134,18 @@ check("ModelAvailability.codexCatalog(workspace: h.workspace, config: config, ti
 check("ModelAvailability.codexCatalog(workspace: host.workspace, config: config, timeout: readingDeadline.maximum)" in
       section(MAIN, "private func rccNativeCatalog(", "\n}\n"),
       "the catalog's Codex probe is bounded by the catalog's own reading window, never the probe's 12 s cap")
+# Owner order 2026-11-08: "야 그 R투에 QMGR 통합하던 거 가져와 봐." went to
+# gpt-6-astra@max. The deterministic R2 controls that answered before the RCC
+# runtime (runLocalTask, unreachable since ed5a008e) run first again, right
+# after the owner policy loads and before any RCC request is built.
+rcc_entry = section(MAIN, "func runOpenClawRCCTask(", "let terminal = try await RCCRuntimeGatewayClient.run(")
+local_call = "if let local = try rccLocalControl(prompt: prompt, context: context, config: cfg) { return local }"
+check(local_call in rcc_entry and
+      rcc_entry.index("let owner = try loadCurrentOwnerPolicy(), cfg = try RuntimeConfig.load()") < rcc_entry.index(local_call) <
+      rcc_entry.index("let attachedSourceRefs = try rccBoundSourceMaterialRefs(") and
+      "guard let objective = resolveR2RetrievalObjective(prompt: prompt, context: context), !objective.requiresTransformation," in MAIN and
+      "func canonicalR2Spelling(_ lowered: String) -> String {" in MAIN,
+      "the RCC entry answers protected material, source status and plain R2 reads locally before Core routing")
 # Owner order 2026-11-08: the post-turn persistence readback (a new reader
 # app-server) had a fixed 20 s. On a memory-starved Mac it expired after
 # gpt-6.1-sol@max had finished its answer, which was marked unverified and
