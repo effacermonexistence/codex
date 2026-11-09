@@ -2139,7 +2139,23 @@ export function lawReadEvidence(table, judged, pool, model, effort, family = nul
   // and one with no measured tier at all costs 0.
   const capOf = h => Math.min(scale, 100 * lawReferenceSuccess(table, h.band, h.tiers, learned, pool) / tau);
   const residualState = state => state === 'unpublished' || state === 'unscored';
-  const unmeasuredTier = tier => lawJudgingTiers(table, pool, tier).length === 0;
+  // Owner order 2026-11-08, approved by the owner 2026-11-09 (DESIGN-9
+  // sections 1.2, 4.3 and 5): a tier the pool scores on its reference model
+  // alone (Codex hard reasoning: T3's GeneBench on Astra only) gives no other
+  // model of the pool any same-skill evidence there either, so for a row of
+  // another model it is a tier the pool measures nowhere: no deficit in a
+  // misread hypothesis, and a read tier fails coverage. Its total failure
+  // sent every light knowledge reading on Codex to Astra max over a 2.6%
+  // hard-reasoning misread, against section 5's grid (Sol 6.1 high). Where
+  // another model of the pool is scored there (Luna's writing: Sol 6.1 holds
+  // W2), D4's residual stays the total.
+  const reference = table?.references?.[pool] ?? null;
+  const scoredModels = at => Object.keys(table?.capability?.tiers?.[at]?.[pool]?.cells ?? {})
+    .map(cell => cell.slice(0, cell.lastIndexOf('@')));
+  const unmeasuredTier = tier => {
+    const judging = lawJudgingTiers(table, pool, tier);
+    return judging.length === 0 || (model !== reference && judging.every(at => scoredModels(at).every(m => m === reference)));
+  };
   const unmeasuredOf = evidence => evidence.tiers.filter(([tier, state]) => residualState(state) && unmeasuredTier(tier))
     .map(([tier]) => tier);
   const deficitOf = (evidence, cap) => {
