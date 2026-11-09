@@ -53,6 +53,13 @@ struct OS1SimulationGarden: NSViewRepresentable {
         view.setValue(false, forKey: "drawsBackground")
         view.navigationDelegate = context.coordinator
         view.setAccessibilityIdentifier("os1.simulation.garden")
+        // Owner order 2026-11-09: the garden stays mounted over the chat (its
+        // state survives a toggle), and SwiftUI's opacity/hit-test flags do
+        // not reach WebKit's own cursor tracking: the hidden garden's
+        // `cursor: crosshair` canvas turned the pointer into a crosshair over
+        // the conversation. A hidden NSView tracks no cursor and takes no
+        // event.
+        view.isHidden = !snapshot.visible
         context.coordinator.webView = view
         if let resource = Bundle.main.resourceURL?.appendingPathComponent("SimulationGarden/index.html"),
            FileManager.default.fileExists(atPath: resource.path) {
@@ -66,6 +73,7 @@ struct OS1SimulationGarden: NSViewRepresentable {
     }
 
     func updateNSView(_ view: WKWebView, context: Context) {
+        if view.isHidden == snapshot.visible { view.isHidden = !snapshot.visible }
         context.coordinator.snapshot = snapshot
         context.coordinator.onAction = onAction
         context.coordinator.publish()

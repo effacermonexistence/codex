@@ -85,6 +85,9 @@ check('existing native new/send/stop and draft preservation retained',()=>{
 check('exact bundled main frame dispatch and nonpersistent credential isolation',()=>{
  assert(view.includes('message.frameInfo.isMainFrame')&&view.includes('webView?.url?.standardizedFileURL == entry'));
  assert(view.includes('.nonPersistent()')&&view.includes('url.isFileURL'));
+ // Owner order 2026-11-09: the hidden garden's crosshair canvas must not set the cursor over the chat.
+ assert(view.includes('view.isHidden = !snapshot.visible')&&view.includes('if view.isHidden == snapshot.visible { view.isHidden = !snapshot.visible }'),'a hidden garden must hide its web view from AppKit cursor tracking');
+ assert(app.includes('OS1SimulationGarden(snapshot: gardenSnapshot, onAction: gardenAction)')&&app.includes('visible: simulationVisible'),'the garden snapshot carries the shown state');
  assert(view.includes('UUID(uuidString: id)')&&view.includes('snapshot.sessions.contains'));
  assert(!view.includes('allowUniversalAccessFromFileURLs')&&!view.includes('allowFileAccessFromFileURLs'));
 });
