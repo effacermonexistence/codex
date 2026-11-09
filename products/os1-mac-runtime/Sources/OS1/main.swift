@@ -20243,8 +20243,15 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // routing, even when permission rails lock the profile (a status rail
     // does not decide the law's check-in family). Use lawReads, not the
     // permission-only profileConsults flag. Successful reads return at once.
+    // Owner order 2026-11-09 ("라우팅은 다 고친 거야?"): on the owner's busy Air
+    // (load 9-11, 5.4 GB swap after a restart) readings took 13-35 s, and a
+    // light coding request cut at its 30 s stage bound went UNREAD to the
+    // Claude reference, fable@max (46k tokens), while the catalog's probes
+    // still ran to 44 s. Each law-reader stage now gets 60 s: a fast reading
+    // still returns at once, and a slow one costs latency (the owner's third
+    // priority) instead of the reference's quota (the second).
     let readingDeadline = CatalogReadingDeadline(minimum: lawReads ? 30 : LocalRequestClassifier.timeout,
-                                                 maximum: 30)
+                                                 maximum: lawReads ? 60 : 30)
     let localReading = consultLocal ? Task.detached {
         await rccLocalClassification(taskID: readingTaskID, requestSHA256: readingSHA256, request: readingText,
                                      statusHeard: statusHeard, readsIntent: lawReads,
@@ -20385,7 +20392,7 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         let zeroModel = LocalRequestClassifier.cachedReceipt(key: readingKey, directory: readingDirectory) != nil &&
             RCCNativeCatalogBuilder.defersProviderProbes(trial, firstReading: true)
         // Build 449 review (2026-11-06): the law's reading may now outlast
-        // discovery (its stages run up to 30 s each). Probes that already
+        // discovery (its stages run up to 60 s each since 2026-11-09). Probes that already
         // finished are bound, never discarded: deferring them only made Core
         // run a second full catalog build whenever it needed the catalog.
         let discovered = readingDeadline.discoveryHasFinished

@@ -925,6 +925,13 @@ check("let readingDeadline = CatalogReadingDeadline(minimum: lawReads ? 30 : Loc
       "let transportTimeout = timeout + inventoryTimeout" in classifier_source and
       "ollamaReadingAsk(timeout: transportTimeout)" in classifier_source,
       "catalog reader uses one bounded discovery window, cancels at cutoff, and passes the bound into its HTTP transport")
+# Owner order 2026-11-09: a law reading cut at 30 s on a busy Mac sent a light
+# coding request unread to the reference; each law-reader stage (and the
+# Codex probe sharing its window) gets 60 s, the legacy reader keeps 30 s.
+check("maximum: lawReads ? 60 : 30)" in MAIN and
+      "let stageTimeout = deadline?.maximum ?? LocalRequestClassifier.timeout" in MAIN and
+      "timeout: readingDeadline.maximum))" in MAIN,
+      "the law reader's stages and the catalog's Codex probe share a 60 s window")
 tier_route = section(RUNTIME, "function tierRouteCandidate(", "/** Null when something in an allowed scope can run;")
 check("export const DEEP_POLICY = 'reference_first';" in RUNTIME and
       "export const GRADED_LISTS = Object.freeze({" in RUNTIME and

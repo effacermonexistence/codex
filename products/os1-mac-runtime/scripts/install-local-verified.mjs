@@ -408,6 +408,24 @@ export const readExpectedPredecessor = file => {
   } finally { fs.closeSync(fd); }
 };
 
+// Owner order 2026-11-09 ("하나만 남기면 되는 거 아니야?"): macOS keeps every
+// OS-1 bundle it has seen in its application list, and the previous app this
+// installer moves into recovery stays registered at its new path. 526 entries
+// (340 recovery copies) made opening OS-1 by name pick a copy that never ran.
+// After an install the list keeps the installed app only. No file is removed,
+// so every copy stays restorable (`lsregister -f <copy>` lists it again).
+export const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
+export const keepOnlyInstalledRegistration = ({ app, copies,
+  execute = (exe, args) => spawnSync(exe, args, { stdio: 'ignore', timeout: 30000 }).status,
+  exists = file => fs.existsSync(file) }) => {
+  const unregistered = [], failed = [];
+  for (const copy of new Set(copies)) {
+    if (typeof copy !== 'string' || copy === app || !exists(copy)) continue;
+    (execute(LSREGISTER, ['-u', copy]) === 0 ? unregistered : failed).push(copy);
+  }
+  return { unregistered, failed, registered: exists(app) && execute(LSREGISTER, ['-f', app]) === 0 };
+};
+
 async function install() {
 
 const [sourceArg, recoveryArg, expectedBuild, ...options] = process.argv.slice(2);
@@ -708,6 +726,12 @@ try {
     if (paused) run('/bin/launchctl', ['bootstrap', `gui/${process.getuid()}`, plist]);
     if ((receipt.binaryRollback || (predecessorGuardFailed && !appMoved && appPIDs().length === 0)) && wasRunning.length) launchApp();
   } catch (error) { receipt.recoveryError = String(error.stack || error); }
+  // Whatever app is installed now (the new one, or the predecessor a rollback
+  // moved back) is the one list entry; a list entry never fails an install.
+  try {
+    receipt.launchServices = keepOnlyInstalledRegistration({ app,
+      copies: [backupApp, path.join(recovery, 'unadopted-app.app'), stageApp, source] });
+  } catch (error) { receipt.launchServicesError = String(error.message || error); }
   fs.writeFileSync(path.join(recovery, 'install-receipt.json'), JSON.stringify(receipt, null, 2), { mode: 0o600 });
   fs.writeFileSync(path.join(recovery, 'RECOVERY.md'),
     '# Local binary and private paging recovery\n\nPrevious app and CLI are preserved here. Stop OS1 only when idle before restoring these binaries. Never replace the current sessions.json with sessions-at-install.json: it is evidence, not permission to discard newer conversations. Authentication caches were not copied.\n\nPaging recovery covers only episodic-memory, memory-paging, context-budget.json and source-snapshots under the OS-1 support directory. See paging-state-manifest.json for every SHA-256 and byte count, and install-receipt.json for the actual drill outcome. paging-state is the private backup; paging-state-restore-drill is a separate read-only integrity-verified reconstruction. Neither is a live activation. Do not run a runtime against the read-only drill, overwrite newer live memory, replay the old session snapshot or widen the restore to another application. A live data restoration needs separate authority, exact target/quiescence (including memory MCP children), a fresh current-data backup and collision reconciliation. Binary rollback deliberately leaves current sessions and memory untouched. No Handy directories, provider authentication caches or credentials were read by paging recovery.\n', { mode: 0o600 });
