@@ -418,12 +418,15 @@ export const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Fra
 export const keepOnlyInstalledRegistration = ({ app, copies,
   execute = (exe, args) => spawnSync(exe, args, { stdio: 'ignore', timeout: 30000 }).status,
   exists = file => fs.existsSync(file) }) => {
-  const unregistered = [], failed = [];
+  // `lsregister -u` exits 1 for a bundle the list does not hold (the 0784510b
+  // install's recovery copy, 2026-11-09: the list still held one OS-1 entry),
+  // so a non-zero exit means "not listed", never a failed install step.
+  const unregistered = [], notListed = [];
   for (const copy of new Set(copies)) {
     if (typeof copy !== 'string' || copy === app || !exists(copy)) continue;
-    (execute(LSREGISTER, ['-u', copy]) === 0 ? unregistered : failed).push(copy);
+    (execute(LSREGISTER, ['-u', copy]) === 0 ? unregistered : notListed).push(copy);
   }
-  return { unregistered, failed, registered: exists(app) && execute(LSREGISTER, ['-f', app]) === 0 };
+  return { unregistered, notListed, registered: exists(app) && execute(LSREGISTER, ['-f', app]) === 0 };
 };
 
 async function install() {

@@ -19,7 +19,7 @@ check(() => {
   const present = new Set([app, backup, source]), calls = [];
   const result = keepOnlyInstalledRegistration({ app, copies: [backup, unadopted, stage, source, backup, app],
     execute: (exe, args) => { calls.push([exe, ...args]); return 0; }, exists: file => present.has(file) });
-  assert.deepEqual(result, { unregistered: [backup, source], failed: [], registered: true });
+  assert.deepEqual(result, { unregistered: [backup, source], notListed: [], registered: true });
   assert.deepEqual(calls, [[LSREGISTER, '-u', backup], [LSREGISTER, '-u', source], [LSREGISTER, '-f', app]]);
 });
 // A rollback moved the predecessor back and the new build aside: the new
@@ -31,13 +31,13 @@ check(() => {
   assert.deepEqual(result.unregistered, [unadopted, source]);
   assert.deepEqual(calls.at(-1), ['-f', app]);
 });
-// lsregister refusing a copy is reported, never thrown, and never touches
-// the installed app's entry.
+// A copy the list does not hold (lsregister -u exits 1) is reported as not
+// listed, never thrown, and never touches the installed app's entry.
 check(() => {
   const present = new Set([app, backup]);
   const result = keepOnlyInstalledRegistration({ app, copies: [backup],
     execute: (exe, args) => args[0] === '-u' ? 1 : 0, exists: file => present.has(file) });
-  assert.deepEqual(result, { unregistered: [], failed: [backup], registered: true });
+  assert.deepEqual(result, { unregistered: [], notListed: [backup], registered: true });
 });
 // The list command is the system's LaunchServices tool, called by path.
 check(() => assert.equal(LSREGISTER,
