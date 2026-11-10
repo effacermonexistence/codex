@@ -17663,6 +17663,19 @@ func selfTest() throws {
                 && OS1Settings(outputLanguage: "auto").outputLanguageDirective.isEmpty
                 && settings.outputLanguageDirective.contains("Korean")
         }()),
+        ("an RCC child is told the owner's language in its own section; the request stays terminal", {
+            // Owner order 2026-11-10: the delegated lead is English, the owner's
+            // words only background, and a Korean request came back in English.
+            let line = OS1Settings(outputLanguage: "auto").delegatedLanguageDirective
+            let child = (try? providerPrompt(current: "Do this task:\nSummarize.", context: nil, languageDirective: line)) ?? ""
+            let pinned = OS1Settings(outputLanguage: "en-US")
+            return line == OS1Settings.mirrorLanguageDirective && line.contains("mix them the same way")
+                && child.contains("--- OS-1 OUTPUT LANGUAGE ---\nWrite the reply in the language the owner wrote their request in")
+                && child.hasSuffix("--- CURRENT USER REQUEST ---\nDo this task:\nSummarize.")
+                && pinned.delegatedLanguageDirective == pinned.outputLanguageDirective
+                && OS1ReplyLanguage.forRequest("야 R2에서 QM이랑 GR 통합하던 거 가져와 봐.", outputLanguage: "auto") == "ko"
+                && OS1ReplyLanguage.forRequest("Fetch the QM GR integration material from R2.", outputLanguage: "auto") == "en"
+        }()),
         ("codex disabled in settings reads as disabled health, not a repairable failure", {
             let backend = BackendHealth.codexBackend(modelCount: 0, source: BackendHealth.disabledCatalogSource,
                 resetsAt: nil, executablePresent: true)
@@ -19871,6 +19884,13 @@ struct OS1Main {
                 guard !(parallelAgentChild && parallelFanoutChild), parallelWriteGrantPath == nil || parallelAgentChild else {
                     throw OS1Error.message("Invalid parallel child capability combination")
                 }
+                // Owner order 2026-11-10 ("사용자 언어로 항상 맞춰지게"): this
+                // process answers the owner's request, so its own words (a local
+                // answer, a notice, an error) take the request's language. A
+                // legacy child's prompt is a delegated instruction, not the owner's.
+                if !parallelAgentChild && !parallelFanoutChild {
+                    OS1Localization.setReplyLanguage(OS1ReplyLanguage.forRequest(prompt))
+                }
                 guard !forbidModelGeneration || (!parallelAgentChild && !parallelFanoutChild) else {
                     throw OS1Error.message("--forbid-model-generation requires ordinary Core-owned run; legacy child/fanout execution is unsupported")
                 }
@@ -21181,12 +21201,17 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         let checkInHint = rccStatusCheckInHint(ownerRequest: original, card: statusCheckInCard,
             clearedByLocalReading: rccStatusClearedByLocalReading(taskID: t.taskID, request: original,
                                                                    hasMaterial: !ownerAllowedSources.isEmpty))
+        // Owner order 2026-11-10: the delegated lead is the planner's English
+        // instruction, so the child is told to answer in the owner's language
+        // (or the pinned one); see OS1Settings.delegatedLanguageDirective.
+        let languageDirective = OS1Settings.load().delegatedLanguageDirective
         let nativePrompt = try providerPrompt(current: delegated, context: h.context, r2Evidence: sourceDelivery.payload,
-            workspaceContext: checkInHint)
+            workspaceContext: checkInHint, languageDirective: languageDirective)
         // Review of H2: the note never changes a post-check's activation; the
         // deferred-deliverable check reads the same input without it.
         let deliverableCheckPrompt = delegated == noteless ? nativePrompt :
-            try providerPrompt(current: noteless, context: h.context, r2Evidence: sourceDelivery.payload, workspaceContext: checkInHint)
+            try providerPrompt(current: noteless, context: h.context, r2Evidence: sourceDelivery.payload, workspaceContext: checkInHint,
+                               languageDirective: languageDirective)
         try sourceDelivery.recordPrepared(ticket: t, prompt: nativePrompt)
         let protected = protectedRoot.map { OS1SourceConfinement.protectedPaths(root: $0) } ?? []
         sourceConfined = sourceRoot != nil && t.selectedConfig.scope == .workspaceWrite

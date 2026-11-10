@@ -1119,6 +1119,13 @@ private func providerIntentSelfTest() throws {
           !renderRetrieval(originalRequest, expanded: [answerMessage.id.uuidString + "-source"]).string.contains("unchanged-source-body") else {
         throw RunnerError.message("OS-1 explicit original-text display failed")
     }
+    // Owner order 2026-11-10: the card answers in the request's language, not
+    // the interface language this self-test pins to Korean.
+    let englishCard = renderRetrieval([ChatMessage(role: .user, text: "Fetch the design notes from R2"), answerMessage, receiptMessage]).string
+    guard englishCard.contains("Retrieved 1 related item(s) from R2."), englishCard.contains("Sources and verification"),
+          !englishCard.contains("관련 자료"), !englishCard.contains("출처·검증 정보") else {
+        throw RunnerError.message("OS-1 retrieval card did not follow the English request's language")
+    }
     selectableTextView.textStorage?.setAttributedString(expandedDisplay)
     selectableTextView.setSelectedRange(NSRange(location: 0, length: expandedDisplay.length))
     guard let selected = selectableTextView.normalizedSelectedText(),
@@ -21132,7 +21139,14 @@ private func retrievalPresentation(messages: [ChatMessage], index: Int, sourceSt
           let data = try? sourceStore.read(reference),
           let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let sources = value["sources"] as? [[String: Any]] else { return nil }
-    return RetrievedAnswer.fromEvidence(output: message.text, sourcePaths: sources.compactMap { $0["source_path"] as? String })
+    return RetrievedAnswer.fromEvidence(output: message.text, sourcePaths: sources.compactMap { $0["source_path"] as? String },
+        language: retrievalReplyLanguage(messages: messages, index: index))
+}
+
+/// The language a retrieval card answers in: that of the request it answers
+/// (owner order 2026-11-10), not the interface language.
+private func retrievalReplyLanguage(messages: [ChatMessage], index: Int) -> String? {
+    OS1ReplyLanguage.forRequest(messages[..<index].last(where: { $0.role == .user })?.text)
 }
 
 private func assistantDisplayText(messages: [ChatMessage], index: Int, expanded: Set<String>, expandAll: Bool,
@@ -21144,14 +21158,16 @@ private func assistantDisplayText(messages: [ChatMessage], index: Int, expanded:
     let content = NSMutableAttributedString(attributedString: TranscriptMarkdown.render(answer.overview, key: key))
     let request = messages[..<index].last(where: { $0.role == .user })?.text.lowercased() ?? ""
     let originalRequested = ["원문 그대로", "원문 전체", "전체 원문", "verbatim"].contains(where: request.contains)
+    let language = retrievalReplyLanguage(messages: messages, index: index)
+    func replyText(_ korean: String, _ english: String) -> String { OS1ReplyLanguage.pick(korean, english, language: language) }
     for (suffix, label, text, initiallyOpen) in [
-        ("source", os1Tr("자료 원문", "Source text"), answer.original, originalRequested),
-        ("evidence", os1Tr("출처·검증 정보", "Sources and verification"), answer.technical, false),
+        ("source", replyText("자료 원문", "Source text"), answer.original, originalRequested),
+        ("evidence", replyText("출처·검증 정보", "Sources and verification"), answer.technical, false),
     ] {
         let detailKey = "\(key)-\(suffix)"
         let open = expandAll || (initiallyOpen != expanded.contains(detailKey))
         content.append(NSAttributedString(string: "\u{2028}\u{2028}"))
-        content.append(TranscriptMarkdown.detailLink("\(label) · \(open ? os1Tr("접기", "Collapse") : os1Tr("펼쳐보기", "Expand"))", key: detailKey))
+        content.append(TranscriptMarkdown.detailLink("\(label) · \(open ? replyText("접기", "Collapse") : replyText("펼쳐보기", "Expand"))", key: detailKey))
         if open {
             content.append(NSAttributedString(string: "\u{2028}\u{2028}"))
             content.append(TranscriptMarkdown.render(text, key: detailKey, expanded: expanded, expandAll: expandAll))

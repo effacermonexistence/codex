@@ -7,7 +7,14 @@ public struct RetrievedAnswer: Sendable {
     public let original: String
     public let technical: String
 
-    public static func fromEvidence(output: String, sourcePaths: [String]) -> RetrievedAnswer? {
+    /// - language: the reply language, from the request the card answers
+    ///   (`OS1ReplyLanguage.forRequest`); nil keeps the interface language.
+    ///   Owner order 2026-11-10: a Korean request got this card in English
+    ///   because it followed the interface language.
+    public static func fromEvidence(output: String, sourcePaths: [String], language: String? = nil) -> RetrievedAnswer? {
+        func replyText(_ korean: String, _ english: String) -> String {
+            OS1ReplyLanguage.pick(korean, english, language: language)
+        }
         if output.hasPrefix("등록 원본에서 Instagram 자동화 수정 준비 자료를 검증해 회수했습니다."),
            sourcePaths.contains("source-inventory.txt"), sourcePaths.contains("Dockerfile"),
            let start = output.range(of: "### Dockerfile"), let provenance = output.range(of: "원본 검증 기준:"),
@@ -27,7 +34,7 @@ public struct RetrievedAnswer: Sendable {
         if sourcePaths.contains("docs/CONCEPTUAL_ORIGIN.md"), sourcePaths.contains("docs/OPERATOR.md"),
            sourcePaths.contains("docs/EQUATION_INSERTIONS.md"),
            let start = output.range(of: "### README.md") {
-            return RetrievedAnswer(overview: os1Tr("""
+            return RetrievedAnswer(overview: replyText("""
             **Orthogonal Projection Term 원본과 QM·GR 연결 자료를 가져왔습니다.**
 
             이전의 v1 실험만이 아니라, 원래 연구 구조와 실제 벤치마크를 함께 연결했습니다.
@@ -64,7 +71,7 @@ public struct RetrievedAnswer: Sendable {
            output.contains("- full QM–GR claim: `false`"),
            output.contains("- 현재 단계: `FINITE_LATTICE_QM_TO_NEWTONIAN_WEAK_FIELD_COMPATIBILITY`"),
            output.contains("Finite-lattice quantum lift"), output.contains("Newtonian") {
-            return RetrievedAnswer(overview: os1Tr("""
+            return RetrievedAnswer(overview: replyText("""
             **QM·GR 통합 연구 자료(v1)를 가져왔습니다.**
 
             이 자료는 양자역학과 일반상대성이론의 통합을 목표로 만든 초기 검증안입니다. 원문에 기록된 현재 성과는 **양자 채널의 위치 분포를 뉴턴 중력의 약한 장 계산에 연결하는 단계**까지입니다. 전체 QM·GR 통합이 검증됐다는 뜻은 아닙니다.
@@ -97,7 +104,7 @@ public struct RetrievedAnswer: Sendable {
             return "- " + filename.replacingOccurrences(of: "`", with: "").replacingOccurrences(of: "\n", with: " ")
         }.joined(separator: "\n")
         let start = output.range(of: "\n### ")?.lowerBound
-        return RetrievedAnswer(overview: os1Tr("""
+        return RetrievedAnswer(overview: replyText("""
         **R2에서 관련 자료 \(paths.count)개를 가져왔습니다.**
 
         가져온 자료:
@@ -115,6 +122,6 @@ public struct RetrievedAnswer: Sendable {
         The retrieved content can be opened below. It is kept with its sources, not replaced by a summary.
         """), original: start.map { String(output[$0...]).trimmingCharacters(in: .whitespacesAndNewlines) } ?? output,
             technical: start.map { String(output[..<$0]).trimmingCharacters(in: .whitespacesAndNewlines) }
-                ?? os1Tr("원본 전달 기록은 전체 복사에서 확인할 수 있습니다.", "The original delivery record is available in the full copy."))
+                ?? replyText("원본 전달 기록은 전체 복사에서 확인할 수 있습니다.", "The original delivery record is available in the full copy."))
     }
 }

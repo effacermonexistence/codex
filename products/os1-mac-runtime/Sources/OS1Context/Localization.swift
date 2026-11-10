@@ -192,6 +192,34 @@ public struct OS1Settings: Codable, Equatable, Sendable {
         return "Write the answer in \(OS1Settings.languageName(value)), regardless of the language of the request or the sources."
     }
 
+    /// "auto" said out loud, for a delegated RCC child. Its message leads with
+    /// the planner's delegated instruction, written in English, and carries the
+    /// owner's own words only as background, so a model followed the English
+    /// (owner order 2026-11-10: "내가 한글로 물었는데 한글로도 대답해야지 …
+    /// 반반씩 쓴다? 그러면 반반씩 쓰고").
+    public static let mirrorLanguageDirective = "Write the reply in the language the owner wrote their request in (the owner's own words in the BACKGROUND section, or restated in the request below), unless the owner asked for a particular language. If the owner mixed languages, mix them the same way. Text the owner pasted or quoted, the delegated instruction, the sources, the prior session and these instructions do not decide the language. Code, commands, identifiers, file contents and quoted material keep their own language."
+
+    /// The language section an RCC child receives: the pinned language as on the
+    /// direct path, otherwise `mirrorLanguageDirective`. The direct path keeps
+    /// no line for "auto": its current request is the owner's own text.
+    public var delegatedLanguageDirective: String {
+        let pinned = outputLanguageDirective
+        return pinned.isEmpty ? OS1Settings.mirrorLanguageDirective : pinned
+    }
+
+    /// The language OS-1 itself writes when the response language is pinned to
+    /// one it is written in ("ko" or "en"); nil for "auto" or any other
+    /// language, which OS-1's own texts cannot be written in.
+    public static func ownLanguage(pinned outputLanguage: String) -> String? {
+        let value = outputLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.lowercased() != "auto" else { return nil }
+        switch OS1LanguageCatalog.language(for: value)?.code {
+        case "ko-KR": return "ko"
+        case "en-US": return "en"
+        default: return nil
+        }
+    }
+
     /// English name of a stored response language: a catalog code reads as its
     /// English label ("Portuguese (Brazil)"), a bare code as the plain language
     /// ("es" → "Spanish"), and anything else — a name typed by hand — verbatim.
@@ -333,22 +361,40 @@ public enum OS1LanguageCatalog {
 
 /// Interface-language resolution with a cheap cache. Order: the
 /// OS1_INTERFACE_LANGUAGE environment override (fixtures and tests pin "ko"),
-/// then settings.json, then English. "system" (Auto detect) follows macOS.
+/// then the reply language a process answering one request set
+/// (`setReplyLanguage`), then settings.json, then English. "system" (Auto
+/// detect) follows macOS.
 public enum OS1Localization {
-    private struct Cache { var language: String; var checkedAt: Date }
+    private struct Cache { var language: String; var output: String; var checkedAt: Date }
     private static let lock = NSLock()
     nonisolated(unsafe) private static var cache: Cache?
+    nonisolated(unsafe) private static var replyLanguage: String?
 
     public static func invalidate() {
         lock.lock(); cache = nil; lock.unlock()
     }
 
-    private static func resolve() -> String {
+    /// Owner order 2026-11-10 ("사용자 언어로 항상 맞춰지게"): a process that
+    /// answers one request (`os1 run`) writes its own words — a local answer,
+    /// a routing notice, an error — in the request's language
+    /// (`OS1ReplyLanguage.forRequest`). Nil, or a language OS-1 is not written
+    /// in, restores the interface language.
+    public static func setReplyLanguage(_ language: String?) {
+        lock.lock()
+        replyLanguage = language.flatMap { ["ko", "en"].contains($0) ? $0 : nil }
+        cache = nil
+        lock.unlock()
+    }
+
+    private static func resolve() -> Cache {
+        let settings = OS1Settings.load()
+        let language: String
         if let forced = ProcessInfo.processInfo.environment["OS1_INTERFACE_LANGUAGE"],
-           ["ko", "en"].contains(forced) { return forced }
-        let language = OS1Settings.load().interfaceLanguage
-        if language == "system" { return systemInterfaceLanguage() }
-        return language == "ko" ? "ko" : "en"
+           ["ko", "en"].contains(forced) { language = forced }
+        else if let replyLanguage { language = replyLanguage }
+        else if settings.interfaceLanguage == "system" { language = systemInterfaceLanguage() }
+        else { language = settings.interfaceLanguage == "ko" ? "ko" : "en" }
+        return Cache(language: language, output: settings.outputLanguage, checkedAt: Date())
     }
 
     /// What "Auto detect" resolves to: the first macOS preferred language the
@@ -365,12 +411,77 @@ public enum OS1Localization {
         return "en"
     }
 
-    public static var interfaceLanguage: String {
+    private static var current: Cache {
         lock.lock(); defer { lock.unlock() }
-        if let cache, Date().timeIntervalSince(cache.checkedAt) < 1 { return cache.language }
-        let language = resolve()
-        cache = Cache(language: language, checkedAt: Date())
-        return language
+        if let cache, Date().timeIntervalSince(cache.checkedAt) < 1 { return cache }
+        let resolved = resolve()
+        cache = resolved
+        return resolved
+    }
+
+    public static var interfaceLanguage: String { current.language }
+
+    /// The stored response language ("auto" or a pinned language), cached
+    /// with the interface language.
+    public static var outputLanguage: String { current.output }
+}
+
+/// Owner order 2026-11-10: "내가 한글로 물었는데 한글로도 대답해야지 … 갑자기
+/// 사용자가 영어로 바꾸면 그것도 대답도 영어로 갑자기 바뀌고". OS-1's own
+/// words in a reply (a retrieval card, a local answer, a notice) follow the
+/// language the request was written in, not the interface language. They are
+/// written in Korean and English only; a model's answer follows any language
+/// (`OS1Settings.delegatedLanguageDirective`).
+public enum OS1ReplyLanguage {
+    /// "ko" when the owner wrote the request in Korean, "en" when it is in a
+    /// Latin script with no Korean of the owner's own, nil when neither (another
+    /// script, or no letters). Words are what count, since a Korean sentence
+    /// keeps its English terms ("OpenClaw gateway 다시 restart 하고 확인해줘"):
+    /// Korean wins when the request ends in a Korean word, when more than a
+    /// third of its words are Korean, or with three Korean words around a
+    /// pasted English log.
+    public static func detect(_ request: String) -> String? {
+        var korean = 0, latin = 0, other = 0, endsKorean = false
+        for word in request.split(whereSeparator: { $0.isWhitespace }) {
+            var hasKorean = false, hasLatin = false, hasOther = false
+            for scalar in word.unicodeScalars {
+                if isHangul(scalar) { hasKorean = true }
+                else if isLatinLetter(scalar) { hasLatin = true }
+                else if scalar.properties.isAlphabetic { hasOther = true }
+            }
+            if hasKorean { korean += 1 } else if hasOther { other += 1 } else if hasLatin { latin += 1 } else { continue }
+            endsKorean = hasKorean
+        }
+        let words = korean + latin + other
+        if korean > 0, endsKorean || korean * 3 > words || korean >= 3 { return "ko" }
+        return latin > other ? "en" : nil
+    }
+
+    /// The language OS-1's own words take in the reply to `request`: a response
+    /// language pinned to Korean or English, otherwise the request's own
+    /// (`detect`); nil leaves the interface language.
+    public static func forRequest(_ request: String?, outputLanguage: String = OS1Localization.outputLanguage) -> String? {
+        OS1Settings.ownLanguage(pinned: outputLanguage) ?? request.flatMap(detect)
+    }
+
+    /// The `language` variant of a reply text; the interface language when nil.
+    public static func pick(_ korean: String, _ english: String, language: String?) -> String {
+        (language ?? OS1Localization.interfaceLanguage) == "ko" ? korean : english
+    }
+
+    private static func isHangul(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x1100...0x11FF, 0x3130...0x318F, 0xA960...0xA97F, 0xAC00...0xD7A3, 0xD7B0...0xD7FF: return true
+        default: return false
+        }
+    }
+
+    private static func isLatinLetter(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x41...0x5A, 0x61...0x7A, 0x1E00...0x1EFF: return true
+        case 0xC0...0x24F: return scalar.value != 0xD7 && scalar.value != 0xF7
+        default: return false
+        }
     }
 }
 

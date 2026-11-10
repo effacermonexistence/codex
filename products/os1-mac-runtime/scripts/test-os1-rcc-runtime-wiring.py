@@ -313,7 +313,7 @@ check("surface == .claude && !resumesNativeSession &&" in helper and
       "the HOME rule is the native path's usesSourceIsolation, Claude agent only, never for a resumed session")
 check("let checkInHint = rccStatusCheckInHint(ownerRequest: original, card: statusCheckInCard,\n" in native and
       "clearedByLocalReading: rccStatusClearedByLocalReading(taskID: t.taskID, request: original," in native and
-      "let nativePrompt = try providerPrompt(current: delegated, context: h.context, r2Evidence: sourceDelivery.payload,\n            workspaceContext: checkInHint)" in native and
+      "let nativePrompt = try providerPrompt(current: delegated, context: h.context, r2Evidence: sourceDelivery.payload,\n            workspaceContext: checkInHint, languageDirective: languageDirective)" in native and
       native.index("let delegated = envelope(rccAnswerHints(") < native.index("let checkInHint = rccStatusCheckInHint(") and
       "!clearedByLocalReading && StatusCheckIn.answersFromCard(ownerRequest) ? card() : \"\"" in MAIN and
       "try rccExecuteChildRulesSelfTest()" in MAIN,
@@ -322,6 +322,24 @@ check("const parts = /^\\s*(-?\\d{1,9})\\s*([+*\\-])\\s*(-?\\d{1,9})\\s*$/u.exec
       "arithmeticResult(node.instruction)" in PLUGIN and
       "/^\\s*(-?\\d{1,9})\\s*([+*\\-])\\s*(-?\\d{1,9})\\s*$/u" in ENVELOPE,
       "answer-only predicate mirrors the exact verifier regex, the route-all operators included (OS1ContextTests cross-checks it in Node)")
+
+# Owner order 2026-11-10: a Korean request came back in English. The RCC
+# child (and its deliverable post-check input) carries the owner-language line;
+# the direct path keeps its pinned-only directive; `os1 run` writes OS-1's own
+# words in the request's language; the R2 card follows the request it answers.
+check("let languageDirective = OS1Settings.load().delegatedLanguageDirective" in native and
+      native.count("languageDirective: languageDirective") == 2 and
+      native.index("let languageDirective = OS1Settings.load().delegatedLanguageDirective") < native.index("let nativePrompt = try providerPrompt(") and
+      "languageDirective: userSettings.outputLanguageDirective)" in MAIN and
+      "OS1Localization.setReplyLanguage(OS1ReplyLanguage.forRequest(prompt))" in MAIN and
+      "try rccExecuteChildRulesSelfTest()" in MAIN,
+      "RCC children answer in the owner's language; the direct path and the CLI's own words follow the request")
+APP = (ROOT / "Sources/OS1App/OS1App.swift").read_text()
+CARD = (ROOT / "Sources/OS1Context/RetrievedAnswer.swift").read_text()
+check("language: retrievalReplyLanguage(messages: messages, index: index))" in APP and
+      "OS1ReplyLanguage.forRequest(messages[..<index].last(where: { $0.role == .user })?.text)" in APP and
+      "OS1ReplyLanguage.pick(korean, english, language: language)" in CARD and "os1Tr(" not in CARD,
+      "the R2 card and its links take the language of the request they answer, not the interface language")
 
 catalog_host = section(MAIN, "private func rccNativeCatalog(", "private func rccContinuationParent(")
 check("claudeCatalogs(workspace: host.workspace, config: config))?.configured" in catalog_host and

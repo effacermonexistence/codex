@@ -149,5 +149,43 @@ func runLocalizationFixtures() throws {
           && OS1Settings(outputLanguage: "ko").outputLanguageDirective.hasPrefix("Write the answer in Korean,"),
           "the directive names the language in English")
 
-    print("Localization: \(count) checks passed; defaults, private custody, tolerant load, env override, output directive")
+    // Owner order 2026-11-10: OS-1's own words follow the request's language
+    // ("한글로 물었는데 한글로도 대답해야지 … 영어로 바꾸면 대답도 영어로").
+    let longLog = String(repeating: "Error: connection refused at line 12 ", count: 30)
+    for request in ["야 R2에서 QM이랑 GR 통합하던 거 가져와 봐.", "OpenClaw gateway 다시 restart 하고 Codex quota 확인해줘",
+                    "R2에서 QM GR 통합 자료 가져와 ASAP", "ㅋㅋ", "이거 왜 이래\n" + longLog, longLog + "\n이거 뭐야?"] {
+        check(OS1ReplyLanguage.detect(request) == "ko", "a Korean request reads as Korean: \(request.prefix(24))")
+    }
+    for request in ["Fetch the QM GR integration material from R2.", "What does 안녕 mean?", "Please summarize Q3 results"] {
+        check(OS1ReplyLanguage.detect(request) == "en", "an English request reads as English: \(request)")
+    }
+    for request in ["مرحبا كيف حالك", "R2からQMとGRの統合資料を取ってきて", "", "   ", "2026-11-10 12:00", "🙂"] {
+        check(OS1ReplyLanguage.detect(request) == nil, "neither Korean nor a Latin script leaves the interface language: \(request)")
+    }
+    check(OS1ReplyLanguage.forRequest("Fetch it", outputLanguage: "auto") == "en"
+          && OS1ReplyLanguage.forRequest("가져와", outputLanguage: "en-US") == "en"
+          && OS1ReplyLanguage.forRequest("Fetch it", outputLanguage: "ko") == "ko"
+          && OS1ReplyLanguage.forRequest("가져와", outputLanguage: "ja-JP") == "ko"
+          && OS1ReplyLanguage.forRequest(nil, outputLanguage: "auto") == nil,
+          "a response language pinned to Korean or English wins; any other pin leaves the request's language")
+    check(OS1ReplyLanguage.pick("가", "A", language: "en") == "A" && OS1ReplyLanguage.pick("가", "A", language: "ko") == "가"
+          && OS1ReplyLanguage.pick("가", "A", language: nil) == os1Tr("가", "A"), "pick follows the reply language, else the interface")
+    check(OS1Settings(outputLanguage: "auto").delegatedLanguageDirective == OS1Settings.mirrorLanguageDirective
+          && OS1Settings(outputLanguage: "ko").delegatedLanguageDirective == OS1Settings(outputLanguage: "ko").outputLanguageDirective,
+          "an RCC child mirrors the owner's language, or is told the pinned one")
+    // A process answering one request writes in its language; the fixture
+    // environment override still wins, and the override is undone afterwards.
+    OS1Localization.setReplyLanguage("en")
+    check(os1Tr("한국어", "English") == "한국어", "the environment override outranks the reply language")
+    let pinnedEnvironment = ProcessInfo.processInfo.environment["OS1_INTERFACE_LANGUAGE"]
+    unsetenv("OS1_INTERFACE_LANGUAGE"); OS1Localization.invalidate()
+    check(os1Tr("한국어", "English") == "English", "an English request's process writes English")
+    OS1Localization.setReplyLanguage("ko")
+    check(os1Tr("한국어", "English") == "한국어", "a Korean request's process writes Korean")
+    OS1Localization.setReplyLanguage(nil)
+    if let pinnedEnvironment { setenv("OS1_INTERFACE_LANGUAGE", pinnedEnvironment, 1) }
+    OS1Localization.invalidate()
+    check(OS1Localization.interfaceLanguage == "ko", "the fixture's pinned interface language is restored")
+
+    print("Localization: \(count) checks passed; defaults, private custody, tolerant load, env override, output directive, reply language")
 }

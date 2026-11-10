@@ -492,6 +492,22 @@ final class SourceContextTests {
         XCTAssertFalse(other.original.contains("other-digest"))
         XCTAssertTrue(other.original.contains("**근거**"))
         XCTAssertTrue(other.technical.contains("other-digest"))
+        // Owner order 2026-11-10: the card takes the language of the request it
+        // answers, not the interface language this suite pins to Korean; the
+        // original and its evidence are unchanged.
+        let english = RetrievedAnswer.fromEvidence(output: research, sourcePaths: ["docs/CONCEPTUAL_ORIGIN.md", "docs/OPERATOR.md",
+            "docs/EQUATION_INSERTIONS.md", "docs/QMGR_OBJECTIVE.md"], language: "en")!
+        XCTAssertTrue(english.overview.hasPrefix("**Retrieved the Orthogonal Projection Term originals"))
+        XCTAssertEqual(english.original, mapped.original)
+        XCTAssertEqual(english.technical, mapped.technical)
+        XCTAssertTrue(RetrievedAnswer.fromEvidence(output: raw, sourcePaths: ["docs/QMGR_OBJECTIVE.md"],
+            language: "en")!.overview.contains("It does not mean the full QM·GR unification has been verified."))
+        XCTAssertTrue(RetrievedAnswer.fromEvidence(output: generic, sourcePaths: ["project/design.md"],
+            language: OS1ReplyLanguage.forRequest("Fetch the design notes from R2", outputLanguage: "auto"))!
+            .overview.hasPrefix("**Retrieved 1 related item(s) from R2.**"))
+        XCTAssertTrue(RetrievedAnswer.fromEvidence(output: generic, sourcePaths: ["project/design.md"],
+            language: OS1ReplyLanguage.forRequest("R2에서 설계 자료 가져와", outputLanguage: "auto"))!
+            .overview.hasPrefix("**R2에서 관련 자료 1개를 가져왔습니다.**"))
     }
     func testHumanOutputContract() {
         runHumanLiteralOutputFixtures()
