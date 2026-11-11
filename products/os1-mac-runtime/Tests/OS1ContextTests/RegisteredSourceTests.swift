@@ -95,8 +95,12 @@ func runRegisteredSourceFixtures() throws {
     for prompt in ["인스타그램 준비하고 가격 로직 수정해", "인스타그램 준비해 그리고 버그 고쳐"] {
         try check(PreparationIntent.detect(prompt)?.modifies == true)
     }
-    for prompt in ["R2에서 인스타 자료 가져와", "인스타 준비해 r2만", "GitHub에서 SCV source fetch", "알투 자료 가져와"] {
+    for prompt in ["R2에서 인스타 자료 가져와", "인스타 준비해 r2만", "GitHub에서 SCV source fetch", "알투 자료 가져와",
+                   "알프에서 인스타 자료 가져와", "R투에 있는 인스타 자료 준비해"] {
         try check(!RegisteredProjectSource.mayUseForPreparation(prompt))
+    }
+    for prompt in ["알프스 사진으로 인스타 준비해", "인스타 준비해"] {
+        try check(RegisteredProjectSource.mayUseForPreparation(prompt))
     }
     for prompt in ["연결된 자료의 출처가 R2 다운로드인지 등록된 로컬 원본인지 답해 주세요", "첨부된 원본의 릴리스와 Node 버전 설명해", "Where did this source come from, R2 or local?"] {
         try check(RegisteredProjectSource.discussesAttachedProvenance(prompt))

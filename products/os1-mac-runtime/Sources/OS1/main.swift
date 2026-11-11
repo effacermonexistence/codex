@@ -3630,7 +3630,7 @@ private func connectionControlTargets(_ prompt: String) -> ConnectionControlTarg
     let english = "^(?:please\\s+)?(?:connect|configure|setup|sign in to|log in to)\\s+" + targetList + "[.!? ]*$"
     var targets: ConnectionControlTargets = []
     for rawLine in prompt.precomposedStringWithCanonicalMapping.lowercased().split(separator: "\n") {
-        let line = rawLine.trimmingCharacters(in: .whitespaces)
+        let line = canonicalR2Spelling(rawLine.trimmingCharacters(in: .whitespaces))
         guard line.range(of: korean, options: .regularExpression) != nil ||
               line.range(of: english, options: .regularExpression) != nil else { continue }
         if githubNames.contains(where: line.contains) { targets.insert(.github) }
@@ -3727,15 +3727,18 @@ private struct R2RetrievalObjective {
 }
 
 /// Owner order 2026-11-08: speech-to-text writes R2 as "R투" or "R 투"
-/// ("야 그 R투에 QMGR 통합하던 거 가져와 봐."). One spelling for the R2 tests.
+/// ("야 그 R투에 QMGR 통합하던 거 가져와 봐."), and on 2026-11-10 as "알프"
+/// ("알프에서 QMGR 통합하던 자료 가져와 봐."). One spelling for the R2 tests.
 func canonicalR2Spelling(_ lowered: String) -> String {
-    lowered.replacingOccurrences(of: #"(?<![a-z0-9])r\s*투"#, with: "r2", options: .regularExpression)
+    SpokenR2.canonical(lowered)
 }
 
 private func mentionsR2Source(_ value: String) -> Bool {
+    // canonicalR2Spelling has already written 알투/알츠/R투 (as words) as "r2";
+    // a bare substring test would also take 알츠하이머 for R2.
     let normalized = withoutR2BackupInfrastructureTalk(canonicalR2Spelling(value.precomposedStringWithCanonicalMapping.lowercased()))
     return normalized.range(of: #"(?<![a-z0-9])r\s*2(?![a-z0-9])"#, options: .regularExpression) != nil ||
-        normalized.contains("알투") || normalized.contains("알츠") || normalized.contains("omar-private-archive")
+        normalized.contains("omar-private-archive")
 }
 
 /// A pasted backup report mentions R2 and the archive bucket constantly —
@@ -3756,7 +3759,7 @@ private func withoutR2BackupInfrastructureTalk(_ lowered: String) -> String {
     return lowered.split(separator: "\n", omittingEmptySubsequences: false).filter { line in
         let value = String(line)
         guard value.range(of: #"(?<![a-z0-9])r\s*2(?![a-z0-9])"#, options: .regularExpression) != nil
-            || value.contains("알투") || value.contains("알츠") || value.contains("omar-private-archive") else { return true }
+            || value.contains("omar-private-archive") else { return true }
         // The owner asking for material on the same line wins over the report.
         if materialRequest.contains(where: value.contains) { return true }
         return !pipelineTokens.contains(where: value.contains)
@@ -3792,7 +3795,7 @@ private func explicitTextSelectsR2(_ value: String) -> Bool {
     ].contains { normalized.contains($0) }
     if excludesR2 { return false }
     let competitors = ["google drive", "구글 드라이브", "gdrive", "github", "기타부", "기탑", "dropbox", "s3"]
-    guard let lastR2 = ["omar-private-archive", "r2", "알투", "알츠"]
+    guard let lastR2 = ["omar-private-archive", "r2"]
         .compactMap({ normalized.range(of: $0, options: .backwards)?.lowerBound }).max(),
           let lastCompetitor = competitors
         .compactMap({ normalized.range(of: $0, options: .backwards)?.lowerBound }).max(),
@@ -4077,7 +4080,7 @@ private func qmGRMaterialRequested(_ prompt: String) -> Bool {
 }
 
 private func r2RetrievalTerms(_ prompt: String) -> [String] {
-    RetrievalRelevance.terms(prompt: prompt)
+    RetrievalRelevance.terms(prompt: SpokenR2.naming(prompt))
 }
 
 private func latestVerifiedR2Mirror() throws -> (root: URL, capturedAt: String) {
@@ -15352,6 +15355,24 @@ func selfTest() throws {
           resolveR2RetrievalObjective(prompt: "투표 결과 가져와", context: nil) == nil else {
         throw OS1Error.message("spoken R2 (R투) does not resolve to a plain R2 read")
     }
+    // Owner 2026-11-10: "알프에서 QMGR 통합하던 자료 가져와 봐." went to Claude
+    // Fable max. A 알 spelling used as the place material comes from is R2;
+    // the same syllables inside ordinary words are not.
+    guard let alpR2 = resolveR2RetrievalObjective(prompt: "알프에서 QMGR 통합하던 자료 가져와 봐.", context: nil),
+          alpR2.materialKind == .qmGR, !alpR2.requiresTransformation, !alpR2.inheritedSource,
+          resolveR2RetrievalObjective(prompt: "알트에 있는 QMGR 자료 가져와", context: nil)?.materialKind == .qmGR,
+          resolveR2RetrievalObjective(prompt: "알 프에서 계약서 자료 찾아봐", context: nil)?.materialKind == .generic,
+          canonicalR2Spelling("알프에서 자료") == "r2에서 자료", canonicalR2Spelling("알츠 버킷의 원문") == "r2 버킷의 원문",
+          r2RetrievalTerms("알프에서 계약서 자료 가져와") == ["계약서"],
+          r2RetrievalTerms("알트에 있는 QMGR 자료 가져와봐") == ["qmgr"],
+          ["알프스 여행 자료 가져와", "알츠하이머 자료 찾아줘", "알프레드 문서 가져와", "알트 키 눌러서 확인해봐",
+           "계란 알 두 쪽 사진 찾아줘", "알 프로그램 자료 가져와"].allSatisfy({
+              resolveR2RetrievalObjective(prompt: $0, context: nil) == nil && !mentionsR2Source($0)
+          }),
+          ["알투야", "알투한테", "알투라는 버킷", "알츠인데", "r투랑", "알 투에서"].allSatisfy({ canonicalR2Spelling($0).hasPrefix("r2") }),
+          ["알프스", "알츠하이머", "알프레드", "알트 키", "알 프로그램", "r투표", "알투비트"].allSatisfy({ canonicalR2Spelling($0) == $0 }) else {
+        throw OS1Error.message("spoken R2 (알프) is not read as R2, or an ordinary word became R2")
+    }
     // Owner order 2026-11-08 ("그거까지 다 해"): an R2 request that works with
     // its material names its own source, so rccFreshR2Binding fetches it for
     // that same request; a pronoun after an R2 read inherits the source, and
@@ -15934,6 +15955,9 @@ func selfTest() throws {
     guard connectionControlTargets("너 기타보랑 R2 연결해봐") == [.github, .r2],
           connectionControlTargets("GitHub 연결시켜") == [.github],
           connectionControlTargets("알투 접속 확인해") == [.r2],
+          connectionControlTargets("R투 연결해") == [.r2],
+          connectionControlTargets("알프에 접속해봐") == [.r2],
+          connectionControlTargets("알프스 연결해") == nil,
           connectionControlTargets("R2 자료를 찾아봐") == nil,
           connectionControlTargets("QM과 GR 통합 스키마") == nil,
           connectionControlTargets("클로드 연결시켜") == [.claude],

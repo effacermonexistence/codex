@@ -41,7 +41,7 @@ public enum RegisteredProjectSource {
 
     /// A literal remote-source request cannot be satisfied by a local package.
     public static func mayUseForPreparation(_ prompt: String) -> Bool {
-        let value = prompt.precomposedStringWithCanonicalMapping.lowercased()
+        let value = SpokenR2.canonical(prompt.precomposedStringWithCanonicalMapping.lowercased())
         return !["r2", "알투", "알트", "cloudflare", "클라우드플레어", "github", "기탑", "기터브", "깃허브", "기타브"]
             .contains(where: value.contains)
     }
