@@ -145,5 +145,19 @@ func runConversationalQuestionFixtures() throws {
     for text in ["ㅋ", "ㅇㅇ", "👍", "1", "qqq=\\\\", "?", "!!", "??\\", "", "   "] {
         check(!ComposerInput.isSymbolsOnly(text), "sendable: \(text)")
     }
+    // Owner 2026-11-10: speech-to-text writes R2 as "R투", "알투", "알프"…
+    // (SpokenR2). An R2 question in any spelling is judged as the typed one:
+    // "R2에 뭐 있어?" keeps a lane that can look, so "R투에 뭐 있어?" does too.
+    for (spoken, typed) in [("R투에 QMGR 자료 있어?", "R2에 QMGR 자료 있어?"), ("알투에 뭐 있어?", "R2에 뭐 있어?"),
+                            ("알프에 뭐 있어?", "R2에 뭐 있어?"), ("R투에 뭐 있어?", "R2에 뭐 있어?"),
+                            ("알투 버킷 구조가 뭐야?", "R2 버킷 구조가 뭐야?"), ("R 2에 뭐 있어?", "R2에 뭐 있어?"),
+                            ("R투에 있는 자료 목록 좀 알려줘", "R2에 있는 자료 목록 좀 알려줘"), ("알투에 들어갔어?", "R2에 들어갔어?")] {
+        check(ClaudeChatLane.conversationalQuestion(spoken) == ClaudeChatLane.conversationalQuestion(typed) &&
+              ClaudeChatLane.readOnlyQuestion(spoken) == ClaudeChatLane.readOnlyQuestion(typed) &&
+              ClaudeChatLane.readOnlyInformationRequest(spoken) == ClaudeChatLane.readOnlyInformationRequest(typed),
+              "spoken R2 is judged as typed R2: \(spoken)")
+        check(!ClaudeChatLane.conversationalQuestion(spoken) && !ClaudeChatLane.readOnlyAnswer(spoken),
+              "an R2 question keeps a lane that can look: \(spoken)")
+    }
     print("Conversational question: \(count) checks passed; owner's side questions take the chat lane, read-only questions the read-only agent, lookups and work keep the agent")
 }

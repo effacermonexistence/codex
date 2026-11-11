@@ -206,5 +206,16 @@ func runRequestProfileFixtures() throws {
     bad = sample; bad.policy = "host_profile_v2"
     try check(!bad.valid, "an unknown policy is not this profile")
 
+    // Owner 2026-11-10 (SpokenR2): R2 in any spelling is the same external
+    // system, so "R투에 뭐 있어?" keeps the profile "R2에 뭐 있어?" has.
+    for (spoken, typed) in [("R투에 뭐 있어?", "R2에 뭐 있어?"), ("알프에 뭐 있어?", "R2에 뭐 있어?"),
+                            ("알투 버킷 구조가 뭐야?", "R2 버킷 구조가 뭐야?"), ("알프에 들어갔어?", "R2에 들어갔어?"),
+                            ("R투에 반영됐어?", "R2에 반영됐어?"), ("R 2에 뭐 있어?", "R2에 뭐 있어?")] {
+        let a = profile(spoken), b = profile(typed)
+        try check(a.signals.contains("external_system") && show(a) == show(b),
+                  "spoken R2 profiles as typed R2: \(show(a)) vs \(show(b)) <= \(spoken)")
+    }
+    try check(!profile("알프스 여행 뭐가 좋아?").signals.contains("external_system"), "알프스 is not R2")
+
     print("Request profile (441): \(checks) checks PASS; provider calls 0")
 }

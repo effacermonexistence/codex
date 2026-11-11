@@ -130,7 +130,7 @@ public enum StatusCheckIn {
     }
 
     /// Things outside OS-1 that only a tool can check now.
-    static let externalSubject = #"사이트|웹|배포|서버|r2|알투|깃허브|기타보|기탑|github|(?<![A-Za-z])pr(?![A-Za-z])|머지|merge|푸시|push|커밋|commit|백업|backup|연결|connect|도메인|domain|링크|url|railway|레일웨이|cloudflare|클라우드플레어|인스타|instagram|scv|결제|payment|데이터베이스|database|(?<![A-Za-z])db(?![A-Za-z])|deploy|site|server|터미널|셸|쉘|명령|로그|파일|스크립트|(?<![A-Za-z])(?:shell|terminal|command|logs?|files?|scripts?)(?![A-Za-z])"#
+    static let externalSubject = #"사이트|웹|배포|서버|r2|깃허브|기타보|기탑|github|(?<![A-Za-z])pr(?![A-Za-z])|머지|merge|푸시|push|커밋|commit|백업|backup|연결|connect|도메인|domain|링크|url|railway|레일웨이|cloudflare|클라우드플레어|인스타|instagram|scv|결제|payment|데이터베이스|database|(?<![A-Za-z])db(?![A-Za-z])|deploy|site|server|터미널|셸|쉘|명령|로그|파일|스크립트|(?<![A-Za-z])(?:shell|terminal|command|logs?|files?|scripts?)(?![A-Za-z])"#
 
     /// A check-in the status card answers by itself: about OS-1 or the last
     /// change in this conversation, naming nothing outside it. It runs on the
@@ -138,9 +138,11 @@ public enum StatusCheckIn {
     /// and tools: with the card, the full lane still thought 165 s at max
     /// effort over an 87k-token prompt to say "334 is installed" (2026-10-07).
     /// A check-in about a site, a deployment or a connection keeps a lane
-    /// that can look.
+    /// that can look. R2 in any spelling (SpokenR2: "R투에 들어갔어?",
+    /// "알프에 반영됐어?") is outside OS-1 like the typed name.
     public static func answersFromCard(_ request: String) -> Bool {
-        matches(request) && request.lowercased().range(of: externalSubject, options: [.regularExpression, .caseInsensitive]) == nil
+        matches(request) && SpokenR2.canonical(request.precomposedStringWithCanonicalMapping.lowercased())
+            .range(of: externalSubject, options: [.regularExpression, .caseInsensitive]) == nil
     }
 
     /// Narrower than a status card: the owner asks whether this responder is
@@ -293,7 +295,9 @@ public enum StatusCheckIn {
             check(!matches(text), "a thing, no responder, or another sentence beside the invitation is work: \(text)")
         }
         for text in ["배포 됐냐?", "사이트 살아있어?", "야 너 R2 연결 돼있냐?", "푸시 됐어?", "PR 머지됐어?", "설치됐어? 안 됐으면 깔아",
-                     "야 나 한번 체크해 볼게. 서버 되냐?", "너 되냐? Can you check the shell?", "로그에는 작동 중이야?"] {
+                     "야 나 한번 체크해 볼게. 서버 되냐?", "너 되냐? Can you check the shell?", "로그에는 작동 중이야?",
+                     // R2 in its spoken spellings (SpokenR2) is outside OS-1 too.
+                     "R투에 들어갔어?", "알프에 반영됐어?", "알트에 들어갔어?", "알츠에 다 들어갔냐?", "R 2에 들어갔어?"] {
             check(!answersFromCard(text), "needs a look: \(text)")
         }
         // Build 440 lead narrowing: the owner-decision fast tier covers only a

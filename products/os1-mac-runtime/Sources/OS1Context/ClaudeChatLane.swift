@@ -172,7 +172,9 @@ public enum ClaudeChatLane {
         // first-person check openers and punctuation-free dictation. Reuse it
         // before generic work-word filters mistake "체크해 볼게" for an order.
         if StatusCheckIn.answersFromCard(prompt) { return true }
-        let value = prompt.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines)
+        // R2 in any spelling reads as the typed name (SpokenR2), whose digit
+        // keeps "R2에 뭐 있어?" off the chat lane; "R투에 뭐 있어?" too.
+        let value = SpokenR2.naming(prompt).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, value.count <= 200, !value.contains("\n"),
               !needsWorkspaceMaterial(value),
               !value.unicodeScalars.contains(where: { CharacterSet.decimalDigits.contains($0) }),
@@ -211,7 +213,7 @@ public enum ClaudeChatLane {
     /// machine's work, or complains that something does not work keeps the
     /// write lane: a complaint asked as a question is usually a repair request.
     public static func readOnlyQuestion(_ prompt: String) -> Bool {
-        let value = prompt.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = SpokenR2.naming(prompt).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, value.count <= 400 else { return false }
         let lower = value.lowercased()
         // A "?" inside a link ("…/history?benchmark=…") does not ask anything.
@@ -240,7 +242,7 @@ public enum ClaudeChatLane {
     /// "R2에서 QMGR 자료 가져와봐", "스키마 좀 짜봐", purchases and anything on
     /// this machine on the write lane.
     public static func readOnlyInformationRequest(_ prompt: String) -> Bool {
-        let value = prompt.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = SpokenR2.naming(prompt).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, value.count <= 400, !value.contains("!") else { return false }
         let lower = value.lowercased()
         guard lower.range(of: informationVerb, options: .regularExpression) != nil,
@@ -280,7 +282,8 @@ public enum ClaudeChatLane {
         "repo", "codebase", "file", "folder", "directory", "source code", "commit", "branch", "diff", "build",
         "script", "config", "terminal", "command", "workspace", "install", "deploy",
     ]
-    /// Services OS-1 operates through a shell or a connector.
+    /// Services OS-1 operates through a shell or a connector. R2's spoken
+    /// spellings are written "r2" first (SpokenR2) by every reader of this list.
     static let externalSystems = [
         "r2", "github", "깃허브", "기터브", "기탑", "cloudflare", "클라우드플레어", "railway", "레일웨이", "wrangler",
         "gmail", "지메일", "slack", "슬랙", "manychat", "매니챗",

@@ -110,7 +110,7 @@ public struct ExecutionSteering: Sendable {
     /// Conservative admission after an unfinished write. This is not a grant
     /// of tool authority: normal capability/scope checks still apply at run time.
     public static func isIndependentRead(_ text: String) -> Bool {
-        let value = text.precomposedStringWithCanonicalMapping.lowercased()
+        let value = SpokenR2.canonical(text.precomposedStringWithCanonicalMapping.lowercased())
         guard ScopeResolution.resolve(value).scope == .readOnly,
               !["배포", "삭제", "업로드", "커밋", "푸시", "병합", "설치", "리셋", "초기화", "복원",
                 "deploy", "delete", "upload", "commit", "push", "merge", "install", "reset", "restore", "execute"]

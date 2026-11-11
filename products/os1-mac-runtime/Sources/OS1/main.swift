@@ -3728,7 +3728,8 @@ private struct R2RetrievalObjective {
 
 /// Owner order 2026-11-08: speech-to-text writes R2 as "R투" or "R 투"
 /// ("야 그 R투에 QMGR 통합하던 거 가져와 봐."), and on 2026-11-10 as "알프"
-/// ("알프에서 QMGR 통합하던 자료 가져와 봐."). One spelling for the R2 tests.
+/// ("알프에서 QMGR 통합하던 자료 가져와 봐."); "R 2" is the typed name with a
+/// space. One spelling for the R2 tests.
 func canonicalR2Spelling(_ lowered: String) -> String {
     SpokenR2.canonical(lowered)
 }
@@ -3789,7 +3790,8 @@ private func referencesPriorSource(_ value: String) -> Bool {
 private func explicitTextSelectsR2(_ value: String) -> Bool {
     let normalized = canonicalR2Spelling(value.precomposedStringWithCanonicalMapping.lowercased())
     guard mentionsR2Source(normalized) else { return false }
-    let excludesR2 = [
+    // "R2에서 말고 깃허브에서 …" (and "알프에서 말고 …") leaves R2 out too.
+    let excludesR2 = SpokenR2.excluded(normalized) || [
         "r2는 쓰지 말고", "r2를 쓰지 말고", "r2 말고", "r2는 제외", "r2를 제외",
         "알투는 쓰지 말고", "알투 말고", "알투는 제외", "without r2", "except r2", "not r2",
     ].contains { normalized.contains($0) }
@@ -15378,6 +15380,29 @@ func selfTest() throws {
           r2RetrievalTerms("R 투에 있는 계약서 찾아줘") == ["계약서"],
           r2RetrievalTerms("알 투에서 계약서 자료 가져와") == ["계약서"] else {
         throw OS1Error.message("spoken R2 (알프) is not read as R2, or an ordinary word became R2")
+    }
+    // Review of 24181100: spoken R2 glued to an ending ("알투던데", "R투네",
+    // "알투연결해") or contracted ("알프서") stays R2; "알츠 하이머" stays
+    // Alzheimer's; "R 2" is the typed name; "R2에서 말고" leaves R2 out.
+    guard ["그거 알투던데 QMGR 통합하던 자료 가져와봐", "아마 알투겠지, QMGR 자료 가져와봐", "알투네 그럼 QMGR 자료 가져와",
+           "알투용 QMGR 스크립트 가져와봐", "그거 R투죠? QMGR 자료 가져와", "알츠던데 QMGR 자료 가져와",
+           "알프서 QMGR 통합하던 자료 가져와 봐.", "알프 폴더에서 QMGR 자료 가져와", "R 2에서 QMGR 자료 가져와"].allSatisfy({
+              resolveR2RetrievalObjective(prompt: $0, context: nil)?.materialKind == .qmGR
+          }),
+          ["알투연결해", "r투연결해", "알투최신 상태 확인해", "알투것 가져와", "알프엔 뭐 있어", "r 2에서"].allSatisfy({
+              canonicalR2Spelling($0).hasPrefix("r2")
+          }),
+          ["알츠 하이머 자료 찾아줘", "알츠-하이머 관련 문서 찾아줘", "알츠이머 자료 찾아줘", "알트서버 자료 찾아줘",
+           "알트 서버 자료 찾아줘", "알트엔터 단축키 자료 찾아줘"].allSatisfy({
+              resolveR2RetrievalObjective(prompt: $0, context: nil) == nil && !mentionsR2Source($0)
+          }),
+          ["R 2 말고 github에서 QMGR 자료 가져와", "R2에서 말고 깃허브에서 계약서 찾아줘", "알프에서 말고 로컬에서 계약서 찾아줘",
+           "R투는 빼고 깃허브에서 QMGR 자료 가져와"].allSatisfy({
+              resolveR2RetrievalObjective(prompt: $0, context: nil) == nil
+          }),
+          resolveR2RetrievalObjective(prompt: "R2에 제외된 파일 목록 가져와", context: nil)?.materialKind == .generic,
+          r2RetrievalTerms("R 2에서 계약서 자료 가져와") == ["계약서"] else {
+        throw OS1Error.message("spoken R2 with an ending, a contraction, a space or an exclusion is misread")
     }
     // Owner order 2026-11-08 ("그거까지 다 해"): an R2 request that works with
     // its material names its own source, so rccFreshR2Binding fetches it for

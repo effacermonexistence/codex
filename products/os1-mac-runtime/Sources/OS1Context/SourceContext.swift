@@ -155,9 +155,12 @@ public struct SourceContextStore: Sendable {
 }
 
 /// Explicit attachment lifecycle, not a topic classifier. Normal follow-ups do
-/// not need any recognized pronoun, source name or schema spelling.
+/// not need any recognized pronoun, source name or schema spelling. R2 is read
+/// in every spelling (SpokenR2): "알투 말고" leaves R2 out, and
+/// "기탑에서 말고 알프에서" names R2, as the typed name does.
 public func detachesConversationSource(_ prompt: String) -> Bool {
-    let text = prompt.precomposedStringWithCanonicalMapping.lowercased()
+    let text = SpokenR2.canonical(prompt.precomposedStringWithCanonicalMapping.lowercased())
+    if SpokenR2.excluded(text) { return true }
     if ["새 주제", "다른 주제", "이전 자료 제외", "그 자료 쓰지", "이 자료 쓰지", "자료 연결 해제",
             "r2 말고", "r2는 제외", "new topic", "detach source", "without the previous source",
             "ignore the previous source"].contains(where: text.contains) { return true }

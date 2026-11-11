@@ -570,7 +570,10 @@ public struct RequestProfile: Codable, Equatable, Sendable {
             lower.range(of: #"[A-Za-z0-9_\-]\.[A-Za-z]{1,6}(?![A-Za-z])"#, options: .regularExpression) != nil {
             signals.insert("machine_material")
         }
-        if mentions(ClaudeChatLane.externalSystems) { signals.insert("external_system") }
+        // R2 in any spelling (SpokenR2: "R투", "알프에서") is the typed name.
+        if mentions(ClaudeChatLane.externalSystems) || SpokenR2.canonical(lower) != lower {
+            signals.insert("external_system")
+        }
         // Build 441 part 3: the owner's own files or machine ("내 데스크탑에 있는
         // 보고서", "my documents"): material on this machine, a hard rail
         // (a generic imperative ending no longer carries such a request alone).
@@ -803,9 +806,10 @@ public struct RequestProfile: Codable, Equatable, Sendable {
         let lower = request.precomposedStringWithCanonicalMapping.lowercased()
         return deepFloorPatterns.contains { lower.range(of: $0, options: .regularExpression) != nil }
     }
-    /// ASCII terms as whole words, Korean terms as substrings (the profile's rule).
+    /// ASCII terms as whole words, Korean terms as substrings (the profile's
+    /// rule), with R2 in any spelling written "r2" (SpokenR2).
     static func mentionsAny(_ terms: [String], in request: String) -> Bool {
-        let lower = request.precomposedStringWithCanonicalMapping.lowercased()
+        let lower = SpokenR2.canonical(request.precomposedStringWithCanonicalMapping.lowercased())
         return terms.contains { term in
             term.unicodeScalars.allSatisfy(\.isASCII)
                 ? lower.range(of: "(?<![A-Za-z0-9])" + NSRegularExpression.escapedPattern(for: term) + "(?![A-Za-z0-9])",

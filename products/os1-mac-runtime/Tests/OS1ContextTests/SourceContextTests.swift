@@ -784,10 +784,14 @@ final class SourceContextTests {
     }
 
     func testExplicitDetachAndOrdinaryFollowup() {
-        for text in ["새 주제로 가자", "R2 말고 새 문서", "detach source", "이전 자료 제외하고 답해"] {
+        for text in ["새 주제로 가자", "R2 말고 새 문서", "detach source", "이전 자료 제외하고 답해",
+                     // R2 in any spelling (SpokenR2), and "R2에서 말고".
+                     "알투 말고 그냥 네 생각 말해봐", "R투 말고 새 문서", "R 2 말고 새 문서", "R2에서 말고 깃허브 자료로 다시 정리해줘"] {
             XCTAssertTrue(detachesConversationSource(text))
         }
-        for text in ["그럼 QM,GR 통합하기에 스캐만 좀 다시 짜보자 아키텍쳐 어떻게 해야", "표로 줘", "next", "세 번째 레인 수정"] {
+        for text in ["그럼 QM,GR 통합하기에 스캐만 좀 다시 짜보자 아키텍쳐 어떻게 해야", "표로 줘", "next", "세 번째 레인 수정",
+                     // Naming R2 after another store keeps R2; an R2 file list is not an exclusion.
+                     "기탑에서 말고 알프에서 QMGR 자료 가져와서 요약해줘", "R2에 제외된 파일 목록 가져와"] {
             XCTAssertFalse(detachesConversationSource(text.decomposedStringWithCanonicalMapping))
         }
     }
