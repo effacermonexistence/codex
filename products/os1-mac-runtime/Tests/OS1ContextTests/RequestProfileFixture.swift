@@ -215,7 +215,10 @@ func runRequestProfileFixtures() throws {
         try check(a.signals.contains("external_system") && show(a) == show(b),
                   "spoken R2 profiles as typed R2: \(show(a)) vs \(show(b)) <= \(spoken)")
     }
-    try check(!profile("알프스 여행 뭐가 좋아?").signals.contains("external_system"), "알프스 is not R2")
+    for text in ["알프스 여행 뭐가 좋아?", "알트엔 요즘 뭐가 좋아?", "R 2.0이랑 R 4.0 차이가 뭐야?",
+                 "1. R\n2. Python\n둘 중에 뭐가 나아?", "알츠–하이머 초기 증상이 뭐야?"] {
+        try check(!profile(text).signals.contains("external_system"), "not R2: \(text)")
+    }
 
     print("Request profile (441): \(checks) checks PASS; provider calls 0")
 }

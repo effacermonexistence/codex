@@ -3791,9 +3791,10 @@ private func explicitTextSelectsR2(_ value: String) -> Bool {
     let normalized = canonicalR2Spelling(value.precomposedStringWithCanonicalMapping.lowercased())
     guard mentionsR2Source(normalized) else { return false }
     // "R2에서 말고 깃허브에서 …" (and "알프에서 말고 …") leaves R2 out too.
+    // "R2 말고" itself is SpokenR2.excluded, which keeps "R2 말고도" (as well).
     let excludesR2 = SpokenR2.excluded(normalized) || [
-        "r2는 쓰지 말고", "r2를 쓰지 말고", "r2 말고", "r2는 제외", "r2를 제외",
-        "알투는 쓰지 말고", "알투 말고", "알투는 제외", "without r2", "except r2", "not r2",
+        "r2는 쓰지 말고", "r2를 쓰지 말고", "r2는 제외", "r2를 제외",
+        "알투는 쓰지 말고", "알투는 제외", "without r2", "except r2", "not r2",
     ].contains { normalized.contains($0) }
     if excludesR2 { return false }
     let competitors = ["google drive", "구글 드라이브", "gdrive", "github", "기타부", "기탑", "dropbox", "s3"]
@@ -15403,6 +15404,31 @@ func selfTest() throws {
           resolveR2RetrievalObjective(prompt: "R2에 제외된 파일 목록 가져와", context: nil)?.materialKind == .generic,
           r2RetrievalTerms("R 2에서 계약서 자료 가져와") == ["계약서"] else {
         throw OS1Error.message("spoken R2 with an ending, a contraction, a space or an exclusion is misread")
+    }
+    // Second review: "말고도" and "R2에서 빼고" keep R2; a verb, 만, 외에,
+    // 대신 or 제외하고 still leave it out; 알트 as an altcoin, "R 2.0" and a
+    // list's "R" and "2." on two lines are not R2.
+    guard ["R2에서 말고도 깃허브에서도 계약서 찾아봐", "R2에서 빼고 싶은 파일 목록 가져와", "R2 잊지 말고 계약서 자료 가져와",
+           "알투 말고도 깃허브에도 있는 계약서 찾아봐"].allSatisfy({
+              resolveR2RetrievalObjective(prompt: $0, context: nil)?.materialKind == .generic
+          }),
+          ["R2에서 찾지 말고 깃허브에서 계약서 찾아", "R투 쓰지 말고 깃허브에서 QMGR 자료 찾아", "R2만 빼고 다 가져와",
+           "R2 외에 다른 데서 계약서 찾아봐", "R2 대신 깃허브에서 계약서 찾아", "R2 제외하고 깃허브에서 계약서 찾아",
+           "R2에 있는 거 말고 깃허브 거 가져와", "R2 말고 깃허브에서 계약서 가져와"].allSatisfy({
+              resolveR2RetrievalObjective(prompt: $0, context: nil) == nil
+          }),
+          ["알트엔 어떤 게 있는지 찾아봐", "알트서 많이 오른 거 찾아줘", "알츠–하이머 초기 증상 자료 찾아줘",
+           "알츠  하이머 자료 찾아줘"].allSatisfy({
+              resolveR2RetrievalObjective(prompt: $0, context: nil) == nil && !mentionsR2Source($0)
+          }),
+          ["그거 알투더라 QMGR 자료 가져와봐", "알프로 옮겨 놓은 QMGR 자료 가져와", "알프랑 깃허브에서 QMGR 자료 가져와"].allSatisfy({
+              resolveR2RetrievalObjective(prompt: $0, context: nil)?.materialKind == .qmGR
+          }),
+          canonicalR2Spelling("1. r\n2. python 중에 뭐가 나아?") == "1. r\n2. python 중에 뭐가 나아?",
+          canonicalR2Spelling("r 2.0이랑 r 4.0 차이") == "r 2.0이랑 r 4.0 차이",
+          canonicalR2Spelling("알 투여량 확인해줘") == "알 투여량 확인해줘",
+          canonicalR2Spelling("알 프로그램 자료") == "알 프로그램 자료" else {
+        throw OS1Error.message("an R2 exclusion, an altcoin 알트, a version number or a line break is misread")
     }
     // Owner order 2026-11-08 ("그거까지 다 해"): an R2 request that works with
     // its material names its own source, so rccFreshR2Binding fetches it for

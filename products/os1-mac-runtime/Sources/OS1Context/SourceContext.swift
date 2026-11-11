@@ -162,7 +162,7 @@ public func detachesConversationSource(_ prompt: String) -> Bool {
     let text = SpokenR2.canonical(prompt.precomposedStringWithCanonicalMapping.lowercased())
     if SpokenR2.excluded(text) { return true }
     if ["새 주제", "다른 주제", "이전 자료 제외", "그 자료 쓰지", "이 자료 쓰지", "자료 연결 해제",
-            "r2 말고", "r2는 제외", "new topic", "detach source", "without the previous source",
+            "r2는 제외", "new topic", "detach source", "without the previous source",
             "ignore the previous source"].contains(where: text.contains) { return true }
     // Explicitly choosing another data store replaces the active R2 context.
     return !text.contains("r2") && ["github에서", "github 에서", "기탑에서", "기타브에서",
