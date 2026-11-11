@@ -210,13 +210,14 @@ func runRequestProfileFixtures() throws {
     // system, so "R투에 뭐 있어?" keeps the profile "R2에 뭐 있어?" has.
     for (spoken, typed) in [("R투에 뭐 있어?", "R2에 뭐 있어?"), ("알프에 뭐 있어?", "R2에 뭐 있어?"),
                             ("알투 버킷 구조가 뭐야?", "R2 버킷 구조가 뭐야?"), ("알프에 들어갔어?", "R2에 들어갔어?"),
-                            ("R투에 반영됐어?", "R2에 반영됐어?"), ("R 2에 뭐 있어?", "R2에 뭐 있어?")] {
+                            ("R투에 반영됐어?", "R2에 반영됐어?"), ("R 2에 뭐 있어?", "R2에 뭐 있어?"),
+                            ("R투들어갔어?", "R2들어갔어?"), ("알투반영됐어?", "R2반영됐어?")] {
         let a = profile(spoken), b = profile(typed)
         try check(a.signals.contains("external_system") && show(a) == show(b),
                   "spoken R2 profiles as typed R2: \(show(a)) vs \(show(b)) <= \(spoken)")
     }
     for text in ["알프스 여행 뭐가 좋아?", "알트엔 요즘 뭐가 좋아?", "R 2.0이랑 R 4.0 차이가 뭐야?",
-                 "1. R\n2. Python\n둘 중에 뭐가 나아?", "알츠–하이머 초기 증상이 뭐야?"] {
+                 "1. R\n2. Python\n둘 중에 뭐가 나아?", "알츠–하이머 초기 증상이 뭐야?", "알프로그램 깔았는데 뭐가 좋아?"] {
         try check(!profile(text).signals.contains("external_system"), "not R2: \(text)")
     }
 

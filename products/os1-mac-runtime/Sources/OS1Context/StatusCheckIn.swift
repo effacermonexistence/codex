@@ -139,8 +139,9 @@ public enum StatusCheckIn {
     /// effort over an 87k-token prompt to say "334 is installed" (2026-10-07).
     /// A check-in about a site, a deployment or a connection keeps a lane
     /// that can look. R2 in any spelling (SpokenR2: "R투에 들어갔어?",
-    /// "알프에 반영됐어?") is outside OS-1 like the typed name; so is 알투 or
-    /// R투 glued to a verb SpokenR2 does not fold ("알투들어갔어?").
+    /// "알프에 반영됐어?", "R투들어갔어?") is outside OS-1 like the typed
+    /// name; so is 알투 or R투 glued to a verb SpokenR2 does not fold
+    /// ("알투됐어?").
     public static func answersFromCard(_ request: String) -> Bool {
         matches(request) && SpokenR2.canonical(request.precomposedStringWithCanonicalMapping.lowercased())
             .range(of: externalSubject, options: [.regularExpression, .caseInsensitive]) == nil
@@ -299,7 +300,7 @@ public enum StatusCheckIn {
                      "야 나 한번 체크해 볼게. 서버 되냐?", "너 되냐? Can you check the shell?", "로그에는 작동 중이야?",
                      // R2 in its spoken spellings (SpokenR2) is outside OS-1 too.
                      "R투에 들어갔어?", "알프에 반영됐어?", "알트에 들어갔어?", "알츠에 다 들어갔냐?", "R 2에 들어갔어?",
-                     "알투들어갔어?", "R투들어갔어?"] {
+                     "알투들어갔어?", "R투들어갔어?", "알투됐어?"] {
             check(!answersFromCard(text), "needs a look: \(text)")
         }
         // Build 440 lead narrowing: the owner-decision fast tier covers only a

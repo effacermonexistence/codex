@@ -3737,8 +3737,10 @@ func canonicalR2Spelling(_ lowered: String) -> String {
 private func mentionsR2Source(_ value: String) -> Bool {
     // canonicalR2Spelling has already written 알투/알츠/R투 (as words) as "r2";
     // a bare substring test would also take 알츠하이머 for R2.
+    // canonicalR2Spelling has also written "R 2" on one line as "r2", so "R 2.0"
+    // and a list's "R" and "2." on two lines are not R2 here either.
     let normalized = withoutR2BackupInfrastructureTalk(canonicalR2Spelling(value.precomposedStringWithCanonicalMapping.lowercased()))
-    return normalized.range(of: #"(?<![a-z0-9])r\s*2(?![a-z0-9])"#, options: .regularExpression) != nil ||
+    return normalized.range(of: #"(?<![a-z0-9])r2(?![a-z0-9])"#, options: .regularExpression) != nil ||
         normalized.contains("omar-private-archive")
 }
 
@@ -3759,7 +3761,7 @@ private func withoutR2BackupInfrastructureTalk(_ lowered: String) -> String {
     let materialRequest = ["가져", "찾아", "읽어", "불러", "꺼내", "retrieve", "fetch", "load ", "가져와", "달라"]
     return lowered.split(separator: "\n", omittingEmptySubsequences: false).filter { line in
         let value = String(line)
-        guard value.range(of: #"(?<![a-z0-9])r\s*2(?![a-z0-9])"#, options: .regularExpression) != nil
+        guard value.range(of: #"(?<![a-z0-9])r2(?![a-z0-9])"#, options: .regularExpression) != nil
             || value.contains("omar-private-archive") else { return true }
         // The owner asking for material on the same line wins over the report.
         if materialRequest.contains(where: value.contains) { return true }
@@ -4083,7 +4085,10 @@ private func qmGRMaterialRequested(_ prompt: String) -> Bool {
 }
 
 private func r2RetrievalTerms(_ prompt: String) -> [String] {
-    RetrievalRelevance.terms(prompt: SpokenR2.naming(prompt))
+    // Whatever is glued to R2 is a particle, an ending or a source noun about
+    // R2 ("알투던데", "R2더라", "R2폴더"), never a topic to require.
+    RetrievalRelevance.terms(prompt: SpokenR2.naming(prompt)
+        .replacingOccurrences(of: #"(?<![A-Za-z0-9])R2[가-힣]+"#, with: "R2", options: [.regularExpression, .caseInsensitive]))
 }
 
 private func latestVerifiedR2Mirror() throws -> (root: URL, capturedAt: String) {
@@ -15397,7 +15402,7 @@ func selfTest() throws {
            "알트 서버 자료 찾아줘", "알트엔터 단축키 자료 찾아줘"].allSatisfy({
               resolveR2RetrievalObjective(prompt: $0, context: nil) == nil && !mentionsR2Source($0)
           }),
-          ["R 2 말고 github에서 QMGR 자료 가져와", "R2에서 말고 깃허브에서 계약서 찾아줘", "알프에서 말고 로컬에서 계약서 찾아줘",
+          ["R 2 말고 로컬에서 QMGR 자료 가져와", "R2에서 말고 깃허브에서 계약서 찾아줘", "알프에서 말고 로컬에서 계약서 찾아줘",
            "R투는 빼고 깃허브에서 QMGR 자료 가져와"].allSatisfy({
               resolveR2RetrievalObjective(prompt: $0, context: nil) == nil
           }),
@@ -15429,6 +15434,37 @@ func selfTest() throws {
           canonicalR2Spelling("알 투여량 확인해줘") == "알 투여량 확인해줘",
           canonicalR2Spelling("알 프로그램 자료") == "알 프로그램 자료" else {
         throw OS1Error.message("an R2 exclusion, an altcoin 알트, a version number or a line break is misread")
+    }
+    // Review of c8bf6ec0 (2026-11-11): naming R2 to protect it, to write into
+    // it, to add another place or to read only it keeps R2 as the source, also
+    // for the next turn; refusing it with a verb, "…지 마", "…가 아니라", a
+    // source noun or "외엔" leaves it out. 알프로그램 and "R 2.0" are not R2;
+    // a check-in glued to R2 ("R투들어갔어?") is R2.
+    let r2Kept = "USER:\nR2는 건드리지 말고 거기서 QMGR 자료만 가져와\n\nASSISTANT:\nR2에서 QMGR 자료를 회수했습니다."
+    guard ["야 그 R투는 건드리지 말고 거기 있는 QMGR 통합하던 거 가져와 봐", "R2 외에는 보지 말고 QMGR 자료 찾아",
+           "알투에서 말고는 찾지 마. QMGR 통합하던 자료 가져와 봐.", "R2에 올리지 말고 거기 있는 QMGR 자료만 가져와",
+           "R2에는 쓰지 말고 QMGR 자료만 가져와", "알투 말고 다른 데는 뒤지지 마. QMGR 통합하던 자료 가져와 봐."].allSatisfy({
+              resolveR2RetrievalObjective(prompt: $0, context: nil)?.materialKind == .qmGR
+          }),
+          ["R2 외에 노트에서도 계약서 찾아봐", "R2만 말고 노트에서도 계약서 찾아봐"].allSatisfy({
+              resolveR2RetrievalObjective(prompt: $0, context: nil)?.materialKind == .generic
+          }),
+          resolveR2RetrievalObjective(prompt: "R2에서 QMGR 자료 가져와서 요약하고, 요약본은 R2에 넣지 말고 노트에 저장해",
+                                      context: nil)?.requiresTransformation == true,
+          resolveR2RetrievalObjective(prompt: "그 자료로 이어서 요약해", context: r2Kept)?.inheritedSource == true,
+          ["R2는 쓰지 마. 노트에서 계약서 찾아봐", "R2가 아니라 노트에서 계약서 찾아", "R2 외엔 다른 데서 계약서 찾아봐",
+           "R2 찾아보지 말고 노트에서 계약서 찾아", "R2는 건드리지 말고 노트에서 계약서 찾아", "R2 자료 말고 노트 자료 가져와",
+           "R2 말고 깃허브에서 찾아서 노트에도 정리해", "R2 말고 속도 빠른 저장소 찾아봐",
+           "R2 건드리지 말고 로컬 파일만 고쳐"].allSatisfy({
+              resolveR2RetrievalObjective(prompt: $0, context: nil) == nil
+          }),
+          ["알프로그램 설치 자료 찾아줘", "알프로젝트 파일 찾아줘", "R 2.0 문서 찾아줘", "1. R\n2. Python 자료 찾아줘"].allSatisfy({
+              resolveR2RetrievalObjective(prompt: $0, context: nil) == nil && !mentionsR2Source($0)
+          }),
+          ["R투들어갔어?", "알투반영됐어?", "어디서 가져오냐면 R 2. QMGR 자료"].allSatisfy(mentionsR2Source),
+          r2RetrievalTerms("그거 알투던데 계약서 자료 가져와봐") == ["계약서"],
+          r2RetrievalTerms("알투폴더에서 계약서 가져와") == ["계약서"] else {
+        throw OS1Error.message("R2 named to protect, write into, add to or read only is left out, or a refusal is missed")
     }
     // Owner order 2026-11-08 ("그거까지 다 해"): an R2 request that works with
     // its material names its own source, so rccFreshR2Binding fetches it for

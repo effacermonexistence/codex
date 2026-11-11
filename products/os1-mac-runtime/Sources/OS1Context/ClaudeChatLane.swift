@@ -95,7 +95,9 @@ public enum ClaudeChatLane {
     /// requires these too, so an explanation of the workspace's changes, an
     /// error, OS-1's routing or a release never reaches a lane with no tools.
     public static func answerNeedsNoLookup(_ prompt: String) -> Bool {
-        let value = prompt.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines)
+        // R2 in any spelling reads as the typed name (SpokenR2), whose digit
+        // means a lookup, as in the other chat-lane tests.
+        let value = SpokenR2.naming(prompt).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, !value.unicodeScalars.contains(where: { CharacterSet.decimalDigits.contains($0) }),
               value.range(of: #"[A-Za-z0-9_\-]\.[A-Za-z]{1,6}(?![A-Za-z])"#, options: .regularExpression) == nil
         else { return false }

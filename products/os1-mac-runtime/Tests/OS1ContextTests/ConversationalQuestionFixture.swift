@@ -151,7 +151,9 @@ func runConversationalQuestionFixtures() throws {
     for (spoken, typed) in [("R투에 QMGR 자료 있어?", "R2에 QMGR 자료 있어?"), ("알투에 뭐 있어?", "R2에 뭐 있어?"),
                             ("알프에 뭐 있어?", "R2에 뭐 있어?"), ("R투에 뭐 있어?", "R2에 뭐 있어?"),
                             ("알투 버킷 구조가 뭐야?", "R2 버킷 구조가 뭐야?"), ("R 2에 뭐 있어?", "R2에 뭐 있어?"),
-                            ("R투에 있는 자료 목록 좀 알려줘", "R2에 있는 자료 목록 좀 알려줘"), ("알투에 들어갔어?", "R2에 들어갔어?")] {
+                            ("R투에 있는 자료 목록 좀 알려줘", "R2에 있는 자료 목록 좀 알려줘"), ("알투에 들어갔어?", "R2에 들어갔어?"),
+                            // A check-in glued to the spoken name (review of c8bf6ec0).
+                            ("R투들어갔어?", "R2들어갔어?"), ("알투반영됐어?", "R2반영됐어?")] {
         check(ClaudeChatLane.conversationalQuestion(spoken) == ClaudeChatLane.conversationalQuestion(typed) &&
               ClaudeChatLane.readOnlyQuestion(spoken) == ClaudeChatLane.readOnlyQuestion(typed) &&
               ClaudeChatLane.readOnlyInformationRequest(spoken) == ClaudeChatLane.readOnlyInformationRequest(typed),
