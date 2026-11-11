@@ -15369,8 +15369,14 @@ func selfTest() throws {
            "계란 알 두 쪽 사진 찾아줘", "알 프로그램 자료 가져와"].allSatisfy({
               resolveR2RetrievalObjective(prompt: $0, context: nil) == nil && !mentionsR2Source($0)
           }),
-          ["알투야", "알투한테", "알투라는 버킷", "알츠인데", "r투랑", "알 투에서"].allSatisfy({ canonicalR2Spelling($0).hasPrefix("r2") }),
-          ["알프스", "알츠하이머", "알프레드", "알트 키", "알 프로그램", "r투표", "알투비트"].allSatisfy({ canonicalR2Spelling($0) == $0 }) else {
+          ["알투야", "알투한테", "알투라는 버킷", "알츠인데", "r투랑", "알 투에서", "알투엔 뭐 있어", "r투서 자료 가져와",
+           "알투요", "알투폴더에서 가져와", "알투같은 데서", "알트 연결시키고 세팅해"].allSatisfy({ canonicalR2Spelling($0).hasPrefix("r2") }),
+          ["알프스", "알츠하이머", "알프레드", "알트 키", "알 프로그램", "r투표", "알투비트", "r투자", "알 투약",
+           "알트 키 연결해"].allSatisfy({ canonicalR2Spelling($0) == $0 }),
+          // The source's own name is never a required search term.
+          r2RetrievalTerms("R투에서 계약서 자료 가져와") == ["계약서"],
+          r2RetrievalTerms("R 투에 있는 계약서 찾아줘") == ["계약서"],
+          r2RetrievalTerms("알 투에서 계약서 자료 가져와") == ["계약서"] else {
         throw OS1Error.message("spoken R2 (알프) is not read as R2, or an ordinary word became R2")
     }
     // Owner order 2026-11-08 ("그거까지 다 해"): an R2 request that works with
@@ -15957,6 +15963,7 @@ func selfTest() throws {
           connectionControlTargets("알투 접속 확인해") == [.r2],
           connectionControlTargets("R투 연결해") == [.r2],
           connectionControlTargets("알프에 접속해봐") == [.r2],
+          connectionControlTargets("알트 연결해") == [.r2],
           connectionControlTargets("알프스 연결해") == nil,
           connectionControlTargets("R2 자료를 찾아봐") == nil,
           connectionControlTargets("QM과 GR 통합 스키마") == nil,
