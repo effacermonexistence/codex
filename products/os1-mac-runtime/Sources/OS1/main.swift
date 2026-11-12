@@ -3812,8 +3812,11 @@ private func sourceTurnReferencesMaterial(_ prompt: String, context: String? = n
     if RegisteredProjectSource.discussesAttachedProvenance(prompt) { return true }
     let value = SpokenR2.materialSubjectText(prompt.precomposedStringWithCanonicalMapping.lowercased())
     let materialReference = #"(?<![가-힣a-z0-9])(?:(?:그|이|저|해당|첨부된|첨부한|업로드한)\s*(?:자료|문서|원문|파일|내용|소스|결과|코드|거|것|걸)|(?:방금|아까|앞에서|이미)\s*(?:가져온|읽은|찾은|받은|불러온|꺼낸)\s*(?:자료|문서|파일|거|것|걸)|거기(?:서|에서)?|그곳(?:에서)?|that\s+(?:source|material|document|file|result)|this\s+(?:source|material|document|file|result)|from\s+there)"#
-    if value.range(of: materialReference, options: .regularExpression) != nil { return true }
-    if bareSourceOperation(value) {
+    // Explicit attachment/history references may reactivate retained evidence.
+    // Generic pronouns inherit the latest local subject, just like bare verbs.
+    if value.range(of: #"(?<![가-힣a-z0-9])(?:(?:아까|방금|앞에서|이미)\s*(?:가져온|읽은|찾은|받은|불러온|꺼낸)\s*(?:자료|문서|파일|거|것|걸)|(?:첨부된|첨부한|업로드한)\s*(?:자료|문서|원문|파일))"#,
+                   options: .regularExpression) != nil { return true }
+    if value.range(of: materialReference, options: .regularExpression) != nil || bareSourceOperation(value) {
         // An objectless operation inherits the LOCAL active subject, not the
         // most recent source anywhere in history. A topic switch therefore
         // stays switched on the next "표로 줘" too. No durable state is erased.
@@ -4098,7 +4101,8 @@ private func sourceApplicabilitySelfTest() throws {
     }
     let switched = context + "\n\nUSER:\n파이썬 데코레이터 설명해줘\n\nASSISTANT:\nNew topic answer"
     let switchedHandoff = try SessionHandoff(transcript: switched, source: ref).encoded()
-    guard try rccBoundSourceMaterialRefs(request: "표로 줘", context: switchedHandoff).isEmpty,
+    guard try ["표로 줘", "그거 요약해줘", "이거 표로 줘"].allSatisfy({ try rccBoundSourceMaterialRefs(request: $0, context: switchedHandoff).isEmpty }),
+          try rccBoundSourceMaterialRefs(request: "아까 R2에서 가져온 자료로 정리해줘", context: switchedHandoff) == before,
           try RCCBoundSourceInput.materialRefs(context: switchedHandoff) == before else {
         throw OS1Error.message("Objectless follow-up resurrected an older source after topic switch")
     }
@@ -13483,8 +13487,9 @@ func runTaskWithOwnerPolicy(
         return summary
         }
     }
-    // Once attached, source delivery does not depend on spelling, pronouns,
-    // immediately preceding USER text, backend identity, or transcript limits.
+    // Retained sources survive backend changes and history truncation. Their
+    // availability does not force delivery into a new independent subject;
+    // reusesAttachedEvidence applies the current-turn binding separately.
     // Explicit/new retrieval still executes a real R2 read and replaces it.
     let explicitRemoteSource = !discussesPinnedProvenance && !RegisteredProjectSource.mayUseForPreparation(objectiveRequest)
     let localAttachedForRemote = explicitRemoteSource && pinnedEvidence?.verificationMode == RegisteredProjectSource.verificationMode
