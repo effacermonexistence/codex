@@ -3764,7 +3764,13 @@ private func withoutR2BackupInfrastructureTalk(_ lowered: String) -> String {
         guard value.range(of: #"(?<![a-z0-9])r2(?![a-z0-9])"#, options: .regularExpression) != nil
             || value.contains("omar-private-archive") else { return true }
         // The owner asking for material on the same line wins over the report.
-        if materialRequest.contains(where: value.contains) || SpokenR2.namesR2AsPlace(value) { return true }
+        if materialRequest.contains(where: value.contains) { return true }
+        // A stored-material modifier is not by itself a request. Preserve an
+        // actual imperative, but not "R2에 백업해 둔 매니페스트 확인 완료".
+        let asksToUseStoredMaterial = SpokenR2.namesR2AsPlace(value) && value.range(
+            of: #"(?:요약|정리|분석|번역|검토|비교|설명|검증|평가|확인)(?:해(?:줘|주세요|줘요|줄래|봐|봐요|보자|보세요|주고)|하(?:세요|자|라|십시오))|(?:열어|읽어|보여|봐|찾아|꺼내|받아|다운로드해)(?:줘|주세요|줘요|봐|봐줘)|(?:요약해|정리해|분석해|번역해|검토해|비교해|설명해|검증해|평가해|확인해|열어|읽어|보여|봐)[.!?\s]*$"#,
+            options: .regularExpression) != nil
+        if asksToUseStoredMaterial { return true }
         return !pipelineTokens.contains(where: value.contains)
     }.joined(separator: "\n")
 }
@@ -4109,7 +4115,9 @@ private func sourceApplicabilitySelfTest() throws {
     guard try RCCBoundSourceInput.materialRefs(context: handoff) == before,
           try rccBoundSourceMaterialRefs(request: "R2 말고 새 주제로", context: handoff).isEmpty,
           resolveR2RetrievalObjective(prompt: "R2에 백업해 둔 계약서 요약해줘")?.materialKind == .generic,
-          resolveR2RetrievalObjective(prompt: "R2 백업 워크플로 업로드 완료") == nil else {
+          resolveR2RetrievalObjective(prompt: "R2 백업 워크플로 업로드 완료") == nil,
+          resolveR2RetrievalObjective(prompt: "R2에 백업해 둔 매니페스트 확인 완료") == nil,
+          resolveR2RetrievalObjective(prompt: "R2에 백업해 둔 계약서 요약 완료") == nil else {
         throw OS1Error.message("Source persistence, explicit detachment or archival-role gate regressed")
     }
     for request in ["R2에서 계약서 자료 가져와. 노트 qmgr.md에 저장해줘",
