@@ -3801,12 +3801,12 @@ private func referencesPriorSource(_ value: String) -> Bool {
 /// can use it; a newly named independent subject must earn its own binding.
 private func bareSourceOperation(_ prompt: String) -> Bool {
     var rest = prompt.precomposedStringWithCanonicalMapping.lowercased()
-    let operation = #"(?<![가-힣a-z0-9])(?:요약|분석|비교|설명|정리|번역|검증|평가|스키마|설계|아키텍처|초안|표|구현|수정|고쳐|다듬|진행|계속|이어서|짜|만들|써|해|줘|보여|확인|실행|다음|next|continue|proceed|summarize|analyze|analyse|compare|explain|translate|schema|design|architecture|draft|write|implement|revise|refine|table|format|review|verify)(?:부터|까지|으로|로|를|을|만|도|짜|만들|작성|해|하|줘|봐|주|보|겠|시|세요|십시오|주세요|해줘|해봐|하기|하고|하면|해서|하게|해요|하자|해라|해줘요|해주세요|줘봐|줘요|줄래|해줄래|보자|보세요|보기|히|히도)*(?![가-힣a-z0-9])"#
+    let operation = #"(?<![가-힣a-z0-9])(?:요약|분석|비교|설명|정리|번역|검증|평가|스키마|설계|아키텍처|초안|표|구현|수정|고쳐|다듬|진행|계속|이어서|짜|만들|써|해|줘|보여|확인|실행|다음|next|continue|proceed|summarize|analyze|analyse|compare|explain|translate|schema|design|architecture|draft|write|implement|revise|refine|table|format|review|verify)(?:부터|까지|으로|로|를|을|만|도|본|은|짜|만들|작성|해|하|줘|봐|주|보|겠|시|세요|십시오|주세요|해줘|해봐|하기|하고|하면|해서|하게|해요|하자|해라|해줘요|해주세요|줘봐|줘요|줄래|해줄래|보자|보세요|보기|히|히도)*(?![가-힣a-z0-9])"#
     guard rest.range(of: operation, options: .regularExpression) != nil else { return false }
     rest = rest.replacingOccurrences(of: operation, with: " ", options: .regularExpression)
     for pattern in [
         #"(?<![가-힣a-z0-9])(?:야|어|응|네|그래|그럼|그러면|이제|일단|먼저|좀|다시|제발|그냥|더|자세히|상세히|상세하게|간단히|간단하게|짧게|한번|한\s?번|계속해서|그\s?다음|다음\s?단계|부터|먼저|the|it|please|now|then|again|just|as|a|an|in|to)(?![가-힣a-z0-9])"#,
-        #"(?<![가-힣a-z0-9])(?:(?:첫|두|세|네|다섯|[0-9]+)\s?번째\s*)?(?:레인|단계|항목|자료|문서|원문|내용|파일)(?:만|부터|를|을|은|로|으로)?(?![가-힣a-z0-9])"#,
+        #"(?<![가-힣a-z0-9])(?:(?:첫|두|세|네|다섯|[0-9]+)\s?번째\s*)?(?:레인|단계|항목|자료|문서|원문|내용|파일|핵심|요점|요지|결론|한계|차이점|장단점)(?:만|부터|를|을|은|로|으로)?(?![가-힣a-z0-9])"#,
     ] { rest = rest.replacingOccurrences(of: pattern, with: " ", options: .regularExpression) }
     // Unknown lexical content is an unresolved/new object, not implicit consent
     // to force the previous source into this delivery.
@@ -3816,13 +3816,25 @@ private func bareSourceOperation(_ prompt: String) -> Bool {
 private func sourceTurnReferencesMaterial(_ prompt: String, context: String? = nil, continuationDepth: Int = 0) -> Bool {
     guard continuationDepth < 32, !detachesConversationSource(prompt) else { return false }
     if RegisteredProjectSource.discussesAttachedProvenance(prompt) { return true }
-    let value = SpokenR2.materialSubjectText(prompt.precomposedStringWithCanonicalMapping.lowercased())
-    let materialReference = #"(?<![가-힣a-z0-9])(?:(?:그|이|저|해당|첨부된|첨부한|업로드한)\s*(?:자료|문서|원문|파일|내용|소스|결과|코드|거|것|걸)|(?:방금|아까|앞에서|이미)\s*(?:가져온|읽은|찾은|받은|불러온|꺼낸)\s*(?:자료|문서|파일|거|것|걸)|거기(?:서|에서)?|그곳(?:에서)?|that\s+(?:source|material|document|file|result)|this\s+(?:source|material|document|file|result)|from\s+there)"#
+    let original = prompt.precomposedStringWithCanonicalMapping.lowercased()
+    let destinationOnly = SpokenR2.onlyNotTheDestination(canonicalR2Spelling(original))
+    // Source/destination authority is read before projecting out output names.
+    if !destinationOnly && explicitTextSelectsR2(original) { return true }
+    var value = SpokenR2.materialSubjectText(original)
+    if destinationOnly {
+        // The refused output location is metadata too. Removing it must not
+        // remove a separately named input object (e.g. Python decorators).
+        value = canonicalR2Spelling(value).replacingOccurrences(
+            of: #"(?<![a-z0-9])r2(?:에는|에서|엔|에|는|를|가)?\s*(?:말고|말구|대신|아니고|아니라|제외하고|쓰지\s*마(?:세요|시고)?)(?![가-힣])"#,
+            with: " ", options: .regularExpression)
+    }
+    let objectlessDestination = destinationOnly && value.range(of: #"[가-힣a-z0-9]"#, options: .regularExpression) == nil
+    let materialReference = #"(?<![가-힣a-z0-9])(?:(?:그|이|저|해당|첨부된|첨부한|업로드한)\s*(?:자료|문서|원문|파일|내용|소스|결과|코드|요약본|요약|정리본|거|것|걸)|(?:방금|아까|앞에서|이미)\s*(?:가져온|읽은|찾은|받은|불러온|꺼낸)\s*(?:자료|문서|파일|거|것|걸)|거기(?:서|에서)?|그곳(?:에서)?|that\s+(?:source|material|document|file|result)|this\s+(?:source|material|document|file|result)|from\s+there)"#
     // Explicit attachment/history references may reactivate retained evidence.
     // Generic pronouns inherit the latest local subject, just like bare verbs.
     if value.range(of: #"(?<![가-힣a-z0-9])(?:(?:아까|방금|앞에서|이미)\s*(?:가져온|읽은|찾은|받은|불러온|꺼낸)\s*(?:자료|문서|파일|거|것|걸)|(?:첨부된|첨부한|업로드한)\s*(?:자료|문서|원문|파일))"#,
                    options: .regularExpression) != nil { return true }
-    if value.range(of: materialReference, options: .regularExpression) != nil || bareSourceOperation(value) {
+    if objectlessDestination || value.range(of: materialReference, options: .regularExpression) != nil || bareSourceOperation(value) {
         // An objectless operation inherits the LOCAL active subject, not the
         // most recent source anywhere in history. A topic switch therefore
         // stays switched on the next "표로 줘" too. No durable state is erased.
@@ -3931,6 +3943,10 @@ private func contextEstablishesQMGRMaterial(_ context: String?) -> Bool {
         if ProjectMaterialIntent.scv(block) != nil { return false }
         if mentionsR2Source(block),
            let selected = resolveR2RetrievalObjective(prompt: block, context: nil) {
+            // A refusal to fetch again plus material already in hand is not
+            // a new generic source selection. Preserve the selected subject.
+            let reference = block.lowercased().replacingOccurrences(of: #"이어서|계속해서|다음 단계"#, with: " ", options: .regularExpression)
+            if !requestsFreshSource(block), SpokenR2.refersToMaterialInHand(reference), !qmGRMaterialRequested(block) { continue }
             return selected.materialKind == .qmGR
         }
         if (requestsSourceRead(block) || r2RetrievalRequiresTransformation(block)),
@@ -4090,7 +4106,8 @@ private func sourceApplicabilitySelfTest() throws {
     let handoff = try SessionHandoff(transcript: context, source: ref).encoded()
     let before = try RCCBoundSourceInput.materialRefs(context: handoff)
     let unrelated = ["파이썬 데코레이터 설명해줘", "금리와 환율을 비교해줘", "새 웹사이트 만들어줘",
-                     "이어서 파이썬 데코레이터 설명해줘", "스키마틱 디자인 설명해줘"]
+                     "이어서 파이썬 데코레이터 설명해줘", "스키마틱 디자인 설명해줘",
+                     "파이썬 데코레이터 정리해서 R2 말고 노트에 저장해줘"]
     for request in unrelated {
         guard resolveR2RetrievalObjective(prompt: request, context: context) == nil,
               try rccBoundSourceMaterialRefs(request: request, context: handoff).isEmpty else {
@@ -4099,7 +4116,7 @@ private func sourceApplicabilitySelfTest() throws {
     }
     let followups = ["그 자료로 요약해줘", "스키마부터 먼저 짜봐", "스키마짜줘", "표로 줘", "next",
                      "세 번째 레인 수정", "QMGR 통합 설계해줘", "그럼 설명해봐", "더 설명해봐",
-                     "자세히 설명해봐", "그냥 설명해봐", "연결된 자료 출처가 어디야?", "첨부된 원본 버전 알려줘"]
+                     "자세히 설명해봐", "그냥 설명해봐", "이어서 핵심만 정리해봐", "연결된 자료 출처가 어디야?", "첨부된 원본 버전 알려줘"]
     for request in followups {
         guard try rccBoundSourceMaterialRefs(request: request, context: handoff) == before else {
             throw OS1Error.message("Relevant follow-up lost its retained source: " + request)
@@ -4111,6 +4128,13 @@ private func sourceApplicabilitySelfTest() throws {
           try rccBoundSourceMaterialRefs(request: "아까 R2에서 가져온 자료로 정리해줘", context: switchedHandoff) == before,
           try RCCBoundSourceInput.materialRefs(context: switchedHandoff) == before else {
         throw OS1Error.message("Objectless follow-up resurrected an older source after topic switch")
+    }
+    for operation in ["그 요약본 R2 아니고 노트에 저장해", "R2가 아니라 깃허브에 올려줘"] {
+        let written = context + "\n\nUSER:\n" + operation
+        let writtenHandoff = try SessionHandoff(transcript: written, source: ref).encoded()
+        guard try rccBoundSourceMaterialRefs(request: "그 자료로 이어서 요약해", context: writtenHandoff) == before else {
+            throw OS1Error.message("An output destination change erased the active input source")
+        }
     }
     guard try RCCBoundSourceInput.materialRefs(context: handoff) == before,
           try rccBoundSourceMaterialRefs(request: "R2 말고 새 주제로", context: handoff).isEmpty,
