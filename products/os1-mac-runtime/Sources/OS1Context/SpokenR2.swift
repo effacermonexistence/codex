@@ -77,12 +77,36 @@ public enum SpokenR2 {
     ///   "노트에서도", "굳이"): "R2는 건드리지 말고 거기 있는 계약서 가져와"
     ///   searches for 계약서, not for 건드리지 and 말고.
     public static func searchText(_ request: String) -> String {
-        var text = naming(request).replacingOccurrences(
+        var text = naming(materialSubjectText(request))
+        // A completed archival modifier attached to R2 describes the source
+        // location, not a required topic. Strip it before the R2 particle:
+        // "R2에 백업해 둔 계약서" -> "R2 계약서". A backup-policy topic
+        // ("R2 백업 정책", "R2에 백업 정책") has no such modifier and stays.
+        text = text.replacingOccurrences(
+            of: #"(?<![A-Za-z0-9])R2\s*에\s*(?:저장|백업|업로드|보관)(?:해\s*)?(?:둔|된|한|놓은|놨던)(?=\s|[.,!?]|$)"#,
+            with: "R2", options: [.regularExpression, .caseInsensitive])
+        text = text.replacingOccurrences(
             of: #"(?<![A-Za-z0-9])R2"# + wordEnd + #"[가-힣]+"#, with: "R2", options: [.regularExpression, .caseInsensitive])
         for pattern in scopeWords {
             text = text.replacingOccurrences(of: pattern, with: " ", options: [.regularExpression, .caseInsensitive])
         }
+        // Only an exact terminal imperative is request grammar. Keep nouns
+        // ("분석 정책"), completed modifiers ("분석한 자료") and titles.
+        text = text.replacingOccurrences(
+            of: #"(?<![가-힣A-Za-z0-9])(?:요약|정리|분석|번역|검토|비교|설명|검증|평가)(?:해\s*(?:줘|주세요|봐|봐줘|줄래|줄래요|주실래요)|해라|하라)(?=[.!?\s]*$)"#,
+            with: " ", options: .regularExpression)
         return text
+    }
+
+    /// The requested material, without a positively identified output
+    /// destination. A filename such as "qmgr.md" in "노트 qmgr.md에 저장해"
+    /// names where the result goes, not what to retrieve. The same filename
+    /// in "qmgr.md에 있는 자료" or without a write role stays intact.
+    /// Keep the original owner request unchanged; this projection is only
+    /// for subject selection and lexical retrieval.
+    public static func materialSubjectText(_ request: String) -> String {
+        request.precomposedStringWithCanonicalMapping.replacingOccurrences(
+            of: placeRolePatterns.destination, with: " ", options: [.regularExpression, .caseInsensitive])
     }
 
     /// The request refers to the material already in hand: "그 자료로",
@@ -259,7 +283,12 @@ public enum SpokenR2 {
     /// "로컬 파일만", "노트 자료로", "깃허브에 있는", "다른 데서", "노션에서"),
     /// not where the result goes ("노트에 정리해", "로컬로", "로컬 파일로",
     /// "깃허브에 올려", "다른 데 저장해") and not "다른 이름으로".
-    static let elsewhere: String = {
+    static let elsewhere = placeRolePatterns.elsewhere
+
+    /// Source exclusion and material selection share the same bounded place
+    /// grammar. Match the positive destination role rather than deleting every
+    /// occurrence of a place or a research-looking filename.
+    static let placeRolePatterns: (elsewhere: String, destination: String) = {
         // "정리해", "저장하고", and a write that comes first ("저장한 다음에",
         // "백업한 뒤에", "정리하고 나서").
         let doIt = #"(?:만|도)?\s?(?:좀\s?)?(?:해|하고\s?나서|하고|하자|할래|한\s?(?:다음|후|뒤)에?)"#
@@ -313,10 +342,30 @@ public enum SpokenR2 {
         let store = #"노트북?+|메모장?+|구글\s?드라이브|드라이브|로컬|local|깃허브|깃헙|기탑|기타부|github|gdrive|dropbox|드롭박스|s3"#
         let search = #"웹|인터넷|구글(?!\s?드라이브)"#
         let spot = #"(?:다른|딴)\s?(?:데|곳|버킷|버켓|저장소|폴더|드라이브|서버|계정)"#
-        let named = #"(?:메일함?|지메일|gmail|노션|notion|슬랙|slack|카톡|카카오톡|데스크탑|데스크톱|바탕화면|다운로드\s?폴더|아이클라우드|icloud|파인더|finder|내\s?맥|맥북|맥미니|아이맥|컴퓨터)(?:에서|에선|에\s?있는|안에|안의|\s?확인|에\s+[^\s.!?]*(?:은|던|된|둔|논|는|힌|인|긴|린|간|온|진|든|쓴|낸|운|[가-힣]한)\s+[^\s.!?])"#
-        return "(?:(?:" + store + ")(?!" + intoWithE + "|" + intoWithRo + "|" + intoNamed + ")|(?:" + search + ")(?!" + intoWithE + ")|" +
+        let namedStore = #"(?:메일함?|지메일|gmail|노션|notion|슬랙|slack|카톡|카카오톡|데스크탑|데스크톱|바탕화면|다운로드\s?폴더|아이클라우드|icloud|파인더|finder|내\s?맥|맥북|맥미니|아이맥|컴퓨터)"#
+        let named = namedStore + #"(?:에서|에선|에\s?있는|안에|안의|\s?확인|에\s+[^\s.!?]*(?:은|던|된|둔|논|는|힌|인|긴|린|간|온|진|든|쓴|낸|운|[가-힣]한)\s+[^\s.!?])"#
+        let elsewhere = "(?:(?:" + store + ")(?!" + intoWithE + "|" + intoWithRo + "|" + intoNamed + ")|(?:" + search + ")(?!" + intoWithE + ")|" +
             spot + "(?!" + intoWithE + "|" + intoWithRo + #"|\s?"# + put + #"|다가?\s?(?:[^\s.!?]+\s)?"# + put + ")|" +
             named + ")"
+        // An explicit filename/path can be the destination without a named
+        // store: "qmgr.md에 저장해", "/tmp/qmgr.md로 남겨". Its extension,
+        // destination particle and actual write are all required. A source
+        // filename, a stored-material modifier and a bare topic do not match.
+        let filename = #"(?:[~/.a-z0-9_\-]+/)?[가-힣a-z0-9_\-]+(?:\.[a-z0-9_\-]+)+"#
+        let fileName = "(?:" + filename + #"|`"# + filename + #"`|[\"“]"# + filename + #"[\"”]|'"# + filename + "')"
+        let particle = #"(?:에다가?|에도?|에만|으로|로)"#
+        let fileInto = fileName + "(?=" + toPut + #"|(?:으로|로)\s*(?:"# + putWrite + "|" + putWork + "))" + particle
+        let namedFileInto = "(?:" + store + "|" + namedStore + #")\s+"# + fileInto
+        let placeInto = "(?:" + store + "|" + namedStore + ")(?:" +
+            "(?=" + intoWithE + ")" + nounE + #"(?:에다가?|에도?|에만)|"# +
+            "(?=" + intoNamed + ")(?:" + name + ")" + particle + "|" +
+            "(?=" + intoWithRo + ")(?:" + noun + #"(?:으로|로)|에\s?있는\s?(?:[^\s.!?]+\s)?"# + container + #"(?:으로|로)))"#
+        // Remove only the destination metadata and an immediately adjacent
+        // write. A real object between the particle and write must survive:
+        // "로컬에 계약서 가져와", "노트에 QMGR 자료 요약해" still name material.
+        let destination = #"(?<![가-힣a-z0-9_./\-])(?:"# + namedFileInto + "|" + placeInto + "|" + fileInto +
+            #")(?:\s*(?:"# + putWrite + "|" + putWork + "|" + put + "))?"
+        return (elsewhere, destination)
     }()
     /// Back at R2 as the place: "거기서", "그 안", "그 버킷에서". Not "그거",
     /// "그 자료" or "계속": they point at the material, which may be anywhere

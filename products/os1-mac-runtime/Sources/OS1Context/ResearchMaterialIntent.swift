@@ -12,7 +12,7 @@ public enum ResearchMaterialIntent {
     }
 
     public static func qmGR(_ prompt: String) -> Bool {
-        let value = prompt.precomposedStringWithCanonicalMapping.lowercased()
+        let value = SpokenR2.materialSubjectText(prompt).lowercased()
         if value.range(of: #"(?<![a-z0-9])q(?:o)?m\s*[-–—]?\s*gr(?![a-z0-9])"#, options: .regularExpression) != nil {
             return true
         }
@@ -22,7 +22,7 @@ public enum ResearchMaterialIntent {
         let mentionsGR = value.range(of: #"(?<![a-z0-9])g\s*\.?\s*r(?![a-z0-9])"#, options: .regularExpression) != nil ||
             value.contains("일반상대") || value.contains("general relativity") ||
             ["주암", "주아", "지알", "쥐알"].contains(where: value.contains)
-        return mentionsQM && mentionsGR || usesPairedGRDictationAlias(prompt) ||
+        return mentionsQM && mentionsGR || usesPairedGRDictationAlias(value) ||
             value.contains("orthogonal projection") || value.contains("orthogonal-projection-term")
     }
 }

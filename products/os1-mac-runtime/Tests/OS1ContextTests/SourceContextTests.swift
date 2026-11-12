@@ -227,6 +227,7 @@ final class SourceContextTests {
         try suite.testAssistantTextCannotMintSource()
         try suite.testMalformedVersionedHandoffCannotFallBackToPlainText()
         suite.testExplicitDetachAndOrdinaryFollowup()
+        suite.testSourceSubjectAndDestinationRoles()
         try suite.testReceiptMigrationBindsTheOutput()
         suite.testHumanOutputContract()
         try suite.testBoundedConnectionProbe()
@@ -781,6 +782,23 @@ final class SourceContextTests {
         XCTAssertThrowsError(try SessionHandoff.decode("{\"format\":\"os1-session-handoff-v2\",\"source\":42}"))
         XCTAssertThrowsError(try SessionHandoff.decode("{\"format\":\"os1-session-handoff-v99\",\"transcript\":\"hi\"}"))
         XCTAssertEqual(try SessionHandoff.decode("{\"ordinary\":\"JSON\"}").transcript, "{\"ordinary\":\"JSON\"}")
+    }
+
+    func testSourceSubjectAndDestinationRoles() {
+        for request in ["R2에서 계약서 자료 가져와. 노트 qmgr.md에 저장해줘",
+                        "노트 qmgr.md에 저장해줘. R2에서 계약서 자료 가져와",
+                        "R2에서 계약서 자료 가져와. /tmp/qmgr.md로 남겨줘"] {
+            XCTAssertFalse(ResearchMaterialIntent.qmGR(request))
+            XCTAssertFalse(SpokenR2.searchText(request).lowercased().contains("qmgr"))
+            XCTAssertTrue(SpokenR2.searchText(request).contains("계약서"))
+        }
+        for request in ["R2에서 QMGR 자료 가져와. 노트 계약서.md에 저장해줘",
+                        "노트 qmgr.md에 있는 자료 설명해줘", "qmgr.md 설명해줘",
+                        "노트 qmgr로 비교해줘"] {
+            XCTAssertTrue(ResearchMaterialIntent.qmGR(request))
+        }
+        XCTAssertEqual(RetrievalRelevance.terms(prompt: SpokenR2.searchText("R2에 백업해 둔 계약서 요약해줘")), ["계약서"])
+        XCTAssertTrue(SpokenR2.searchText("R2 백업 정책 자료 가져와").contains("백업"))
     }
 
     func testExplicitDetachAndOrdinaryFollowup() {

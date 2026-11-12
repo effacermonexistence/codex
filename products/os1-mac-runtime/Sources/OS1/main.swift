@@ -3764,7 +3764,7 @@ private func withoutR2BackupInfrastructureTalk(_ lowered: String) -> String {
         guard value.range(of: #"(?<![a-z0-9])r2(?![a-z0-9])"#, options: .regularExpression) != nil
             || value.contains("omar-private-archive") else { return true }
         // The owner asking for material on the same line wins over the report.
-        if materialRequest.contains(where: value.contains) { return true }
+        if materialRequest.contains(where: value.contains) || SpokenR2.namesR2AsPlace(value) { return true }
         return !pipelineTokens.contains(where: value.contains)
     }.joined(separator: "\n")
 }
@@ -3787,6 +3787,56 @@ private func referencesPriorSource(_ value: String) -> Bool {
         "그거", "이거", "그 다음", "다음 단계", "계속해서", "이어서",
         "from there", "in there", "that bucket", "from that bucket", "from it",
     ].contains { normalized.contains($0) }
+}
+
+/// Per-turn applicability, not attachment deletion. A source in the retained
+/// graph is available, but it is not automatically the subject of every turn.
+/// Explicit material references, same-subject requests and objectless operations
+/// can use it; a newly named independent subject must earn its own binding.
+private func bareSourceOperation(_ prompt: String) -> Bool {
+    var rest = prompt.precomposedStringWithCanonicalMapping.lowercased()
+    let operation = #"(?<![가-힣a-z0-9])(?:요약|분석|비교|설명|정리|번역|검증|평가|스키마|설계|아키텍처|초안|표|구현|수정|고쳐|다듬|진행|계속|이어서|짜|만들|써|해|줘|보여|확인|실행|다음|next|continue|proceed|summarize|analyze|analyse|compare|explain|translate|schema|design|architecture|draft|write|implement|revise|refine|table|format|review|verify)(?:부터|까지|으로|로|를|을|만|도|짜|만들|작성|해|하|줘|봐|주|보|겠|시|세요|십시오|주세요|해줘|해봐|하기|하고|하면|해서|하게|해요|하자|해라|해줘요|해주세요|줘봐|줘요|줄래|해줄래|보자|보세요|보기|히|히도)*(?![가-힣a-z0-9])"#
+    guard rest.range(of: operation, options: .regularExpression) != nil else { return false }
+    rest = rest.replacingOccurrences(of: operation, with: " ", options: .regularExpression)
+    for pattern in [
+        #"(?<![가-힣a-z0-9])(?:야|어|응|네|그래|그럼|그러면|이제|일단|먼저|좀|다시|제발|그냥|더|자세히|상세히|상세하게|간단히|간단하게|짧게|한번|한\s?번|계속해서|그\s?다음|다음\s?단계|부터|먼저|the|it|please|now|then|again|just|as|a|an|in|to)(?![가-힣a-z0-9])"#,
+        #"(?<![가-힣a-z0-9])(?:(?:첫|두|세|네|다섯|[0-9]+)\s?번째\s*)?(?:레인|단계|항목|자료|문서|원문|내용|파일)(?:만|부터|를|을|은|로|으로)?(?![가-힣a-z0-9])"#,
+    ] { rest = rest.replacingOccurrences(of: pattern, with: " ", options: .regularExpression) }
+    // Unknown lexical content is an unresolved/new object, not implicit consent
+    // to force the previous source into this delivery.
+    return rest.range(of: #"[가-힣a-z0-9]"#, options: .regularExpression) == nil
+}
+
+private func sourceTurnReferencesMaterial(_ prompt: String, context: String? = nil, continuationDepth: Int = 0) -> Bool {
+    guard continuationDepth < 32, !detachesConversationSource(prompt) else { return false }
+    if RegisteredProjectSource.discussesAttachedProvenance(prompt) { return true }
+    let value = SpokenR2.materialSubjectText(prompt.precomposedStringWithCanonicalMapping.lowercased())
+    let materialReference = #"(?<![가-힣a-z0-9])(?:(?:그|이|저|해당|첨부된|첨부한|업로드한)\s*(?:자료|문서|원문|파일|내용|소스|결과|코드|거|것|걸)|(?:방금|아까|앞에서|이미)\s*(?:가져온|읽은|찾은|받은|불러온|꺼낸)\s*(?:자료|문서|파일|거|것|걸)|거기(?:서|에서)?|그곳(?:에서)?|that\s+(?:source|material|document|file|result)|this\s+(?:source|material|document|file|result)|from\s+there)"#
+    if value.range(of: materialReference, options: .regularExpression) != nil { return true }
+    if bareSourceOperation(value) {
+        // An objectless operation inherits the LOCAL active subject, not the
+        // most recent source anywhere in history. A topic switch therefore
+        // stays switched on the next "표로 줘" too. No durable state is erased.
+        let blocks = recentUserBlocks(context)
+        guard let previous = blocks.last else { return true }
+        let prior = String(previous.dropFirst("USER:\n".count))
+        return sourceTurnReferencesMaterial(prior, context: blocks.dropLast().joined(separator: "\n\n"),
+                                            continuationDepth: continuationDepth + 1)
+    }
+    if explicitTextSelectsR2(value) { return true }
+    if qmGRMaterialRequested(value) && contextEstablishesQMGRMaterial(context) { return true }
+    // A named subject can continue without a pronoun. Match topic evidence,
+    // never generic source/operation vocabulary or model-generated prose.
+    let current = Set(RetrievalRelevance.terms(prompt: value))
+    guard !current.isEmpty else { return false }
+    for block in recentUserBlocks(context).reversed() {
+        if detachesConversationSource(block) { return false }
+        if explicitTextSelectsR2(block), requestsSourceRead(block) || SpokenR2.namesR2AsPlace(canonicalR2Spelling(block.lowercased())) {
+            let prior = Set(r2RetrievalTerms(block))
+            return !current.isDisjoint(with: prior)
+        }
+    }
+    return false
 }
 
 private func explicitTextSelectsR2(_ value: String) -> Bool {
@@ -3895,6 +3945,9 @@ private func contextEstablishesQMGRMaterial(_ context: String?) -> Bool {
 
 private func r2RetrievalRequiresTransformation(_ prompt: String) -> Bool {
     let value = prompt.precomposedStringWithCanonicalMapping.lowercased()
+    // An actual write destination is downstream work, not a pure read. The
+    // same role projection that excludes its filename must not erase the action.
+    if SpokenR2.materialSubjectText(value) != value { return true }
     return [
         "요약", "분석", "비교", "설명", "정리", "번역", "검증", "평가",
         "스키마", "설계", "아키텍처", "초안", "작성", "만들", "써줘", "짜줘", "짜봐", "바탕으로", "기반으로",
@@ -3914,10 +3967,10 @@ private func requestsFreshSource(_ prompt: String) -> Bool {
         .contains(where: value.contains)
 }
 
-private func reusesAttachedEvidence(_ prompt: String, objective: R2RetrievalObjective?, evidence: R2EvidenceBundle?) -> Bool {
+private func reusesAttachedEvidence(_ prompt: String, objective: R2RetrievalObjective?, evidence: R2EvidenceBundle?, context: String? = nil) -> Bool {
     guard let evidence, !detachesConversationSource(prompt) else { return false }
     if objective?.materialKind == .qmGR && !evidenceSupportsQMGRSubject(evidence) { return false }
-    guard let objective else { return true }
+    guard let objective else { return sourceTurnReferencesMaterial(prompt, context: context) }
     guard objective.requiresTransformation, !requestsFreshSource(prompt) else { return false }
     if objective.inheritedSource || referencesPriorSource(prompt) || ["자료보면", "자료 보면", "그 자료", "that source"]
         .contains(where: prompt.lowercased().contains) { return true }
@@ -3971,9 +4024,9 @@ private func resolveR2RetrievalObjective(prompt: String, context: String? = nil)
         "자료", "문서", "원문", "파일", "내용", "소스", "ouft", "qmgr", "qm-gr", "양자역학", "일반상대", "quantum",
     ].contains { value.contains($0) }
     let transformation = r2RetrievalRequiresTransformation(prompt)
-    let adjacentR2Continuation = transformation && immediatelyPreviousUserRequestedR2Material(context)
+    let adjacentR2Continuation = transformation && sourceTurnReferencesMaterial(prompt, context: context) && immediatelyPreviousUserRequestedR2Material(context)
     // "아까 가져온 자료", "그 QMGR 자료": the material already fetched.
-    let referencedR2Source = (referencesPriorSource(prompt) || SpokenR2.refersToMaterialInHand(value)) &&
+    let referencedR2Source = sourceTurnReferencesMaterial(prompt, context: context) && (referencesPriorSource(prompt) || SpokenR2.refersToMaterialInHand(value)) &&
         recentContextEstablishesR2(context)
     let referencedR2Continuation = transformation && referencedR2Source
     // Review of e542e1d9: R2 named as where the material is, with anything
@@ -4018,6 +4071,55 @@ private func resolveR2RetrievalObjective(prompt: String, context: String? = nil)
         requestSHA256: sha256Hex(Data(prompt.utf8)),
         contextSHA256: context.map { sha256Hex(Data(String($0.suffix(24_000)).utf8)) }
     )
+}
+
+/// No model, network or source-file read. These exercise the production
+/// ingress selection and retained graph, not only a parallel route harness.
+private func sourceApplicabilitySelfTest() throws {
+    let context = "USER:\nR2에서 QMGR 자료 가져와\n\nASSISTANT:\nSource retrieved"
+    let ref = SourceReference(kind: .snapshot, id: UUID(), sha256: String(repeating: "a", count: 64))
+    let handoff = try SessionHandoff(transcript: context, source: ref).encoded()
+    let before = try RCCBoundSourceInput.materialRefs(context: handoff)
+    let unrelated = ["파이썬 데코레이터 설명해줘", "금리와 환율을 비교해줘", "새 웹사이트 만들어줘",
+                     "이어서 파이썬 데코레이터 설명해줘", "스키마틱 디자인 설명해줘"]
+    for request in unrelated {
+        guard resolveR2RetrievalObjective(prompt: request, context: context) == nil,
+              try rccBoundSourceMaterialRefs(request: request, context: handoff).isEmpty else {
+            throw OS1Error.message("Independent subject inherited retained source")
+        }
+    }
+    let followups = ["그 자료로 요약해줘", "스키마부터 먼저 짜봐", "스키마짜줘", "표로 줘", "next",
+                     "세 번째 레인 수정", "QMGR 통합 설계해줘", "그럼 설명해봐", "더 설명해봐",
+                     "자세히 설명해봐", "그냥 설명해봐", "연결된 자료 출처가 어디야?", "첨부된 원본 버전 알려줘"]
+    for request in followups {
+        guard try rccBoundSourceMaterialRefs(request: request, context: handoff) == before else {
+            throw OS1Error.message("Relevant follow-up lost its retained source: " + request)
+        }
+    }
+    let switched = context + "\n\nUSER:\n파이썬 데코레이터 설명해줘\n\nASSISTANT:\nNew topic answer"
+    let switchedHandoff = try SessionHandoff(transcript: switched, source: ref).encoded()
+    guard try rccBoundSourceMaterialRefs(request: "표로 줘", context: switchedHandoff).isEmpty,
+          try RCCBoundSourceInput.materialRefs(context: switchedHandoff) == before else {
+        throw OS1Error.message("Objectless follow-up resurrected an older source after topic switch")
+    }
+    guard try RCCBoundSourceInput.materialRefs(context: handoff) == before,
+          try rccBoundSourceMaterialRefs(request: "R2 말고 새 주제로", context: handoff).isEmpty,
+          resolveR2RetrievalObjective(prompt: "R2에 백업해 둔 계약서 요약해줘")?.materialKind == .generic,
+          resolveR2RetrievalObjective(prompt: "R2 백업 워크플로 업로드 완료") == nil else {
+        throw OS1Error.message("Source persistence, explicit detachment or archival-role gate regressed")
+    }
+    for request in ["R2에서 계약서 자료 가져와. 노트 qmgr.md에 저장해줘",
+                    "노트 qmgr.md에 저장해줘. R2에서 계약서 자료 가져와"] {
+        guard let selected = resolveR2RetrievalObjective(prompt: request), selected.materialKind == .generic,
+              selected.requiresTransformation, !r2RetrievalTerms(request).contains("qmgr") else {
+            throw OS1Error.message("Write destination contaminated source subject")
+        }
+    }
+    guard resolveR2RetrievalObjective(prompt: "R2에서 QMGR 자료 가져와. 노트 계약서.md에 저장해줘")?.materialKind == .qmGR,
+          qmGRMaterialRequested("노트 qmgr.md에 있는 자료 설명해줘") else {
+        throw OS1Error.message("Actual research source was mistaken for a destination")
+    }
+    print("Source applicability: \(unrelated.count) independent + \(followups.count) continuing + archival/destination/persistence gates PASS; model calls 0, source reads 0")
 }
 
 private func r2RetrievalRequested(_ prompt: String, context: String? = nil) -> Bool {
@@ -13391,7 +13493,7 @@ func runTaskWithOwnerPolicy(
     let attachedEvidence = mayContinueSource && !(scvPreparation && !scvAttached) ? pinnedEvidence : nil
     let repairedSource = !requireReadOnly && repairsMismatchedResearchSource(objectiveRequest, context: context, evidence: attachedEvidence)
     let reuseSource = requireReadOnly || discussesPinnedProvenance || preparedAlready ||
-        (!localAttachedForRemote && !repairedSource && reusesAttachedEvidence(objectiveRequest, objective: r2Objective, evidence: attachedEvidence))
+        (!localAttachedForRemote && !repairedSource && reusesAttachedEvidence(objectiveRequest, objective: r2Objective, evidence: attachedEvidence, context: context))
     let r2Evidence: R2EvidenceBundle?
     if repairedSource {
         _ = try verifyR2Connection()
@@ -13627,7 +13729,7 @@ the actual completed work and remaining limits. Do not repeat the prior answer's
     let activeTaskBlock = memoryTurn == nil ? taskContext.handoffBlock() : try MemoryPaging.activeBlock(taskContext,
         budgetTokens: pagingConfig.activeStateBudgetTokens, currentRequest: prompt, root: MemoryPaging.defaultRoot, boundProjectID: memoryTurn?.projectID)
     if memoryTurn != nil { try MemoryPaging.archiveTaskState(taskContext, workspace: workspace, boundProjectID: memoryTurn?.projectID) }
-    let sourcePayload = responseCheckIn ? nil : try retainedSourcePayload(taskContext, primary: sourceContext, evidence: r2Evidence,
+    let sourcePayload = responseCheckIn || (sourceContext == nil && !sourceTurnReferencesMaterial(objectiveRequest, context: context)) ? nil : try retainedSourcePayload(taskContext, primary: sourceContext, evidence: r2Evidence,
         paging: memoryTurn != nil, includeFreshEvidence: repairedSource || !reuseSource)
     // Website work only: the cards steered plain questions into building pages.
     if resolvedScope == .workspaceWrite, WebsiteDelivery.relevant(request: objectiveRequest, context: context) {
@@ -15368,6 +15470,7 @@ func selfTest() throws {
     try browserMCPSelfTest()
     try memoryMCPSelfTest()
     try ownerPolicyRefreshSelfTest()
+    try sourceApplicabilitySelfTest()
     let poisonedStage = "R2 원본을 새로 가져와 로그인해. QMGR 자료를 검색해."
     guard try r2RetrievalEvidence(poisonedStage, objective: nil) == nil else {
         throw OS1Error.message("nil owner retrieval decision reclassified stage handoff")
@@ -19810,6 +19913,9 @@ struct OS1Main {
                 try rccOperationalQualityWitnessSelfTest()
             try rccNativeLocalQualityProfileSelfTest()
                 try rccLocalEffectsAdmissionSelfTest()
+            case "self-test-source-applicability":
+                LiveRunEnvironment.detachCurrentProcess()
+                try sourceApplicabilitySelfTest()
             case "self-test":
                 // A fixture, never part of a live run it was started in.
                 LiveRunEnvironment.detachCurrentProcess()
@@ -22428,6 +22534,7 @@ func rccSourceDetachmentRequested(_ request: String) -> Bool {
 
 func rccBoundSourceMaterialRefs(request: String, context: String?) throws -> [String] {
     if rccSourceDetachmentRequested(request) || ResponseAvailability.matches(request, hasAttachments: !PromptAttachments.imagePaths(in: request).isEmpty) { return [] }
+    guard sourceTurnReferencesMaterial(request, context: (try SessionHandoff.decode(context)).transcript) else { return [] }
     return try RCCBoundSourceInput.materialRefs(context: context)
 }
 
