@@ -791,7 +791,22 @@ final class SourceContextTests {
                      // Review of c8bf6ec0: a refusing verb, "…지 마", "…가 아니라", "외엔", or 건드리지
                      // 말고 before reading another place.
                      "R2는 쓰지 마. 노트에서 찾아봐", "R2가 아니라 노트에서 찾아", "R2 외엔 다른 데서 찾아봐",
-                     "R2 뒤져보지 말고 깃허브에서 찾아", "R2는 건드리지 말고 노트에서 계약서 찾아"] {
+                     "R2 뒤져보지 말고 깃허브에서 찾아", "R2는 건드리지 말고 노트에서 계약서 찾아",
+                     // Review of e542e1d9: a "…지 마" after a request, a refusal with another place as
+                     // input, a time word, a contracted 서 and a thin space.
+                     "R2 말고는 다 찾아봐 아무것도 수정하지 마", "R2 외에는 다 찾아봐 수정하지 말고",
+                     "R2 아니라고 했잖아 노트에서 찾아", "R2 빼고는 다 가져와 빠뜨리지 마", "R2 말고 노트 자료로 요약해서 저장해",
+                     "R2 빼고 로컬 자료만 정리해서 깃허브에 올려", "R2 말고 이번에도 노트에서 찾아봐",
+                     "알프서는 찾지 말고 노트에서 계약서 찾아줘", "R\u{2009}2 말고 노트에서 계약서 찾아봐",
+                     // A named note read from, not written into; a thing described with its place;
+                     // a request before a later question.
+                     "R2 말고 노트 qmgr md에 있는 거 가져와", "R2는 건드리지 말고 노트에 적힌 거 가져와",
+                     "R2는 건드리지 말고 깃허브에 올린 파일 정리해", "R2는 건드리지 말고 그 자료 노트에서 찾아봐",
+                     "알투 빼고 다 찾아봐 아니 알투에서 찾아본다고 나오겠어?",
+                     // Adversarial review: R2 set aside or its material refused, with another place to read.
+                     "R2는 됐고 노트에서 찾아봐", "R2는 그대로 두고 노트에서 계약서 찾아", "R2 손대지 말고 노트에서 찾아",
+                     "R2 필요 없어. 노트에서 찾아", "R2에서 가져온 거 말고 노트에 있는 걸로 요약해", "R2 말고 노트에 쌓인 거 정리해",
+                     "R2 찾지 말고 다른 자료로 해줘"] {
             XCTAssertTrue(detachesConversationSource(text))
         }
         for text in ["그럼 QM,GR 통합하기에 스캐만 좀 다시 짜보자 아키텍쳐 어떻게 해야", "표로 줘", "next", "세 번째 레인 수정",
@@ -804,7 +819,29 @@ final class SourceContextTests {
                      "그 자료 정리해줘. R2엔 쓰지 말고", "그거 R2 대신 깃허브에 백업해줘", "그거 R2 말고 깃허브에 올려줘",
                      "그 자료 요약해서 R2에 말고 노트에 저장해", "R2 외에는 보지 말고 그 자료로 정리해줘",
                      "알투에서 말고는 찾지 마. 그 자료 가져와 봐.", "R2 외에 노트에서도 찾아봐", "R2만 말고 노트에서도 찾아봐",
-                     "R2 말고 노트에서도 찾아봐", "R2는 건드리지 말고 노트에 정리해줘", "R2 말고 다른 데서 찾지 마"] {
+                     "R2 말고 노트에서도 찾아봐", "R2는 건드리지 말고 노트에 정리해줘", "R2 말고 다른 데서 찾지 마",
+                     // Review of e542e1d9: rhetorical and echo 아니라, a place to put the result, polite,
+                     // "no need" and "외엔 없어" R2-only forms, material in hand, R2 named only as where
+                     // the work does not go, and a multi-word added place.
+                     "R2 아니고 어디 있겠어 거기서 QMGR 자료 가져와", "그게 R2가 아니라고? 그럼 R2에서 다시 찾아봐",
+                     "R2는 건드리지 말고 QMGR 자료 가져와서 노트에 정리해줘", "R2는 절대 건드리지 말고 QMGR 자료 노트에 정리해",
+                     "R2 외에는 보지 마시고 QMGR 자료 가져와 주세요", "R2 외에는 찾아볼 필요 없어 QMGR 자료 가져와",
+                     "알투 빼고는 아무 데도 뒤지지 마 QMGR 통합하던 자료 가져와 봐", "R2 외엔 볼 데가 없어 QMGR 자료 가져와",
+                     "R2 찾지 말고 그 자료로 요약해줘", "알투 찾지 마. 그 자료로 요약해줘.", "그거 R2가 아니라 깃허브에 올려줘",
+                     "그거 R2 쓰지 마 그냥 노트에 저장해", "이거 R2가 아니라 로컬에 있던 거였어?",
+                     "그거 R2 말고 깃허브에 올려줘. 확인해줘.", "R2 외에 로컬 파일에서도 계약서 찾아봐",
+                     // A name between the place and 에 is still where the result goes, so is a
+                     // plain object or adverb; the material in hand stays; a question only mentions R2.
+                     "그거 R2 대신 노트 qmgr md에 백업해줘", "그거 R2 대신 노트 qmgr.md에 백업해줘",
+                     "그거 R2 말고 노트 회의록에 정리해줘", "그거 R2에 말고 깃허브 os1 레포에 올려줘",
+                     "그거 R2 말고 노트에 한 번 정리해줘", "R2는 건드리지 말고 로컬에 계약서 가져와",
+                     "R2는 건드리지 말고 그 자료 메일에 있는 거랑 비교해", "그 자료 R2에 올리지 말고 노트에 있는 양식으로 정리해",
+                     "R2 빼고 다 봤어?", "R2 빼고 나머지는 다 확인했어?",
+                     // Adversarial review: a memo, a two-word title, a named place with 로, a write
+                     // that comes first, "…에 해줘", a paste; R2-D2; R2 set aside with the material in hand.
+                     "그거 R2 말고 메모장에 넣어줘", "그거 R2 말고 노트 계약 메모에 저장해줘", "그거 R2 말고 로컬 v2로 옮겨",
+                     "그거 R2 말고 노트에 저장한 다음 공유해줘", "백업은 R2 말고 로컬에 해줘", "그거 R2 말고 노트에 붙여넣어줘",
+                     "R2-D2 피규어 사진 찾아줘", "R2는 됐고 그거 요약해줘"] {
             XCTAssertFalse(detachesConversationSource(text.decomposedStringWithCanonicalMapping))
         }
     }
