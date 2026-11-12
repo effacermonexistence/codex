@@ -3828,13 +3828,18 @@ private func sourceTurnReferencesMaterial(_ prompt: String, context: String? = n
             of: #"(?<![a-z0-9])r2(?:에는|에서|엔|에|는|를|가)?\s*(?:말고|말구|대신|아니고|아니라|제외하고|쓰지\s*마(?:세요|시고)?)(?![가-힣])"#,
             with: " ", options: .regularExpression)
     }
-    let objectlessDestination = destinationOnly && value.range(of: #"[가-힣a-z0-9]"#, options: .regularExpression) == nil
+    let destinationSubject = value.replacingOccurrences(
+        of: #"(?<![가-힣a-z0-9])(?:(?:그|이)\s*)?(?:(?:요약|정리|분석|번역)(?:한|된)?\s*(?:거|것|본|결과|자료)?|결과)(?:은|는|을|를|만)?(?![가-힣a-z0-9])|^(?:아니|그냥|야|좀|제발)\s*"#,
+        with: " ", options: .regularExpression)
+    let objectlessDestination = destinationOnly && destinationSubject.range(of: #"[가-힣a-z0-9]"#, options: .regularExpression) == nil
+    let resultReference = value.range(of: #"^\s*(?:(?:그|이)\s*)?(?:요약|정리|분석|번역)(?:한|된)\s*(?:거|것|자료|문서|결과)"#,
+                                     options: .regularExpression) != nil
     let materialReference = #"(?<![가-힣a-z0-9])(?:(?:그|이|저|해당|첨부된|첨부한|업로드한)\s*(?:자료|문서|원문|파일|내용|소스|결과|코드|요약본|요약|정리본|거|것|걸)|(?:방금|아까|앞에서|이미)\s*(?:가져온|읽은|찾은|받은|불러온|꺼낸)\s*(?:자료|문서|파일|거|것|걸)|거기(?:서|에서)?|그곳(?:에서)?|that\s+(?:source|material|document|file|result)|this\s+(?:source|material|document|file|result)|from\s+there)"#
     // Explicit attachment/history references may reactivate retained evidence.
     // Generic pronouns inherit the latest local subject, just like bare verbs.
     if value.range(of: #"(?<![가-힣a-z0-9])(?:(?:아까|방금|앞에서|이미)\s*(?:가져온|읽은|찾은|받은|불러온|꺼낸)\s*(?:자료|문서|파일|거|것|걸)|(?:첨부된|첨부한|업로드한)\s*(?:자료|문서|원문|파일))"#,
                    options: .regularExpression) != nil { return true }
-    if objectlessDestination || value.range(of: materialReference, options: .regularExpression) != nil || bareSourceOperation(value) {
+    if objectlessDestination || resultReference || value.range(of: materialReference, options: .regularExpression) != nil || bareSourceOperation(value) {
         // An objectless operation inherits the LOCAL active subject, not the
         // most recent source anywhere in history. A topic switch therefore
         // stays switched on the next "표로 줘" too. No durable state is erased.
@@ -3946,7 +3951,9 @@ private func contextEstablishesQMGRMaterial(_ context: String?) -> Bool {
             // A refusal to fetch again plus material already in hand is not
             // a new generic source selection. Preserve the selected subject.
             let reference = block.lowercased().replacingOccurrences(of: #"이어서|계속해서|다음 단계"#, with: " ", options: .regularExpression)
-            if !requestsFreshSource(block), SpokenR2.refersToMaterialInHand(reference), !qmGRMaterialRequested(block) { continue }
+            let noNewSearch = reference.range(of: #"안\s*(?:찾아|검색해|뒤져|읽어|확인해)(?:봐)?도\s*(?:돼|되|괜찮)|(?:찾아볼|검색할|읽을|확인할)\s*필요\s*없"#,
+                                             options: .regularExpression) != nil
+            if (!requestsFreshSource(block) || noNewSearch), SpokenR2.refersToMaterialInHand(reference), !qmGRMaterialRequested(block) { continue }
             return selected.materialKind == .qmGR
         }
         if (requestsSourceRead(block) || r2RetrievalRequiresTransformation(block)),
@@ -4129,7 +4136,9 @@ private func sourceApplicabilitySelfTest() throws {
           try RCCBoundSourceInput.materialRefs(context: switchedHandoff) == before else {
         throw OS1Error.message("Objectless follow-up resurrected an older source after topic switch")
     }
-    for operation in ["그 요약본 R2 아니고 노트에 저장해", "R2가 아니라 깃허브에 올려줘"] {
+    for operation in ["그 요약본 R2 아니고 노트에 저장해", "R2가 아니라 깃허브에 올려줘",
+                      "정리한 거 R2 외에 깃허브에 백업해줘", "요약한 거 R2 말고 노트에 넣어줘",
+                      "아니 R2 아니고 노트에 백업해줘", "결과는 R2가 아니라 로컬에 저장해"] {
         let written = context + "\n\nUSER:\n" + operation
         let writtenHandoff = try SessionHandoff(transcript: written, source: ref).encoded()
         guard try rccBoundSourceMaterialRefs(request: "그 자료로 이어서 요약해", context: writtenHandoff) == before else {
