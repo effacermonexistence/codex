@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import OS1Context
 
@@ -234,6 +235,7 @@ final class SourceContextTests {
         suite.testHumanOutputContract()
         try suite.testBoundedConnectionProbe()
         suite.testRetrievedAnswerPresentation()
+        suite.testRetrievedOriginalParts()
         try runCompletionFeedbackFixtures()
         try runNativeAttemptUsageFixtures()
         try runGovernanceActivityFixtures()
@@ -511,6 +513,95 @@ final class SourceContextTests {
         XCTAssertTrue(RetrievedAnswer.fromEvidence(output: generic, sourcePaths: ["project/design.md"],
             language: OS1ReplyLanguage.forRequest("R2에서 설계 자료 가져와", outputLanguage: "auto"))!
             .overview.hasPrefix("**R2에서 관련 자료 1개를 가져왔습니다.**"))
+    }
+    /// Owner 2026-11-13 ("왜 깨져?"): each retrieved file is shown as what it
+    /// is. Files are split at their receipt's "### path" headers, by exact
+    /// recorded bytes when the hash proves them; Markdown soft line breaks
+    /// join; code, math, tables and hard breaks keep their lines.
+    func testRetrievedOriginalParts() {
+        func sha(_ text: String) -> String {
+            SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        typealias Original = RetrievedOriginal
+        XCTAssertEqual(Original.kind(forPath: "docs/OPERATOR.md"), .markdown)
+        XCTAssertEqual(Original.kind(forPath: "results/aggregate_specificity_audit.json"), .code("json"))
+        XCTAssertEqual(Original.kind(forPath: "src/orthogonal_projection_term/operators.py"), .code("python"))
+        XCTAssertEqual(Original.kind(forPath: "Dockerfile"), .code("dockerfile"))
+        XCTAssertEqual(Original.kind(forPath: "LICENSE"), .code(""))
+        XCTAssertEqual(Original.Source(record: ["source_path": "a.md", "source_size": "12", "source_content_sha256": "ABCDEF"]),
+                       Original.Source(path: "a.md", size: 12, sha256: "abcdef"))
+        XCTAssertEqual(Original.Source(record: ["source_path": "b", "retrieved_content_sha256": "aa"]),
+                       Original.Source(path: "b", size: nil, sha256: "aa"))
+        XCTAssertNil(Original.Source(record: ["path": "x"]))
+
+        // The research map: exact sizes and hashes. The doc's own "###"
+        // heading and the Python comment stay inside their files; OS-1's
+        // section after the last file is prose.
+        let readme = "# Title\n\nA paragraph wrapped\nacross two lines.\n"
+        let doc = "# Doc\n\n### Direct formal-source rerun\n\nInner heading stays in the doc.\n"
+        let json = "{\n  \"a\": 1\n}\n"
+        let python = "from __future__ import annotations\n\n\n### helper\ndef f():\n    return 1\n"
+        let trailer = "### 별도 QMGR v1 호환성 실험\n\nR2에서 실제 QMGR objective v1 자료를 검증해 회수했습니다.\n\n- 버킷: `omar-private-archive`"
+        let files = [("README.md", readme), ("docs/DOC.md", doc), ("results/a.json", json), ("src/op.py", python)]
+        let research = files.map { "### \($0.0)\n\n" + $0.1 }.joined(separator: "\n\n") + "\n\n" + trailer
+        let exact = files.map { Original.Source(path: $0.0, size: $0.1.utf8.count, sha256: sha($0.1)) }
+        XCTAssertEqual(Original.parts(research, sources: exact), [
+            .file(path: "README.md", kind: .markdown, text: readme),
+            .file(path: "docs/DOC.md", kind: .markdown, text: doc),
+            .file(path: "results/a.json", kind: .code("json"), text: json),
+            .file(path: "src/op.py", kind: .code("python"), text: python),
+            .prose(trailer),
+        ])
+        // A wrong recorded hash is not trusted: the file runs to the next
+        // source header, as the generic form does.
+        let tampered = [exact[0], exact[1], exact[2], Original.Source(path: "src/op.py", size: python.utf8.count, sha256: sha("x"))]
+        XCTAssertEqual(Original.parts(research, sources: tampered).last,
+                       .file(path: "src/op.py", kind: .code("python"), text: python + "\n\n" + trailer))
+        // The generic form: backticked headers, no size or hash.
+        XCTAssertEqual(Original.parts("### `project/design.md`\n\n# 설계\n\n원본 자료와 **근거**를 보존합니다.",
+                                      sources: [Original.Source(path: "project/design.md")]),
+                       [.file(path: "project/design.md", kind: .markdown, text: "# 설계\n\n원본 자료와 **근거**를 보존합니다.")])
+        // A registered project's files: hashes without sizes.
+        let dockerfile = "FROM node:22.11.0\nRUN npm ci\n", design = "# Design\n\nState machine.", inventory = "Dockerfile\ndocs/design.md"
+        let project = "### Dockerfile\n\n" + dockerfile + "\n\n### docs/design.md\n\n" + design + "\n\n### source-inventory.txt\n\n" + inventory
+        XCTAssertEqual(Original.parts(project, sources: [("Dockerfile", dockerfile), ("docs/design.md", design), ("source-inventory.txt", inventory)]
+                                        .map { Original.Source(path: $0.0, sha256: sha($0.1)) }), [
+            .file(path: "Dockerfile", kind: .code("dockerfile"), text: dockerfile),
+            .file(path: "docs/design.md", kind: .markdown, text: design),
+            .file(path: "source-inventory.txt", kind: .code("text"), text: inventory),
+        ])
+        // A shortened excerpt ends at its closing "…"; the next repository's
+        // lines are OS-1 prose, not part of the excerpt.
+        let excerpts = "### `repo/a.py`\n\n…\nline 2\nline 3\n…\n\n- 저장소: `effacermonexistence/other`\n- R2 객체: `x`\n\n### `other/b.md`\n\n# B\n"
+        XCTAssertEqual(Original.parts(excerpts, sources: [Original.Source(path: "repo/a.py", sha256: sha("whole file")),
+                                                          Original.Source(path: "other/b.md")]), [
+            .file(path: "repo/a.py", kind: .code("python"), text: "…\nline 2\nline 3\n…"),
+            .prose("- 저장소: `effacermonexistence/other`\n- R2 객체: `x`"),
+            .file(path: "other/b.md", kind: .markdown, text: "# B"),
+        ])
+        XCTAssertEqual(Original.parts("no headers", sources: []), [.prose("no headers")])
+
+        // Soft line breaks.
+        XCTAssertEqual(Original.reflowed("The X-COP lane separately places the same\ngrammar directly into the source. Its\nselected f is likewise the endpoint."),
+                       "The X-COP lane separately places the same grammar directly into the source. Its selected f is likewise the endpoint.")
+        XCTAssertEqual(Original.reflowed("- In the SPARC lane, the adapter reduced\n  aggregate chi-square by 9.256213.\n- Second item"),
+                       "- In the SPARC lane, the adapter reduced aggregate chi-square by 9.256213.\n- Second item")
+        XCTAssertEqual(Original.reflowed("> **Status:** author-confirmed. This document explains\n> why the hypothesis was formulated."),
+                       "> **Status:** author-confirmed. This document explains why the hypothesis was formulated.")
+        XCTAssertEqual(Original.reflowed("한국어 문장이\n이어집니다."), "한국어 문장이 이어집니다.")
+        for unchanged in ["```bash\npython -m venv .venv\nsource .venv/bin/activate\n```",
+                          "$$\n\\mathcal O_\\perp[X]\n= f(K - X)\n$$",
+                          "| A | B |\n| --- | --- |\n| 1 | 2 |",
+                          "Intro text\n## Heading\nBody",
+                          "line one  \nline two",
+                          "Requirements:\n1. Baseline\n2. Bounded",
+                          "Para\n\n    code one\n    code two",
+                          "Text\n<details>\nmore"] {
+            XCTAssertEqual(Original.reflowed(unchanged), unchanged)
+        }
+        XCTAssertEqual(Original.reflowed("line one\\\nline two"), "line one\nline two")
+        XCTAssertEqual(Original.reflowed("verified in\n2026. The run held."), "verified in 2026. The run held.")
+        XCTAssertEqual(Original.reflowed("Title\n====="), "# Title")
     }
     func testHumanOutputContract() {
         runHumanLiteralOutputFixtures()

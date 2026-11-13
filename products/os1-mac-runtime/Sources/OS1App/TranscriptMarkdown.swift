@@ -14,18 +14,7 @@ enum TranscriptMarkdown {
         let result = NSMutableAttributedString()
         var index = 0, block = 0
         func append(_ value: NSAttributedString, before: CGFloat = 0, after: CGFloat = 5, indent: CGFloat = 0) {
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineSpacing = 4
-            paragraph.paragraphSpacingBefore = before
-            paragraph.paragraphSpacing = after
-            paragraph.headIndent = indent
-            let text = NSMutableAttributedString(attributedString: value)
-            text.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
-            result.append(text)
-            result.append(NSAttributedString(string: separator, attributes: [
-                .font: value.length > 0 ? (value.attribute(.font, at: value.length - 1, effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: 14)) : NSFont.systemFont(ofSize: 7),
-                .paragraphStyle: paragraph
-            ]))
+            appendParagraph(value, to: result, before: before, after: after, indent: indent)
         }
         while index < lines.count {
             let line = lines[index], trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -44,18 +33,8 @@ enum TranscriptMarkdown {
                     code.append(lines[index]); index += 1
                 }
                 let token = "\(key)-code-\(block)"; block += 1
-                let long = code.count > 12 || code.joined().count > 1800
-                let show = expandAll || expanded.contains(token) || !long
-                let label = language.isEmpty ? os1Tr("코드", "Code") : language.uppercased()
-                append(long ? detailLink(os1Tr("\(label) · \(code.count)줄 · \(show ? "접기" : "펼쳐보기")",
-                                               "\(label) · \(code.count) line\(code.count == 1 ? "" : "s") · \(show ? "Collapse" : "Expand")"), key: token)
-                    : NSAttributedString(string: label, attributes: [.font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: accent]))
-                if show {
-                    append(NSAttributedString(string: code.joined(separator: separator), attributes: [
-                        .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
-                        .foregroundColor: ink, .backgroundColor: NSColor.white.withAlphaComponent(0.065)
-                    ]))
-                }
+                appendCode(code, label: language.isEmpty ? os1Tr("코드", "Code") : language.uppercased(), token: token,
+                           to: result, expanded: expanded, expandAll: expandAll)
                 index += 1; continue
             }
             // A real text table stays in the same selectable text storage.
@@ -94,6 +73,87 @@ enum TranscriptMarkdown {
                 append(inline(line), after: numbered ? 4 : 5, indent: numbered ? 20 : 0)
             }
             index += 1
+        }
+        if result.length > 0 { result.deleteCharacters(in: NSRange(location: result.length - 1, length: 1)) }
+        return result
+    }
+
+    /// One rendered paragraph and its separator, as `render` lays them out.
+    private static func appendParagraph(_ value: NSAttributedString, to result: NSMutableAttributedString,
+                                        before: CGFloat = 0, after: CGFloat = 5, indent: CGFloat = 0) {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 4
+        paragraph.paragraphSpacingBefore = before
+        paragraph.paragraphSpacing = after
+        paragraph.headIndent = indent
+        let text = NSMutableAttributedString(attributedString: value)
+        text.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
+        result.append(text)
+        result.append(NSAttributedString(string: separator, attributes: [
+            .font: value.length > 0 ? (value.attribute(.font, at: value.length - 1, effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: 14)) : NSFont.systemFont(ofSize: 7),
+            .paragraphStyle: paragraph
+        ]))
+    }
+
+    /// A code block: its label, folded behind `token` when long, then its
+    /// lines verbatim in a monospaced face. `label` nil (a retrieved file
+    /// whose header already names it) shows no label on a short block.
+    private static func appendCode(_ code: [String], label: String?, token: String, to result: NSMutableAttributedString,
+                                   expanded: Set<String>, expandAll: Bool, language: String? = nil) {
+        let long = code.count > 12 || code.joined().count > 1800
+        let show = expandAll || expanded.contains(token) || !long
+        if long {
+            let count: String
+            if let label {
+                count = os1Tr("\(label) · \(code.count)줄 · \(show ? "접기" : "펼쳐보기")",
+                              "\(label) · \(code.count) line\(code.count == 1 ? "" : "s") · \(show ? "Collapse" : "Expand")")
+            } else {
+                count = OS1ReplyLanguage.pick("\(code.count)줄 · \(show ? "접기" : "펼쳐보기")",
+                    "\(code.count) line\(code.count == 1 ? "" : "s") · \(show ? "Collapse" : "Expand")", language: language)
+            }
+            appendParagraph(detailLink(count, key: token), to: result)
+        } else if let label {
+            appendParagraph(NSAttributedString(string: label, attributes: [.font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: accent]), to: result)
+        }
+        if show {
+            appendParagraph(NSAttributedString(string: code.joined(separator: separator), attributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+                .foregroundColor: ink, .backgroundColor: NSColor.white.withAlphaComponent(0.065)
+            ]), to: result)
+        }
+    }
+
+    /// The "자료 원문" body of a verified local retrieval card: each file the
+    /// receipt lists under its path, a Markdown document as paragraphs (its
+    /// soft line breaks joined), any other file verbatim as code, and OS-1's
+    /// own text around them as Markdown. `language` is the reply language.
+    static func retrievedOriginal(_ original: String, sources: [RetrievedOriginal.Source], key: String,
+                                  language: String?, expanded: Set<String> = [], expandAll: Bool = false) -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        func appendRendered(_ value: NSAttributedString) {
+            guard value.length > 0 else { return }
+            result.append(value)
+            // `render` drops its last separator; restore one between parts.
+            result.append(NSAttributedString(string: separator, attributes: value.attributes(at: value.length - 1, effectiveRange: nil)))
+        }
+        for (index, part) in RetrievedOriginal.parts(original, sources: sources).enumerated() {
+            switch part {
+            case .prose(let text):
+                appendRendered(render(RetrievedOriginal.reflowed(text), key: "\(key)-p\(index)", expanded: expanded, expandAll: expandAll))
+            case .file(let path, let kind, let text):
+                appendParagraph(NSAttributedString(string: path, attributes: [
+                    .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .semibold), .foregroundColor: accent
+                ]), to: result, before: result.length == 0 ? 0 : 18, after: 8)
+                switch kind {
+                case .markdown:
+                    appendRendered(render(RetrievedOriginal.reflowed(text), key: "\(key)-f\(index)", expanded: expanded, expandAll: expandAll))
+                case .code:
+                    var body = text.replacingOccurrences(of: "\r\n", with: "\n")
+                    while body.last == "\n" { body.removeLast() }
+                    appendCode(body.components(separatedBy: "\n"), label: nil, token: "\(key)-f\(index)", to: result,
+                               expanded: expanded, expandAll: expandAll, language: language)
+                }
+            }
         }
         if result.length > 0 { result.deleteCharacters(in: NSRange(location: result.length - 1, length: 1)) }
         return result

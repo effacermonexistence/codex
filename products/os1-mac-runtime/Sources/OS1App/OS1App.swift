@@ -1140,6 +1140,36 @@ private func providerIntentSelfTest() throws {
           links.contains(where: { $0.contains(answerMessage.id.uuidString + "-evidence") }) else {
         throw RunnerError.message("OS-1 retrieval links are not clickable")
     }
+    // Owner 2026-11-13: "왜 표시가 없어? 그리고 왜 깨져?" The card names
+    // where OS-1 read and that no model ran, in the request's language; a
+    // retrieved document's soft line breaks join and a code file stays code.
+    guard display.string.contains("OS-1 · R2에서 직접 읽음 · 모델 호출 없음 · 파일 1개 검증"),
+          englishCard.contains("OS-1 · read directly from R2 · no model called · 1 file verified") else {
+        throw RunnerError.message("OS-1 retrieval card does not name its route")
+    }
+    let pythonFile = "from __future__ import annotations\n\n\ndef augment(base):\n    return base\n"
+    let wrappedDoc = "# Doc\n\nThe X-COP lane separately places the same\ngrammar directly into the source.\n"
+    let fileOutput = "R2에서 관련 자료를 검증해 회수했습니다.\n- SHA: file-digest\n\n### `docs/lane.md`\n\n" + wrappedDoc +
+        "\n\n### `src/op.py`\n\n" + pythonFile
+    let fileID = UUID()
+    let fileReceiptURL = displayStore.url(for: SourceReference(kind: .receipt, id: fileID, sha256: ""))
+    try JSONSerialization.data(withJSONObject: ["operation": "r2_retrieval", "operation_id": fileID.uuidString.lowercased(),
+        "bucket": "omar-private-archive", "r2_verified": true, "model_invoked": false, "source_count": 2,
+        "sources": [["source_path": "docs/lane.md", "source_size": String(wrappedDoc.utf8.count), "source_content_sha256": appSHA256Hex(wrappedDoc)],
+                    ["source_path": "src/op.py", "source_size": String(pythonFile.utf8.count), "source_content_sha256": appSHA256Hex(pythonFile)]],
+        "result_sha256": appSHA256Hex(fileOutput)] as [String: Any]).write(to: fileReceiptURL)
+    let fileAnswer = ChatMessage(role: .assistant, text: fileOutput, provider: "local")
+    let fileDisplay = renderRetrieval([ChatMessage(role: .user, text: "R2 자료 가져와"), fileAnswer,
+        ChatMessage(role: .receipt, text: "\(fileID.uuidString.lowercased()).json", provider: "local", nativeRecordVerified: true)], all: true)
+    let futureAt = (fileDisplay.string as NSString).range(of: "from __future__ import annotations")
+    guard fileDisplay.string.contains("파일 2개 검증"), fileDisplay.string.contains("src/op.py"),
+          fileDisplay.string.contains("The X-COP lane separately places the same grammar directly into the source."),
+          futureAt.location != NSNotFound,
+          (fileDisplay.attribute(.font, at: futureAt.location, effectiveRange: nil) as? NSFont)?.isFixedPitch == true,
+          fileDisplay.string.contains("def augment(base):\n    return base") else {
+        throw RunnerError.message("OS-1 retrieved files are not shown as what they are")
+    }
+    try FileManager.default.removeItem(at: fileReceiptURL)
     let altered = ChatMessage(role: .assistant, text: retrievalOutput + " modified", provider: "local")
     guard retrievalPresentation(messages: [altered, receiptMessage], index: 0, sourceStore: displayStore) == nil else {
         throw RunnerError.message("OS-1 retrieval tampered output accepted")
@@ -21126,7 +21156,28 @@ private func timelineNormalizedText(_ value: String) -> String {
         .replacingOccurrences(of: "\n", with: "\u{2028}")
 }
 
-private func retrievalPresentation(messages: [ChatMessage], index: Int, sourceStore: SourceContextStore) -> RetrievedAnswer? {
+/// A local retrieval answer bound to its verified receipt: the card, the
+/// receipt's source records and where OS-1 read them.
+private struct RetrievalPresentation {
+    let answer: RetrievedAnswer
+    let sources: [RetrievedOriginal.Source]
+    /// R2 (`r2_retrieval`) or this Mac's registered source.
+    let fromR2: Bool
+    let language: String?
+
+    /// The answer's route line. A model answer names its route, model and
+    /// reasoning above it; a verified local read said only "OS-1" (owner
+    /// 2026-11-13: "왜 표시가 없어?"). The receipt binding this card proves
+    /// each part: OS-1 read the files itself, no model ran, all verified.
+    var routeCaption: String {
+        OS1ReplyLanguage.pick(
+            "OS-1 · \(fromR2 ? "R2" : "등록 원본")에서 직접 읽음 · 모델 호출 없음 · 파일 \(sources.count)개 검증",
+            "OS-1 · read directly from \(fromR2 ? "R2" : "the registered source") · no model called · \(sources.count) file\(sources.count == 1 ? "" : "s") verified",
+            language: language)
+    }
+}
+
+private func retrievalPresentation(messages: [ChatMessage], index: Int, sourceStore: SourceContextStore) -> RetrievalPresentation? {
     let message = messages[index]
     guard message.role == .assistant, message.provider == "local",
           (message.text.hasPrefix("R2에서") || message.text.hasPrefix("등록 원본에서")),
@@ -21139,8 +21190,11 @@ private func retrievalPresentation(messages: [ChatMessage], index: Int, sourceSt
           let data = try? sourceStore.read(reference),
           let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let sources = value["sources"] as? [[String: Any]] else { return nil }
-    return RetrievedAnswer.fromEvidence(output: message.text, sourcePaths: sources.compactMap { $0["source_path"] as? String },
-        language: retrievalReplyLanguage(messages: messages, index: index))
+    let language = retrievalReplyLanguage(messages: messages, index: index)
+    guard let answer = RetrievedAnswer.fromEvidence(output: message.text, sourcePaths: sources.compactMap { $0["source_path"] as? String },
+                                                    language: language) else { return nil }
+    return RetrievalPresentation(answer: answer, sources: sources.compactMap(RetrievedOriginal.Source.init(record:)),
+        fromR2: value["operation"] as? String == "r2_retrieval", language: language)
 }
 
 /// The language a retrieval card answers in: that of the request it answers
@@ -21150,15 +21204,16 @@ private func retrievalReplyLanguage(messages: [ChatMessage], index: Int) -> Stri
 }
 
 private func assistantDisplayText(messages: [ChatMessage], index: Int, expanded: Set<String>, expandAll: Bool,
-                                  sourceStore: SourceContextStore) -> NSAttributedString {
+                                  sourceStore: SourceContextStore, retrieval: RetrievalPresentation? = nil) -> NSAttributedString {
     let message = messages[index], key = message.id.uuidString
-    guard let answer = retrievalPresentation(messages: messages, index: index, sourceStore: sourceStore) else {
+    guard let presentation = retrieval ?? retrievalPresentation(messages: messages, index: index, sourceStore: sourceStore) else {
         return TranscriptMarkdown.render(message.text, key: key, expanded: expanded, expandAll: expandAll)
     }
+    let answer = presentation.answer
     let content = NSMutableAttributedString(attributedString: TranscriptMarkdown.render(answer.overview, key: key))
     let request = messages[..<index].last(where: { $0.role == .user })?.text.lowercased() ?? ""
     let originalRequested = ["원문 그대로", "원문 전체", "전체 원문", "verbatim"].contains(where: request.contains)
-    let language = retrievalReplyLanguage(messages: messages, index: index)
+    let language = presentation.language
     func replyText(_ korean: String, _ english: String) -> String { OS1ReplyLanguage.pick(korean, english, language: language) }
     for (suffix, label, text, initiallyOpen) in [
         ("source", replyText("자료 원문", "Source text"), answer.original, originalRequested),
@@ -21170,7 +21225,12 @@ private func assistantDisplayText(messages: [ChatMessage], index: Int, expanded:
         content.append(TranscriptMarkdown.detailLink("\(label) · \(open ? replyText("접기", "Collapse") : replyText("펼쳐보기", "Expand"))", key: detailKey))
         if open {
             content.append(NSAttributedString(string: "\u{2028}\u{2028}"))
-            content.append(TranscriptMarkdown.render(text, key: detailKey, expanded: expanded, expandAll: expandAll))
+            // The retrieved files as what they are (owner 2026-11-13: "왜
+            // 깨져?"); the evidence list is OS-1's own Markdown.
+            content.append(suffix == "source"
+                ? TranscriptMarkdown.retrievedOriginal(text, sources: presentation.sources, key: detailKey, language: language,
+                                                       expanded: expanded, expandAll: expandAll)
+                : TranscriptMarkdown.render(text, key: detailKey, expanded: expanded, expandAll: expandAll))
         }
     }
     return content
@@ -21405,13 +21465,16 @@ private func timelineAttributedDocument(
             let providerColor = message.provider == "local"
                 ? TimelinePalette.green
                 : (message.provider == "claude" ? TimelinePalette.claude : TimelinePalette.codex)
+            let retrieval = retrievalPresentation(messages: messages, index: index, sourceStore: sourceStore)
             // One route: its route, model, reasoning and status in one line.
+            // A verified local read names where OS-1 read and that no model ran.
             let caption: [(String, NSFont, NSColor)] = message.routeLanes?.lanes.count == 1 ? []
-                : [("\(provider)", NSFont.systemFont(ofSize: 10, weight: .medium), providerColor)]
+                : [(retrieval?.routeCaption ?? "\(provider)", NSFont.systemFont(ofSize: 10, weight: .medium), providerColor)]
             let answer = NSMutableAttributedString()
             answer.append(NSAttributedString(string: "\n\n", attributes: [.font: NSFont.systemFont(ofSize: 6),
                 .foregroundColor: TimelinePalette.muted]))
-            answer.append(assistantDisplayText(messages: messages, index: index, expanded: expanded, expandAll: expandAll, sourceStore: sourceStore))
+            answer.append(assistantDisplayText(messages: messages, index: index, expanded: expanded, expandAll: expandAll,
+                                               sourceStore: sourceStore, retrieval: retrieval))
             appendBlock(
                 role: MessageRole.assistant.rawValue,
                 components: caption,
