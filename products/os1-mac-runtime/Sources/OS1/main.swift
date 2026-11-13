@@ -3801,11 +3801,11 @@ private func referencesPriorSource(_ value: String) -> Bool {
 /// can use it; a newly named independent subject must earn its own binding.
 private func bareSourceOperation(_ prompt: String) -> Bool {
     var rest = prompt.precomposedStringWithCanonicalMapping.lowercased()
-    let operation = #"(?<![가-힣a-z0-9])(?:요약|분석|비교|설명|정리|번역|검증|평가|스키마|설계|아키텍처|초안|표|구현|수정|고쳐|다듬|진행|계속|이어서|짜|만들|써|해|줘|보여|확인|실행|다음|next|continue|proceed|summarize|analyze|analyse|compare|explain|translate|schema|design|architecture|draft|write|implement|revise|refine|table|format|review|verify)(?:부터|까지|으로|로|를|을|만|도|본|은|짜|만들|작성|해|하|줘|봐|주|보|겠|시|세요|십시오|주세요|해줘|해봐|하기|하고|하면|해서|하게|해요|하자|해라|해줘요|해주세요|줘봐|줘요|줄래|해줄래|보자|보세요|보기|히|히도)*(?![가-힣a-z0-9])"#
+    let operation = #"(?<![가-힣a-z0-9])(?:요약|분석|비교|설명|정리|번역|검증|평가|스키마|설계|아키텍처|초안|표|구현|수정|고쳐|다듬|진행|계속|이어서|짜|만들|뽑아|뽑|써|해|줘|보여|확인|실행|다음|next|continue|proceed|summarize|analyze|analyse|compare|explain|translate|schema|design|architecture|draft|write|implement|revise|refine|table|format|review|verify)(?:부터|까지|으로|로|를|을|만|도|본|은|짜|만들|작성|해|하|줘|봐|주|보|겠|시|세요|십시오|주세요|해줘|해봐|하기|하고|하면|해서|하게|해요|하자|해라|해줘요|해주세요|줘봐|줘요|줄래|해줄래|보자|보세요|보기|히|히도)*(?![가-힣a-z0-9])"#
     guard rest.range(of: operation, options: .regularExpression) != nil else { return false }
     rest = rest.replacingOccurrences(of: operation, with: " ", options: .regularExpression)
     for pattern in [
-        #"(?<![가-힣a-z0-9])(?:야|어|응|네|그래|그럼|그러면|이제|일단|먼저|좀|다시|제발|그냥|더|자세히|상세히|상세하게|간단히|간단하게|짧게|한번|한\s?번|계속해서|그\s?다음|다음\s?단계|부터|먼저|the|it|please|now|then|again|just|as|a|an|in|to)(?![가-힣a-z0-9])"#,
+        #"(?<![가-힣a-z0-9])(?:야|어|응|네|그래|그럼|그러면|이제|앞으로|일단|먼저|좀|다시|제발|그냥|더|자세히|상세히|상세하게|간단히|간단하게|짧게|한번|한\s?번|계속해서|그\s?다음|다음\s?단계|부터|먼저|the|it|please|now|then|again|just|as|a|an|in|to)(?![가-힣a-z0-9])"#,
         #"(?<![가-힣a-z0-9])(?:(?:첫|두|세|네|다섯|[0-9]+)\s?번째\s*)?(?:레인|단계|항목|자료|문서|원문|내용|파일|핵심|요점|요지|결론|한계|차이점|장단점)(?:만|부터|를|을|은|로|으로)?(?![가-힣a-z0-9])"#,
     ] { rest = rest.replacingOccurrences(of: pattern, with: " ", options: .regularExpression) }
     // Unknown lexical content is an unresolved/new object, not implicit consent
@@ -4121,7 +4121,7 @@ private func sourceApplicabilitySelfTest() throws {
             throw OS1Error.message("Independent subject inherited retained source")
         }
     }
-    let followups = ["그 자료로 요약해줘", "스키마부터 먼저 짜봐", "스키마짜줘", "표로 줘", "next",
+    let followups = ["그 자료로 요약해줘", "스키마부터 먼저 짜봐", "스키마짜줘", "스키마를 뽑아줘", "표로 줘", "next",
                      "세 번째 레인 수정", "QMGR 통합 설계해줘", "그럼 설명해봐", "더 설명해봐",
                      "자세히 설명해봐", "그냥 설명해봐", "이어서 핵심만 정리해봐", "연결된 자료 출처가 어디야?", "첨부된 원본 버전 알려줘"]
     for request in followups {
