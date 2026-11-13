@@ -3814,7 +3814,7 @@ private func bareSourceOperation(_ prompt: String) -> Bool {
 }
 
 private func sourceTurnReferencesMaterial(_ prompt: String, context: String? = nil, continuationDepth: Int = 0) -> Bool {
-    guard continuationDepth < 32, !detachesConversationSource(prompt) else { return false }
+    guard continuationDepth < 32, !rccSourceDetachmentRequested(prompt) else { return false }
     if RegisteredProjectSource.discussesAttachedProvenance(prompt) { return true }
     let original = prompt.precomposedStringWithCanonicalMapping.lowercased()
     let destinationOnly = SpokenR2.onlyNotTheDestination(canonicalR2Spelling(original))
@@ -3841,12 +3841,12 @@ private func sourceTurnReferencesMaterial(_ prompt: String, context: String? = n
                                                    with: " ", options: .regularExpression)
     let localReference = referencesPriorSource(referenceText) ||
         SpokenR2.refersToMaterialInHand(referenceText) ||
-        referenceText.range(of: #"(?<![가-힣a-z0-9])(?:이|저|해당)\s*(?:자료|문서|원문|파일|내용|소스|결과|코드)|\b(?:this|that|attached|provided)\s+(?:source|material|document|file|result)\b"#,
+        referenceText.range(of: #"(?<![가-힣a-z0-9])(?:이|저|해당)\s*(?:자료|문서|원문|파일|내용|소스|결과|코드)|^\s*(?:(?:그럼|그러면|이제|일단|좀)\s*)?(?:자료|문서|원문|파일)의|\b(?:this|that|attached|provided)\s+(?:source|material|document|file|result)\b"#,
                             options: .regularExpression) != nil
 
     // Explicit attachment/history references may reactivate retained evidence.
     // Generic pronouns inherit the latest local subject, just like bare verbs.
-    if value.range(of: #"(?<![가-힣a-z0-9])(?:(?:아까|방금|앞에서|이미)\s*(?:가져온|읽은|찾은|받은|불러온|꺼낸)\s*(?:자료|문서|파일|거|것|걸)|(?:첨부된|첨부한|업로드한)\s*(?:자료|문서|원문|파일))"#,
+    if value.range(of: #"(?<![가-힣a-z0-9])(?:(?:아까|방금|앞에서|이미)\s*(?:가져온|읽은|찾은|받은|불러온|꺼낸)\s*(?:자료|문서|파일|거|것|걸)|(?:첨부(?:된|한)?|업로드한)\s*(?:자료|문서|원문|파일))"#,
                    options: .regularExpression) != nil { return true }
     if objectlessDestination || resultReference || localReference || bareSourceOperation(value) {
         // An objectless operation inherits the LOCAL active subject, not the

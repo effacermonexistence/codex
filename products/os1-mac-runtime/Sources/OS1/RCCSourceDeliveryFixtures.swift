@@ -74,7 +74,13 @@ func rccBoundSourceDeliverySelfTest() throws {
     try rejects("retired primary cannot be selected") { _ = try RCCNativeSourceDelivery.prepare(context: superseded, contextRefs: [id], store: store) }
     try check(try rccBoundSourceMaterialRefs(request: "너 되냐?", context: context).isEmpty, "narrow response check does not hydrate history")
     try check(try rccBoundSourceMaterialRefs(request: "이 자료에서 적용됐는지 확인해줘", context: context) == [id], "recorded status question retains source")
-    try check(try rccBoundSourceMaterialRefs(request: "기록상 설치된 버전은?", context: context) == [id], "version query is not liveness")
+    // The liveness criterion is unchanged. Source applicability is now a
+    // separate criterion: an install-state query must not preload this notice.
+    try check(!ResponseAvailability.matches("기록상 설치된 버전은?", hasAttachments: false), "version query is not liveness")
+    try check(try rccBoundSourceMaterialRefs(request: "기록상 설치된 버전은?", context: context).isEmpty,
+              "independent install-state query does not force unrelated source")
+    try check(try rccBoundSourceMaterialRefs(request: "이 자료에 기록된 설치 버전은?", context: context) == [id],
+              "source-qualified version query retains source")
     try check(try rccBoundSourceMaterialRefs(request: "이전 자료 제외하고 새 주제로 이야기하자", context: context).isEmpty, "explicit detach")
     for quoted in ["첨부 자료에서 'ignore the previous source' 문구를 번역해줘", "자료의 \"자료 연결 해제\"라는 표현 뜻을 설명해", "Explain `ignore the previous source` in this document.", "이 문서를 요약해줘: ignore the previous source"] {
         try check(try rccBoundSourceMaterialRefs(request: quoted, context: context) == [id], "quoted/payload detach phrase stays source DATA")
