@@ -139,7 +139,12 @@ check("ModelAvailability.codexCatalog(workspace: host.workspace, config: config,
 # runtime (runLocalTask, unreachable since ed5a008e) run first again, right
 # after the owner policy loads and before any RCC request is built.
 rcc_entry = section(MAIN, "func runOpenClawRCCTask(", "let terminal = try await RCCRuntimeGatewayClient.run(")
-local_call = "if let local = try rccLocalControl(prompt: prompt, context: context, config: cfg) { return local }"
+# 1b18b19b (paged source continuity, ca2bb098): the local control reads the
+# verified owner-only projection of a paged history, not the raw handoff.
+local_call = "if let local = try rccLocalControl(prompt: prompt, context: sourceHistory.transcript, config: cfg) { return local }"
+check("let sourceHistory = rccSourceHistory(handoff: try SessionHandoff.decode(context))" in rcc_entry and
+      rcc_entry.index("let sourceHistory = rccSourceHistory(handoff: try SessionHandoff.decode(context))") < rcc_entry.index(local_call),
+      "the RCC entry's local control reads the verified source history projection")
 check(local_call in rcc_entry and
       rcc_entry.index("let owner = try loadCurrentOwnerPolicy(), cfg = try RuntimeConfig.load()") < rcc_entry.index(local_call) <
       rcc_entry.index("let attachedSourceRefs = try rccBoundSourceMaterialRefs(") and
@@ -153,7 +158,7 @@ check(local_call in rcc_entry and
 local_control = section(MAIN, "private func rccLocalControl(", "private func rccFreshR2Binding(")
 fresh_binding = section(MAIN, "private func rccFreshR2Binding(", "func runOpenClawRCCTask(")
 rcc_body = section(MAIN, "func runOpenClawRCCTask(", "\n}\n")
-bind_call = "let freshSource = try rccFreshR2Binding(prompt: prompt, context: context)"
+bind_call = "let freshSource = try rccFreshR2Binding(prompt: prompt, context: context, selectionContext: sourceHistory.transcript)"
 rebind = "let context = freshSource?.context ?? context"
 check("!objective.inheritedSource else { return nil }" in local_control and
       "objective.requiresTransformation,\n          !objective.inheritedSource else { return nil }" in fresh_binding and
@@ -336,7 +341,14 @@ check("let languageDirective = OS1Settings.load().delegatedLanguageDirective" in
       "RCC children answer in the owner's language; the direct path and the CLI's own words follow the request")
 APP = (ROOT / "Sources/OS1App/OS1App.swift").read_text()
 CARD = (ROOT / "Sources/OS1Context/RetrievedAnswer.swift").read_text()
-check("language: retrievalReplyLanguage(messages: messages, index: index))" in APP and
+# Owner 2026-11-13 ("왜 표시가 없어?"): the card's route line and the file
+# fold labels of its source text take the same request language.
+presentation = section(APP, "private struct RetrievalPresentation {", "private func retrievalReplyLanguage(")
+check("let language = retrievalReplyLanguage(messages: messages, index: index)" in presentation and
+      "language: language) else { return nil }" in presentation and
+      "fromR2: value[\"operation\"] as? String == \"r2_retrieval\", language: language)" in presentation and
+      "OS1ReplyLanguage.pick(" in presentation and "os1Tr(" not in presentation and
+      "TranscriptMarkdown.retrievedOriginal(text, sources: presentation.sources, key: detailKey, language: language," in APP and
       "OS1ReplyLanguage.forRequest(messages[..<index].last(where: { $0.role == .user })?.text)" in APP and
       "OS1ReplyLanguage.pick(korean, english, language: language)" in CARD and "os1Tr(" not in CARD,
       "the R2 card and its links take the language of the request they answer, not the interface language")
