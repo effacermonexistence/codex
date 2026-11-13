@@ -3834,12 +3834,21 @@ private func sourceTurnReferencesMaterial(_ prompt: String, context: String? = n
     let objectlessDestination = destinationOnly && destinationSubject.range(of: #"[가-힣a-z0-9]"#, options: .regularExpression) == nil
     let resultReference = value.range(of: #"^\s*(?:(?:그|이)\s*)?(?:요약|정리|분석|번역)(?:한|된)\s*(?:거|것|자료|문서|결과)"#,
                                      options: .regularExpression) != nil
-    let materialReference = #"(?<![가-힣a-z0-9])(?:(?:그|이|저|해당|첨부된|첨부한|업로드한)\s*(?:자료|문서|원문|파일|내용|소스|결과|코드|요약본|요약|정리본|거|것|걸)|(?:방금|아까|앞에서|이미)\s*(?:가져온|읽은|찾은|받은|불러온|꺼낸)\s*(?:자료|문서|파일|거|것|걸)|거기(?:서|에서)?|그곳(?:에서)?|that\s+(?:source|material|document|file|result)|this\s+(?:source|material|document|file|result)|from\s+there)"#
+    // Reuse the established source/location anaphora vocabulary instead of
+    // maintaining a second incomplete classifier. Weak continuation markers
+    // alone cannot override a separately named current subject.
+    let referenceText = value.replacingOccurrences(of: #"그\s*다음|다음\s*단계|계속해서|이어서"#,
+                                                   with: " ", options: .regularExpression)
+    let localReference = referencesPriorSource(referenceText) ||
+        SpokenR2.refersToMaterialInHand(referenceText) ||
+        referenceText.range(of: #"(?<![가-힣a-z0-9])(?:이|저|해당)\s*(?:자료|문서|원문|파일|내용|소스|결과|코드)|\b(?:this|that|attached|provided)\s+(?:source|material|document|file|result)\b"#,
+                            options: .regularExpression) != nil
+
     // Explicit attachment/history references may reactivate retained evidence.
     // Generic pronouns inherit the latest local subject, just like bare verbs.
     if value.range(of: #"(?<![가-힣a-z0-9])(?:(?:아까|방금|앞에서|이미)\s*(?:가져온|읽은|찾은|받은|불러온|꺼낸)\s*(?:자료|문서|파일|거|것|걸)|(?:첨부된|첨부한|업로드한)\s*(?:자료|문서|원문|파일))"#,
                    options: .regularExpression) != nil { return true }
-    if objectlessDestination || resultReference || value.range(of: materialReference, options: .regularExpression) != nil || bareSourceOperation(value) {
+    if objectlessDestination || resultReference || localReference || bareSourceOperation(value) {
         // An objectless operation inherits the LOCAL active subject, not the
         // most recent source anywhere in history. A topic switch therefore
         // stays switched on the next "표로 줘" too. No durable state is erased.
@@ -4121,7 +4130,7 @@ private func sourceApplicabilitySelfTest() throws {
             throw OS1Error.message("Independent subject inherited retained source")
         }
     }
-    let followups = ["그 자료로 요약해줘", "스키마부터 먼저 짜봐", "스키마짜줘", "스키마를 뽑아줘", "표로 줘", "next",
+    let followups = ["그 자료로 요약해줘", "스키마부터 먼저 짜봐", "스키마짜줘", "스키마를 뽑아줘", "그 안의 원문을 읽어줘", "표로 줘", "next",
                      "세 번째 레인 수정", "QMGR 통합 설계해줘", "그럼 설명해봐", "더 설명해봐",
                      "자세히 설명해봐", "그냥 설명해봐", "이어서 핵심만 정리해봐", "연결된 자료 출처가 어디야?", "첨부된 원본 버전 알려줘"]
     for request in followups {
