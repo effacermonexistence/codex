@@ -34,6 +34,7 @@ public struct RetrievedAnswer: Sendable {
         if sourcePaths.contains("docs/CONCEPTUAL_ORIGIN.md"), sourcePaths.contains("docs/OPERATOR.md"),
            sourcePaths.contains("docs/EQUATION_INSERTIONS.md"),
            let start = output.range(of: "### README.md") {
+            let supplement = separateSupplementRecord(String(output[start.lowerBound...]))
             return RetrievedAnswer(overview: replyText("""
             **Orthogonal Projection Term 원본과 QM·GR 연결 자료를 가져왔습니다.**
 
@@ -60,8 +61,9 @@ public struct RetrievedAnswer: Sendable {
             Structural similarity or macroscopic redistribution does not prove physical quantum superposition or QM–GR unification. Each derivation and whether it was verified can be explained separately for each original.
 
             Verified \(sourcePaths.count) file(s). The originals follow below; the sources and verification record are in the execution record at the bottom.
-            """), original: String(output[start.lowerBound...]),
-                technical: String(output[..<start.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines))
+            """), original: supplement.original,
+                technical: ([String(output[..<start.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)]
+                    + [supplement.provenance].compactMap { $0 }).joined(separator: "\n\n"))
         }
         // This is a versioned document projection, not a classifier for all
         // QMGR research. A changed contract falls back to a source list.
@@ -71,6 +73,10 @@ public struct RetrievedAnswer: Sendable {
            output.contains("- full QM–GR claim: `false`"),
            output.contains("- 현재 단계: `FINITE_LATTICE_QM_TO_NEWTONIAN_WEAK_FIELD_COMPATIBILITY`"),
            output.contains("Finite-lattice quantum lift"), output.contains("Newtonian") {
+            // Its result ("## 회수 결과") is part of what was brought; the
+            // lines above it are the verification record (owner 2026-11-13).
+            let body = output.range(of: "\n## 회수 결과\n", range: output.startIndex..<start.lowerBound)
+                .map { output.index(after: $0.lowerBound) } ?? start.lowerBound
             return RetrievedAnswer(overview: replyText("""
             **QM·GR 통합 연구 자료(v1)를 가져왔습니다.**
 
@@ -95,8 +101,8 @@ public struct RetrievedAnswer: Sendable {
             - **Open problems:** unresolved conditions, including spacetime curvature, causality and gravitational back-reaction
 
             Files used for verification: \(sourcePaths.count). The original research description follows below; the sources and verification record are in the execution record at the bottom.
-            """), original: String(output[start.lowerBound...]),
-                technical: String(output[..<start.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines))
+            """), original: String(output[body...]),
+                technical: String(output[..<body]).trimmingCharacters(in: .whitespacesAndNewlines))
         }
         let paths = Array(Set(sourcePaths)).sorted()
         let titles = paths.prefix(8).map { path in
@@ -123,5 +129,22 @@ public struct RetrievedAnswer: Sendable {
         """), original: start.map { String(output[$0...]).trimmingCharacters(in: .whitespacesAndNewlines) } ?? output,
             technical: start.map { String(output[..<$0]).trimmingCharacters(in: .whitespacesAndNewlines) }
                 ?? replyText("원본 전달 기록은 전체 복사에서 확인할 수 있습니다.", "The original delivery record is available in the full copy."))
+    }
+
+    /// The research map's separate QMGR v1 supplement opens with its own
+    /// verification record (bucket, manifest, transport and base-bundle
+    /// digests). Like the card's own record it belongs with `technical`;
+    /// the supplement's result and document stay with the source text
+    /// (owner order 2026-11-13: the finished answer shows what was brought;
+    /// where and how OS-1 verified it is the run's record). A supplement in
+    /// any other shape is left as it is.
+    private static func separateSupplementRecord(_ original: String) -> (original: String, provenance: String?) {
+        guard let heading = original.range(of: "\n### 별도 QMGR v1 호환성 실험\n\n"),
+              original[heading.upperBound...].hasPrefix("R2에서 실제 QMGR objective v1 자료를 검증해 회수했습니다."),
+              let result = original.range(of: "\n## 회수 결과\n", range: heading.upperBound..<original.endIndex) else {
+            return (original, nil)
+        }
+        let provenance = original[heading.upperBound..<result.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        return (String(original[..<heading.upperBound]) + String(original[original.index(after: result.lowerBound)...]), provenance)
     }
 }

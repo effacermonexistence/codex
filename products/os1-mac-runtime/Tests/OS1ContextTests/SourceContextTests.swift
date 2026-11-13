@@ -513,6 +513,36 @@ final class SourceContextTests {
         XCTAssertTrue(RetrievedAnswer.fromEvidence(output: generic, sourcePaths: ["project/design.md"],
             language: OS1ReplyLanguage.forRequest("R2에서 설계 자료 가져와", outputLanguage: "auto"))!
             .overview.hasPrefix("**R2에서 관련 자료 1개를 가져왔습니다.**"))
+        // Owner order 2026-11-13 ("작업이 다 나온 후에 펼쳐보기 없잖아"): the
+        // finished card shows what was brought; where and how OS-1 verified
+        // it is the run's record. The research map's separate QMGR supplement
+        // opens with its own verification list: it joins the record, and the
+        // supplement's result and document stay with the source text.
+        let opt = ["docs/CONCEPTUAL_ORIGIN.md", "docs/OPERATOR.md", "docs/EQUATION_INSERTIONS.md", "docs/QMGR_OBJECTIVE.md"]
+        let supplementHead = "R2에서 Orthogonal Projection Term 원본 및 QM·GR 연결 자료를 검증해 회수했습니다.\n- SHA: research-digest\n\n"
+        let supplementBody = "### README.md\n\nOriginal operator and benchmark source.\n\n### 별도 QMGR v1 호환성 실험\n\n"
+        let supplementRecord = "R2에서 실제 QMGR objective v1 자료를 검증해 회수했습니다.\n\n- evidence set SHA-256: `supplement-digest`"
+        let supplementResult = "## 회수 결과\n\n- 상태: `PASS_WEAK_FIELD_COMPATIBILITY`\n\n# QMGR objective v1\n\nFinite-lattice quantum lift"
+        let full = RetrievedAnswer.fromEvidence(output: supplementHead + supplementBody + supplementRecord + "\n\n" + supplementResult,
+                                                sourcePaths: opt)!
+        XCTAssertEqual(full.original, supplementBody + supplementResult)
+        XCTAssertEqual(full.technical, "R2에서 Orthogonal Projection Term 원본 및 QM·GR 연결 자료를 검증해 회수했습니다.\n- SHA: research-digest\n\n"
+            + supplementRecord)
+        XCTAssertEqual(RetrievedAnswer.fromEvidence(output: supplementHead + supplementBody + supplementRecord + "\n\n" + supplementResult,
+                                                    sourcePaths: opt, language: "en")!.technical, full.technical)
+        // A supplement in another shape is left in the source text as it is.
+        let unshaped = supplementHead + supplementBody + supplementRecord + "\n\n# QMGR objective v1\n\nFinite-lattice quantum lift"
+        let kept = RetrievedAnswer.fromEvidence(output: unshaped, sourcePaths: opt)!
+        XCTAssertTrue(kept.original.contains("supplement-digest"))
+        XCTAssertFalse(kept.technical.contains("supplement-digest"))
+        // The standalone QMGR card keeps its result with the document; the
+        // lines above the result are its record.
+        let standalone = supplementRecord + "\n\n" + supplementResult + "\n\nNewtonian weak-field only.\n- full QM–GR claim: `false`" +
+            "\n- 현재 단계: `FINITE_LATTICE_QM_TO_NEWTONIAN_WEAK_FIELD_COMPATIBILITY`"
+        let alone = RetrievedAnswer.fromEvidence(output: standalone, sourcePaths: ["docs/QMGR_OBJECTIVE.md"])!
+        XCTAssertTrue(alone.overview.contains("전체 QM·GR 통합이 검증됐다는 뜻은 아닙니다"))
+        XCTAssertTrue(alone.original.hasPrefix("## 회수 결과\n\n- 상태: `PASS_WEAK_FIELD_COMPATIBILITY`"))
+        XCTAssertEqual(alone.technical, supplementRecord)
     }
     /// Owner 2026-11-13 ("왜 깨져?"): each retrieved file is shown as what it
     /// is. Files are split at their receipt's "### path" headers, by exact
