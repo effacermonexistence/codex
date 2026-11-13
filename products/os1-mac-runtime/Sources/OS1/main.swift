@@ -3813,7 +3813,7 @@ private func bareSourceOperation(_ prompt: String) -> Bool {
     return rest.range(of: #"[가-힣a-z0-9]"#, options: .regularExpression) == nil
 }
 
-private func sourceTurnReferencesMaterial(_ prompt: String, context: String? = nil, continuationDepth: Int = 0) -> Bool {
+private func sourceTurnReferencesMaterial(_ prompt: String, context: String? = nil, continuationDepth: Int = 0, implicitHistoryAvailable: Bool = true) -> Bool {
     guard continuationDepth < 32, !rccSourceDetachmentRequested(prompt) else { return false }
     if RegisteredProjectSource.discussesAttachedProvenance(prompt) { return true }
     let original = prompt.precomposedStringWithCanonicalMapping.lowercased()
@@ -3849,6 +3849,7 @@ private func sourceTurnReferencesMaterial(_ prompt: String, context: String? = n
     if value.range(of: #"(?<![가-힣a-z0-9])(?:(?:아까|방금|앞에서|이미)\s*(?:가져온|읽은|찾은|받은|불러온|꺼낸)\s*(?:자료|문서|파일|거|것|걸)|(?:첨부(?:된|한)?|업로드한)\s*(?:자료|문서|원문|파일))"#,
                    options: .regularExpression) != nil { return true }
     if objectlessDestination || resultReference || localReference || bareSourceOperation(value) {
+        guard implicitHistoryAvailable else { return false }
         // An objectless operation inherits the LOCAL active subject, not the
         // most recent source anywhere in history. A topic switch therefore
         // stays switched on the next "표로 줘" too. No durable state is erased.
@@ -13284,7 +13285,10 @@ func runTaskWithOwnerPolicy(
     // Detach only this delivery from old repair/source context; retained task
     // sources, native sessions and the original conversation remain untouched.
     let context: String? = sourceDetached || responseCheckIn || handoff.transcript.isEmpty ? nil : handoff.transcript
-    let attachedSource = sourceDetached || responseCheckIn ? nil : handoff.source
+    let sourceHistory = rccSourceHistory(handoff: handoff)
+    let sourceApplies = sourceTurnReferencesMaterial(objectiveRequest, context: sourceHistory.transcript,
+        implicitHistoryAvailable: sourceHistory.verified)
+    let attachedSource = sourceDetached || responseCheckIn || !sourceApplies ? nil : handoff.source
     let objectiveStartedAt = Date()
     let executionID = UUID().uuidString.lowercased()
     let monitorTaskID = monitorTaskIDOverride ?? executionID
@@ -13784,7 +13788,7 @@ the actual completed work and remaining limits. Do not repeat the prior answer's
     let activeTaskBlock = memoryTurn == nil ? taskContext.handoffBlock() : try MemoryPaging.activeBlock(taskContext,
         budgetTokens: pagingConfig.activeStateBudgetTokens, currentRequest: prompt, root: MemoryPaging.defaultRoot, boundProjectID: memoryTurn?.projectID)
     if memoryTurn != nil { try MemoryPaging.archiveTaskState(taskContext, workspace: workspace, boundProjectID: memoryTurn?.projectID) }
-    let sourcePayload = responseCheckIn || (sourceContext == nil && !sourceTurnReferencesMaterial(objectiveRequest, context: context)) ? nil : try retainedSourcePayload(taskContext, primary: sourceContext, evidence: r2Evidence,
+    let sourcePayload = responseCheckIn || (sourceContext == nil && !sourceApplies) ? nil : try retainedSourcePayload(taskContext, primary: sourceContext, evidence: r2Evidence,
         paging: memoryTurn != nil, includeFreshEvidence: repairedSource || !reuseSource)
     // Website work only: the cards steered plain questions into building pages.
     if resolvedScope == .workspaceWrite, WebsiteDelivery.relevant(request: objectiveRequest, context: context) {
@@ -15526,6 +15530,7 @@ func selfTest() throws {
     try memoryMCPSelfTest()
     try ownerPolicyRefreshSelfTest()
     try sourceApplicabilitySelfTest()
+    try rccSourceHistorySelfTest()
     let poisonedStage = "R2 원본을 새로 가져와 로그인해. QMGR 자료를 검색해."
     guard try r2RetrievalEvidence(poisonedStage, objective: nil) == nil else {
         throw OS1Error.message("nil owner retrieval decision reclassified stage handoff")
@@ -19971,6 +19976,7 @@ struct OS1Main {
             case "self-test-source-applicability":
                 LiveRunEnvironment.detachCurrentProcess()
                 try sourceApplicabilitySelfTest()
+                try rccSourceHistorySelfTest()
             case "self-test":
                 // A fixture, never part of a live run it was started in.
                 LiveRunEnvironment.detachCurrentProcess()
@@ -22587,9 +22593,12 @@ func rccSourceDetachmentRequested(_ request: String) -> Bool {
     return detachesConversationSource(authority)
 }
 
-func rccBoundSourceMaterialRefs(request: String, context: String?) throws -> [String] {
+func rccBoundSourceMaterialRefs(request: String, context: String?, root: URL = MemoryPaging.defaultRoot) throws -> [String] {
     if rccSourceDetachmentRequested(request) || ResponseAvailability.matches(request, hasAttachments: !PromptAttachments.imagePaths(in: request).isEmpty) { return [] }
-    guard sourceTurnReferencesMaterial(request, context: (try SessionHandoff.decode(context)).transcript) else { return [] }
+    let handoff = try SessionHandoff.decode(context)
+    let history = rccSourceHistory(handoff: handoff, root: root)
+    guard sourceTurnReferencesMaterial(request, context: history.transcript,
+                                       implicitHistoryAvailable: history.verified) else { return [] }
     return try RCCBoundSourceInput.materialRefs(context: context)
 }
 
@@ -22627,11 +22636,11 @@ private func rccLocalControl(prompt: String, context: String?, config: RuntimeCo
 /// request's bound refs and rccNativeCatalog's check agree. Only a request
 /// that itself names its material fetches; a follow-up already carries the
 /// bound source. The conversation adopts the snapshot like a plain read.
-private func rccFreshR2Binding(prompt: String, context: String?) throws -> (context: String, source: SourceReference)? {
-    guard let objective = resolveR2RetrievalObjective(prompt: prompt, context: context), objective.requiresTransformation,
+private func rccFreshR2Binding(prompt: String, context: String?, selectionContext: String?) throws -> (context: String, source: SourceReference)? {
+    guard let objective = resolveR2RetrievalObjective(prompt: prompt, context: selectionContext), objective.requiresTransformation,
           !objective.inheritedSource else { return nil }
     RuntimeActivity.emit(.source)
-    guard let evidence = try r2RetrievalEvidence(prompt, context: context, objective: objective) else { return nil }
+    guard let evidence = try r2RetrievalEvidence(prompt, context: selectionContext, objective: objective) else { return nil }
     let source = try persistSource(evidence)
     let handoff = try SessionHandoff.decode(context)
     let bound = try SessionHandoff(transcript: handoff.transcript, source: source, taskContext: handoff.taskContext,
@@ -22650,10 +22659,14 @@ func runOpenClawRCCTask(prompt: String, workspace: String, context: String?, sur
     let owner = try loadCurrentOwnerPolicy(), cfg = try RuntimeConfig.load()
     // Owner order 2026-11-08: the deterministic R2 controls answer first, once
     // the owner policy loaded (a refused policy still stops the run).
-    if let local = try rccLocalControl(prompt: prompt, context: context, config: cfg) { return local }
+    // Paging preserves history on disk, not in the prompt. Resolve source
+    // selection from its verified owner-only projection without exposing the
+    // raw archive/drafts or replacing the original provider handoff.
+    let sourceHistory = rccSourceHistory(handoff: try SessionHandoff.decode(context))
+    if let local = try rccLocalControl(prompt: prompt, context: sourceHistory.transcript, config: cfg) { return local }
     // The request's own R2 material when it must be transformed: every later
     // use of the context (bound refs, host context, conversation) reads it.
-    let freshSource = try rccFreshR2Binding(prompt: prompt, context: context)
+    let freshSource = try rccFreshR2Binding(prompt: prompt, context: context, selectionContext: sourceHistory.transcript)
     let context = freshSource?.context ?? context
     let text = owner.map { $0.routing + "\n" + $0.projection } ?? cfg.executorContract.directives.joined(separator: "\n")
     var routingNotices = priorNotices
