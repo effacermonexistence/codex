@@ -9,10 +9,12 @@ enum TranscriptMarkdown {
     static let accent = NSColor(calibratedRed: 0.93, green: 0.70, blue: 0.80, alpha: 1)
     static let separator = "\n"
 
+    /// `key`, `expanded` and `expandAll` are kept for callers: since the owner
+    /// order of 2026-11-13 nothing in a rendered answer folds.
     static func render(_ source: String, key: String, expanded: Set<String> = [], expandAll: Bool = false) -> NSAttributedString {
         let lines = source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         let result = NSMutableAttributedString()
-        var index = 0, block = 0
+        var index = 0
         func append(_ value: NSAttributedString, before: CGFloat = 0, after: CGFloat = 5, indent: CGFloat = 0) {
             appendParagraph(value, to: result, before: before, after: after, indent: indent)
         }
@@ -32,9 +34,7 @@ enum TranscriptMarkdown {
                 while index < lines.count && !lines[index].trimmingCharacters(in: .whitespaces).hasPrefix(fence) {
                     code.append(lines[index]); index += 1
                 }
-                let token = "\(key)-code-\(block)"; block += 1
-                appendCode(code, label: language.isEmpty ? os1Tr("코드", "Code") : language.uppercased(), token: token,
-                           to: result, expanded: expanded, expandAll: expandAll)
+                appendCode(code, label: language.isEmpty ? os1Tr("코드", "Code") : language.uppercased(), to: result)
                 index += 1; continue
             }
             // A real text table stays in the same selectable text storage.
@@ -95,38 +95,34 @@ enum TranscriptMarkdown {
         ]))
     }
 
-    /// A code block: its label, folded behind `token` when long, then its
-    /// lines verbatim in a monospaced face. `label` nil (a retrieved file
-    /// whose header already names it) shows no label on a short block.
-    private static func appendCode(_ code: [String], label: String?, token: String, to result: NSMutableAttributedString,
-                                   expanded: Set<String>, expandAll: Bool, language: String? = nil) {
-        let long = code.count > 12 || code.joined().count > 1800
-        let show = expandAll || expanded.contains(token) || !long
-        if long {
-            let count: String
-            if let label {
-                count = os1Tr("\(label) · \(code.count)줄 · \(show ? "접기" : "펼쳐보기")",
-                              "\(label) · \(code.count) line\(code.count == 1 ? "" : "s") · \(show ? "Collapse" : "Expand")")
-            } else {
-                count = OS1ReplyLanguage.pick("\(code.count)줄 · \(show ? "접기" : "펼쳐보기")",
-                    "\(code.count) line\(code.count == 1 ? "" : "s") · \(show ? "Collapse" : "Expand")", language: language)
-            }
-            appendParagraph(detailLink(count, key: token), to: result)
-        } else if let label {
+    /// A code block: its label, then its lines verbatim in a monospaced face,
+    /// whole. Owner order 2026-11-13: a finished answer folds nothing ("작업이
+    /// 다 나온 후에 펼쳐보기 없잖아"); a long block is shown as Claude shows
+    /// one. `label` nil (a retrieved file whose header already names it)
+    /// shows no label.
+    private static func appendCode(_ code: [String], label: String?, to result: NSMutableAttributedString) {
+        if let label {
             appendParagraph(NSAttributedString(string: label, attributes: [.font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: accent]), to: result)
         }
-        if show {
-            appendParagraph(NSAttributedString(string: code.joined(separator: separator), attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
-                .foregroundColor: ink, .backgroundColor: NSColor.white.withAlphaComponent(0.065)
-            ]), to: result)
-        }
+        appendParagraph(NSAttributedString(string: code.joined(separator: separator), attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+            .foregroundColor: ink, .backgroundColor: NSColor.white.withAlphaComponent(0.065)
+        ]), to: result)
+    }
+
+    /// The title of a section of a finished answer, shown in place, never a
+    /// toggle (owner order 2026-11-13).
+    static func sectionHeading(_ label: String) -> NSAttributedString {
+        NSAttributedString(string: label, attributes: [
+            .font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: NSColor.white.withAlphaComponent(0.72)
+        ])
     }
 
     /// The "자료 원문" body of a verified local retrieval card: each file the
     /// receipt lists under its path, a Markdown document as paragraphs (its
     /// soft line breaks joined), any other file verbatim as code, and OS-1's
-    /// own text around them as Markdown. `language` is the reply language.
+    /// own text around them as Markdown. `language` is the reply language;
+    /// no file folds (owner order 2026-11-13).
     static func retrievedOriginal(_ original: String, sources: [RetrievedOriginal.Source], key: String,
                                   language: String?, expanded: Set<String> = [], expandAll: Bool = false) -> NSAttributedString {
         let result = NSMutableAttributedString()
@@ -150,8 +146,7 @@ enum TranscriptMarkdown {
                 case .code:
                     var body = text.replacingOccurrences(of: "\r\n", with: "\n")
                     while body.last == "\n" { body.removeLast() }
-                    appendCode(body.components(separatedBy: "\n"), label: nil, token: "\(key)-f\(index)", to: result,
-                               expanded: expanded, expandAll: expandAll, language: language)
+                    appendCode(body.components(separatedBy: "\n"), label: nil, to: result)
                 }
             }
         }

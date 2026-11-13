@@ -50,19 +50,25 @@ check('Korean outcome and explicit limited claim first', () => {
   assert(text.includes('QM·GR 통합 연구 자료(v1)를 가져왔습니다.'));
   assert(text.includes('전체 QM·GR 통합이 검증됐다는 뜻은 아닙니다.'));
 });
-check('No transport/hash wall or raw TeX by default', () => {
-  assert(!/[a-f0-9]{64}|manifest\.json|J_exec|\\mathcal|result_sha256/.test(text));
+// Owner order 2026-11-13 ("작업이 다 나온 후에 펼쳐보기 없잖아"): the finished
+// card folds nothing. The outcome comes first, then the source text under its
+// heading; the sources and verification are the run's record, in the
+// execution record's details.
+const overviewText = text.slice(0, text.indexOf('자료 원문'));
+check('No transport/hash wall or raw TeX before the source text', () => {
+  assert(text.includes('자료 원문') && overviewText.length > 0);
+  assert(!/[a-f0-9]{64}|manifest\.json|J_exec|\\mathcal|result_sha256/.test(overviewText));
 });
-check('Original document and verification have separate controls', () => {
-  assert(text.includes('자료 원문 · 펼쳐보기'));
-  assert(text.includes('출처·검증 정보 · 펼쳐보기'));
-  assert(!text.includes('The live objective is'));
+check('Source text shown in place; verification in the execution record', () => {
+  assert(!text.includes('펼쳐보기'));
+  assert(!text.includes('출처·검증 정보'));
+  assert(details.includes('출처·검증 정보'));
 });
-check('Expanded original reaches the end of the source', () => {
-  assert(details.includes('The live objective is'));
-  assert(details.includes('explicitly unsupported.'));
+check('Default view reaches the end of the source', () => {
+  assert(text.includes('The live objective is'));
+  assert(text.includes('explicitly unsupported.'));
 });
-check('Expanded verification retains exact evidence digest', () => {
+check('Execution record details retain the exact evidence digest', () => {
   const hashes = answer.text.match(/[a-f0-9]{64}/g);
   assert(hashes?.length > 0 && hashes.every(h => details.includes(h)));
 });

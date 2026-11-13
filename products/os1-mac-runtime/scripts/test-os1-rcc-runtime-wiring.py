@@ -341,17 +341,38 @@ check("let languageDirective = OS1Settings.load().delegatedLanguageDirective" in
       "RCC children answer in the owner's language; the direct path and the CLI's own words follow the request")
 APP = (ROOT / "Sources/OS1App/OS1App.swift").read_text()
 CARD = (ROOT / "Sources/OS1Context/RetrievedAnswer.swift").read_text()
-# Owner 2026-11-13 ("왜 표시가 없어?"): the card's route line and the file
-# fold labels of its source text take the same request language.
+# Owner 2026-11-13 ("왜 표시가 없어?"): the card's route line and the
+# section headings of its source text take the same request language.
 presentation = section(APP, "private struct RetrievalPresentation {", "private func retrievalReplyLanguage(")
+card_text = section(APP, "private func assistantDisplayText(", "private func liveProgress(after anchor:")
 check("let language = retrievalReplyLanguage(messages: messages, index: index)" in presentation and
       "language: language) else { return nil }" in presentation and
       "fromR2: value[\"operation\"] as? String == \"r2_retrieval\", language: language)" in presentation and
       "OS1ReplyLanguage.pick(" in presentation and "os1Tr(" not in presentation and
-      "TranscriptMarkdown.retrievedOriginal(text, sources: presentation.sources, key: detailKey, language: language," in APP and
+      "TranscriptMarkdown.retrievedOriginal(answer.original, sources: presentation.sources, key: \"\\(key)-source\"," in card_text and
+      "language: language, expanded: expanded, expandAll: expandAll)" in card_text and
+      "OS1ReplyLanguage.pick(\"자료 원문\", \"Source text\", language: language)" in card_text and "os1Tr(" not in card_text and
+      "OS1ReplyLanguage.pick(\"출처·검증 정보\", \"Sources and verification\", language: card.language)" in APP and
       "OS1ReplyLanguage.forRequest(messages[..<index].last(where: { $0.role == .user })?.text)" in APP and
       "OS1ReplyLanguage.pick(korean, english, language: language)" in CARD and "os1Tr(" not in CARD,
-      "the R2 card and its links take the language of the request they answer, not the interface language")
+      "the R2 card and its sections take the language of the request they answer, not the interface language")
+# Owner 2026-11-13 ("작업이 다 나온 후에 펼쳐보기 없잖아"): a finished answer
+# folds nothing. Its source text is under a heading and its code blocks are
+# whole; only the work and the execution record keep a details control, and
+# a retrieval's sources and verification are in that record.
+def swift_code(text):
+    return "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+MARKDOWN = swift_code((ROOT / "Sources/OS1App/TranscriptMarkdown.swift").read_text())
+card_code = swift_code(card_text)
+code_block = section(MARKDOWN, "private static func appendCode(", "static func sectionHeading(")
+receipt_case = section(APP, "        case .receipt:", "        case .system:")
+check("TranscriptMarkdown.sectionHeading(OS1ReplyLanguage.pick(" in card_code and "detailLink(" not in card_code and
+      "technical" not in card_code and
+      "retrievalPresentation(messages: messages, index: index - 1, sourceStore: sourceStore)" in receipt_case and
+      "TranscriptMarkdown.render(card.answer.technical, key: \"\\(key)-evidence\")" in receipt_case and
+      "펼쳐보기" not in card_code and "initiallyOpen" not in card_code and
+      "detailLink(" not in code_block and "expanded" not in code_block and "펼쳐보기" not in MARKDOWN,
+      "a finished answer folds its sections or code blocks behind 펼쳐보기")
 
 catalog_host = section(MAIN, "private func rccNativeCatalog(", "private func rccContinuationParent(")
 check("claudeCatalogs(workspace: host.workspace, config: config))?.configured" in catalog_host and

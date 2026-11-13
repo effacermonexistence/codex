@@ -46,7 +46,7 @@ public struct RetrievedAnswer: Sendable {
 
             구조적 유사성이나 거시적 재분배가 물리적 양자 중첩·QM–GR 통합을 입증한 것은 아닙니다. 그 유도와 검증 여부는 원문별로 구분해 설명할 수 있습니다.
 
-            \(sourcePaths.count)개 파일을 검증했습니다. 원문과 출처는 아래에서 확인할 수 있습니다.
+            \(sourcePaths.count)개 파일을 검증했습니다. 원문은 아래에 있고, 출처와 검증 기록은 맨 아래 실행 기록에 있습니다.
             """, """
             **Retrieved the Orthogonal Projection Term originals and the QM·GR connection material.**
 
@@ -59,7 +59,7 @@ public struct RetrievedAnswer: Sendable {
 
             Structural similarity or macroscopic redistribution does not prove physical quantum superposition or QM–GR unification. Each derivation and whether it was verified can be explained separately for each original.
 
-            Verified \(sourcePaths.count) file(s). The originals and their sources can be checked below.
+            Verified \(sourcePaths.count) file(s). The originals follow below; the sources and verification record are in the execution record at the bottom.
             """), original: String(output[start.lowerBound...]),
                 technical: String(output[..<start.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines))
         }
@@ -82,7 +82,7 @@ public struct RetrievedAnswer: Sendable {
             - **검증 조건과 결과:** 어떤 조건을 통과했고 어디까지 주장할 수 있는지
             - **앞으로 풀어야 할 문제:** 시공간의 곡률·인과성·중력의 반작용 등을 포함한 미해결 조건
 
-            검증에 사용된 파일은 \(sourcePaths.count)개입니다. 아래에서 연구 설명 원문과 출처·검증 정보를 열어볼 수 있습니다.
+            검증에 사용된 파일은 \(sourcePaths.count)개입니다. 연구 설명 원문은 아래에 있고, 출처와 검증 기록은 맨 아래 실행 기록에 있습니다.
             """, """
             **Retrieved the QM·GR unification research material (v1).**
 
@@ -94,7 +94,7 @@ public struct RetrievedAnswer: Sendable {
             - **Verification conditions and results:** which conditions passed and how far the claims can go
             - **Open problems:** unresolved conditions, including spacetime curvature, causality and gravitational back-reaction
 
-            Files used for verification: \(sourcePaths.count). The original research description and the source and verification details can be opened below.
+            Files used for verification: \(sourcePaths.count). The original research description follows below; the sources and verification record are in the execution record at the bottom.
             """), original: String(output[start.lowerBound...]),
                 technical: String(output[..<start.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines))
         }
@@ -111,7 +111,7 @@ public struct RetrievedAnswer: Sendable {
 
         \(titles)
 
-        가져온 내용은 아래에서 열어볼 수 있습니다. 요약으로 원문을 대체하지 않고, 출처와 함께 보존했습니다.
+        가져온 내용은 아래에 그대로 있습니다. 요약으로 원문을 대체하지 않았고, 출처와 검증 기록은 맨 아래 실행 기록에 있습니다.
         """, """
         **Retrieved \(paths.count) related item(s) from R2.**
 
@@ -119,7 +119,7 @@ public struct RetrievedAnswer: Sendable {
 
         \(titles)
 
-        The retrieved content can be opened below. It is kept with its sources, not replaced by a summary.
+        The retrieved content follows below as it is, not replaced by a summary; the sources and verification record are in the execution record at the bottom.
         """), original: start.map { String(output[$0...]).trimmingCharacters(in: .whitespacesAndNewlines) } ?? output,
             technical: start.map { String(output[..<$0]).trimmingCharacters(in: .whitespacesAndNewlines) }
                 ?? replyText("원본 전달 기록은 전체 복사에서 확인할 수 있습니다.", "The original delivery record is available in the full copy."))

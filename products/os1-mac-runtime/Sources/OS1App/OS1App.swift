@@ -1069,12 +1069,18 @@ private func providerIntentSelfTest() throws {
           nested.attribute(.link, at: nested.length - 1, effectiveRange: nil) == nil else {
         throw RunnerError.message("OS-1 nested Markdown / Korean boundary / safe link failed")
     }
+    // Owner order 2026-11-13 ("작업이 다 나온 후에 펼쳐보기 없잖아"): a
+    // finished answer folds nothing, so a long code block is shown whole.
     let longCode = "```json\n" + (0..<20).map { "code line \($0)" }.joined(separator: "\n") + "\n```"
-    let folded = TranscriptMarkdown.render(longCode, key: "test")
-    let unfolded = TranscriptMarkdown.render(longCode, key: "test", expanded: ["test-code-0"])
-    guard folded.string.contains("펼쳐보기"), !folded.string.contains("code line 19"),
-          unfolded.string.contains("code line 19"), unfolded.string.contains("접기") else {
-        throw RunnerError.message("OS-1 code disclosure failed")
+    let wholeCode = TranscriptMarkdown.render(longCode, key: "test")
+    var codeLinks = 0
+    wholeCode.enumerateAttribute(.link, in: NSRange(location: 0, length: wholeCode.length)) { value, _, _ in
+        if value != nil { codeLinks += 1 }
+    }
+    guard wholeCode.string.contains("JSON"), wholeCode.string.contains("code line 0"), wholeCode.string.contains("code line 19"),
+          !wholeCode.string.contains("펼쳐보기"), !wholeCode.string.contains("접기"), codeLinks == 0,
+          (wholeCode.attribute(.font, at: (wholeCode.string as NSString).range(of: "code line 19").location, effectiveRange: nil) as? NSFont)?.isFixedPitch == true else {
+        throw RunnerError.message("OS-1 long code block is folded or incomplete")
     }
     let receipt = ChatMessage(role: .receipt, text: "private execution detail", nativeRecordVerified: nil)
     let compact = timelineAttributedDocument(messages: [receipt], queuedSubmissions: [], isRunning: false, workspace: "/tmp")
@@ -1082,7 +1088,7 @@ private func providerIntentSelfTest() throws {
           !compact.string.contains("VERIFIED") else { throw RunnerError.message("OS-1 receipt scope failed") }
 
     // Exercise the same receipt-bound renderer used for old persisted turns.
-    let retrievalOutput = "R2에서 관련 자료를 검증해 회수했습니다.\n- SHA: hidden-transport-digest\n\n### `project/design.md`\n\n# 연구 원문\n\nunchanged-source-body"
+    let retrievalOutput = "R2에서 관련 자료를 검증해 회수했습니다.\n- SHA: evidence-transport-digest\n\n### `project/design.md`\n\n# 연구 원문\n\nunchanged-source-body"
     let displayStore = SourceContextStore(root: receiptRoot)
     let displayID = UUID()
     let displayReceiptURL = displayStore.url(for: SourceReference(kind: .receipt, id: displayID, sha256: ""))
@@ -1100,45 +1106,50 @@ private func providerIntentSelfTest() throws {
         timelineAttributedDocument(messages: messages, queuedSubmissions: [], isRunning: false,
             workspace: "/tmp", expanded: expanded, expandAll: all, sourceStore: displayStore)
     }
+    // Owner order 2026-11-13 ("작업이 다 나온 후에 펼쳐보기 없잖아"): the
+    // finished card shows its overview and then the source text under a
+    // heading, nothing folded. The sources and verification are the run's
+    // record: they are in the receipt's details, not in the answer.
     let display = renderRetrieval(displayMessages)
     let expandedDisplay = renderRetrieval(displayMessages, all: true)
-    guard display.string.contains("관련 자료 1개"), display.string.contains("출처·검증 정보"),
-          !display.string.contains("hidden-transport-digest"), !display.string.contains("unchanged-source-body"),
-          expandedDisplay.string.contains("hidden-transport-digest"), expandedDisplay.string.contains("unchanged-source-body"),
+    let receiptOpen = renderRetrieval(displayMessages, expanded: [receiptMessage.id.uuidString + "-receipt"])
+    let cardOrder = ["관련 자료 1개", "자료 원문", "unchanged-source-body"].map { (display.string as NSString).range(of: $0).location }
+    let recordOrder = ["unchanged-source-body", "출처·검증 정보", "evidence-transport-digest"]
+        .map { (receiptOpen.string as NSString).range(of: $0).location }
+    guard !cardOrder.contains(NSNotFound), cardOrder == cardOrder.sorted(), !display.string.contains("펼쳐보기"),
+          !display.string.contains("출처·검증 정보"), !display.string.contains("evidence-transport-digest"),
+          !recordOrder.contains(NSNotFound), recordOrder == recordOrder.sorted(),
+          expandedDisplay.string.contains("evidence-transport-digest"),
+          renderRetrieval(displayMessages, expanded: [answerMessage.id.uuidString + "-source",
+                                                      answerMessage.id.uuidString + "-evidence"]).string == display.string,
           completeTranscriptText(displayMessages).contains(retrievalOutput) else {
-        throw RunnerError.message("OS-1 retrieval default/expanded/full-copy presentation failed")
-    }
-    let sourceOnly = renderRetrieval(displayMessages, expanded: [answerMessage.id.uuidString + "-source"])
-    let evidenceOnly = renderRetrieval(displayMessages, expanded: [answerMessage.id.uuidString + "-evidence"])
-    guard sourceOnly.string.contains("unchanged-source-body"), !sourceOnly.string.contains("hidden-transport-digest"),
-          evidenceOnly.string.contains("hidden-transport-digest"), !evidenceOnly.string.contains("unchanged-source-body") else {
-        throw RunnerError.message("OS-1 independent retrieval disclosure failed")
-    }
-    let originalRequest = [ChatMessage(role: .user, text: "원문 그대로 보여줘"), answerMessage, receiptMessage]
-    guard renderRetrieval(originalRequest).string.contains("unchanged-source-body"),
-          !renderRetrieval(originalRequest, expanded: [answerMessage.id.uuidString + "-source"]).string.contains("unchanged-source-body") else {
-        throw RunnerError.message("OS-1 explicit original-text display failed")
+        throw RunnerError.message("OS-1 retrieval card folds its source, shows its verification in the answer, or its full copy changed")
     }
     // Owner order 2026-11-10: the card answers in the request's language, not
     // the interface language this self-test pins to Korean.
-    let englishCard = renderRetrieval([ChatMessage(role: .user, text: "Fetch the design notes from R2"), answerMessage, receiptMessage]).string
-    guard englishCard.contains("Retrieved 1 related item(s) from R2."), englishCard.contains("Sources and verification"),
-          !englishCard.contains("관련 자료"), !englishCard.contains("출처·검증 정보") else {
+    let englishTurn = [ChatMessage(role: .user, text: "Fetch the design notes from R2"), answerMessage, receiptMessage]
+    let englishCard = renderRetrieval(englishTurn).string
+    let englishRecord = renderRetrieval(englishTurn, expanded: [receiptMessage.id.uuidString + "-receipt"]).string
+    guard englishCard.contains("Retrieved 1 related item(s) from R2."), englishCard.contains("Source text"),
+          !englishCard.contains("Expand"), !englishCard.contains("관련 자료"), !englishCard.contains("출처·검증 정보"),
+          englishRecord.contains("Sources and verification"), !englishRecord.contains("출처·검증 정보") else {
         throw RunnerError.message("OS-1 retrieval card did not follow the English request's language")
     }
     selectableTextView.textStorage?.setAttributedString(expandedDisplay)
     selectableTextView.setSelectedRange(NSRange(location: 0, length: expandedDisplay.length))
     guard let selected = selectableTextView.normalizedSelectedText(),
-          ["R2 자료 가져와", "unchanged-source-body", "hidden-transport-digest", "다음 질문"].allSatisfy(selected.contains) else {
+          ["R2 자료 가져와", "unchanged-source-body", "evidence-transport-digest", "다음 질문"].allSatisfy(selected.contains) else {
         throw RunnerError.message("OS-1 retrieval cross-message selection failed")
     }
     var links: [String] = []
     display.enumerateAttribute(.link, in: NSRange(location: 0, length: display.length)) { value, _, _ in
         if let url = value as? URL { links.append(url.absoluteString) }
     }
-    guard links.contains(where: { $0.contains(answerMessage.id.uuidString + "-source") }),
-          links.contains(where: { $0.contains(answerMessage.id.uuidString + "-evidence") }) else {
-        throw RunnerError.message("OS-1 retrieval links are not clickable")
+    // The receipt keeps its details control (the run's record, as Claude
+    // keeps a work's details); the answer itself has no toggle.
+    guard !links.contains(where: { $0.contains(answerMessage.id.uuidString + "-source") || $0.contains(answerMessage.id.uuidString + "-evidence") }),
+          links.contains(where: { $0.hasSuffix("-receipt") }) else {
+        throw RunnerError.message("OS-1 retrieval card still has section toggles, or its receipt lost its details control")
     }
     // Owner 2026-11-13: "왜 표시가 없어? 그리고 왜 깨져?" The card names
     // where OS-1 read and that no model ran, in the request's language; a
@@ -1160,7 +1171,7 @@ private func providerIntentSelfTest() throws {
         "result_sha256": appSHA256Hex(fileOutput)] as [String: Any]).write(to: fileReceiptURL)
     let fileAnswer = ChatMessage(role: .assistant, text: fileOutput, provider: "local")
     let fileDisplay = renderRetrieval([ChatMessage(role: .user, text: "R2 자료 가져와"), fileAnswer,
-        ChatMessage(role: .receipt, text: "\(fileID.uuidString.lowercased()).json", provider: "local", nativeRecordVerified: true)], all: true)
+        ChatMessage(role: .receipt, text: "\(fileID.uuidString.lowercased()).json", provider: "local", nativeRecordVerified: true)])
     let futureAt = (fileDisplay.string as NSString).range(of: "from __future__ import annotations")
     guard fileDisplay.string.contains("파일 2개 검증"), fileDisplay.string.contains("src/op.py"),
           fileDisplay.string.contains("The X-COP lane separately places the same grammar directly into the source."),
@@ -21211,27 +21222,18 @@ private func assistantDisplayText(messages: [ChatMessage], index: Int, expanded:
     }
     let answer = presentation.answer
     let content = NSMutableAttributedString(attributedString: TranscriptMarkdown.render(answer.overview, key: key))
-    let request = messages[..<index].last(where: { $0.role == .user })?.text.lowercased() ?? ""
-    let originalRequested = ["원문 그대로", "원문 전체", "전체 원문", "verbatim"].contains(where: request.contains)
     let language = presentation.language
-    func replyText(_ korean: String, _ english: String) -> String { OS1ReplyLanguage.pick(korean, english, language: language) }
-    for (suffix, label, text, initiallyOpen) in [
-        ("source", replyText("자료 원문", "Source text"), answer.original, originalRequested),
-        ("evidence", replyText("출처·검증 정보", "Sources and verification"), answer.technical, false),
-    ] {
-        let detailKey = "\(key)-\(suffix)"
-        let open = expandAll || (initiallyOpen != expanded.contains(detailKey))
+    // Owner order 2026-11-13 ("작업이 다 나온 후에 펼쳐보기 없잖아"): a finished
+    // answer shows what it brought in place, under a heading, never behind a
+    // toggle. Where OS-1 read and how it verified it is the run's record, so
+    // it is in the receipt's details below, as Claude keeps a work's details.
+    if !answer.original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         content.append(NSAttributedString(string: "\u{2028}\u{2028}"))
-        content.append(TranscriptMarkdown.detailLink("\(label) · \(open ? replyText("접기", "Collapse") : replyText("펼쳐보기", "Expand"))", key: detailKey))
-        if open {
-            content.append(NSAttributedString(string: "\u{2028}\u{2028}"))
-            // The retrieved files as what they are (owner 2026-11-13: "왜
-            // 깨져?"); the evidence list is OS-1's own Markdown.
-            content.append(suffix == "source"
-                ? TranscriptMarkdown.retrievedOriginal(text, sources: presentation.sources, key: detailKey, language: language,
-                                                       expanded: expanded, expandAll: expandAll)
-                : TranscriptMarkdown.render(text, key: detailKey, expanded: expanded, expandAll: expandAll))
-        }
+        content.append(TranscriptMarkdown.sectionHeading(OS1ReplyLanguage.pick("자료 원문", "Source text", language: language)))
+        content.append(NSAttributedString(string: "\u{2028}\u{2028}"))
+        // The retrieved files as what they are (owner 2026-11-13: "왜 깨져?").
+        content.append(TranscriptMarkdown.retrievedOriginal(answer.original, sources: presentation.sources, key: "\(key)-source",
+                                                            language: language, expanded: expanded, expandAll: expandAll))
     }
     return content
 }
@@ -21503,6 +21505,17 @@ private func timelineAttributedDocument(
                             "\u{2028}Whether the backend's execution record was verified. It does not vouch for the answer's accuracy or the task's completion.\u{2028}")
                 details.append(NSAttributedString(string: explanation,
                                                   attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: TimelinePalette.muted]))
+                // A verified retrieval card's sources and verification: the
+                // run's record of where OS-1 read, kept out of the finished
+                // answer (owner order 2026-11-13), in the card's language.
+                if index > 0, let card = retrievalPresentation(messages: messages, index: index - 1, sourceStore: sourceStore),
+                   !card.answer.technical.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    details.append(TranscriptMarkdown.sectionHeading(
+                        OS1ReplyLanguage.pick("출처·검증 정보", "Sources and verification", language: card.language)))
+                    details.append(NSAttributedString(string: "\u{2028}"))
+                    details.append(TranscriptMarkdown.render(card.answer.technical, key: "\(key)-evidence"))
+                    details.append(NSAttributedString(string: "\u{2028}"))
+                }
                 details.append(NSAttributedString(string: timelineNormalizedText(historicalRouteFanoutDetails(messages: messages, index: index, sourceStore: sourceStore) ?? message.text), attributes: [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular), .foregroundColor: TimelinePalette.muted]))
             }
             appendBlock(
