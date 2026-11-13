@@ -61,6 +61,13 @@ PY
   echo 'CI release source is dirty; refusing an unstamped public package.' >&2
   exit 1
 fi
+# Installer recovery is also used by OS1's private-copy self-update path.
+# These tests are isolated: no owner HOME, Core, providers or app processes.
+node "$script_dir/test-local-installer-rcc-quiescence.mjs"
+node "$script_dir/test-local-installer-owner-capture.mjs"
+node "$script_dir/test-local-installer-self-contained.mjs"
+node "$script_dir/test-local-installer-process-scope.mjs"
+python3 -I "$script_dir/test-retire-dead-rcc-owner.py"
 python3 "$script_dir/test-release-version-identity.py" --self-test
 python3 "$script_dir/test-release-version-identity.py" --verify-current --expected-version "${OS1_VERSION:-}"
 python3 "$script_dir/test-os1-context-helper-dispatch.py" --source-only

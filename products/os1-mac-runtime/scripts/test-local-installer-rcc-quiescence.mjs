@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import {quiesceRCCCoreForBinaryChange, binaryRollbackPermitted} from './install-local-verified.mjs';
+import fs from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {quiesceRCCCoreForBinaryChange, binaryRollbackPermitted, deadOwnerRetirementPython} from './install-local-verified.mjs';
+assert.equal(deadOwnerRetirementPython, fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'retire-dead-rcc-owner.py'), 'utf8'), 'embedded retirement helper must exactly match its audited source');
 const home='/private/fixture/mac', cli=path.join(home,'.local/bin/os1');
 const root=path.join(home,'.os1/rcc-runtime');
 const owner=path.join(root,'transport-owner.json'), starting=path.join(root,'transport-starting.json');
