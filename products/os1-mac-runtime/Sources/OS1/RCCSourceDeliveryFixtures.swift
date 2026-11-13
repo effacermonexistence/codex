@@ -74,10 +74,15 @@ func rccBoundSourceDeliverySelfTest() throws {
     try rejects("retired primary cannot be selected") { _ = try RCCNativeSourceDelivery.prepare(context: superseded, contextRefs: [id], store: store) }
     try check(try rccBoundSourceMaterialRefs(request: "너 되냐?", context: context).isEmpty, "narrow response check does not hydrate history")
     try check(try rccBoundSourceMaterialRefs(request: "이 자료에서 적용됐는지 확인해줘", context: context) == [id], "recorded status question retains source")
-    // The liveness criterion is unchanged. Source applicability is now a
-    // separate criterion: an install-state query must not preload this notice.
+    // The liveness criterion is unchanged. Source applicability is a separate
+    // criterion: with no visible turn that chose the attached source it stays
+    // attached, as at a476599e; once the conversation shows the material, an
+    // independent install-state query does not preload it.
     try check(!ResponseAvailability.matches("기록상 설치된 버전은?", hasAttachments: false), "version query is not liveness")
-    try check(try rccBoundSourceMaterialRefs(request: "기록상 설치된 버전은?", context: context).isEmpty,
+    try check(try rccBoundSourceMaterialRefs(request: "기록상 설치된 버전은?", context: context) == [id],
+              "attached source stays when no turn shows its choice")
+    let shown = try SessionHandoff(transcript: "USER:\nR2에서 QMGR 자료 가져와\n\nASSISTANT:\nSource retrieved", source: ref).encoded()
+    try check(try rccBoundSourceMaterialRefs(request: "기록상 설치된 버전은?", context: shown).isEmpty,
               "independent install-state query does not force unrelated source")
     try check(try rccBoundSourceMaterialRefs(request: "이 자료에 기록된 설치 버전은?", context: context) == [id],
               "source-qualified version query retains source")

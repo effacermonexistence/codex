@@ -228,6 +228,8 @@ final class SourceContextTests {
         try suite.testMalformedVersionedHandoffCannotFallBackToPlainText()
         suite.testExplicitDetachAndOrdinaryFollowup()
         suite.testSourceSubjectAndDestinationRoles()
+        suite.testR2NamedOnlyWhereTheMaterialDoesNotGo()
+        suite.testRequestTopicsAreNotCappedAndCoverageCountsWholeWords()
         try suite.testReceiptMigrationBindsTheOutput()
         suite.testHumanOutputContract()
         try suite.testBoundedConnectionProbe()
@@ -799,6 +801,35 @@ final class SourceContextTests {
         }
         XCTAssertEqual(RetrievalRelevance.terms(prompt: SpokenR2.searchText("R2에 백업해 둔 계약서 요약해줘")), ["계약서"])
         XCTAssertTrue(SpokenR2.searchText("R2 백업 정책 자료 가져와").contains("백업"))
+    }
+
+    func testR2NamedOnlyWhereTheMaterialDoesNotGo() {
+        // Review of 9eb527c6: a write elsewhere before or after "R2에 올리지
+        // 마", and "R2에 저장 말고", name R2 only as where the work does not go.
+        for text in ["그 파일 R2에 올리지 말고 깃허브 os1 레포에 올려줘", "그거 R2에 올리지 말고 깃허브에 올려",
+                     "R2에 저장 말고 노트 qmgr md에 저장해", "방금 그거 깃허브 os1 레포에 커밋하고 R2에는 올리지 마"] {
+            XCTAssertTrue(SpokenR2.onlyNotTheDestination(SpokenR2.canonical(text.lowercased())))
+            XCTAssertFalse(detachesConversationSource(text))
+        }
+        // The material in hand worked with another place's template, and a
+        // sentence that reads R2 first, keep R2 as the source; "R2에 백업 말고"
+        // with another place to read leaves R2 out.
+        for text in ["그 자료 R2에 올리지 말고 노트에 있는 양식으로 정리해",
+                     "R2에서 QMGR 자료 가져와서 깃허브에 올리고 R2에는 올리지 마"] {
+            XCTAssertFalse(SpokenR2.onlyNotTheDestination(SpokenR2.canonical(text.lowercased())))
+        }
+        XCTAssertTrue(detachesConversationSource("R2에 백업 말고 노트에서 찾아"))
+    }
+
+    func testRequestTopicsAreNotCappedAndCoverageCountsWholeWords() {
+        // A long request still names its topics: no cap when deciding whether a
+        // request has a topic of its own (retrieval keeps failing closed).
+        let long = "사과 포도 수박 참외 딸기 자두 앵두 매실 살구 대추 감귤 유자 석류 키위 망고 레몬 라임 체리 모과 오디"
+        XCTAssertTrue(RetrievalRelevance.terms(prompt: long).isEmpty)
+        XCTAssertEqual(RetrievalRelevance.allTerms(prompt: long).count, 20)
+        let reply = RetrievalRelevance.lexemeSet("갱신 조항이 두 개 있습니다.")
+        XCTAssertEqual(RetrievalRelevance.coveredTerms(["갱신", "조항", "위약금"], in: reply), 2)
+        XCTAssertEqual(RetrievalRelevance.coveredTerms(["gr"], in: RetrievalRelevance.lexemeSet("the program runs")), 0)
     }
 
     func testExplicitDetachAndOrdinaryFollowup() {

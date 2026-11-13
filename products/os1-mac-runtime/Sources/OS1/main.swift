@@ -3795,83 +3795,225 @@ private func referencesPriorSource(_ value: String) -> Bool {
     ].contains { normalized.contains($0) }
 }
 
-/// Per-turn applicability, not attachment deletion. A source in the retained
-/// graph is available, but it is not automatically the subject of every turn.
-/// Explicit material references, same-subject requests and objectless operations
-/// can use it; a newly named independent subject must earn its own binding.
-private func bareSourceOperation(_ prompt: String) -> Bool {
-    var rest = prompt.precomposedStringWithCanonicalMapping.lowercased()
-    let operation = #"(?<![가-힣a-z0-9])(?:요약|분석|비교|설명|정리|번역|검증|평가|스키마|설계|아키텍처|초안|표|구현|수정|고쳐|다듬|진행|계속|이어서|짜|만들|뽑아|뽑|써|해|줘|보여|확인|실행|다음|next|continue|proceed|summarize|analyze|analyse|compare|explain|translate|schema|design|architecture|draft|write|implement|revise|refine|table|format|review|verify)(?:부터|까지|으로|로|를|을|만|도|본|은|짜|만들|작성|해|하|줘|봐|주|보|겠|시|세요|십시오|주세요|해줘|해봐|하기|하고|하면|해서|하게|해요|하자|해라|해줘요|해주세요|줘봐|줘요|줄래|해줄래|보자|보세요|보기|히|히도)*(?![가-힣a-z0-9])"#
-    guard rest.range(of: operation, options: .regularExpression) != nil else { return false }
-    rest = rest.replacingOccurrences(of: operation, with: " ", options: .regularExpression)
-    for pattern in [
-        #"(?<![가-힣a-z0-9])(?:야|어|응|네|그래|그럼|그러면|이제|앞으로|일단|먼저|좀|다시|제발|그냥|더|자세히|상세히|상세하게|간단히|간단하게|짧게|한번|한\s?번|계속해서|그\s?다음|다음\s?단계|부터|먼저|the|it|please|now|then|again|just|as|a|an|in|to)(?![가-힣a-z0-9])"#,
-        #"(?<![가-힣a-z0-9])(?:(?:첫|두|세|네|다섯|[0-9]+)\s?번째\s*)?(?:레인|단계|항목|자료|문서|원문|내용|파일|핵심|요점|요지|결론|한계|차이점|장단점)(?:만|부터|를|을|은|로|으로)?(?![가-힣a-z0-9])"#,
-    ] { rest = rest.replacingOccurrences(of: pattern, with: " ", options: .regularExpression) }
-    // Unknown lexical content is an unresolved/new object, not implicit consent
-    // to force the previous source into this delivery.
-    return rest.range(of: #"[가-힣a-z0-9]"#, options: .regularExpression) == nil
+/// One owner request and the reply that followed it, oldest first. "USER:"
+/// starts a request and a speaker header ("OS-1:", "ASSISTANT:") a reply; a
+/// paragraph without a header continues the part before it.
+private struct ConversationTurn {
+    var request: String
+    var reply = ""
 }
 
-private func sourceTurnReferencesMaterial(_ prompt: String, context: String? = nil, continuationDepth: Int = 0) -> Bool {
-    guard continuationDepth < 32, !rccSourceDetachmentRequested(prompt) else { return false }
-    if RegisteredProjectSource.discussesAttachedProvenance(prompt) { return true }
-    let original = prompt.precomposedStringWithCanonicalMapping.lowercased()
-    let destinationOnly = SpokenR2.onlyNotTheDestination(canonicalR2Spelling(original))
-    // Source/destination authority is read before projecting out output names.
-    if !destinationOnly && explicitTextSelectsR2(original) { return true }
-    var value = SpokenR2.materialSubjectText(original)
-    if destinationOnly {
-        // The refused output location is metadata too. Removing it must not
-        // remove a separately named input object (e.g. Python decorators).
-        value = canonicalR2Spelling(value).replacingOccurrences(
-            of: #"(?<![a-z0-9])r2(?:에는|에서|엔|에|는|를|가)?\s*(?:말고|말구|대신|아니고|아니라|제외하고|쓰지\s*마(?:세요|시고)?)(?![가-힣])"#,
-            with: " ", options: .regularExpression)
-    }
-    let destinationSubject = value.replacingOccurrences(
-        of: #"(?<![가-힣a-z0-9])(?:(?:그|이)\s*)?(?:(?:요약|정리|분석|번역)(?:한|된)?\s*(?:거|것|본|결과|자료)?|결과)(?:은|는|을|를|만)?(?![가-힣a-z0-9])|^(?:아니|그냥|야|좀|제발)\s*"#,
-        with: " ", options: .regularExpression)
-    let objectlessDestination = destinationOnly && destinationSubject.range(of: #"[가-힣a-z0-9]"#, options: .regularExpression) == nil
-    let resultReference = value.range(of: #"^\s*(?:(?:그|이)\s*)?(?:요약|정리|분석|번역)(?:한|된)\s*(?:거|것|자료|문서|결과)"#,
-                                     options: .regularExpression) != nil
-    // Reuse the established source/location anaphora vocabulary instead of
-    // maintaining a second incomplete classifier. Weak continuation markers
-    // alone cannot override a separately named current subject.
-    let referenceText = value.replacingOccurrences(of: #"그\s*다음|다음\s*단계|계속해서|이어서"#,
-                                                   with: " ", options: .regularExpression)
-    let localReference = referencesPriorSource(referenceText) ||
-        SpokenR2.refersToMaterialInHand(referenceText) ||
-        referenceText.range(of: #"(?<![가-힣a-z0-9])(?:이|저|해당)\s*(?:자료|문서|원문|파일|내용|소스|결과|코드)|^\s*(?:(?:그럼|그러면|이제|일단|좀)\s*)?(?:자료|문서|원문|파일)의|\b(?:this|that|attached|provided)\s+(?:source|material|document|file|result)\b"#,
-                            options: .regularExpression) != nil
-
-    // Explicit attachment/history references may reactivate retained evidence.
-    // Generic pronouns inherit the latest local subject, just like bare verbs.
-    if value.range(of: #"(?<![가-힣a-z0-9])(?:(?:아까|방금|앞에서|이미)\s*(?:가져온|읽은|찾은|받은|불러온|꺼낸)\s*(?:자료|문서|파일|거|것|걸)|(?:첨부(?:된|한)?|업로드한)\s*(?:자료|문서|원문|파일))"#,
-                   options: .regularExpression) != nil { return true }
-    if objectlessDestination || resultReference || localReference || bareSourceOperation(value) {
-        // An objectless operation inherits the LOCAL active subject, not the
-        // most recent source anywhere in history. A topic switch therefore
-        // stays switched on the next "표로 줘" too. No durable state is erased.
-        let blocks = recentUserBlocks(context)
-        guard let previous = blocks.last else { return true }
-        let prior = String(previous.dropFirst("USER:\n".count))
-        return sourceTurnReferencesMaterial(prior, context: blocks.dropLast().joined(separator: "\n\n"),
-                                            continuationDepth: continuationDepth + 1)
-    }
-    if explicitTextSelectsR2(value) { return true }
-    if qmGRMaterialRequested(value) && contextEstablishesQMGRMaterial(context) { return true }
-    // A named subject can continue without a pronoun. Match topic evidence,
-    // never generic source/operation vocabulary or model-generated prose.
-    let current = Set(RetrievalRelevance.terms(prompt: value))
-    guard !current.isEmpty else { return false }
-    for block in recentUserBlocks(context).reversed() {
-        if detachesConversationSource(block) { return false }
-        if explicitTextSelectsR2(block), requestsSourceRead(block) || SpokenR2.namesR2AsPlace(canonicalR2Spelling(block.lowercased())) {
-            let prior = Set(r2RetrievalTerms(block))
-            return !current.isDisjoint(with: prior)
+private func conversationTurns(_ context: String?) -> [ConversationTurn] {
+    guard let context, !context.isEmpty else { return [] }
+    let recent = String(context.suffix(180_000)).precomposedStringWithCanonicalMapping
+    var turns: [ConversationTurn] = []
+    var replying = false
+    for block in recent.components(separatedBy: "\n\n") {
+        let lowered = block.lowercased()
+        if lowered.hasPrefix("user:\n") {
+            turns.append(ConversationTurn(request: String(block.dropFirst("user:\n".count))))
+            replying = false
+        } else if turns.isEmpty {
+            continue
+        } else if replying || lowered.range(of: #"^[a-z][a-z0-9 ._-]{0,23}:\n"#, options: .regularExpression) != nil {
+            replying = true
+            turns[turns.count - 1].reply += "\n" + block
+        } else {
+            turns[turns.count - 1].request += "\n\n" + block
         }
     }
-    return false
+    return turns
+}
+
+/// Korean particles that may follow a word the patterns below name.
+private let requestParticle = #"(?:으로|로|를|을|은|는|이|가|만|도|에서|서|에|의|대로|처럼|부터|까지|이랑|랑|하고|와|과|이지|이야|이다|지|야|다)"#
+
+/// A request that points back at what is in hand instead of naming a topic:
+/// "그거", "그 자료로", "이걸로", "아까 거", "위에 거", "그 구조로", "앞에서 말한
+/// 거", "where you left off". It continues whatever the turn before it worked
+/// on: the material, or the new topic after a switch.
+private let pointsBackAtMaterial =
+    #"(?<![가-힣a-z0-9])(?:(?:그|이|저|해당|위|위의|위에|위에서|앞|앞의|앞에|앞에서|아까|방금|이전|지난번|저번|처음|마지막)\s*(?:자료|문서|원문|원본|파일|내용|소스|결과|결과물|코드|요약본|요약|정리본|정리|버전|안|초안|시안|표|목록|리스트|구조|설계|설계안|스키마|아키텍처|방식|방법|부분|쪽|식|수식|방정식|조항|항목|섹션|단계|흐름|계획|모델|로직|규칙|틀|형식|포맷|템플릿|답|답변|대답|설명|분석|비교|번역|얘기|이야기|말|거|것|걸|건|게|꺼)(?:들)?|(?:이|그|저)(?:거|걸|것|건|게|꺼)|하던\s?(?:거|것|걸|일|작업)|그대로|거기|그곳|저기|위에서|앞에서|앞서|아까|방금)"# +
+    requestParticle + #"{0,2}(?![가-힣a-z0-9])|(?<![a-z0-9])(?:where\s+(?:you|we|it|i)\s+left\s+off|pick\s+up\s+where|the\s+above|as\s+above|same\s+as\s+before|from\s+before|previous\s+(?:answer|result|output|one|step|version|reply|draft)|(?:that|this)\s+(?:source|material|document|file|result|one|version|schema|design|draft|structure|table|list|code|part|section)|from\s+there|the\s+rest)(?![a-z0-9])"#
+
+/// The material named outright, from any earlier turn: "아까 가져온 자료",
+/// "방금 읽은 거", "첨부된 원문". It brings back material after a topic switch.
+private let namesMaterialInHand =
+    #"(?<![가-힣a-z0-9])(?:(?:아까|방금|앞에서|이미)\s*(?:가져온|읽은|찾은|받은|불러온|꺼낸)\s*(?:자료|문서|파일|거|것|걸)|(?:첨부된|첨부한|업로드한)\s*(?:자료|문서|원문|파일))"#
+
+/// A request narrowing what is in hand: "일반상대론 쪽만", "방정식 위주로",
+/// "위약금 부분", "갱신 조항만 다시", "벤치마크 결과만 정리해줘", "그중에".
+private let narrowsMaterial =
+    #"[가-힣a-z0-9]\s*(?:위주|중심|기준|관점|측면|입장)(?:으로|로|에서|만)?(?![가-힣a-z0-9])|(?<![가-힣a-z0-9])(?:쪽|부분|파트|대목|섹션|항목|조항|챕터)(?:만|으로|로|은|는|을|를|도|부터)?(?![가-힣a-z0-9])|[가-힣a-z0-9]만\s+(?:(?:다시|따로|좀|더)\s+)*[가-힣]*(?:정리|요약|설명|분석|번역|보여|뽑|추려|골라|알려|다뤄|써)|(?<![가-힣a-z0-9])(?:나머지|그중|그\s?중에?서?|중에서)(?![가-힣a-z0-9])"#
+
+/// A request relating one named thing to what is in hand: "블랙홀 엔트로피랑
+/// 연결해봐", "X도 고려해서 다시 정리해", "X에 적용해봐". Not "금리와 환율을
+/// 비교해줘", which names both sides.
+private let relatesToMaterial =
+    #"[가-힣a-z0-9](?:이랑|랑|하고|와|과|에|에다|에다가)\s*(?:연결|비교|대조|엮|합쳐|합치|통합|결합|연관|접목|매핑|대응|적용|대입|반영)|[가-힣a-z0-9](?:도|까지)\s*(?:고려|반영|포함|넣어|넣고|추가|감안|참고|참조)"#
+
+/// Request grammar that is not a topic: references, scope, output forms,
+/// manner, connectives and verbs ("요약해줘", "짜봐", "뽑아줘", "넘어가자").
+private let requestGrammar: [String] = [
+    pointsBackAtMaterial,
+    #"(?<![가-힣a-z0-9])(?:위주|중심|기준|관점|측면|입장|쪽|부분|파트|대목|섹션|항목|조항|챕터|나머지|그중|중에서|표|도표|그래프|차트|다이어그램|리스트|목록|불릿|체크리스트|마크다운|md|json|yaml|csv|엑셀|pdf|슬라이드|ppt|보고서|리포트|메일|이메일|초안|시안|스키마|설계|설계도|설계안|아키텍처|구조도|구조|코드|의사코드|수도코드|예시|예제|샘플|템플릿|양식|형식|포맷|형태|버전|요약|요약본|정리|정리본|개요|목차|핵심|요점|요지|결론|결과|결과물|내용|차이점|차이|장단점|장점|단점|한계|문제점|특징|의미|이유|원인|배경|맥락|흐름|과정|절차|단계|단계별|순서|다음|번째|레인|영어|한국어|한글|영문|국문|일본어|중국어|파이썬|python|자바스크립트|javascript|타입스크립트|typescript|스위프트|swift|디자인|구현|테스트|실행|계획|플랜|로드맵|방향|방법|방식|문장|문단|단락|줄|글자|단어|페이지|분량|정도|수준|느낌|톤|말투|자세히|자세하게|상세히|상세하게|간단히|간단하게|짧게|길게|쉽게|깔끔하게|정확히|정확하게|꼼꼼히|대충|빨리|천천히|제대로|다시|한번|좀|조금|좀더|더|그냥|일단|우선|먼저|이제|앞으로|지금|오늘|이번|이번엔|계속|계속해서|이어서|마저|전부|전체|모두|다|하나씩|차례로|순서대로|그럼|그러면|그래|그래서|그리고|근데|그런데|아니|아니면|혹시|제발|진짜|응|네|예|야|어|아|오케이|좋아|알겠어|고마워|부탁해|부탁|수정|작성|개선|보완|최적화|리팩터링|리팩토링|배포|업데이트|반영|추가|삭제|변경|교체|시작|마무리|완성|제출|저장|백업|업로드|공유|전송|검토|검증|평가|분석|번역|비교|설명|확인|진행|정의|도출|계산|증명|유도|해석|적용|통합|연결|생성|추출|첫|두|세|네|다섯|한|몇|노트|노트북|메모|메모장|깃허브|깃헙|github|드라이브|구글|로컬|local|노션|notion|슬랙|slack|메일함|지메일|gmail|폴더|레포|리포|저장소|데스크탑|데스크톱|바탕화면|다운로드|아이클라우드|icloud|파인더|finder|맥북|컴퓨터|r2|버킷|s3|dropbox|드롭박스|웹|인터넷)"# + requestParticle + #"{0,2}(?![가-힣a-z0-9])"#,
+    #"(?<![가-힣])[가-힣]{2,}(?:해|해줘|해줘요|해주세요|해줄래|해주실래요|해봐|해봐요|해보자|해볼래|해볼까|해라|해요|해서|해야|해도|하자|하세요|하십시오|합시다|할래|할까|하면|하는|하기|하게|한다|했어|했나|했니|했지|했는지|하던|할|한|된|되는|된다|돼|됐어|됐나|됐니|됐는지|되면|될까|되나)(?![가-힣])"#,
+    #"(?<![가-힣])[가-힣]*(?:줘|줘요|줘봐|주세요|줄래|줄래요|주실래요|주라|주고|봐|봐요|봐줘|보자|볼래|보세요|봐라|볼까|와줘|와봐|가자|하자|어때|어떄|뭐야|뭐지|뭔데|뭐냐|있어|있나|있니|있지|있는지|없어|없나|없니|없는지|맞아|맞나|맞지|싶어|같아|거야|거지|건데|인가|일까|인지|인데|잖아|겠어|겠지|네요|군요|구나|어디야|어딨어|할게|해볼게|라니까|라니깐|라구|라고|냐고|냐니까|다니까|자니까|달라고|래도|란말이야|되냐|하냐|냐|는데|던데|야지|야죠|야지요|야겠어|야겠다)(?![가-힣])"#,
+    #"(?<![가-힣])(?:시바|시발|씨발|씨바|개새끼야|새끼야|개새끼|병신아|빙신아|병신|놈아|씨발놈아|시발놈아|시발롬아|롬아|인마|임마|이놈아|존나|졸라|미친|장난치나|장난치냐|장난해|아오|아휴|에휴|도대체|대체|왜|어떻게|언제|어디|뭐|뭘|무슨|어떤|얼마나|정말|완전|엄청|너무|아주|매우|자꾸|또|이미|벌써|아직|곧|같이|함께|혼자|막|너|니가|네가|너가|니|나|내가|우리|저기|여기|끝|답장)"# + requestParticle + #"{0,2}(?![가-힣])"#,
+    #"(?<![가-힣])[가-힣]*(?:았|었|였|했|봤|됐|왔|갔|줬|썼|났|겼|렸|웠|쳤|졌|냈|켰|뒀|놨)(?:어|어요|니|나|냐|냐고|지|는지|다|습니까|던|던데|는데|을까)(?![가-힣])"#,
+    #"(?<![가-힣])(?:뽑아|만들어|알려|보여|올려|넣어|줄여|늘려|바꿔|고쳐|다듬어|채워|붙여|나눠|합쳐|맞춰|돌려|찾아|읽어|가져와|불러와|꺼내와|짜|써|열어|지워|빼|더해|넘어가|이어가|시작해|읽고|보고|찾고|쓰고|열고|받고|넣고|끝내고)(?:줘|봐|요|라|볼래|줄래|서|자)?(?![가-힣])"#,
+]
+
+/// English request grammar that is not a topic.
+private let englishRequestGrammar: Set<String> = [
+    "continue", "keep", "going", "go", "on", "carry", "resume", "pick", "up", "where", "you", "left", "off",
+    "now", "then", "again", "more", "rest", "next", "step", "steps", "please", "can", "could", "would", "will",
+    "let", "lets", "give", "make", "show", "tell", "do", "does", "did", "write", "explain", "summarize", "summarise",
+    "summary", "it", "its", "this", "that", "these", "those", "them", "they", "and", "or", "also", "just", "ok", "okay",
+    "yes", "yeah", "sure", "ahead", "proceed", "is", "are", "was", "were", "be", "been", "what", "why", "how", "which",
+    "who", "when", "me", "my", "we", "us", "our", "your", "same", "above", "below", "previous", "before", "after",
+    "version", "draft", "schema", "design", "architecture", "code", "table", "list", "bullet", "bullets", "point", "points",
+    "short", "shorter", "long", "longer", "brief", "briefly", "detail", "details", "detailed", "simple", "simply",
+    "quick", "quickly", "korean", "english", "translate", "translation", "review", "check", "verify", "fix", "update",
+    "revise", "refine", "implement", "implementation", "build", "run", "test", "tests", "start", "begin", "finish",
+    "done", "first", "second", "third", "last", "part", "section", "only", "focus", "mainly", "mostly", "regarding",
+    "based", "using", "use", "into", "onto", "out", "all", "some", "any", "here", "today", "thanks", "thank", "good",
+    "great", "nice", "fine", "right", "well", "so", "but", "if", "not", "no", "python", "md", "json", "csv", "markdown",
+]
+
+/// The topics a request names, without its grammar. An empty result is a
+/// request with no topic of its own ("스키마를 뽑아줘", "표로 줘", "그럼 다음
+/// 단계로 넘어가자", "Continue from where you left off.").
+private func requestSubjectTerms(_ lowered: String) -> [String] {
+    var text = " " + lowered + " "
+    for pattern in requestGrammar {
+        text = text.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+    }
+    return RetrievalRelevance.allTerms(prompt: text).filter { !englishRequestGrammar.contains($0) }
+}
+
+/// A new topic announced as such: "그건 그렇고", "다른 얘긴데", "주제 바꿔서",
+/// "by the way". The topic it names is judged on its own.
+private let switchesTopic =
+    #"그건\s?그렇고|그나저나|다른\s?(?:얘기|이야기|질문)|딴\s?(?:얘기|이야기|질문)|주제\s?(?:바꿔|바꾸|돌려)|새로운\s?(?:질문|주제)|새\s?(?:질문|주제)|별개로|(?<![a-z])(?:by\s+the\s+way|btw|anyway|on\s+another\s+note|unrelated)(?![a-z])"#
+
+/// What the conversation has done with its retained material so far.
+private struct MaterialThread {
+    /// A turn that selected the material is visible in the history.
+    var seen = false
+    /// The material is still attached (not left out since).
+    var attached = false
+    /// The latest turn worked on the material.
+    var active = false
+    /// The material is QM-GR research material.
+    var qmGR = false
+    /// The words the owner and the replies used about the material.
+    var words = Set<String>()
+
+    mutating func remember(_ request: String, _ reply: String) {
+        words.formUnion(RetrievalRelevance.lexemeSet(request + "\n" + String(reply.prefix(8_000))))
+    }
+}
+
+/// The history part of `sourceTurnReferencesMaterial` depends only on the
+/// conversation, and one request asks it several times (routing, delivery,
+/// RCC binding): the latest conversation's thread is kept.
+private final class MaterialThreadMemo: @unchecked Sendable {
+    static let shared = MaterialThreadMemo()
+    private let lock = NSLock()
+    private var context: String?
+    private var thread = MaterialThread()
+
+    func thread(for context: String, compute: (String) -> MaterialThread) -> MaterialThread {
+        lock.lock()
+        if self.context == context { defer { lock.unlock() }; return thread }
+        lock.unlock()
+        let computed = compute(context)
+        lock.lock(); self.context = context; thread = computed; lock.unlock()
+        return computed
+    }
+}
+
+/// Whether one request works on the conversation's retained material, given
+/// what the turns before it did. Updates `thread` for the next turn.
+private func requestUsesMaterial(_ request: String, reply: String, thread: inout MaterialThread) -> Bool {
+    // "R2 말고 노트에서 찾아": the material is left out from here on. A quoted
+    // or pasted detach phrase is text to work on, not a detach.
+    if rccSourceDetachmentRequested(request) {
+        thread.seen = true; thread.attached = false; thread.active = false
+        return false
+    }
+    if RegisteredProjectSource.discussesAttachedProvenance(request) { return true }
+    let lowered = request.precomposedStringWithCanonicalMapping.lowercased()
+    let canonical = canonicalR2Spelling(lowered)
+    let destinationOnly = SpokenR2.onlyNotTheDestination(canonical)
+    // R2 (or a registered project) chosen as the source: new material in hand.
+    if (!destinationOnly && explicitTextSelectsR2(lowered)) || ProjectMaterialIntent.scv(request) != nil {
+        thread.seen = true; thread.attached = true; thread.active = true
+        thread.qmGR = thread.qmGR || qmGRMaterialRequested(request) ||
+            reply.lowercased().range(of: #"qmgr|qm[-–·]gr|qm\s?gr"#, options: .regularExpression) != nil
+        thread.remember(request, reply)
+        return true
+    }
+    // No turn that chose the material is visible (it scrolled out or came from
+    // another place): keep what is attached, as before this per-turn check.
+    guard thread.seen else { return true }
+    guard thread.attached else { return false }
+    // Where the output goes is not what the request works on: "노트 qmgr.md에
+    // 저장해" and "R2 말고 깃허브에 올려줘" name no topic.
+    var value = SpokenR2.materialSubjectText(lowered)
+    if destinationOnly {
+        value = canonicalR2Spelling(value).replacingOccurrences(
+            of: #"(?<![a-z0-9])r2(?:에는|에서|엔|에|는|를|가)?\s*(?:말고|말구|대신|아니고|아니라|제외하고|외에는|외엔|외에|빼고|쓰지\s*마(?:세요|시고)?)(?![가-힣])"#,
+            with: " ", options: .regularExpression)
+    }
+    let uses: Bool
+    let subject = requestSubjectTerms(value)
+    if value.range(of: namesMaterialInHand, options: .regularExpression) != nil {
+        uses = true
+    } else if subject.isEmpty {
+        // "그거 요약해줘", "표로 줘", "다음 단계로 넘어가자": whatever the turn
+        // before worked on.
+        uses = thread.active
+    } else if thread.qmGR, qmGRMaterialRequested(value) {
+        // "qm이랑 주암을 통합하는 스키마": the QM-GR topic itself.
+        uses = true
+    } else if thread.active, value.range(of: switchesTopic, options: .regularExpression) == nil,
+              value.range(of: pointsBackAtMaterial, options: .regularExpression) != nil ||
+                value.range(of: narrowsMaterial, options: .regularExpression) != nil ||
+                value.range(of: relatesToMaterial, options: .regularExpression) != nil {
+        // "그 자료로 X 설명해줘", "X 쪽만", "X랑 연결해봐": X within the
+        // material in hand.
+        uses = true
+    } else {
+        // A named topic is the material's when most of its words are in what
+        // the owner and the replies said about it ("아까 계약서 다시 보자"
+        // after a side question); otherwise it is a new topic ("파이썬
+        // 데코레이터 설명해줘", "금리와 환율을 비교해줘").
+        let covered = RetrievalRelevance.coveredTerms(subject, in: thread.words)
+        uses = covered * 2 > subject.count
+    }
+    thread.active = uses
+    if uses { thread.remember(request, reply) }
+    return uses
+}
+
+/// Per-turn applicability, not attachment deletion. A source in the retained
+/// graph is available, but it is not automatically the subject of every turn.
+/// The material carries over to requests that point back at it, narrow it,
+/// name no topic of their own or name its topics; a newly named independent
+/// topic does not inherit it, and neither do the requests that follow that
+/// topic until the material is named again.
+private func sourceTurnReferencesMaterial(_ prompt: String, context: String? = nil) -> Bool {
+    guard !rccSourceDetachmentRequested(prompt) else { return false }
+    var thread = MaterialThreadMemo.shared.thread(for: context ?? "") { history in
+        var thread = MaterialThread()
+        for turn in conversationTurns(history).suffix(40) {
+            _ = requestUsesMaterial(turn.request, reply: turn.reply, thread: &thread)
+        }
+        return thread
+    }
+    return requestUsesMaterial(prompt, reply: "", thread: &thread)
 }
 
 private func explicitTextSelectsR2(_ value: String) -> Bool {
@@ -4065,9 +4207,11 @@ private func resolveR2RetrievalObjective(prompt: String, context: String? = nil)
         "자료", "문서", "원문", "파일", "내용", "소스", "ouft", "qmgr", "qm-gr", "양자역학", "일반상대", "quantum",
     ].contains { value.contains($0) }
     let transformation = r2RetrievalRequiresTransformation(prompt)
-    let adjacentR2Continuation = transformation && sourceTurnReferencesMaterial(prompt, context: context) && immediatelyPreviousUserRequestedR2Material(context)
+    // One applicability decision per request; it reads the whole conversation.
+    let usesMaterial = context != nil && sourceTurnReferencesMaterial(prompt, context: context)
+    let adjacentR2Continuation = transformation && usesMaterial && immediatelyPreviousUserRequestedR2Material(context)
     // "아까 가져온 자료", "그 QMGR 자료": the material already fetched.
-    let referencedR2Source = sourceTurnReferencesMaterial(prompt, context: context) && (referencesPriorSource(prompt) || SpokenR2.refersToMaterialInHand(value)) &&
+    let referencedR2Source = usesMaterial && (referencesPriorSource(prompt) || SpokenR2.refersToMaterialInHand(value)) &&
         recentContextEstablishesR2(context)
     let referencedR2Continuation = transformation && referencedR2Source
     // Review of e542e1d9: R2 named as where the material is, with anything
@@ -4080,6 +4224,11 @@ private func resolveR2RetrievalObjective(prompt: String, context: String? = nil)
         options: .regularExpression) != nil
     guard requestsSourceRead(prompt) || worksOnR2Material ||
             (transformation && (materialSubject || adjacentR2Continuation || referencedR2Continuation)) else { return nil }
+    // R2 named only as where the work does not go ("그거 R2 말고 깃허브에
+    // 올려줘. 확인해줘.", "그거 R2 대신 깃허브에 백업해줘"): no fresh read and
+    // no R2 route, even when the line mentions backups and mentionsR2Source
+    // skips it. The material in hand stays for the model.
+    guard !SpokenR2.onlyNotTheDestination(canonical) else { return nil }
     let connectionOnly = ["연결", "접속", "로그인", "권한", "connection", "connected", "login", "permission"]
         .contains { value.contains($0) } && !materialSubject
     guard !connectionOnly else { return nil }
@@ -4123,7 +4272,8 @@ private func sourceApplicabilitySelfTest() throws {
     let before = try RCCBoundSourceInput.materialRefs(context: handoff)
     let unrelated = ["파이썬 데코레이터 설명해줘", "금리와 환율을 비교해줘", "새 웹사이트 만들어줘",
                      "이어서 파이썬 데코레이터 설명해줘", "스키마틱 디자인 설명해줘",
-                     "파이썬 데코레이터 정리해서 R2 말고 노트에 저장해줘"]
+                     "파이썬 데코레이터 정리해서 R2 말고 노트에 저장해줘", "다른 얘긴데, 리액트 훅 설명해줘",
+                     "이 문장 영어로 번역해줘: 오늘 회의는 3시에 시작합니다"]
     for request in unrelated {
         guard resolveR2RetrievalObjective(prompt: request, context: context) == nil,
               try rccBoundSourceMaterialRefs(request: request, context: handoff).isEmpty else {
@@ -4132,7 +4282,11 @@ private func sourceApplicabilitySelfTest() throws {
     }
     let followups = ["그 자료로 요약해줘", "스키마부터 먼저 짜봐", "스키마짜줘", "스키마를 뽑아줘", "그 안의 원문을 읽어줘", "표로 줘", "next",
                      "세 번째 레인 수정", "QMGR 통합 설계해줘", "그럼 설명해봐", "더 설명해봐",
-                     "자세히 설명해봐", "그냥 설명해봐", "이어서 핵심만 정리해봐", "연결된 자료 출처가 어디야?", "첨부된 원본 버전 알려줘"]
+                     "자세히 설명해봐", "그냥 설명해봐", "이어서 핵심만 정리해봐", "연결된 자료 출처가 어디야?", "첨부된 원본 버전 알려줘",
+                     // Review of 9eb527c6: pointing back, narrowing and topicless requests.
+                     "아까 거 기준으로 다시 써줘", "위에 거 다시 정리해 주세요", "그 구조로 구현 시작해",
+                     "Continue from where you left off.", "그럼 다음 단계로 넘어가자", "QM 쪽만 다시 정리해줘",
+                     "방정식 위주로 정리해줘", "그럼 일반상대론 쪽만 정리해줘", "그거 R2 대신 깃허브에 백업해줘"]
     for request in followups {
         guard try rccBoundSourceMaterialRefs(request: request, context: handoff) == before else {
             throw OS1Error.message("Relevant follow-up lost its retained source: " + request)
@@ -4172,6 +4326,24 @@ private func sourceApplicabilitySelfTest() throws {
     guard resolveR2RetrievalObjective(prompt: "R2에서 QMGR 자료 가져와. 노트 계약서.md에 저장해줘")?.materialKind == .qmGR,
           qmGRMaterialRequested("노트 qmgr.md에 있는 자료 설명해줘") else {
         throw OS1Error.message("Actual research source was mistaken for a destination")
+    }
+    // A part of the material named in the reply ("갱신 조항만") continues it;
+    // R2 named only as where the result goes never reads R2.
+    let contract = "USER:\nR2에서 계약서 자료 가져와\n\nASSISTANT:\nR2에서 계약서 자료 3건을 회수했습니다. 갱신 조항이 두 개 있습니다."
+    guard resolveR2RetrievalObjective(prompt: "갱신 조항만 다시 정리해줘", context: contract)?.inheritedSource == true,
+          resolveR2RetrievalObjective(prompt: "위약금 부분 설명해줘", context: contract)?.inheritedSource == true,
+          resolveR2RetrievalObjective(prompt: "리액트 훅 설명해줘", context: contract) == nil,
+          resolveR2RetrievalObjective(prompt: "그거 R2 대신 깃허브에 백업해줘", context: context) == nil,
+          resolveR2RetrievalObjective(prompt: "그 파일 R2에 올리지 말고 깃허브 os1 레포에 올려줘") == nil,
+          resolveR2RetrievalObjective(prompt: "R2에 저장 말고 노트 qmgr md에 저장해") == nil,
+          resolveR2RetrievalObjective(prompt: "R2에 있는 QMGR 자료 깃허브 os1 레포에 올려줘")?.materialKind == .qmGR,
+          resolveR2RetrievalObjective(prompt: "그거 깃허브 os1 레포에 올려줘", context: context)?.inheritedSource == true else {
+        throw OS1Error.message("Narrowed follow-up or R2 named only as not-the-destination regressed")
+    }
+    let weather = context + "\n\nUSER:\n오늘 날씨 어때?\n\nASSISTANT:\n맑습니다."
+    guard resolveR2RetrievalObjective(prompt: "아까 QMGR 자료 이어서 요약해줘", context: weather)?.materialKind == .qmGR,
+          resolveR2RetrievalObjective(prompt: "앞으로 스키마부터 뽑아줘", context: weather) == nil else {
+        throw OS1Error.message("Material named after a side question was not brought back")
     }
     print("Source applicability: \(unrelated.count) independent + \(followups.count) continuing + archival/destination/persistence gates PASS; model calls 0, source reads 0")
 }

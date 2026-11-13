@@ -47,6 +47,13 @@ public enum RetrievalRelevance {
     /// An overlong query fails closed with no terms rather than silently
     /// dropping a required topic.
     public static func terms(prompt: String) -> [String] {
+        let result = allTerms(prompt: prompt)
+        return result.count <= maximumTerms ? result : []
+    }
+
+    /// Every topic group of a request, with no cap: whether a request names a
+    /// topic at all, not what to retrieve.
+    public static func allTerms(prompt: String) -> [String] {
         let folded = foldSpacedAcronyms(prompt.precomposedStringWithCanonicalMapping)
         let ns = folded as NSString
         let matches = lexicalRegex.matches(in: folded, range: NSRange(location: 0, length: ns.length))
@@ -73,7 +80,20 @@ public enum RetrievalRelevance {
             if let term, seen.insert(term).inserted { result.append(term) }
         }
 
-        return result.count <= maximumTerms ? result : []
+        return result
+    }
+
+    /// The whole-word lexemes of `text`, for repeated coverage checks.
+    public static func lexemeSet(_ text: String) -> Set<String> {
+        Set(lexemes(in: text))
+    }
+
+    /// How many of `terms` occur as whole words in `words` (see `lexemeSet`).
+    public static func coveredTerms(_ terms: [String], in words: Set<String>) -> Int {
+        terms.filter { term in
+            let required = lexemes(in: term)
+            return !required.isEmpty && required.allSatisfy(words.contains)
+        }.count
     }
 
     /// True only when every supplied topic group is present in the path or
