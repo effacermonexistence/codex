@@ -195,11 +195,11 @@ public enum SpokenR2 {
         #"(?<![a-z0-9])r2\s*"# + asSource + #"\s*(?:말고|말구)(?!도)"#,
         #"(?<![a-z0-9])r2\s*(?:에서|에)\s*(?:있는|가져온|받은|찾은|불러온|꺼낸|읽은)\s*(?:그\s*)?(?:거|것|건|걸|자료|파일|문서)(?:는|은)?\s*(?:말고|말구|빼고)(?!도)"#,
     ]
-    /// "R2에 말고 노트에 저장해" says where to put something; it refuses R2 as a
-    /// source only when the sentence then reads or works from another place
-    /// ("R2에 말고 노트에 있는 계약서 찾아봐", "R2에 말고 노트에 있는 걸로
-    /// 요약해줘").
-    static let notInto = #"(?<![a-z0-9])r2\s*(?:에는|엔|에다|에)\s*(?:말고|말구)(?!도)"#
+    /// "R2에 말고 노트에 저장해" and "R2에 저장 말고 노트에 저장해" say where to
+    /// put something; they refuse R2 as a source only when the sentence then
+    /// reads or works from another place ("R2에 말고 노트에 있는 계약서
+    /// 찾아봐", "R2에 말고 노트에 있는 걸로 요약해줘").
+    static let notInto = #"(?<![a-z0-9])r2\s*(?:에는|엔|에다|에)\s*(?:(?:저장|백업|업로드|보관|커밋|푸시)(?:은|는)?\s*)?(?:말고|말구)(?!도)"#
     /// "R2는 건드리지 말고", "R2 넣지 말고": R2 kept as it is, or kept out of a
     /// search. It refuses R2 as a source only when the sentence then works
     /// from another place ("R2는 건드리지 말고 노트에서 찾아", "R2 건드리지
@@ -583,6 +583,20 @@ public enum SpokenR2 {
             guard find(elsewhere, in: rest) == nil, firstPut(rest) != nil else { return false }
             return !readsBeforePut(rest)
         }
+        /// "깃허브 os1 레포에 커밋하고 R2에는 올리지 마": the write to another
+        /// place comes first in the sentence, with nothing read before it.
+        func putsElsewhereFirst(_ match: Range<String.Index>) -> Bool {
+            let head = lowered[..<match.lowerBound]
+            let start = head.indices.last(where: { index in
+                let character = head[index]
+                guard character == "." else { return character.isNewline || character == "!" || character == "?" }
+                let next = head.index(after: index)
+                return next == head.endIndex || head[next].isWhitespace
+            }).map { head.index(after: $0) } ?? head.startIndex
+            let before = head[start...]
+            guard find(elsewhere, in: before) == nil, firstPut(before) != nil else { return false }
+            return !readsBeforePut(before)
+        }
         /// "R2 찾지 말고 그 자료로 요약해줘" refuses a new search, not the
         /// material already read, unless the sentence names another place the
         /// work reads from ("…그걸로 깃허브에서 찾아봐", "…깃허브에 있는 그
@@ -633,6 +647,16 @@ public enum SpokenR2 {
         for match in matches(keptAside) + matches(writeInto) + setAside.flatMap(matches)
             where !(alsoR2(match) && (lowered[match].range(of: #"건드리|건들|손\s?대"#, options: .regularExpression) != nil ||
                                       lowered[match].range(of: writeInto, options: .regularExpression) != nil)) {
+            // "그거 R2에 올리지 말고 깃허브에 올려", "그 파일 R2에 올리지 말고
+            // 깃허브 os1 레포에 올려줘", "깃허브에 커밋하고 R2에는 올리지 마": R2
+            // named only as where the material does not go (review of 9eb527c6).
+            // Work done on the material first ("그 자료 요약해서 R2에 올리지
+            // 말고 노트에 저장해") keeps the material in hand as the source.
+            if lowered[match].range(of: writeInto, options: .regularExpression) != nil,
+               putsItElsewhere(match) || putsElsewhereFirst(match),
+               find(#"요약|정리|분석|번역|비교|설명|검토|작성|만들어|짜서|써서"#, in: lowered[..<match.lowerBound]) == nil {
+                destinations.append(match); continue
+            }
             // "R2는 건드리지 말고 그 자료 메일에 있는 거랑 비교해" and "그 자료
             // R2에 올리지 말고 노트에 있는 양식으로 정리해" work on the material
             // in hand; the other place only adds to it.

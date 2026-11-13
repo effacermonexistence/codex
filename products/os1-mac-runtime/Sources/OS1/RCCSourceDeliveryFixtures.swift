@@ -74,8 +74,9 @@ func rccBoundSourceDeliverySelfTest() throws {
     try rejects("retired primary cannot be selected") { _ = try RCCNativeSourceDelivery.prepare(context: superseded, contextRefs: [id], store: store) }
     try check(try rccBoundSourceMaterialRefs(request: "너 되냐?", context: context).isEmpty, "narrow response check does not hydrate history")
     try check(try rccBoundSourceMaterialRefs(request: "이 자료에서 적용됐는지 확인해줘", context: context) == [id], "recorded status question retains source")
-    // The liveness criterion is unchanged. Source applicability is now a
-    // separate criterion: an install-state query must not preload this notice.
+    // The liveness criterion is unchanged. A separate source-applicability
+    // criterion must not force this notice into an independent install query,
+    // even when the attachment's original selection is outside visible history.
     try check(!ResponseAvailability.matches("기록상 설치된 버전은?", hasAttachments: false), "version query is not liveness")
     try check(try rccBoundSourceMaterialRefs(request: "기록상 설치된 버전은?", context: context).isEmpty,
               "independent install-state query does not force unrelated source")

@@ -151,6 +151,21 @@ func rccSourceHistorySelfTest() throws {
         taskContext: task, memoryPaging: pasted, priorMessageCount: 2).encoded()
     try check(try rccBoundSourceMaterialRefs(request: "표로 줘", context: pastedBound, root: root).isEmpty,
               "pasted source request cannot resurrect retained source as latest subject")
+    let noFetch = try archive([
+        ["role": "user", "text": "파이썬 데코레이터 설명해줘"],
+        ["role": "user", "text": "그거 요약해줘"],
+    ])
+    let noFetchBound = try SessionHandoff(transcript: handoff(noFetch).transcript, source: source,
+        taskContext: task, memoryPaging: noFetch, priorMessageCount: 1).encoded()
+    try check(try rccBoundSourceMaterialRefs(request: "그거 요약해줘", context: noFetchBound, root: root).isEmpty,
+              "verified history without fetch anchor preserves the independent Python topic")
+    let windowRows = [["role": "user", "text": "R2에서 QMGR 자료 가져와"]] +
+        (0..<40).map { ["role": "user", "text": "파이썬 데코레이터 설명해줘 \($0)"] }
+    let windowRef = try archive(windowRows)
+    let windowBound = try SessionHandoff(transcript: handoff(windowRef).transcript, source: source,
+        taskContext: task, memoryPaging: windowRef, priorMessageCount: windowRows.count).encoded()
+    try check(try rccBoundSourceMaterialRefs(request: "그거 요약해줘", context: windowBound, root: root).isEmpty,
+              "source anchor outside the owner window cannot turn independent topics into source use")
     let finalBefore = try tree()
     _ = rccSourceHistory(handoff: handoff(reference), root: root)
     _ = rccSourceHistory(handoff: handoff(copied(reference, archivedMessages: 0)), root: root)
