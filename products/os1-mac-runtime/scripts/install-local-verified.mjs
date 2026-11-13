@@ -244,13 +244,49 @@ const readPrivateRCCReceipt = file => {
   } finally { fs.closeSync(fd); }
 };
 
+// Capture the owner's exact bytes/identity BEFORE the installed CLI checks it.
+// A later false receipt is only permission for a second, stronger dead-PID test.
+export const captureRCCOwner = file => {
+  const root = path.dirname(file);
+  assert.equal(fs.realpathSync(root), root, 'RCC owner root aliases refused');
+  for (const directory of [path.dirname(root), root]) {
+    const st = fs.lstatSync(directory);
+    assert(st.isDirectory() && st.uid === process.getuid() && (st.mode & 0o077) === 0, 'RCC owner root custody');
+  }
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const before = fs.fstatSync(fd, { bigint: true });
+    assert(before.isFile() && before.nlink === 1n && before.uid === BigInt(process.getuid()) &&
+      (before.mode & 0o077n) === 0n && before.size > 0n && before.size <= 16384n, 'RCC owner custody');
+    const buffer = Buffer.alloc(16385); let length = 0, n;
+    while (length < buffer.length && (n = fs.readSync(fd, buffer, length, buffer.length - length, null)) > 0) length += n;
+    assert(length <= 16384, 'RCC owner grew beyond capture bound');
+    const data = buffer.subarray(0, length);
+    const after = fs.fstatSync(fd, { bigint: true }), named = fs.lstatSync(file, { bigint: true });
+    assert(!named.isSymbolicLink() && before.dev === named.dev && before.ino === named.ino &&
+      before.size === BigInt(data.length) && before.size === after.size &&
+      before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs, 'RCC owner changed during capture');
+    return { sha256: createHash('sha256').update(data).digest('hex'), dev: String(before.dev), ino: String(before.ino) };
+  } finally { fs.closeSync(fd); }
+};
+
+export const retireDeadRCCOwner = ({ home, expected }) => {
+  // The companion is installed/adopted beside this script; not a Core or app.
+  const helper = fileURLToPath(new URL('./retire-dead-rcc-owner.py', import.meta.url));
+  const output = execFileSync('/usr/bin/python3', [helper, '--home', home, '--expected-sha256', expected.sha256,
+    '--expected-dev', expected.dev, '--expected-ino', expected.ino],
+    { encoding: 'utf8', timeout: 30000, maxBuffer: 16384, stdio: ['ignore', 'pipe', 'pipe'] });
+  return JSON.parse(output);
+};
+
 // Used for both directions. The executable is the currently installed CLI,
 // never the staged candidate or restored predecessor. The native helper owns
 // PID/start-time/source binding and refuses active/unresolved work. This helper
 // neither signals a PID nor deletes the durable core database or queued tasks.
 // Injectable I/O permits offline fixtures without a real CLI or HOME access.
 export const quiesceRCCCoreForBinaryChange = ({ home, cli, execute,
-  exists = present, readReceipt = readPrivateRCCReceipt, processRows = os1ProcessRows }) => {
+  exists = present, readReceipt = readPrivateRCCReceipt, processRows = os1ProcessRows,
+  captureOwner = captureRCCOwner, retireOwner = retireDeadRCCOwner }) => {
   const core = path.join(home, '.os1/rcc-runtime');
   const owner = path.join(core, 'transport-owner.json');
   const starting = path.join(core, 'transport-starting.json');
@@ -273,8 +309,25 @@ export const quiesceRCCCoreForBinaryChange = ({ home, cli, execute,
   if (!exists(owner) && !exists(starting)) return { schema: 1, hadGateway: false };
   assert.equal(cli, path.join(home, '.local/bin/os1'), 'RCC quiescence must use the current installed CLI');
   assert.equal(typeof execute, 'function', 'RCC quiescence executor unavailable');
+  const ownerBefore = exists(owner) ? captureOwner(owner) : null;
   const quiet = JSON.parse(execute(cli, ['rcc-quiesce'], 180000));
   assert.equal(quiet.schema, 1, 'RCC quiescence receipt schema');
+  if (quiet.hadGateway === false) {
+    assert(ownerBefore && exists(owner) && !exists(starting), 'RCC false receipt has no unchanged dead-owner candidate');
+    assert.deepEqual(captureOwner(owner), ownerBefore, 'RCC owner changed across native quiescence');
+    requireNativeIdle();
+    const retired = retireOwner({ home, expected: ownerBefore });
+    assert(retired?.schema === 1 && retired.hadGateway === false && retired.retiredDeadOwner === true &&
+      retired.reason === 'owner_pid_proved_dead' && Number.isInteger(retired.ownerPID) && retired.ownerPID > 1 &&
+      retired.ownerSHA256 === ownerBefore.sha256 && retired.ownerDevice === ownerBefore.dev &&
+      retired.ownerInode === ownerBefore.ino && typeof retired.retiredMetadataPath === 'string' &&
+      path.dirname(retired.retiredMetadataPath) === core &&
+      /^transport-owner-stale-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.json$/.test(path.basename(retired.retiredMetadataPath)),
+      'RCC dead-owner retirement evidence incomplete');
+    assert(!exists(owner) && !exists(starting), 'RCC owner/startup appeared after retirement');
+    requireNativeIdle();
+    return retired;
+  }
   assert.equal(quiet.hadGateway, true, 'existing RCC owner was not verified');
   assert(typeof quiet.requestID === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(quiet.requestID), 'RCC quiescence request identity');
   assert(Number.isInteger(quiet.ownerPID) && quiet.ownerPID > 1, 'RCC quiescence owner identity');
@@ -587,7 +640,9 @@ try {
   if (fleetLoaded) { run('/bin/launchctl', ['bootout', service]); paused = true; }
   idle(); // catches a claim racing with bootout, before any binary replacement
   receipt.rccQuiescence = quiesceRCCCoreForBinaryChange({ home, cli, execute: run });
-  receipt.checks.push('authoritative OpenClaw core idle/quiesced; queued tasks preserved: PASS');
+  receipt.checks.push(receipt.rccQuiescence.retiredDeadOwner === true
+    ? 'proved-dead RCC owner metadata preserved/retired; native executors idle; durable tasks untouched: PASS'
+    : 'authoritative OpenClaw core idle/quiesced; queued tasks preserved: PASS');
   for (const pid of wasRunning) {
     run('/usr/bin/swift', ['-e', `import AppKit; guard let a = NSRunningApplication(processIdentifier: ${pid}), a.bundleURL?.path == ${JSON.stringify(app)} else { exit(1) }; if !a.terminate() { exit(2) }`]);
   }
