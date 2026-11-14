@@ -12528,9 +12528,11 @@ private final class SessionStore: ObservableObject {
                 activeRuns[submission.sessionID]?.handedRevision = sessions[refreshed].taskContext?.contextRevision
                 let summary = try await runOperation(submission, refreshedContext, codexSessionID, claudeSessionID,
                     { [weak self] activity in
+                        let delivered = Date()
                         Task { @MainActor in
                             guard let self, self.activeRuns[submission.sessionID]?.submissionID == submission.id else { return }
-                            ActivityDisplayTiming.receive(session: submission.sessionID, submission: submission.id, activity: activity)
+                            ActivityDisplayTiming.receive(session: submission.sessionID, submission: submission.id, activity: activity,
+                                                          delivered: delivered)
                             self.activeRuns[submission.sessionID]?.activity = activity
                             if let graph = activity.agentTask {
                                 self.receiveAgentTask(graph, submission: submission)

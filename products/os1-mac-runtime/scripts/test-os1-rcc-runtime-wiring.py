@@ -2004,6 +2004,10 @@ check("if let known = hashedFiles.hash(url.path, identity: identity) { return kn
       and "Int64(info.st_ctimespec.tv_sec), Int64(info.st_ctimespec.tv_nsec)]" in CLIENT
       and "var poll: TimeInterval = 0.5" in CLIENT,
       "installed files are re-hashed when their identity changes, and the observer looks twice a second")
+check('if method == "os1.rcc.status" || method == "health" { try? FileManager.default.removeItem(at: call) }\n                else { try? FileManager.default.removeItem(at: params) }' in CLIENT
+      and 'body["delivered_time"] = delivered.timeIntervalSince1970' in (ROOT / "Sources/OS1App/ActivityDisplayTiming.swift").read_text()
+      and "let delivered = Date()\n                        Task { @MainActor in" in APP,
+      "a successful read through the worker removes its call folder; the App records when each activity reached it")
 check('if CommandLine.arguments.contains("--rpc-worker") { RCCRuntimeGatewayClient.offlineFixtureUsesRPCWorker = true }' in CLIENT_FIXTURE
       and "sys.argv[1]=='fixture-rpc-worker'" in CLIENT_FIXTURE
       and 'try require(fallbackCounts["worker_load_fails"] == 1 && fallbackCounts["worker_load_hangs"] == 1,' in CLIENT_FIXTURE,

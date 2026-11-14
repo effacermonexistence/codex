@@ -15,13 +15,15 @@ import OS1Context
     private static var drawn: [UUID: Date] = [:]
     private static let writer = DispatchQueue(label: "os1.display-timing", qos: .utility)
 
-    static func receive(session: UUID, submission: UUID, activity: RuntimeActivity) {
+    /// `delivered` is when the activity reached the App, before it waited for
+    /// the main actor: with `observed_time` it tells a busy App from a late event.
+    static func receive(session: UUID, submission: UUID, activity: RuntimeActivity, delivered: Date? = nil) {
         guard let text = activity.publicText, !text.isEmpty else { return }
         let now = Date()
         receipts[session] = Receipt(source: activity.timestamp, received: now,
             fingerprint: digest(text), submission: submission)
         write(submission: submission, event: "ui_received", source: activity.timestamp,
-              now: now, workMS: nil)
+              now: now, workMS: nil, delivered: delivered)
     }
     static func applied(session: UUID, text: String?, started: Date) {
         guard let text, let receipt = receipts[session], receipt.fingerprint == digest(text) else { return }
@@ -37,12 +39,14 @@ import OS1Context
     private static func digest(_ text: String) -> String {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
-    private static func write(submission: UUID, event: String, source: Date, now: Date, workMS: Double?) {
+    private static func write(submission: UUID, event: String, source: Date, now: Date, workMS: Double?,
+                              delivered: Date? = nil) {
         let lag = now.timeIntervalSince(source) * 1_000
         guard lag >= 0, lag < 3_600_000 else { return }
         var body: [String: Any] = ["schema": 1, "event": event, "source_time": source.timeIntervalSince1970,
             "observed_time": now.timeIntervalSince1970, "source_to_ui_ms": lag]
         if let workMS { body["render_work_ms"] = workMS }
+        if let delivered { body["delivered_time"] = delivered.timeIntervalSince1970 }
         guard let data = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else { return }
         writer.async {
             let root = FileManager.default.homeDirectoryForCurrentUser

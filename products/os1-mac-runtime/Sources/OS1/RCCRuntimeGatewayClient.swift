@@ -1049,7 +1049,11 @@ enum RCCRuntimeGatewayClient {
             if let worker = rpcWorker(workers, owner: owner, configuration: configuration, paths: paths, fixture: fixture),
                let result = try rpcThroughWorker(worker, workers: workers, method: method, call: call, timeout: timeout,
                    boundedObserverDeadline: boundedObserverDeadline, hardDeadline: hardDeadline, cancelled: cancelled) {
-                try? FileManager.default.removeItem(at: params)
+                // A successful read leaves nothing to reconcile; its folder goes
+                // (one every 0.5 s would otherwise pile up). Submit and cancel
+                // keep their answer, as before; failures keep everything.
+                if method == "os1.rcc.status" || method == "health" { try? FileManager.default.removeItem(at: call) }
+                else { try? FileManager.default.removeItem(at: params) }
                 transportReturned = true
                 return result
             }
