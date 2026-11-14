@@ -7,6 +7,11 @@ import OS1Context
 enum ExecutionCancellation {
     static var isCancelled: Bool { false }
 }
+/// The host's latency trace (Sources/OS1/AttemptLatencyTrace.swift) records
+/// nothing in this standalone client fixture.
+enum AttemptLatencyTrace {
+    static func mark(_ name: String, at now: Date = Date()) {}
+}
 enum PendingOS1Repair {
     static func processStartTime(_ pid: Int32) -> Date? {
         var info = kinfo_proc(); var size = MemoryLayout<kinfo_proc>.stride
