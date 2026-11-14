@@ -6173,57 +6173,115 @@ function compatibilityFoldsIntoArithmetic(request) {
   }
   return false;
 }
-// Spoken operands (owner 2026-11-13: "이게 삼백 플러스 삼십이면 뭔데." ran Codex
-// gpt-6.1-sol/low for about a minute and 32K tokens). The owner dictates, so a
-// sum arrives in number words, and the grammar above reads digits only. The
-// whole request is read the same way when its operands are Korean numerals:
-//  - Sino-Korean, one word each: 일 이 삼 사 오 육 칠 팔 구 with 십 백 천 and
-//    만 억 조 in descending order ("삼백" 300, "이천이십육" 2026, "십만"
-//    100000), or 영 alone for 0;
-//  - native 1-99: 하나..아홉, 열..아흔 and their compounds ("열둘" 12).
+// Spoken and scaled operands (owner 2026-11-13). "이게 삼백 플러스 삼십이면
+// 뭔데." and "What is 3 million plus 200K?" ran Codex gpt-6.1-sol/low: the
+// owner dictates, so a sum arrives in number words or with a scale, and the
+// grammar above reads plain digits only. The whole request is read the same
+// way when an operand is:
+//  - a Korean numeral, one word: Sino-Korean 일..구 with 십 백 천 and 만 억 조
+//    in descending order ("삼백" 300, "이천이십육" 2026; 영 alone is 0), where
+//    digits may stand for its digits ("300만", "3천5백", "2.5억", "1억 2천만");
+//  - a native Korean numeral 1-99 (하나..아홉, 열..아흔, "열둘" 12);
+//  - an English cardinal ("three hundred", "twenty-five", "a million");
+//  - digits with an English scale word ("3 million", "1.5 billion"), a k or K
+//    suffix (thousand) or an upper-case M or B (million, billion; lower-case
+//    m and b may be metres or bits and stay unread), or digits grouped by
+//    commas in threes ("3,000,000").
 // A numeral is read only as an operand next to one of the grammar's operator
-// words or symbols, never elsewhere; English or Hangul-English words (원 =
-// one or won, "one plus one") stay unread. Each spoken operand becomes its
-// digits and the unchanged grammar above reads the result, so its strength,
-// ambiguity and limit rules apply as they do to digits.
-// The language's own ambiguity: "삼십이면" is 30 + 이면 or 32 + 면, and
-// "삼십이 뭐야" 30 + the particle or 32. A Sino numeral that ends in a unit
-// (십 백 천 만 억 조) before "이면", "이라면" or "이 " is read with the copula
-// or particle (the round operand: "300 플러스 30이면" = 330); anywhere else the
-// longer numeral wins ("삼백 플러스 삼십이는?" = 332). The value answered tells
-// which reading was taken.
+// words or symbols, never elsewhere; Hangul-English 원 (one or won) stays
+// unread. Each such operand becomes its exact digits and the unchanged grammar
+// above reads the result, so its strength, ambiguity and limit rules apply as
+// they do to digits. Readings the language leaves open:
+//  - "삼십이면" is 30 + 이면 or 32 + 면, "삼십이 뭐야" 30 + the particle or 32.
+//    A Korean numeral ending in a unit (십 백 천 만 억 조) before 이면, 이라면
+//    or "이 " reads the copula or particle (the round operand: "300 플러스
+//    30이면" = 330); anywhere else the longer numeral wins ("삼백 플러스
+//    삼십이는?" = 332). The value answered tells which reading was taken.
+//  - A trailing digit is spoken for its place and for one place lower
+//    ("3억5천" for 3억5천만, "만오" for 만오천, "삼천오" for 삼천오백): a
+//    section after 억 or 조 must end in the next group, and a final digit
+//    stands only after 십 or 백 ("삼십오" 35, "삼백오" 305) or alone.
 const SINO_DIGITS = Object.freeze({일: 1n, 이: 2n, 삼: 3n, 사: 4n, 오: 5n, 육: 6n, 칠: 7n, 팔: 8n, 구: 9n});
 const SINO_UNITS = Object.freeze({십: 10n, 백: 100n, 천: 1000n});
 const SINO_GROUPS = Object.freeze({만: 10n ** 4n, 억: 10n ** 8n, 조: 10n ** 12n});
 const NATIVE_TENS = Object.freeze({열: 10n, 스물: 20n, 서른: 30n, 마흔: 40n, 쉰: 50n, 예순: 60n, 일흔: 70n, 여든: 80n, 아흔: 90n});
 const NATIVE_ONES = Object.freeze({하나: 1n, 둘: 2n, 셋: 3n, 넷: 4n, 다섯: 5n, 여섯: 6n, 일곱: 7n, 여덟: 8n, 아홉: 9n});
-const SPOKEN_OPERATOR = /^ ?(?:더하기|플러스|빼기|마이너스|곱하기|나누기|[+\-*×/÷])/u;
+const ENGLISH_ONES = Object.freeze({one: 1n, two: 2n, three: 3n, four: 4n, five: 5n, six: 6n, seven: 7n, eight: 8n, nine: 9n});
+const ENGLISH_TEENS = Object.freeze({ten: 10n, eleven: 11n, twelve: 12n, thirteen: 13n, fourteen: 14n, fifteen: 15n,
+  sixteen: 16n, seventeen: 17n, eighteen: 18n, nineteen: 19n});
+const ENGLISH_TENS = Object.freeze({twenty: 20n, thirty: 30n, forty: 40n, fifty: 50n, sixty: 60n, seventy: 70n, eighty: 80n,
+  ninety: 90n});
+const ENGLISH_SCALES = Object.freeze({thousand: 10n ** 3n, million: 10n ** 6n, billion: 10n ** 9n, trillion: 10n ** 12n});
+const SPOKEN_OPERATOR =
+  /^(?: ?(?:더하기|플러스|빼기|마이너스|곱하기|나누기|[+\-*×/÷])| (?:plus|minus|times|multiplied by|divided by)(?= ))/u;
 // What may follow an operand: a space, an operator, the end, a closing mark,
 // '=', or the particle or copula the grammar's question shapes allow.
 const SPOKEN_OPERAND_END = /^(?:$|[ +\-*×/÷=?!.。？！]|더하기|플러스|빼기|마이너스|곱하기|나누기|은|는|이|가|면|라면|하면)/u;
-/** Every prefix of `s` that is one whole Sino-Korean numeral, as
- * {length, value, unitFinal} (unitFinal: it ends in a unit or group). */
-function sinoNumeralPrefixes(s) {
-  if (s.startsWith('영')) return [{length: 1, value: 0n, unitFinal: false}];
+const KOREAN_NUMERAL_CHARACTER = /^[0-9일이삼사오육칠팔구십백천만억조]/u;
+/** An exact decimal {n, d} of a digit string with an optional fraction. */
+function spokenDecimal(digits) {
+  const [int, frac = ''] = digits.split('.');
+  return {n: BigInt(int + frac), d: 10n ** BigInt(frac.length)};
+}
+/** Every prefix of `s` that is one whole Korean numeral in which at least one
+ * Korean character is read (Sino-Korean words, digits standing for its
+ * digits), as {length, value: {n, d}, unitFinal}. */
+function koreanNumeralPrefixes(s) {
+  if (s.startsWith('영')) return [{length: 1, value: {n: 0n, d: 1n}, unitFinal: false}];
   const out = [];
-  let total = 0n, section = 0n, digit = null, lastUnit = 10n ** 4n, lastGroup = 10n ** 16n;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    let unitFinal = false;
-    if (Object.hasOwn(SINO_DIGITS, ch)) {
-      if (digit !== null) break;
-      digit = SINO_DIGITS[ch];
+  // total: whole groups read; section: the open group's units; coefficient:
+  // a digit word or a digit run not yet multiplied ({n, d, digits}).
+  let total = 0n, section = 0n, coefficient = null, lastUnit = 10n ** 4n, lastGroup = 10n ** 16n, korean = false, i = 0;
+  while (i < s.length) {
+    const ch = s[i], run = /^[0-9]+(?:\.[0-9]+)?/.exec(s.slice(i));
+    let step = 1, unitFinal = false;
+    if (run) {
+      const [int, frac = ''] = run[0].split('.');
+      if (coefficient !== null || int.length > CLOSED_ARITHMETIC_LIMITS.int_digits ||
+          frac.length > CLOSED_ARITHMETIC_LIMITS.frac_digits) break;
+      coefficient = {...spokenDecimal(run[0]), digits: run[0]};
+      step = run[0].length;
+    } else if (Object.hasOwn(SINO_DIGITS, ch)) {
+      if (coefficient !== null) break;
+      coefficient = {n: SINO_DIGITS[ch], d: 1n, digits: null};
+      korean = true;
     } else if (Object.hasOwn(SINO_UNITS, ch)) {
+      // A unit takes one digit 1-9 (a word or one digit character) or none.
       const unit = SINO_UNITS[ch];
-      if (unit >= lastUnit) break;
-      section += (digit ?? 1n) * unit; digit = null; lastUnit = unit; unitFinal = true;
+      if (unit >= lastUnit || (coefficient !== null && (coefficient.d !== 1n || coefficient.n < 1n || coefficient.n > 9n ||
+          (coefficient.digits !== null && coefficient.digits.length !== 1)))) break;
+      section += (coefficient?.n ?? 1n) * unit; coefficient = null; lastUnit = unit; unitFinal = true; korean = true;
     } else if (Object.hasOwn(SINO_GROUPS, ch)) {
-      const group = SINO_GROUPS[ch], value = section + (digit ?? 0n);
-      if (group >= lastGroup || (value === 0n && total > 0n)) break;
-      total += (value === 0n ? 1n : value) * group;
-      section = 0n; digit = null; lastUnit = 10n ** 4n; lastGroup = group; unitFinal = true;
+      // Before a group: its units and digit, or one digit run of at most
+      // four whole digits (with a fraction only when it stands alone).
+      const group = SINO_GROUPS[ch];
+      if (group >= lastGroup) break;
+      let n = section, d = 1n;
+      if (coefficient !== null) {
+        if (coefficient.digits !== null && (coefficient.digits.split('.')[0].length > 4 || (coefficient.d !== 1n && section !== 0n))) break;
+        n = section * coefficient.d + coefficient.n; d = coefficient.d;
+      }
+      if (n === 0n && total > 0n) break;
+      const value = n === 0n ? group : n * group;
+      if (value % d !== 0n) break;
+      total += value / d; section = 0n; coefficient = null; lastUnit = 10n ** 4n; lastGroup = group;
+      unitFinal = true; korean = true;
+      // One space may separate groups ("1억 2천만").
+      if (s[i + 1] === ' ' && KOREAN_NUMERAL_CHARACTER.test(s.slice(i + 2))) {
+        out.push({length: i + 1, value: {n: total, d: 1n}, unitFinal: true});
+        step = 2;
+      }
     } else break;
-    out.push({length: i + 1, value: total + section + (digit ?? 0n), unitFinal});
+    i += step;
+    let complete = korean;
+    if (coefficient !== null) {
+      complete = section === 0n && total === 0n ? coefficient.digits === null
+        : section !== 0n && coefficient.digits === null && lastUnit <= 100n;
+    }
+    if ((section !== 0n || coefficient !== null) && lastGroup > 10n ** 4n && lastGroup !== 10n ** 16n) complete = false;
+    if (complete && !(step === 2 && unitFinal)) {
+      out.push({length: i, value: {n: total + section + (coefficient?.n ?? 0n), d: 1n}, unitFinal});
+    }
   }
   return out;
 }
@@ -6232,53 +6290,118 @@ function nativeNumeralPrefixes(s) {
   const out = [];
   let tens = 0n, at = 0;
   for (const [word, value] of Object.entries(NATIVE_TENS)) {
-    if (s.startsWith(word)) { tens = value; at = word.length; out.push({length: at, value, unitFinal: false}); break; }
+    if (s.startsWith(word)) { tens = value; at = word.length; out.push({length: at, value: {n: value, d: 1n}, unitFinal: false}); break; }
   }
   for (const [word, value] of Object.entries(NATIVE_ONES)) {
-    if (s.startsWith(word, at)) { out.push({length: at + word.length, value: tens + value, unitFinal: false}); break; }
+    if (s.startsWith(word, at)) {
+      out.push({length: at + word.length, value: {n: tens + value, d: 1n}, unitFinal: false}); break;
+    }
   }
   return out;
 }
-/** The ways the start of `tail` reads as one operand: digits as written, or a
- * Korean numeral as its digits; longest first, except that a unit-final Sino
- * numeral before "이면", "이라면" or "이 " comes first (the copula or particle). */
-function spokenOperandOptions(tail) {
-  const digits = /^[0-9]{1,15}(?:\.[0-9]{1,15})?(?![0-9.])/.exec(tail);
-  if (digits) return [{length: digits[0].length, digits: digits[0], spoken: false}];
-  const seen = new Set(), options = [];
-  for (const option of [...sinoNumeralPrefixes(tail), ...nativeNumeralPrefixes(tail)]) {
-    if (option.value >= 10n ** BigInt(CLOSED_ARITHMETIC_LIMITS.int_digits) || seen.has(option.length) ||
-        !SPOKEN_OPERAND_END.test(tail.slice(option.length))) continue;
+/** Every prefix of `s` that is one whole English cardinal ("seven",
+ * "twenty-five", "fifteen hundred", "three hundred and two", "a million",
+ * "two thousand five hundred"), as {length, value: {n, d}}. Words are
+ * separated by one space; a hyphen joins only a tens word and a ones word. */
+function englishNumeralPrefixes(s) {
+  const out = [];
+  if (s.startsWith('zero') && !/^[a-z]/.test(s.slice(4))) return [{length: 4, value: {n: 0n, d: 1n}}];
+  let total = 0n, group = 0n, last = 'none', hundred = false, lastScale = 10n ** 16n, at = 0;
+  while (at < s.length) {
+    const word = /^[a-z]+/.exec(s.slice(at))?.[0];
+    if (!word) break;
+    const hyphen = at > 0 && s[at - 1] === '-';
+    if (hyphen && !(last === 'tens' && Object.hasOwn(ENGLISH_ONES, word))) break;
+    if (word === 'a' && last === 'none') last = 'a';
+    else if (Object.hasOwn(ENGLISH_ONES, word) && ['none', 'tens', 'hundred', 'and'].includes(last)) {
+      group += ENGLISH_ONES[word]; last = last === 'tens' ? 'tensOnes' : 'ones';
+    } else if (Object.hasOwn(ENGLISH_TEENS, word) && ['none', 'hundred', 'and'].includes(last)) {
+      group += ENGLISH_TEENS[word]; last = 'teen';
+    } else if (Object.hasOwn(ENGLISH_TENS, word) && ['none', 'hundred', 'and'].includes(last)) {
+      group += ENGLISH_TENS[word]; last = 'tens';
+    } else if (word === 'hundred' && !hundred && ['a', 'ones', 'teen', 'tens', 'tensOnes'].includes(last)) {
+      group = (last === 'a' ? 1n : group) * 100n; hundred = true; last = 'hundred';
+    } else if (word === 'and' && last === 'hundred') last = 'and';
+    else if (Object.hasOwn(ENGLISH_SCALES, word) && ENGLISH_SCALES[word] < lastScale &&
+             ['a', 'ones', 'teen', 'tens', 'tensOnes', 'hundred'].includes(last)) {
+      total += (last === 'a' ? 1n : group) * ENGLISH_SCALES[word];
+      group = 0n; hundred = false; last = 'none'; lastScale = ENGLISH_SCALES[word];
+    } else break;
+    at += word.length;
+    if (/^[a-z]/.test(s.slice(at))) break;
+    if (['ones', 'teen', 'tens', 'tensOnes', 'hundred'].includes(last) || (last === 'none' && total > 0n)) {
+      out.push({length: at, value: {n: total + group, d: 1n}});
+    }
+    if ((s[at] === ' ' || s[at] === '-') && /^[a-z]/.test(s.slice(at + 1))) at += 1;
+    else break;
+  }
+  return out;
+}
+/** Digit operands: digits grouped by commas in threes, digits with an English
+ * scale word or a k/K, M or B suffix, and the digits as written. `casedTail`
+ * is the same text before lower-casing (null when lower-casing changed its
+ * length), for the case of M and B. */
+function digitOperandOptions(tail, casedTail) {
+  const written = /^(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,15})(?:\.[0-9]{1,15})?/.exec(tail)?.[0];
+  if (written === undefined) return [];
+  const plain = written.replace(/,/gu, ''), value = spokenDecimal(plain), after = tail.slice(written.length);
+  const casedAfter = casedTail === null ? null : casedTail.slice(written.length);
+  const options = [];
+  if (!/^[0-9.,]/u.test(after)) options.push({length: written.length, value, spoken: written !== plain});
+  const word = /^ (thousand|million|billion|trillion)(?![a-z])/.exec(after);
+  if (word) options.push({length: written.length + word[0].length, value: {n: value.n * ENGLISH_SCALES[word[1]], d: value.d},
+    spoken: true});
+  const suffix = /^k(?![a-z0-9])/.test(after) ? 10n ** 3n : casedAfter === null ? null :
+    /^M(?![A-Za-z0-9])/.test(casedAfter) ? 10n ** 6n : /^B(?![A-Za-z0-9])/.test(casedAfter) ? 10n ** 9n : null;
+  if (suffix !== null) options.push({length: written.length + 1, value: {n: value.n * suffix, d: value.d}, spoken: true});
+  return options;
+}
+/** The ways the start of `tail` reads as one operand, as {length, digits,
+ * spoken, copula}: longest first, except that a Korean numeral ending in a
+ * unit before 이면, 이라면 or "이 " comes first (the copula or particle). */
+function spokenOperandOptions(tail, casedTail) {
+  const options = [], seen = new Set();
+  const read = [...digitOperandOptions(tail, casedTail),
+    ...koreanNumeralPrefixes(tail).map(option => ({...option, spoken: true})),
+    ...nativeNumeralPrefixes(tail).map(option => ({...option, spoken: true})),
+    ...englishNumeralPrefixes(tail).map(option => ({...option, spoken: true}))];
+  for (const option of read) {
+    if (seen.has(option.length) || !SPOKEN_OPERAND_END.test(tail.slice(option.length))) continue;
+    const rational = closedRational(option.value.n, option.value.d), digits = rational && closedDecimal(rational);
+    if (!digits || digits.split('.')[0].length > CLOSED_ARITHMETIC_LIMITS.int_digits ||
+        (digits.split('.')[1] ?? '').length > CLOSED_ARITHMETIC_LIMITS.frac_digits) continue;
     seen.add(option.length);
-    options.push({length: option.length, digits: option.value.toString(), spoken: true,
-      copula: option.unitFinal && /^(?:이면|이라면|이 )/u.test(tail.slice(option.length))});
+    options.push({length: option.length, digits, spoken: option.spoken,
+      copula: option.unitFinal === true && /^(?:이면|이라면|이 )/u.test(tail.slice(option.length))});
   }
   options.sort((a, b) => (b.copula - a.copula) || (b.length - a.length));
   return options;
 }
-/** The digit readings of a request whose operands include Korean numerals,
- * in preference order: the same text with each spoken operand replaced by its
- * digits (operators, opener and question words kept). Empty when no reading
- * has a spoken operand and an operator. Bounded: at most 8 readings and the
- * grammar's operand cap. */
+/** The digit readings of a request with a spoken, scaled or grouped operand,
+ * in preference order: the same text with each such operand replaced by its
+ * digits (operators, opener, English prefix and question words kept). Empty
+ * when no reading has such an operand and an operator. Bounded: at most 8
+ * readings and the grammar's operand cap. */
 function spokenArithmeticReadings(request) {
   if (typeof request !== 'string' || compatibilityFoldsIntoArithmetic(request)) return [];
-  const text = request.normalize('NFKC').replace(/\s+/gu, ' ').trim().toLowerCase();
-  if (text.length > CLOSED_ARITHMETIC_LIMITS.input_chars || !/[가-힣]/u.test(text)) return [];
-  const opener = KOREAN_ARITHMETIC_OPENER.exec(text)?.[0] ?? '';
+  let cased = request.normalize('NFKC').replace(/\s+/gu, ' ').trim();
+  const text = cased.toLowerCase();
+  if (cased.length !== text.length) cased = null;
+  if (text.length > CLOSED_ARITHMETIC_LIMITS.input_chars) return [];
+  const lead = ENGLISH_ARITHMETIC_PREFIX.exec(text)?.[0] ?? KOREAN_ARITHMETIC_OPENER.exec(text)?.[0] ?? '';
   const readings = [];
   // operators: how many the reading has so far (a reading needs one).
   const walk = (at, built, operators, spoken) => {
     if (readings.length >= 8 || operators >= CLOSED_ARITHMETIC_LIMITS.operands) return;
     const space = text[at] === ' ' ? ' ' : '', start = at + space.length;
-    for (const option of spokenOperandOptions(text.slice(start))) {
+    for (const option of spokenOperandOptions(text.slice(start), cased === null ? null : cased.slice(start))) {
       const after = start + option.length, operator = SPOKEN_OPERATOR.exec(text.slice(after));
       const operand = built + space + option.digits;
       if (operator) walk(after + operator[0].length, operand + operator[0], operators + 1, spoken || option.spoken);
       else if (operators > 0 && (spoken || option.spoken)) readings.push(operand + text.slice(after));
     }
   };
-  walk(opener.length, opener, 0, false);
+  walk(lead.length, lead, 0, false);
   return readings;
 }
 export function exactArithmeticQuestion(request) {

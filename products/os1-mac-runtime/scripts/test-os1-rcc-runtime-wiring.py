@@ -835,18 +835,20 @@ check("const match = /^\\s*(-?\\d{1,15})\\s*([+*\\-])\\s*(-?\\d{1,15})\\s*$/.exe
       "try runRCCExactArithmeticVectorFixtures()" in CONTEXT_TESTS and
       '"--rcc-exact-arithmetic-only"' in CONTEXT_TESTS,
       "K7: zero-model closed arithmetic over shared vectors; the explicit exact family and strict history checks unchanged")
-# Owner 2026-11-13 ("이게 삼백 플러스 삼십이면 뭔데." ran Codex gpt-6.1-sol/low
-# for about a minute): dictated Korean numerals are read as operands of the
-# same closed grammar, after the written reading, and the shared vectors hold
-# the incident.
+# Owner 2026-11-13 ("이게 삼백 플러스 삼십이면 뭔데." and "What is 3 million plus
+# 200K?" ran Codex gpt-6.1-sol/low): dictated numbers are read as operands of
+# the same closed grammar, after the written reading, and the shared vectors
+# hold both incidents and the elided-group abstention.
 ARITH_VECTORS = json.loads((ROOT / "scripts/fixtures/rcc-arithmetic-vectors.json").read_text())
 check("const written = closedArithmeticQuestion(request);\n  if (written !== null) return written;\n"
       "  for (const reading of spokenArithmeticReadings(request)) {" in RUNTIME and
       "const KOREAN_ARITHMETIC_CONDITION = new RegExp(" in RUNTIME and
       "if (strength === null || (opener && strength !== 'strong')) return null;" in RUNTIME and
-      {"input": "이게 삼백 플러스 삼십이면 뭔데.", "expected": "330"}.items() <=
-      next((v for v in ARITH_VECTORS["vectors"] if v["input"] == "이게 삼백 플러스 삼십이면 뭔데."), {}).items(),
-      "dictated Korean numerals are read by the closed arithmetic grammar; the incident is a shared vector")
+      all({"input": text, "expected": value}.items() <=
+          next((v for v in ARITH_VECTORS["vectors"] if v["input"] == text), {}).items()
+          for text, value in (("이게 삼백 플러스 삼십이면 뭔데.", "330"), ("What is 3 million plus 200K?", "3200000"),
+                              ("3억5천 더하기 1은?", None))),
+      "dictated numbers (Korean, English, scaled) are read by the closed arithmetic grammar; the incidents are shared vectors")
 # K10: a frozen check-acceptance cost policy re-ranks a contract or verifier
 # descent inside the F Core admitted (the fixed escalation reference plus the
 # R11 pool's dispatchable certified rows), on every route call site; the

@@ -1,7 +1,7 @@
 {
  "schema": 1,
  "grammar": "os1-closed-arithmetic-v1",
- "about": "Shared vectors for Core's zero-model arithmetic (rcc-runtime.mjs zeroModelArithmetic = pureArithmetic, abstaining on a leading-zero number, ?? exactArithmeticQuestion ?? integerRangeSum). expected is the exact canonical output, or null when Core must abstain and route to the models. Read by openclaw-rcc-exact-arithmetic.test.mjs and OS1ContextTests RCCExactArithmeticVectorsFixture. Owner 2026-11-13: Korean numerals (Sino-Korean 일..구 with 십 백 천 만 억 조, 영; native 1-99) are read as operands next to an operator word or symbol, and the closed Korean frame takes 뭔데/얼만데/몇인데/뭐임, a conditional copula or 하면 before the predicate, and a closed opener (이게, 이거, 그럼, 그러면, 근데, 야) before a strong question. Hangul-English 원 (one or won) and English number words stay unread.",
+ "about": "Shared vectors for Core's zero-model arithmetic (rcc-runtime.mjs zeroModelArithmetic = pureArithmetic, abstaining on a leading-zero number, ?? exactArithmeticQuestion ?? integerRangeSum). expected is the exact canonical output, or null when Core must abstain and route to the models. Read by openclaw-rcc-exact-arithmetic.test.mjs and OS1ContextTests RCCExactArithmeticVectorsFixture. Owner 2026-11-13: Korean numerals (Sino-Korean 일..구 with 십 백 천 만 억 조, 영; native 1-99) are read as operands next to an operator word or symbol, and the closed Korean frame takes 뭔데/얼만데/몇인데/뭐임, a conditional copula or 하면 before the predicate, and a closed opener (이게, 이거, 그럼, 그러면, 근데, 야) before a strong question. A second owner order the same day (\"What is 3 million plus 200K?\" ran Codex) adds English cardinals, digits with an English scale word or a k/K, M or B suffix (lower-case m and b stay unread), digits grouped by commas in threes, and digits standing in Korean numerals (300만, 2.5억); a trailing digit spoken for one place lower (3억5천, 만오, 삼천오) abstains. Hangul-English 원 (one or won) stays unread.",
  "limits": {
   "input_chars": 160,
   "int_digits": 15,
@@ -140,8 +140,8 @@
   },
   {
    "input": "what is one plus one?",
-   "expected": null,
-   "why": "English number words are never read"
+   "expected": "2",
+   "why": "owner 2026-11-13: English cardinals are read as operands (they were never read before)"
   },
   {
    "input": "what is 1+1이 뭐야",
@@ -500,8 +500,8 @@
   },
   {
    "input": "one plus one",
-   "expected": null,
-   "why": "English number words are never read"
+   "expected": "2",
+   "why": "owner 2026-11-13: English cardinals are read as operands, bare form as for digits"
   },
   {
    "input": "1 더하기 1은 귀요미",
@@ -535,8 +535,8 @@
   },
   {
    "input": "1,000+1",
-   "expected": null,
-   "why": "outside the closed grammar"
+   "expected": "1001",
+   "why": "owner 2026-11-13: commas that group digits in threes are thousands separators (they were outside the grammar)"
   },
   {
    "input": "2(3)",
@@ -1192,6 +1192,176 @@
    "input": "삼백 플러스 삼십이라면 뭐야",
    "expected": "330",
    "why": "owner 2026-11-13 (dictated): a unit-final numeral before 이라면 reads the copula, as before 이면"
+  },
+  {
+   "input": "What is 3 million plus 200K?",
+   "expected": "3200000",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): the incident: a digit with a scale word and a K suffix"
+  },
+  {
+   "input": "What is 3M plus 200K?",
+   "expected": "3200000",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): upper-case M is million"
+  },
+  {
+   "input": "what is 3m plus 200k?",
+   "expected": null,
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): lower-case m may be metres: unread"
+  },
+  {
+   "input": "What is 1.5 billion divided by 3?",
+   "expected": "500000000",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): a decimal with a scale word"
+  },
+  {
+   "input": "What is 2B minus 1B?",
+   "expected": "1000000000",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): upper-case B is billion"
+  },
+  {
+   "input": "what is 2b minus 1b?",
+   "expected": null,
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): lower-case b may be bits: unread"
+  },
+  {
+   "input": "What is 3,000,000 plus 200,000?",
+   "expected": "3200000",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): digits grouped by commas in threes"
+  },
+  {
+   "input": "3,000,000 + 200,000은 얼마야?",
+   "expected": "3200000",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): comma groups under the Korean frame"
+  },
+  {
+   "input": "what is 1,2 plus 3?",
+   "expected": null,
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): a comma that does not group three digits"
+  },
+  {
+   "input": "What is twenty-five times four?",
+   "expected": "100",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): English cardinal with a hyphen"
+  },
+  {
+   "input": "what is three hundred and two plus eight?",
+   "expected": "310",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): English cardinal with 'and' after hundred"
+  },
+  {
+   "input": "how much is a million minus a thousand?",
+   "expected": "999000",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): 'a' before a scale word"
+  },
+  {
+   "input": "What is fifteen hundred plus five?",
+   "expected": "1505",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): teen hundreds"
+  },
+  {
+   "input": "what is one hundred one plus one?",
+   "expected": "102",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): 'one hundred one' is 101"
+  },
+  {
+   "input": "what is three million two hundred thousand plus one?",
+   "expected": "3200001",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): descending English scales"
+  },
+  {
+   "input": "what is zero plus seven?",
+   "expected": "7",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): zero alone"
+  },
+  {
+   "input": "what is a plus b?",
+   "expected": null,
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): 'a' only before hundred or a scale word"
+  },
+  {
+   "input": "what is 200kg plus 3kg?",
+   "expected": null,
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): a unit after k is no suffix"
+  },
+  {
+   "input": "what is 5k plus 1.5k?",
+   "expected": "6500",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): k suffix on a decimal"
+  },
+  {
+   "input": "what is 1.5M plus 500K?",
+   "expected": "2000000",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): M on a decimal"
+  },
+  {
+   "input": "one and one",
+   "expected": null,
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): 'and' is no operator"
+  },
+  {
+   "input": "What is 3 million plus 200K and explain",
+   "expected": null,
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): residue after the expression"
+  },
+  {
+   "input": "300만 더하기 20만은 얼마야",
+   "expected": "3200000",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): digits standing in a Korean numeral before 만"
+  },
+  {
+   "input": "3천만 나누기 3은?",
+   "expected": "10000000",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): digit before 천 then 만"
+  },
+  {
+   "input": "2.5억 더하기 5천만은 얼마야",
+   "expected": "300000000",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): a decimal before 억"
+  },
+  {
+   "input": "1억 2천만 더하기 3천만은 얼마야",
+   "expected": "150000000",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): one space between groups"
+  },
+  {
+   "input": "3억5천만 더하기 1은?",
+   "expected": "350000001",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): a section after 억 that ends in 만"
+  },
+  {
+   "input": "3억5천 더하기 1은?",
+   "expected": null,
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): 3억5천 is spoken for 3억5천만 too: abstain"
+  },
+  {
+   "input": "삼억오천 더하기 일은?",
+   "expected": null,
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): the same elision in words: abstain"
+  },
+  {
+   "input": "만오 더하기 일은?",
+   "expected": null,
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): 만오 is spoken for 만오천: abstain"
+  },
+  {
+   "input": "삼천오 더하기 일은?",
+   "expected": null,
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): 삼천오 is spoken for 삼천오백: abstain"
+  },
+  {
+   "input": "삼천오백 더하기 일은?",
+   "expected": "3501",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): a section that ends in its unit is exact"
+  },
+  {
+   "input": "삼백오 더하기 일은?",
+   "expected": "306",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): a final digit after 백 is exact"
+  },
+  {
+   "input": "3만5천 더하기 5천은 얼마야",
+   "expected": "40000",
+   "why": "owner 2026-11-13 (\"What is 3 million plus 200K?\"): a section after 만 is exact"
   }
  ]
 }
