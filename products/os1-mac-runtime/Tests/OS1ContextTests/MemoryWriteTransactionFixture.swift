@@ -108,6 +108,17 @@ func runMemoryWriteTransactionFixtures(largeBenchmark: Bool = false) throws {
     _ = try truncated.record(text: "entry", metadata: meta("entry"))
     var incomplete = try Data(contentsOf: truncated.indexURL); incomplete.removeLast(); try incomplete.write(to: truncated.indexURL)
     try fails("truncated ledger fails before writer is offered") { try truncated.withWriteTransaction { _ in } }
+    // Past 64 lines the inventory is checked on several cores: it must still
+    // count every line, keep the ledger's order and reject one bad record.
+    let wide = EpisodicMemoryStore(root: root.appendingPathComponent("concurrent-inventory"))
+    let wideItems = try wide.recordBatch((0..<100).map { (raw: Data("wide \($0)".utf8), metadata: meta("wide-\($0)")) }, now: time)
+    try wide.withWriteTransaction { writer in
+        try check(writer.statistics.inventoryLoads == 1 && writer.statistics.validatedInventoryItems == 100,
+                  "concurrent inventory validates every ledger line")
+    }
+    try check(try wide.inventory().map(\.versionID) == wideItems.map(\.versionID), "concurrent inventory keeps ledger order")
+    try Data("{}".utf8).write(to: wide.recordURL(versionID: wideItems[70].versionID))
+    try fails("concurrent inventory still rejects one corrupt record among many") { try wide.withWriteTransaction { _ in } }
     let symlink = EpisodicMemoryStore(root: root.appendingPathComponent("symlink"))
     let linked = try symlink.record(text: "link", metadata: meta("link"))
     let outside = root.appendingPathComponent("outside.raw"); try Data("link".utf8).write(to: outside)

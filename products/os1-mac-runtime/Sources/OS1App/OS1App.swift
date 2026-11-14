@@ -12346,6 +12346,7 @@ private final class SessionStore: ObservableObject {
         }
         // Only an admitted attempt owns this exact cancellation marker.
         try? FileManager.default.removeItem(at: cancellationURL(submission.id))
+        prewarmRCCGatewayForRun()
         let existingUserMessage = sessions[index].messages.contains { $0.id == submission.userMessageID }
         let checkpoint = sessions[index].lastFailure == nil ? ConversationForkCheckpoint(
                 throughMessageID: sessions[index].messages.prefix(while: { $0.id != submission.userMessageID }).last?.id,
@@ -12367,8 +12368,11 @@ private final class SessionStore: ObservableObject {
         sessions[index].taskContext = taskContext
         appendTaskEvent(conversationID: sessions[index].id, kind: "objective", summary: submission.request)
         }
+        var prepLatency = SubmissionPrepLatency(sentAt: submission.submittedAt)
+        prepLatency.mark("admitted")
         do {
             _ = try pagingSessionHandoff(sessions[index], sessions: sessions, root: storageURL.deletingLastPathComponent(), before: existingUserMessage && submission.recoveryParentID == nil ? submission.userMessageID : nil)
+            prepLatency.mark("preflight_capture_done")
         } catch {
             if !existingUserMessage && submission.recoveryParentID == nil {
                 sessions[index].messages.append(ChatMessage(id: submission.userMessageID, role: .user, text: submission.request))
@@ -12484,7 +12488,9 @@ private final class SessionStore: ObservableObject {
             }
         }
 
+        let admittedPrepLatency = prepLatency
         Task {
+            var prepLatency = admittedPrepLatency
             var pendingReadbackResume: PendingSubmission?
             // Where a blocked workflow's verified stage answers begin: the
             // run's work folds above the first of them, so a stage answer
@@ -12512,9 +12518,13 @@ private final class SessionStore: ObservableObject {
                     }.value
                     guard activeRuns[submission.sessionID]?.submissionID == submission.id else { return }
                     applyIngestedRecords(records, conversationID: submission.sessionID, preparingSubmission: submission.id)
+                    prepLatency.mark("native_ingestion_done")
                 }
                 guard let refreshed = sessions.firstIndex(where: { $0.id == submission.sessionID }) else { return }
+                prepLatency.mark("refresh_capture_started")
                 let refreshedContext = try pagingSessionHandoff(sessions[refreshed], sessions: sessions, root: storageURL.deletingLastPathComponent(), before: submission.recoveryParentID == nil ? submission.userMessageID : nil)
+                prepLatency.mark("refresh_capture_done")
+                if customStorageRoot == nil { prepLatency.write(submission: submission.id) }
                 activeRuns[submission.sessionID]?.handedRevision = sessions[refreshed].taskContext?.contextRevision
                 let summary = try await runOperation(submission, refreshedContext, codexSessionID, claudeSessionID,
                     { [weak self] activity in
@@ -13839,7 +13849,33 @@ private final class SessionStore: ObservableObject {
     private var maintenanceTask: Task<Void, Never>?
     private var rccStartupWarmup = RCCStartupWarmup()
     private var rccStartupWarmupTask: Task<Void, Never>?
+    private var gatewayPrewarmTask: Task<Void, Never>?
+    private var gatewayPrewarmedAt: Date?
     private let storeLaunchedAt = Date()
+    /// A run's CLI reaches Core's Gateway only after this App's handoff
+    /// capture and its own seal checks, then takes a fresh health reading (a
+    /// new Node process: 1.7-3 s, 7.5 s right after a relaunch) unless one
+    /// under a minute old exists (`RCCRuntimeGatewayClient.taskReadinessWitnessMaximumAge`).
+    /// Take that reading now, while the capture runs, with the same
+    /// health-only warm-up the App starts at launch. Best effort: a failed or
+    /// skipped warm-up changes nothing, the run reads health itself as before.
+    /// Live store only, never while an installation holds, one at a time, and
+    /// not again while the last one is under 40 s old.
+    private func prewarmRCCGatewayForRun(now: Date = Date()) {
+        guard customStorageRoot == nil, selfUpdateHold == nil, rccStartupWarmupTask == nil,
+              gatewayPrewarmTask == nil, gatewayPrewarmedAt.map({ now.timeIntervalSince($0) >= 40 }) ?? true else { return }
+        // Detached: start() goes on to the capture on this actor; the warm-up
+        // process must start now, not after the capture returns the actor.
+        gatewayPrewarmTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let ready = (try? await OS1Runner.warmRCCRuntime()) != nil
+            guard let store = self else { return }
+            await store.finishGatewayPrewarm(ready: ready)
+        }
+    }
+    private func finishGatewayPrewarm(ready: Bool) {
+        gatewayPrewarmTask = nil
+        if ready { gatewayPrewarmedAt = Date() }
+    }
     func resumeBackendRecoveries(healthURL: URL = BackendHealth.defaultURL, now: Date = Date()) {
         // Monitoring must run even when another provider works and no jobs wait.
         // Metadata-only, bounded to one concurrent probe; no inference or login.

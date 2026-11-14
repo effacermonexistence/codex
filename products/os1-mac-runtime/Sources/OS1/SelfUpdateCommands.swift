@@ -962,7 +962,26 @@ func resolveLocalProjectWorkspace(projectID: String, requested: String) -> Local
     guard projectID == "os1-clodex" else {
         return LocalProjectWorkspace.resolve(projectID: projectID, requested: requested)
     }
+    return resolveOS1Workspace(requested: requested, metadata: installedOS1SourceMetadata())
+}
+
+/// The live OS-1 tree for a folder that holds no OS-1 tree of its own (the
+/// caller checked `LocalProjectWorkspace.root(containing:)` is nil, as
+/// `OS1SourceWatch.containedRoot` does). There `resolve` always ranks the
+/// installed build's verified source root first, so it is the answer and the
+/// other registered checkouts are scanned only when that root is not
+/// verified. Each scanned checkout costs three git calls, and an old one under
+/// iCloud Documents can stall a call for its whole 10 s timeout: on
+/// 2026-11-13 a light Codex question waited ~12 s before its run started,
+/// once per catalog build and once per native dispatch.
+func liveOS1Workspace(outside folder: String) -> String? {
     let metadata = installedOS1SourceMetadata()
+    if case .verified(_, let root) = metadata { return root }
+    return resolveOS1Workspace(requested: folder, metadata: metadata)?.workspace
+}
+
+private func resolveOS1Workspace(requested: String, metadata: InstalledOS1SourceMetadata) -> LocalProjectWorkspace.Resolution? {
+    let projectID = "os1-clodex"
     let commit: String
     let extra: [String]
     switch metadata {
@@ -1160,7 +1179,7 @@ struct OS1SourceWatch: Equatable {
     static func containedRoot(workspace: String) -> String? {
         let folder = LocalProjectWorkspace.executionPath(workspace)
         guard LocalProjectWorkspace.root(containing: folder, projectID: "os1-clodex") == nil,
-              let live = resolveLocalProjectWorkspace(projectID: "os1-clodex", requested: folder)?.workspace else { return nil }
+              let live = liveOS1Workspace(outside: folder) else { return nil }
         let root = LocalProjectWorkspace.executionPath(live)
         return root.hasPrefix(folder == "/" ? "/" : folder + "/") ? root : nil
     }

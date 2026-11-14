@@ -340,4 +340,15 @@ self_test = body(main, 'func fullAccessHandBackSelfTest()', 'func selfTest()')
 check('OS1SourceLeaseDirectory.$override.withValue(' in self_test
       and 'try? FileManager.default.removeItem(at: lock.appendingPathExtension("writer-intent"))' in self_test,
       'the full-access self-test keeps its real leases out of ~/.os1/self-update and removes them')
+# 2026-11-13: the live-root lookup behind every containedRoot call (catalog
+# builds, native dispatch) scanned every registered OS-1 checkout with git,
+# and an old one under iCloud Documents stalled a call for its 10 s timeout.
+# A verified installed source root is the answer there; scan only without it.
+check('let live = liveOS1Workspace(outside: folder) else { return nil }' in self_update,
+      'containedRoot resolves the live tree through the verified-root shortcut')
+check(re.search(r'func liveOS1Workspace\(outside folder: String\) -> String\? \{\s*'
+                r'let metadata = installedOS1SourceMetadata\(\)\s*'
+                r'if case \.verified\(_, let root\) = metadata \{ return root \}\s*'
+                r'return resolveOS1Workspace\(requested: folder, metadata: metadata\)\?\.workspace', self_update),
+      'a verified installed source root answers before any registered checkout is scanned')
 print(f'OS-1 source confinement wiring: {checks} checks PASS')

@@ -529,6 +529,7 @@ enum RCCRuntimeGatewayClient {
         let owner = try ensureGateway(configuration: configuration, paths: paths, limits: limits,
                                       fixture: fixture, readinessWitnessEnabled: readinessWitnessEnabled,
                                       allowTaskWitnessReuse: true, cancelled: cancellation)
+        AttemptLatencyTrace.mark("gateway_ready")
         let query = try JSONSerialization.data(withJSONObject: ["schema": 1, "task_id": binding.id], options: [.sortedKeys])
         var last: Snapshot?
         var sourceAcknowledged = false
@@ -538,6 +539,7 @@ enum RCCRuntimeGatewayClient {
             let raw = try rpc("os1.rcc.submit", parameters: request, owner: owner,
                               configuration: configuration, paths: paths, timeout: limits.rpc, fixture: fixture)
             last = try snapshot(raw, id: binding.id, requestSHA256: binding.hash, minimumRevision: 0)
+            AttemptLatencyTrace.mark("submitted")
             // Core's positive submit acknowledgement attests admission of the
             // immutable WHOLE request (including source/policy fingerprint).
             // Status has no public source fields: never invent that evidence.
@@ -611,7 +613,7 @@ enum RCCRuntimeGatewayClient {
                 revision: current.revision, now: displayNow) {
                 progress(current.data); emittedRevision = current.revision; displayObservedAt = displayNow
             }
-            if current.deliverable { return current.data }
+            if current.deliverable { AttemptLatencyTrace.mark("terminal_observed"); return current.data }
             if cancellation(), !cancellationSent {
                 // Cancel is idempotent task intent; failure is followed by status,
                 // never process-wide termination or resetting the task store.

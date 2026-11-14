@@ -22882,7 +22882,12 @@ func runOpenClawRCCTask(prompt: String, workspace: String, context: String?, sur
     interpreterRecord: InterpretedRoutingRecord? = nil, resultContractVersion: Int? = nil) async throws -> RunSummary {
     try RCCRoutingIntentIngress.validate(routingIntentPolicyVersion, mode: .auto,
         provider: requestedSurface.rawValue)
+    // Where the seconds before Core sees the task go, timed from the owner's
+    // send (OS1_SUBMISSION_STARTED_AT): diagnostics/latency-<task>-1.json,
+    // timings and phase names only.
+    AttemptLatencyTrace.beginSubmission()
     let owner = try loadCurrentOwnerPolicy(), cfg = try RuntimeConfig.load()
+    AttemptLatencyTrace.mark("owner_policy_ready")
     // Owner order 2026-11-08: the deterministic R2 controls answer first, once
     // the owner policy loaded (a refused policy still stops the run).
     // Paging preserves history on disk, not in the prompt. Resolve source
@@ -22912,6 +22917,7 @@ func runOpenClawRCCTask(prompt: String, workspace: String, context: String?, sur
     guard materialRefs.count <= 128 else { throw SourceContextError.invalid }
     for notice in routingNotices { RuntimeActivity.emit(.routing, publicText: notice) }
     let id = taskID ?? UUID().uuidString.lowercased(), observed = Date()
+    defer { AttemptLatencyTrace.finish(executionID: id, sequence: 1, provider: "rcc_host") }
     let conversationID = ProcessInfo.processInfo.environment["OS1_CONVERSATION_ID"].flatMap(UUID.init(uuidString:))
         ?? (try? SessionHandoff.decode(context).taskContext?.conversationID) ?? UUID()
     let submissionID = UUID(uuidString: id) ?? UUID()
@@ -22936,6 +22942,7 @@ func runOpenClawRCCTask(prompt: String, workspace: String, context: String?, sur
     let data = try RCCRuntimeContract.encode(request)
     _ = try RCCRuntimeContract.decodeRequest(data)
     let configuration = try await OwnerPolicyContext.$snapshot.withValue(owner) { try await LocalRouterBridge.rccRuntimeConfiguration() }
+    AttemptLatencyTrace.mark("configuration_ready")
     // No model is named yet: Core may answer with no model at all (RCCPlannerActivityGate).
     RuntimeActivity.emit(.routing, provider: "local", publicText: "OpenClaw RCC Runtime owns this task · automatic exact configuration")
     let plannerActivity = RCCPlannerActivityGate()

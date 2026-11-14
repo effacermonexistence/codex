@@ -1962,4 +1962,22 @@ check("export function catalogProbesDeferred(catalog) {" in RUNTIME and
       "Core binds the full catalog after the local answers and before it plans anything else")
 
 check("let readingWatchdog = !lawReads ? localReading.map" in MAIN and "let stageTimeout = deadline?.maximum ?? LocalRequestClassifier.timeout" in MAIN and "askCheckIn: LocalRequestClassifier.ollamaCheckInAsk(timeout: stageTimeout)" in MAIN and "askIntent: LocalRequestClassifier.ollamaIntentAsk(timeout: stageTimeout)" in MAIN, "law confirmation uses its admitted finite stage ceiling, without a hidden shorter HTTP cap or shared watchdog")
+# 2026-11-13 latency: a run's health reading (a new Node process) started only
+# after the App's handoff capture; the warm-up now starts as the run is
+# admitted, beside the capture, and the run reuses its fresh witness.
+check(APP.index("        prewarmRCCGatewayForRun()\n") < APP.index("_ = try pagingSessionHandoff(sessions[index]")
+      and "gatewayPrewarmTask = Task.detached(priority: .userInitiated)" in APP
+      and "let ready = (try? await OS1Runner.warmRCCRuntime()) != nil" in APP
+      and "gatewayPrewarmedAt.map({ now.timeIntervalSince($0) >= 40 }) ?? true" in APP,
+      "an admitted run warms the Gateway beside the App's capture, at most one at a time")
+# The seal check runs beside the runtime checks; its result is read after they pass.
+check("let nativeCheck = Task.detached(priority: .userInitiated)" in BRIDGE
+      and BRIDGE.index("let checked = try await preflight()") < BRIDGE.index("guard let nativeIdentity = try await nativeCheck.value")
+      and BRIDGE.index("throw OS1Error.message(\"Installed RCC task-runtime modules differ from the sealed source\")")
+          < BRIDGE.index("guard let nativeIdentity = try await nativeCheck.value"),
+      "the installed seal check overlaps the runtime checks without reordering their errors")
+check('AttemptLatencyTrace.beginSubmission()\n    let owner = try loadCurrentOwnerPolicy(), cfg = try RuntimeConfig.load()' in MAIN
+      and 'defer { AttemptLatencyTrace.finish(executionID: id, sequence: 1, provider: "rcc_host") }' in MAIN
+      and 'AttemptLatencyTrace.mark("gateway_ready")' in CLIENT and 'AttemptLatencyTrace.mark("submitted")' in CLIENT,
+      "the host records where the seconds before Core sees the task go (timings only)")
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

@@ -16,9 +16,23 @@ struct LocalRouterResult: Codable, Sendable {
 enum LocalRouterBridge {
     /// Installed-resource bound single task owner. No legacy router fallback.
     static func rccRuntimeConfiguration() async throws -> RCCRuntimeGatewayClient.Configuration {
+        // The installed entry's seal check (`codesign --verify --deep
+        // --strict`, about 2 s, mostly waiting on the trust daemon) needs
+        // nothing the local runtime checks below produce, so it runs beside
+        // them. Its result is read only after they pass: their errors still
+        // come first, exactly as when it ran last. The resources are resolved
+        // once (that hashes the running and the bundled CLI) and shared.
+        let sealResources = provisionerResources()
+        let entryExecutable = URL(fileURLWithPath: CommandLine.arguments[0])
+        let entryHome = FileManager.default.homeDirectoryForCurrentUser
+        let nativeCheck = Task.detached(priority: .userInitiated) { () throws -> InstalledNativeEntry.Identity? in
+            guard let sealResources else { return nil }
+            return try InstalledNativeEntry.resolve(executable: entryExecutable, resources: sealResources, home: entryHome,
+                verifyResourceSeal: { try verifyInstalledResourceSeal($0); return true })
+        }
         let checked = try await preflight()
         try await verifyGatewayOllamaVersion()
-        guard let resources = provisionerResources() else { throw OS1Error.message("Installed RCC resources unavailable") }
+        guard let resources = sealResources else { throw OS1Error.message("Installed RCC resources unavailable") }
         let old = try gatewayIdentity(resources: resources, manifest: checked.manifest, runtime: checked.runtime)
         let plugin = URL(fileURLWithPath: old.pluginDirectory)
         var hashes: [String: String] = [:]
@@ -45,10 +59,7 @@ enum LocalRouterBridge {
               hashes["calibrated-route-predictor.mjs"] == rccCalibratedRoutePredictorSHA256 else {
             throw OS1Error.message("Installed RCC task-runtime modules differ from the sealed source")
         }
-        let nativeIdentity = try InstalledNativeEntry.resolve(
-            executable: URL(fileURLWithPath: CommandLine.arguments[0]), resources: resources,
-            home: FileManager.default.homeDirectoryForCurrentUser,
-            verifyResourceSeal: { try verifyInstalledResourceSeal($0); return true })
+        guard let nativeIdentity = try await nativeCheck.value else { throw OS1Error.message("Installed RCC resources unavailable") }
         let native = nativeIdentity.executable
         let nativeHash = nativeIdentity.sha256
         let coreRoot = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".os1/rcc-runtime")

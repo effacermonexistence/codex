@@ -189,6 +189,12 @@ public struct EpisodicMemoryStore: Sendable {
         return try encoder.encode(value)
     }
     private static func key(_ values: [String]) throws -> String { SourceContextStore.digest(try encoded(values)) }
+    fileprivate static func versionID(rawSHA256: String, rawBytes: Int, metadata: EpisodicMemoryMetadata) throws -> String {
+        SourceContextStore.digest(try encoded(Payload(format: format, rawSHA256: rawSHA256, rawBytes: rawBytes, metadata: metadata)))
+    }
+    fileprivate static func versionID(raw: Data, metadata: EpisodicMemoryMetadata) throws -> String {
+        try versionID(rawSHA256: SourceContextStore.digest(raw), rawBytes: raw.count, metadata: metadata)
+    }
     private func prepare() throws {
         for path in [root, root.appendingPathComponent("originals"), root.appendingPathComponent("records")] {
             try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -276,7 +282,26 @@ public struct EpisodicMemoryStore: Sendable {
                 byVersion: &byVersion, verified: &verified)
         }
         @discardableResult public func recordBatch(_ inputs: [(raw: Data, metadata: EpisodicMemoryMetadata)]) throws -> [EpisodicMemoryItem] {
-            try inputs.map { try record(raw: $0.raw, metadata: $0.metadata) }
+            prefetchVerified(inputs)
+            return try inputs.map { try record(raw: $0.raw, metadata: $0.metadata) }
+        }
+        /// An identical existing item is acknowledged only after its original
+        /// is re-read and hashed, and a capture batch repeats thousands of
+        /// them (every message of every same-workspace conversation). Do those
+        /// reads on several cores first. Only a passed check is remembered: a
+        /// failed one is left to the ordered append below, which reads it
+        /// again and throws at the same item as before.
+        private func prefetchVerified(_ inputs: [(raw: Data, metadata: EpisodicMemoryMetadata)]) {
+            guard inputs.count > 64, pthread_equal(ownerThread, pthread_self()) != 0 else { return }
+            let (known, done, live) = stateLock.withLock { (byVersion, verified, active) }
+            guard live else { return }
+            let store = self.store
+            let passed = EpisodicMemoryStore.concurrentMap(inputs.count) { position -> String? in
+                guard let id = try? EpisodicMemoryStore.versionID(raw: inputs[position].raw, metadata: inputs[position].metadata),
+                      !done.contains(id), let item = known[id], (try? store.read(item)) != nil else { return nil }
+                return id
+            }
+            stateLock.withLock { verified.formUnion(passed.compactMap { $0 }) }
         }
     }
 
@@ -344,7 +369,7 @@ public struct EpisodicMemoryStore: Sendable {
                       parent.metadata.scope == metadata.scope else { throw EpisodicMemoryError.invalidProvenance }
                 try verifyOnce(parent, verified: &verified)
             }
-            let versionID = SourceContextStore.digest(try Self.encoded(Payload(format: Self.format, rawSHA256: rawHash, rawBytes: raw.count, metadata: metadata)))
+            let versionID = try Self.versionID(rawSHA256: rawHash, rawBytes: raw.count, metadata: metadata)
             if let same = byVersion[versionID] { try verifyOnce(same, verified: &verified); return same }
             let logicalID = try Self.key([metadata.scope.threadID, metadata.sourceSessionID,
                                           metadata.sourceMessageID ?? "", metadata.artifactID ?? ""])
@@ -415,22 +440,53 @@ public struct EpisodicMemoryStore: Sendable {
         guard FileManager.default.fileExists(atPath: indexURL.path) else { return [] }
         let index = try safeRead(indexURL, maximum: 128 * 1_024 * 1_024)
         guard index.last == 10 else { throw EpisodicMemoryError.corruptIndex }
+        // Every line is still read, hashed and decoded, only on several cores
+        // at once: one at a time, the owner's 12k records took seconds of each
+        // request, twice (the preflight and the refreshed handoff). Results
+        // are consumed in index order, so the first failing line throws its
+        // own error after the lines before it were counted, as before.
+        let lines = index.split(separator: 10)
+        let checked = Self.concurrentMap(lines.count) { position in
+            Result { try verifiedInventoryItem(Data(lines[position])) }
+        }
         var seen = Set<String>(), output: [EpisodicMemoryItem] = []
-        for line in index.split(separator: 10) {
-            guard let entry = try? JSONDecoder().decode(IndexEntry.self, from: Data(line)),
-                  ProjectMaterialObject.validSHA(entry.versionID), ProjectMaterialObject.validSHA(entry.recordSHA256) else {
-                throw EpisodicMemoryError.corruptIndex
-            }
-            let raw = try safeRead(recordURL(versionID: entry.versionID), maximum: 2_000_000)
-            guard SourceContextStore.digest(raw) == entry.recordSHA256,
-                  let item = try? JSONDecoder().decode(EpisodicMemoryItem.self, from: raw), item.versionID == entry.versionID else {
-                throw EpisodicMemoryError.corruptIndex
-            }
+        for result in checked {
+            let item = try result.get()
             observe?(.verifiedMetadata)
             if seen.insert(item.versionID).inserted { output.append(item) }
         }
         return output
     }
+    private func verifiedInventoryItem(_ line: Data) throws -> EpisodicMemoryItem {
+        let decoder = JSONDecoder()
+        guard let entry = try? decoder.decode(IndexEntry.self, from: line),
+              ProjectMaterialObject.validSHA(entry.versionID), ProjectMaterialObject.validSHA(entry.recordSHA256) else {
+            throw EpisodicMemoryError.corruptIndex
+        }
+        let raw = try safeRead(recordURL(versionID: entry.versionID), maximum: 2_000_000)
+        guard SourceContextStore.digest(raw) == entry.recordSHA256,
+              let item = try? decoder.decode(EpisodicMemoryItem.self, from: raw), item.versionID == entry.versionID else {
+            throw EpisodicMemoryError.corruptIndex
+        }
+        return item
+    }
+    /// `(0..<count).map(transform)`, computed on up to eight cores. Each slot
+    /// is written by exactly one worker; the result keeps index order.
+    static func concurrentMap<T: Sendable>(_ count: Int, _ transform: @Sendable (Int) -> T) -> [T] {
+        guard count > 64 else { return (0..<count).map(transform) }
+        let workers = max(1, min(8, ProcessInfo.processInfo.activeProcessorCount))
+        let chunk = max(16, (count + workers * 4 - 1) / (workers * 4))
+        var slots = [T?](repeating: nil, count: count)
+        slots.withUnsafeMutableBufferPointer { buffer in
+            let shared = ConcurrentSlots(base: buffer.baseAddress!)
+            DispatchQueue.concurrentPerform(iterations: (count + chunk - 1) / chunk) { part in
+                for position in part * chunk ..< min(count, (part + 1) * chunk) { shared.base[position] = transform(position) }
+            }
+        }
+        return slots.map { $0! }
+    }
+    /// Disjoint slots of one buffer that outlives the concurrent loop.
+    private struct ConcurrentSlots<T>: @unchecked Sendable { let base: UnsafeMutablePointer<T?> }
 
     private static func matches(_ actual: EpisodicMemoryScope, _ query: EpisodicMemoryScope) -> Bool {
         actual.threadID == query.threadID && (query.projectID == nil || actual.projectID == query.projectID) &&

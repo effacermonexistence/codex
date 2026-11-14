@@ -59,3 +59,36 @@ import OS1Context
         }
     }
 }
+
+/// Where the seconds between the owner's send and the CLI launch go in this
+/// App (admission, the preflight handoff capture, native ingestion, the
+/// refreshed capture), timed from the send. The CLI's own stages follow in
+/// latency-<task>-1.json. Timings and phase names only, written once per
+/// attempt: diagnostics/prep-latency-<submission>.json.
+struct SubmissionPrepLatency: Sendable {
+    private let origin: Date
+    private var marks: [(name: String, at: Date)] = []
+    init(sentAt: Date?, now: Date = Date()) {
+        // A queued or restored submission keeps its original send time; an
+        // implausible one (in the future, or over a day old) times from now.
+        if let sentAt, now.timeIntervalSince(sentAt) >= 0, now.timeIntervalSince(sentAt) <= 86_400 { origin = sentAt }
+        else { origin = now }
+    }
+    mutating func mark(_ name: String, at now: Date = Date()) {
+        guard marks.count < 16 else { return }
+        marks.append((name, now))
+    }
+    func write(submission: UUID) {
+        let body: [String: Any] = ["schema": 1, "sent_at": origin.timeIntervalSince1970,
+            "marks": marks.map { ["name": $0.name, "ms": Int(($0.at.timeIntervalSince(origin) * 1_000).rounded())] }]
+        guard let data = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let root = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/OS-1/diagnostics", isDirectory: true)
+            try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let url = root.appendingPathComponent("prep-latency-\(submission.uuidString.lowercased()).json")
+            try? data.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+    }
+}
