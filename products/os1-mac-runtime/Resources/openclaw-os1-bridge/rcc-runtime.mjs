@@ -5994,8 +5994,18 @@ function legacyLeadingZero(text) {
 // family (the plugin verifier and the Swift answer-only envelope read only that
 // one shape). The shared vectors are scripts/fixtures/rcc-arithmetic-vectors.json.
 // EXPR, an optional subject/topic particle, an optional closed predicate.
-const KOREAN_ARITHMETIC_SUFFIX = new RegExp('^ ?(?:(은|는|이|가) ?)?(뭐야|뭐냐|뭐니|뭐지|뭐죠|뭐예요|뭐에요|뭔가요|' +
-  '얼마야|얼마냐|얼마지|얼마죠|얼마예요|얼마에요|얼마인가요|몇이야|몇이냐|몇이지|몇이에요)?$', 'u');
+// Owner 2026-11-13 ("이게 삼백 플러스 삼십이면 뭔데." ran Codex gpt-6.1-sol/low):
+// the casual what-is words (뭔데, 얼만데, 몇인데, 뭐임, 얼마임, 몇임) join the
+// closed predicate; a conditional copula or 하면 before a predicate
+// ("300+30이면 뭔데", "300 더하기 30 하면 얼마야") asks the value as strongly;
+// and a short closed opener (이게, 이거, 그럼, 그러면, 근데, 야) may lead a
+// question whose predicate is written (strong shapes only: "이게 1+1?" may ask
+// whether something is 1+1, so it abstains).
+const KOREAN_ARITHMETIC_PREDICATE = '뭐야|뭐냐|뭐니|뭐지|뭐죠|뭐예요|뭐에요|뭔가요|뭔데|뭐임|' +
+  '얼마야|얼마냐|얼마지|얼마죠|얼마예요|얼마에요|얼마인가요|얼만데|얼마임|몇이야|몇이냐|몇이지|몇이에요|몇인데|몇임';
+const KOREAN_ARITHMETIC_SUFFIX = new RegExp('^ ?(?:(은|는|이|가) ?)?(' + KOREAN_ARITHMETIC_PREDICATE + ')?$', 'u');
+const KOREAN_ARITHMETIC_CONDITION = new RegExp('^ ?(?:이면|면|이라면|라면|하면) ?(' + KOREAN_ARITHMETIC_PREDICATE + ')$', 'u');
+const KOREAN_ARITHMETIC_OPENER = /^(?:(?:이게|이거|그럼|그러면|근데|야) )+/u;
 // The typographic apostrophe is the same word (macOS/iOS smart punctuation).
 const ENGLISH_ARITHMETIC_PREFIX = /^(?:what is|what's|what’s|how much is) /u;
 export const CLOSED_ARITHMETIC_LIMITS = Object.freeze({input_chars: 160, int_digits: 15, frac_digits: 15,
@@ -6163,7 +6173,124 @@ function compatibilityFoldsIntoArithmetic(request) {
   }
   return false;
 }
+// Spoken operands (owner 2026-11-13: "이게 삼백 플러스 삼십이면 뭔데." ran Codex
+// gpt-6.1-sol/low for about a minute and 32K tokens). The owner dictates, so a
+// sum arrives in number words, and the grammar above reads digits only. The
+// whole request is read the same way when its operands are Korean numerals:
+//  - Sino-Korean, one word each: 일 이 삼 사 오 육 칠 팔 구 with 십 백 천 and
+//    만 억 조 in descending order ("삼백" 300, "이천이십육" 2026, "십만"
+//    100000), or 영 alone for 0;
+//  - native 1-99: 하나..아홉, 열..아흔 and their compounds ("열둘" 12).
+// A numeral is read only as an operand next to one of the grammar's operator
+// words or symbols, never elsewhere; English or Hangul-English words (원 =
+// one or won, "one plus one") stay unread. Each spoken operand becomes its
+// digits and the unchanged grammar above reads the result, so its strength,
+// ambiguity and limit rules apply as they do to digits.
+// The language's own ambiguity: "삼십이면" is 30 + 이면 or 32 + 면, and
+// "삼십이 뭐야" 30 + the particle or 32. A Sino numeral that ends in a unit
+// (십 백 천 만 억 조) before "이면", "이라면" or "이 " is read with the copula
+// or particle (the round operand: "300 플러스 30이면" = 330); anywhere else the
+// longer numeral wins ("삼백 플러스 삼십이는?" = 332). The value answered tells
+// which reading was taken.
+const SINO_DIGITS = Object.freeze({일: 1n, 이: 2n, 삼: 3n, 사: 4n, 오: 5n, 육: 6n, 칠: 7n, 팔: 8n, 구: 9n});
+const SINO_UNITS = Object.freeze({십: 10n, 백: 100n, 천: 1000n});
+const SINO_GROUPS = Object.freeze({만: 10n ** 4n, 억: 10n ** 8n, 조: 10n ** 12n});
+const NATIVE_TENS = Object.freeze({열: 10n, 스물: 20n, 서른: 30n, 마흔: 40n, 쉰: 50n, 예순: 60n, 일흔: 70n, 여든: 80n, 아흔: 90n});
+const NATIVE_ONES = Object.freeze({하나: 1n, 둘: 2n, 셋: 3n, 넷: 4n, 다섯: 5n, 여섯: 6n, 일곱: 7n, 여덟: 8n, 아홉: 9n});
+const SPOKEN_OPERATOR = /^ ?(?:더하기|플러스|빼기|마이너스|곱하기|나누기|[+\-*×/÷])/u;
+// What may follow an operand: a space, an operator, the end, a closing mark,
+// '=', or the particle or copula the grammar's question shapes allow.
+const SPOKEN_OPERAND_END = /^(?:$|[ +\-*×/÷=?!.。？！]|더하기|플러스|빼기|마이너스|곱하기|나누기|은|는|이|가|면|라면|하면)/u;
+/** Every prefix of `s` that is one whole Sino-Korean numeral, as
+ * {length, value, unitFinal} (unitFinal: it ends in a unit or group). */
+function sinoNumeralPrefixes(s) {
+  if (s.startsWith('영')) return [{length: 1, value: 0n, unitFinal: false}];
+  const out = [];
+  let total = 0n, section = 0n, digit = null, lastUnit = 10n ** 4n, lastGroup = 10n ** 16n;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    let unitFinal = false;
+    if (Object.hasOwn(SINO_DIGITS, ch)) {
+      if (digit !== null) break;
+      digit = SINO_DIGITS[ch];
+    } else if (Object.hasOwn(SINO_UNITS, ch)) {
+      const unit = SINO_UNITS[ch];
+      if (unit >= lastUnit) break;
+      section += (digit ?? 1n) * unit; digit = null; lastUnit = unit; unitFinal = true;
+    } else if (Object.hasOwn(SINO_GROUPS, ch)) {
+      const group = SINO_GROUPS[ch], value = section + (digit ?? 0n);
+      if (group >= lastGroup || (value === 0n && total > 0n)) break;
+      total += (value === 0n ? 1n : value) * group;
+      section = 0n; digit = null; lastUnit = 10n ** 4n; lastGroup = group; unitFinal = true;
+    } else break;
+    out.push({length: i + 1, value: total + section + (digit ?? 0n), unitFinal});
+  }
+  return out;
+}
+/** Every prefix of `s` that is one whole native numeral 1-99. */
+function nativeNumeralPrefixes(s) {
+  const out = [];
+  let tens = 0n, at = 0;
+  for (const [word, value] of Object.entries(NATIVE_TENS)) {
+    if (s.startsWith(word)) { tens = value; at = word.length; out.push({length: at, value, unitFinal: false}); break; }
+  }
+  for (const [word, value] of Object.entries(NATIVE_ONES)) {
+    if (s.startsWith(word, at)) { out.push({length: at + word.length, value: tens + value, unitFinal: false}); break; }
+  }
+  return out;
+}
+/** The ways the start of `tail` reads as one operand: digits as written, or a
+ * Korean numeral as its digits; longest first, except that a unit-final Sino
+ * numeral before "이면", "이라면" or "이 " comes first (the copula or particle). */
+function spokenOperandOptions(tail) {
+  const digits = /^[0-9]{1,15}(?:\.[0-9]{1,15})?(?![0-9.])/.exec(tail);
+  if (digits) return [{length: digits[0].length, digits: digits[0], spoken: false}];
+  const seen = new Set(), options = [];
+  for (const option of [...sinoNumeralPrefixes(tail), ...nativeNumeralPrefixes(tail)]) {
+    if (option.value >= 10n ** BigInt(CLOSED_ARITHMETIC_LIMITS.int_digits) || seen.has(option.length) ||
+        !SPOKEN_OPERAND_END.test(tail.slice(option.length))) continue;
+    seen.add(option.length);
+    options.push({length: option.length, digits: option.value.toString(), spoken: true,
+      copula: option.unitFinal && /^(?:이면|이라면|이 )/u.test(tail.slice(option.length))});
+  }
+  options.sort((a, b) => (b.copula - a.copula) || (b.length - a.length));
+  return options;
+}
+/** The digit readings of a request whose operands include Korean numerals,
+ * in preference order: the same text with each spoken operand replaced by its
+ * digits (operators, opener and question words kept). Empty when no reading
+ * has a spoken operand and an operator. Bounded: at most 8 readings and the
+ * grammar's operand cap. */
+function spokenArithmeticReadings(request) {
+  if (typeof request !== 'string' || compatibilityFoldsIntoArithmetic(request)) return [];
+  const text = request.normalize('NFKC').replace(/\s+/gu, ' ').trim().toLowerCase();
+  if (text.length > CLOSED_ARITHMETIC_LIMITS.input_chars || !/[가-힣]/u.test(text)) return [];
+  const opener = KOREAN_ARITHMETIC_OPENER.exec(text)?.[0] ?? '';
+  const readings = [];
+  // operators: how many the reading has so far (a reading needs one).
+  const walk = (at, built, operators, spoken) => {
+    if (readings.length >= 8 || operators >= CLOSED_ARITHMETIC_LIMITS.operands) return;
+    const space = text[at] === ' ' ? ' ' : '', start = at + space.length;
+    for (const option of spokenOperandOptions(text.slice(start))) {
+      const after = start + option.length, operator = SPOKEN_OPERATOR.exec(text.slice(after));
+      const operand = built + space + option.digits;
+      if (operator) walk(after + operator[0].length, operand + operator[0], operators + 1, spoken || option.spoken);
+      else if (operators > 0 && (spoken || option.spoken)) readings.push(operand + text.slice(after));
+    }
+  };
+  walk(opener.length, opener, 0, false);
+  return readings;
+}
 export function exactArithmeticQuestion(request) {
+  const written = closedArithmeticQuestion(request);
+  if (written !== null) return written;
+  for (const reading of spokenArithmeticReadings(request)) {
+    const value = closedArithmeticQuestion(reading);
+    if (value !== null) return value;
+  }
+  return null;
+}
+function closedArithmeticQuestion(request) {
   if (typeof request !== 'string' || compatibilityFoldsIntoArithmetic(request)) return null;
   let text = request.normalize('NFKC').replace(/\s+/gu, ' ').trim().toLowerCase();
   if (text.length > CLOSED_ARITHMETIC_LIMITS.input_chars || /\d!/.test(text)) return null;
@@ -6175,7 +6302,8 @@ export function exactArithmeticQuestion(request) {
     if (bare !== null) return legacyLeadingZero(text) ? null : bare;
   }
   const prefix = ENGLISH_ARITHMETIC_PREFIX.exec(text);
-  const body = prefix ? text.slice(prefix[0].length) : text;
+  const opener = prefix ? null : KOREAN_ARITHMETIC_OPENER.exec(text);
+  const body = prefix ? text.slice(prefix[0].length) : opener ? text.slice(opener[0].length) : text;
   const read = closedArithmeticTokens(body);
   if (read === null || read.tokens.length === 0) return null;
   // asks: what a STRONG shape's words ask for, 'equals' | 'quantity' | 'what'.
@@ -6187,11 +6315,13 @@ export function exactArithmeticQuestion(request) {
   else if (/^ ?=$/u.test(read.rest)) { strength = 'strong'; asks = 'equals'; }
   else {
     const korean = KOREAN_ARITHMETIC_SUFFIX.exec(read.rest);
-    strength = korean === null ? null : korean[2] !== undefined ? 'strong' : question ? 'weak' : null;
-    if (strength === 'strong') asks = /^(?:얼마|몇)/u.test(korean[2]) ? 'quantity' : 'what';
+    const condition = korean === null ? KOREAN_ARITHMETIC_CONDITION.exec(read.rest) : null;
+    const predicate = korean !== null ? korean[2] : condition?.[1];
+    strength = korean === null && condition === null ? null : predicate !== undefined ? 'strong' : question ? 'weak' : null;
+    if (strength === 'strong') asks = /^(?:얼마|몇)/u.test(predicate) ? 'quantity' : 'what';
     koreanWhat = strength === 'strong' && asks === 'what';
   }
-  if (strength === null) return null;
+  if (strength === null || (opener && strength !== 'strong')) return null;
   const expression = closedArithmeticValue(read.tokens);
   if (expression === null || expression.leadingZero) return null;
   if (expression.ambiguous && !(asks === 'equals' || (asks === 'quantity' && expression.operators === 1) ||

@@ -1,7 +1,7 @@
 {
  "schema": 1,
  "grammar": "os1-closed-arithmetic-v1",
- "about": "Shared vectors for Core's zero-model arithmetic (rcc-runtime.mjs zeroModelArithmetic = pureArithmetic, abstaining on a leading-zero number, ?? exactArithmeticQuestion ?? integerRangeSum). expected is the exact canonical output, or null when Core must abstain and route to the models. Read by openclaw-rcc-exact-arithmetic.test.mjs and OS1ContextTests RCCExactArithmeticVectorsFixture.",
+ "about": "Shared vectors for Core's zero-model arithmetic (rcc-runtime.mjs zeroModelArithmetic = pureArithmetic, abstaining on a leading-zero number, ?? exactArithmeticQuestion ?? integerRangeSum). expected is the exact canonical output, or null when Core must abstain and route to the models. Read by openclaw-rcc-exact-arithmetic.test.mjs and OS1ContextTests RCCExactArithmeticVectorsFixture. Owner 2026-11-13: Korean numerals (Sino-Korean 일..구 with 십 백 천 만 억 조, 영; native 1-99) are read as operands next to an operator word or symbol, and the closed Korean frame takes 뭔데/얼만데/몇인데/뭐임, a conditional copula or 하면 before the predicate, and a closed opener (이게, 이거, 그럼, 그러면, 근데, 야) before a strong question. Hangul-English 원 (one or won) and English number words stay unread.",
  "limits": {
   "input_chars": 160,
   "int_digits": 15,
@@ -81,7 +81,7 @@
   {
    "input": "원플러스원",
    "expected": null,
-   "why": "number word and no digit"
+   "why": "Hangul-English 원 (one or won) is never read; no digit"
   },
   {
    "input": "5-3은?",
@@ -141,7 +141,7 @@
   {
    "input": "what is one plus one?",
    "expected": null,
-   "why": "number words are never read"
+   "why": "English number words are never read"
   },
   {
    "input": "what is 1+1이 뭐야",
@@ -496,12 +496,12 @@
   {
    "input": "원 더하기 원",
    "expected": null,
-   "why": "number words are never read"
+   "why": "원 is one or won: never read"
   },
   {
    "input": "one plus one",
    "expected": null,
-   "why": "number words are never read"
+   "why": "English number words are never read"
   },
   {
    "input": "1 더하기 1은 귀요미",
@@ -947,6 +947,251 @@
    "input": "1⁰부터 10까지 더하면",
    "expected": null,
    "why": "review of 446: a superscript folds into a digit under NFKC (10² would read as 102); the range-sum grammar abstains as exactArithmeticQuestion does"
+  },
+  {
+   "input": "이게 삼백 플러스 삼십이면 뭔데.",
+   "expected": "330",
+   "why": "owner 2026-11-13 (dictated): the incident; 삼십 + the copula 이면 (the round operand), opener 이게, predicate 뭔데"
+  },
+  {
+   "input": "삼백 플러스 삼십이면 뭔데",
+   "expected": "330",
+   "why": "owner 2026-11-13 (dictated): a unit-final numeral before 이면 reads the copula"
+  },
+  {
+   "input": "삼백 플러스 삼십은 얼마야?",
+   "expected": "330",
+   "why": "owner 2026-11-13 (dictated): Sino-Korean numerals with a particle and a quantity predicate"
+  },
+  {
+   "input": "삼백 더하기 삼십이 뭐야?",
+   "expected": "330",
+   "why": "owner 2026-11-13 (dictated): a unit-final numeral before '이 ' reads the subject particle"
+  },
+  {
+   "input": "삼백 플러스 삼십이는?",
+   "expected": "332",
+   "why": "owner 2026-11-13 (dictated): before 는 the longer numeral 삼십이 (32) wins"
+  },
+  {
+   "input": "삼백 플러스 삼십이?",
+   "expected": "332",
+   "why": "owner 2026-11-13 (dictated): before a bare question mark the longer numeral wins"
+  },
+  {
+   "input": "삼백 플러스 삼십오면 얼마야",
+   "expected": "335",
+   "why": "owner 2026-11-13 (dictated): a digit-final numeral takes the vowel copula 면"
+  },
+  {
+   "input": "일 더하기 일은 뭐야?",
+   "expected": "2",
+   "why": "owner 2026-11-13 (dictated): single-syllable Sino numerals"
+  },
+  {
+   "input": "일 더하기 일",
+   "expected": "2",
+   "why": "owner 2026-11-13 (dictated): bare spoken expression, read as the bare digit form is"
+  },
+  {
+   "input": "하나 더하기 하나는?",
+   "expected": "2",
+   "why": "owner 2026-11-13 (dictated): native numerals, weak particle form"
+  },
+  {
+   "input": "열둘 곱하기 셋은 얼마야",
+   "expected": "36",
+   "why": "owner 2026-11-13 (dictated): native compound 열둘"
+  },
+  {
+   "input": "스물다섯 곱하기 넷은 몇이야",
+   "expected": "100",
+   "why": "owner 2026-11-13 (dictated): native compound 스물다섯"
+  },
+  {
+   "input": "일흔 더하기 셋은?",
+   "expected": "73",
+   "why": "owner 2026-11-13 (dictated): native 일흔 is read whole, not as Sino 일"
+  },
+  {
+   "input": "이천이십육 빼기 이천이십사는 뭐야?",
+   "expected": "2",
+   "why": "owner 2026-11-13 (dictated): a word operator is no year span"
+  },
+  {
+   "input": "백 나누기 사는 얼마야",
+   "expected": "25",
+   "why": "owner 2026-11-13 (dictated): a bare unit is one times the unit"
+  },
+  {
+   "input": "십만 더하기 오만은 얼마야",
+   "expected": "150000",
+   "why": "owner 2026-11-13 (dictated): group unit 만"
+  },
+  {
+   "input": "만삼천 더하기 칠천은 얼마야",
+   "expected": "20000",
+   "why": "owner 2026-11-13 (dictated): a bare group then a section"
+  },
+  {
+   "input": "삼백만 나누기 천은?",
+   "expected": "3000",
+   "why": "owner 2026-11-13 (dictated): section before a group"
+  },
+  {
+   "input": "일조 더하기 일조는 얼마야",
+   "expected": "2000000000000",
+   "why": "owner 2026-11-13 (dictated): group unit 조"
+  },
+  {
+   "input": "일억 나누기 만은?",
+   "expected": "10000",
+   "why": "owner 2026-11-13 (dictated): group units 억 and 만"
+  },
+  {
+   "input": "오 더하기 이면 뭐야",
+   "expected": "7",
+   "why": "owner 2026-11-13 (dictated): 이 after an operator is the operand 2"
+  },
+  {
+   "input": "오 더하기 삼십이 더하기 일은?",
+   "expected": "38",
+   "why": "owner 2026-11-13 (dictated): inside the expression the numeral is whole (32)"
+  },
+  {
+   "input": "영 더하기 오는?",
+   "expected": "5",
+   "why": "owner 2026-11-13 (dictated): 영 alone is 0"
+  },
+  {
+   "input": "삼백플러스삼십은?",
+   "expected": "330",
+   "why": "owner 2026-11-13 (dictated): numerals may touch Korean operator words"
+  },
+  {
+   "input": "300 플러스 삼십이면 뭔데",
+   "expected": "330",
+   "why": "owner 2026-11-13 (dictated): digits and numerals mixed"
+  },
+  {
+   "input": "그럼 삼 곱하기 칠은 뭐야?",
+   "expected": "21",
+   "why": "owner 2026-11-13 (dictated): closed opener 그럼 before a strong question"
+  },
+  {
+   "input": "이게 300 플러스 30이면 뭔데",
+   "expected": "330",
+   "why": "owner 2026-11-13: the same frame with digits"
+  },
+  {
+   "input": "야 10 플러스 10이 뭐야?",
+   "expected": "20",
+   "why": "owner 2026-11-13: closed opener 야"
+  },
+  {
+   "input": "100 플러스 100가 뭔데?",
+   "expected": "200",
+   "why": "owner 2026-11-13: casual predicate 뭔데 after a particle"
+  },
+  {
+   "input": "1+1이면 뭐야",
+   "expected": "2",
+   "why": "owner 2026-11-13: conditional copula before the predicate"
+  },
+  {
+   "input": "300 더하기 30 하면 얼마야",
+   "expected": "330",
+   "why": "owner 2026-11-13: 하면 before the predicate"
+  },
+  {
+   "input": "5-3이면 뭔데",
+   "expected": "2",
+   "why": "owner 2026-11-13: the what-is reading of one ASCII '-' between plain integers holds under the conditional too"
+  },
+  {
+   "input": "이게 삼백 플러스 삼십",
+   "expected": null,
+   "why": "owner 2026-11-13 (dictated): an opener needs a written predicate"
+  },
+  {
+   "input": "이게 1+1?",
+   "expected": null,
+   "why": "owner 2026-11-13: an opener with a bare question may ask whether something is 1+1"
+  },
+  {
+   "input": "삼백 플러스 삼십이면?",
+   "expected": null,
+   "why": "owner 2026-11-13 (dictated): a conditional needs a predicate"
+  },
+  {
+   "input": "삼백 플러스 삼십이야",
+   "expected": null,
+   "why": "owner 2026-11-13 (dictated): a copula statement is no question"
+  },
+  {
+   "input": "사과 더하기 배는 뭐야",
+   "expected": null,
+   "why": "owner 2026-11-13 (dictated): 사 inside a word is no numeral"
+  },
+  {
+   "input": "삼사 더하기 오는?",
+   "expected": null,
+   "why": "owner 2026-11-13 (dictated): two digits in a row are no numeral"
+  },
+  {
+   "input": "십백 더하기 오는?",
+   "expected": null,
+   "why": "owner 2026-11-13 (dictated): units must descend"
+  },
+  {
+   "input": "억만 더하기 일은?",
+   "expected": null,
+   "why": "owner 2026-11-13 (dictated): a group needs its own section after another group"
+  },
+  {
+   "input": "천조 더하기 일은?",
+   "expected": null,
+   "why": "owner 2026-11-13 (dictated): past the 15-digit operand cap"
+  },
+  {
+   "input": "마이너스 삼 더하기 오는?",
+   "expected": null,
+   "why": "owner 2026-11-13 (dictated): a word is never a unary minus"
+  },
+  {
+   "input": "천원 더하기 오백원은 얼마야",
+   "expected": null,
+   "why": "owner 2026-11-13 (dictated): a currency unit is outside the grammar"
+  },
+  {
+   "input": "오늘 더하기 내일",
+   "expected": null,
+   "why": "owner 2026-11-13 (dictated): words that only start like numerals"
+  },
+  {
+   "input": "삼백 플러스 삼십이면 뭔데 그리고 요약해줘",
+   "expected": null,
+   "why": "owner 2026-11-13 (dictated): residue after the question"
+  },
+  {
+   "input": "일 더하기 일 다 날려봐",
+   "expected": null,
+   "why": "owner 2026-11-13 (dictated): a routing order, not a question"
+  },
+  {
+   "input": "일부터 십까지 더하면 얼마야?",
+   "expected": null,
+   "why": "owner 2026-11-13 (dictated): range sums read digits only"
+  },
+  {
+   "input": "이게 뭔데",
+   "expected": null,
+   "why": "owner 2026-11-13 (dictated): no expression"
+  },
+  {
+   "input": "삼백 플러스 삼십이라면 뭐야",
+   "expected": "330",
+   "why": "owner 2026-11-13 (dictated): a unit-final numeral before 이라면 reads the copula, as before 이면"
   }
  ]
 }
