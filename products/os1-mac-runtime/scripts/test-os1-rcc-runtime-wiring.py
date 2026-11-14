@@ -1980,4 +1980,32 @@ check('AttemptLatencyTrace.beginSubmission()\n    let owner = try loadCurrentOwn
       and 'defer { AttemptLatencyTrace.finish(executionID: id, sequence: 1, provider: "rcc_host") }' in MAIN
       and 'AttemptLatencyTrace.mark("gateway_ready")' in CLIENT and 'AttemptLatencyTrace.mark("submitted")' in CLIENT,
       "the host records where the seconds before Core sees the task go (timings only)")
+# 2026-11-14 latency, round 2: an observed run keeps one official-SDK client
+# for all its calls instead of loading the whole CLI per call. The request and
+# token stay out of argv, rejections keep the CLI's shape, a call the worker
+# never read goes to the CLI once, and only runBlocking uses a worker.
+check("sdk.callGatewayFromCli(call.method, {expectUrl: url, timeout: call.timeout, json: true, expectFinal: false}" in CLIENT
+      and "params, {defaultTimeoutMs: 10000, sharedStateMode: 'read-only'})" in CLIENT
+      and "sdk.isGatewayClientRequestError(error) ? {ok: false, error: {type: 'gateway_request_error'," in CLIENT
+      and 'appendingPathComponent("dist/plugin-sdk/gateway-runtime.js")' in CLIENT
+      and "fs.writeFileSync(process.env.OS1_RCC_RPC_READY, 'ready\\n', {flag: 'wx', mode: 0o600});" in CLIENT
+      and CLIENT.index("fs.writeFileSync(process.env.OS1_RCC_RPC_READY") < CLIENT.index("for await (const line of readline.createInterface(")
+      and "{flag: 'wx', mode: 0o600}" in CLIENT and 'guard line.count <= 512, process.isRunning else { return false }' in CLIENT
+      and "fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0" in CLIENT,
+      "the run's client calls the CLI's own SDK function, keeps private files and exact rejections, and marks when it can read calls")
+check("workers.retire() // stopped before its `ready` is read below\n            guard worker.ready else { workers.disable(); return nil }" in CLIENT
+      and "// No worker, or one that certainly never read this call: the CLI below." in CLIENT
+      and CLIENT.count("workers: workers") >= 8 and CLIENT.count("RPCWorkers()") == 1
+      and "let workers: RPCWorkers? = rpcWorkersEnabled(fixture: fixture) ? RPCWorkers() : nil" in CLIENT
+      and "throw unsuccessfulCall(call.appendingPathComponent(\"stdout.json\"))" in CLIENT,
+      "a call the worker never read goes to the CLI once; only an observed run uses a worker")
+check("if let known = hashedFiles.hash(url.path, identity: identity) { return known }" in CLIENT
+      and "if fstat(fd, &after) == 0, fileIdentity(after) == identity {" in CLIENT
+      and "Int64(info.st_ctimespec.tv_sec), Int64(info.st_ctimespec.tv_nsec)]" in CLIENT
+      and "var poll: TimeInterval = 0.5" in CLIENT,
+      "installed files are re-hashed when their identity changes, and the observer looks twice a second")
+check('if CommandLine.arguments.contains("--rpc-worker") { RCCRuntimeGatewayClient.offlineFixtureUsesRPCWorker = true }' in CLIENT_FIXTURE
+      and "sys.argv[1]=='fixture-rpc-worker'" in CLIENT_FIXTURE
+      and 'try require(fallbackCounts["worker_load_fails"] == 1 && fallbackCounts["worker_load_hangs"] == 1,' in CLIENT_FIXTURE,
+      "the offline client suite runs through the worker too, and a worker that never loaded falls back exactly once")
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

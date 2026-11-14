@@ -103,7 +103,10 @@ enum RCCRuntimeGatewayClient {
     private struct Limits {
         var rpc: TimeInterval = 15
         var ready: TimeInterval = RCCRuntimeGatewayClient.startupReadinessBudget
-        var poll: TimeInterval = 1
+        // Build 449 latency (2026-11-14): a status read through the run's
+        // worker costs tens of milliseconds, so the observer looks twice a
+        // second. The answer showed up to 1 s late after Core finished.
+        var poll: TimeInterval = 0.5
         var observe: TimeInterval = 86_520
     }
     private static let maximumResponseBytes = 8_388_608
@@ -121,6 +124,98 @@ enum RCCRuntimeGatewayClient {
       '--json', '--expect-url', process.env.OS1_RCC_RPC_URL, '--timeout', process.env.OS1_RCC_RPC_TIMEOUT];
     await import(pathToFileURL(entry).href);
     """
+    // Build 449 latency (2026-11-14). The official CLI loads its whole command
+    // tree for every `gateway call`: 1-3 s per call on this Mac, while the
+    // Gateway answers in 10-250 ms. An observed run instead keeps ONE client
+    // process. It imports the public function the CLI's call command runs
+    // (`callGatewayFromCli`, openclaw/plugin-sdk/gateway-runtime) with that
+    // command's own options and takes the run's calls one at a time. Each call
+    // keeps the CLI's private call directory, params file, JSON output bytes and
+    // exit status; the request and the token still never enter argv. Only an
+    // authenticated request error is written as `gateway_request_error`, as the
+    // CLI's formatter writes it; anything else is a failure. `ready` is written
+    // before the first line is read: a worker without it never took a call.
+    private static let rpcWorkerShim = #"""
+    import fs from 'node:fs'; import path from 'node:path'; import readline from 'node:readline';
+    import {pathToFileURL} from 'node:url';
+    const sdk = await import(pathToFileURL(process.env.OS1_RCC_RPC_SDK).href);
+    const owner = process.env.OS1_RCC_RPC_OWNER_DIRECTORY, url = process.env.OS1_RCC_RPC_URL;
+    const methods = new Set(process.env.OS1_RCC_RPC_METHODS.split(','));
+    fs.writeFileSync(process.env.OS1_RCC_RPC_READY, 'ready\n', {flag: 'wx', mode: 0o600});
+    for await (const line of readline.createInterface({input: process.stdin, crlfDelay: Infinity})) {
+      const call = JSON.parse(line);
+      if (typeof call.directory !== 'string' || path.dirname(call.directory) !== owner ||
+          !/^rpc-[0-9A-F-]{36}$/.test(path.basename(call.directory)) || !methods.has(call.method) ||
+          typeof call.timeout !== 'string' || !/^[1-9][0-9]{0,8}$/.test(call.timeout)) process.exit(3);
+      let status = 1, value;
+      try {
+        const params = JSON.parse(fs.readFileSync(path.join(call.directory, 'params.json'), 'utf8'));
+        value = await sdk.callGatewayFromCli(call.method, {expectUrl: url, timeout: call.timeout, json: true, expectFinal: false},
+          params, {defaultTimeoutMs: 10000, sharedStateMode: 'read-only'});
+        status = 0;
+      } catch (error) {
+        value = sdk.isGatewayClientRequestError(error) ? {ok: false, error: {type: 'gateway_request_error',
+          code: error.gatewayCode, message: error.message, ...(error.details !== undefined ? {details: error.details} : {}),
+          retryable: error.retryable, ...(error.retryAfterMs !== undefined ? {retryAfterMs: error.retryAfterMs} : {})}}
+          : {ok: false, error: {type: 'os1_rpc_worker_call_failed'}};
+      }
+      fs.writeFileSync(path.join(call.directory, 'stdout.json'), JSON.stringify(value, undefined, 2) + '\n', {flag: 'wx', mode: 0o600});
+      fs.writeFileSync(path.join(call.directory, 'exit.json'), JSON.stringify({status}) + '\n', {flag: 'wx', mode: 0o600});
+    }
+    process.exit(0);
+    """#
+    /// One observed run's persistent SDK client (`rpcWorkerShim`). Only that
+    /// run's observer thread uses it, one call at a time.
+    private final class RPCWorker {
+        let owner: Owner
+        let process: Process
+        let input: FileHandle
+        let directory: URL
+        private var readyObserved = false
+        init(owner: Owner, process: Process, input: FileHandle, directory: URL) {
+            self.owner = owner; self.process = process; self.input = input; self.directory = directory
+        }
+        /// The SDK loaded. Until then the worker has read no call.
+        var ready: Bool {
+            if !readyObserved {
+                var info = stat()
+                readyObserved = lstat(directory.appendingPathComponent("ready").path, &info) == 0
+            }
+            return readyObserved
+        }
+        var errorBytes: Int { RCCRuntimeGatewayClient.fileSize(directory.appendingPathComponent("stderr.txt")) }
+        var outputBytes: Int { RCCRuntimeGatewayClient.fileSize(directory.appendingPathComponent("stdout.txt")) + errorBytes }
+        /// One line below PIPE_BUF: the pipe takes it whole or not at all.
+        func take(_ line: Data) -> Bool {
+            guard line.count <= 512, process.isRunning else { return false }
+            do { try input.write(contentsOf: line); return true } catch { return false }
+        }
+        func stop() {
+            try? input.close(); RCCRuntimeGatewayClient.stopChild(process)
+            let end = Date().addingTimeInterval(1)
+            while process.isRunning && Date() < end { Thread.sleep(forTimeInterval: 0.01) }
+        }
+        /// End of the run: its input closes and it exits by itself.
+        func finish() { try? input.close() }
+    }
+    private final class RPCWorkers {
+        var current: RPCWorker?
+        private(set) var disabled = false
+        func retire() { current?.stop(); current = nil }
+        /// A worker that could not load the SDK: this run uses the CLI.
+        func disable() { retire(); disabled = true }
+        func close() { current?.finish(); current = nil }
+    }
+    #if RCC_CLIENT_STANDALONE
+    /// The offline fixture runs its whole suite once per transport.
+    nonisolated(unsafe) static var offlineFixtureUsesRPCWorker = false
+    #endif
+    private static func rpcWorkersEnabled(fixture: Bool) -> Bool {
+        #if RCC_CLIENT_STANDALONE
+        if fixture { return offlineFixtureUsesRPCWorker }
+        #endif
+        return !fixture
+    }
 
     struct ReadinessReceipt: Encodable, Sendable {
         let schema = 1
@@ -526,9 +621,13 @@ enum RCCRuntimeGatewayClient {
         guard !cancellation() else { throw CancellationError() }
         let paths = Paths(root: root)
         if !fixture { try checkInstallerMaintenance(root: root) }
+        // This run's calls share one SDK client; it loads beside ensureGateway.
+        let workers: RPCWorkers? = rpcWorkersEnabled(fixture: fixture) ? RPCWorkers() : nil
+        defer { workers?.close() }
+        if let workers { prestartRPCWorker(workers, configuration: configuration, paths: paths, fixture: fixture) }
         let owner = try ensureGateway(configuration: configuration, paths: paths, limits: limits,
                                       fixture: fixture, readinessWitnessEnabled: readinessWitnessEnabled,
-                                      allowTaskWitnessReuse: true, cancelled: cancellation)
+                                      allowTaskWitnessReuse: true, workers: workers, cancelled: cancellation)
         AttemptLatencyTrace.mark("gateway_ready")
         let query = try JSONSerialization.data(withJSONObject: ["schema": 1, "task_id": binding.id], options: [.sortedKeys])
         var last: Snapshot?
@@ -537,7 +636,8 @@ enum RCCRuntimeGatewayClient {
         if !fixture { try checkInstallerMaintenance(root: root) }
         do {
             let raw = try rpc("os1.rcc.submit", parameters: request, owner: owner,
-                              configuration: configuration, paths: paths, timeout: limits.rpc, fixture: fixture)
+                              configuration: configuration, paths: paths, timeout: limits.rpc, fixture: fixture,
+                              workers: workers)
             last = try snapshot(raw, id: binding.id, requestSHA256: binding.hash, minimumRevision: 0)
             AttemptLatencyTrace.mark("submitted")
             // Core's positive submit acknowledgement attests admission of the
@@ -553,7 +653,8 @@ enum RCCRuntimeGatewayClient {
             // Submission may have been accepted before transport loss. Reconcile
             // the exact task; if this also fails, preserve all state and stop observing.
             let raw = try rpc("os1.rcc.status", parameters: query, owner: owner,
-                              configuration: configuration, paths: paths, timeout: limits.rpc, fixture: fixture)
+                              configuration: configuration, paths: paths, timeout: limits.rpc, fixture: fixture,
+                              workers: workers)
             last = try snapshot(raw, id: binding.id, requestSHA256: binding.hash, minimumRevision: 0)
         }
         var emittedRevision = -1
@@ -569,7 +670,7 @@ enum RCCRuntimeGatewayClient {
             do {
                 let raw = try rpc("os1.rcc.cancel", parameters: query, owner: owner,
                     configuration: configuration, paths: paths, timeout: limits.rpc, fixture: fixture,
-                    hardDeadline: deadline())
+                    hardDeadline: deadline(), workers: workers)
                 return try snapshot(raw, id: binding.id, requestSHA256: binding.hash, minimumRevision: minimumRevision)
             } catch {
                 guard recoverableObservation(error) else { throw error }
@@ -579,7 +680,8 @@ enum RCCRuntimeGatewayClient {
         func statusOnce(minimumRevision: Int, interruptible: Bool) throws -> Snapshot {
             let raw = try rpc("os1.rcc.status", parameters: query, owner: owner,
                 configuration: configuration, paths: paths, timeout: limits.rpc, fixture: fixture,
-                hardDeadline: deadline(), cancelled: { interruptible && cancellation() && !cancellationSent })
+                hardDeadline: deadline(), workers: workers,
+                cancelled: { interruptible && cancellation() && !cancellationSent })
             return try snapshot(raw, id: binding.id, requestSHA256: binding.hash, minimumRevision: minimumRevision)
         }
         func observe(minimumRevision: Int) throws -> Snapshot {
@@ -701,7 +803,7 @@ enum RCCRuntimeGatewayClient {
 
     private static func ensureGateway(configuration: Configuration, paths: Paths, limits: Limits,
                                       fixture: Bool, readinessWitnessEnabled: Bool = enableTaskReadinessWitness,
-                                      allowTaskWitnessReuse: Bool = false,
+                                      allowTaskWitnessReuse: Bool = false, workers: RPCWorkers? = nil,
                                       cancelled: () -> Bool) throws -> Owner {
         // Lock contention, owner launch and every health observer share ONE
         // readiness ceiling; taking the lock must not restart the clock.
@@ -750,7 +852,7 @@ enum RCCRuntimeGatewayClient {
                 // still starting. Wait for its readiness, never spawn another.
                 try awaitReadiness(previous, configuration: configuration, paths: paths,
                     limits: limits, deadline: readinessDeadline, fixture: fixture, cancelled: cancelled, existing: true,
-                    recordWitness: readinessWitnessEnabled)
+                    recordWitness: readinessWitnessEnabled, workers: workers)
                 return previous
             }
             // Only a proved-dead PID permits a replacement. A PID reused by an
@@ -818,13 +920,14 @@ enum RCCRuntimeGatewayClient {
         }
         try awaitReadiness(owner, configuration: configuration, paths: paths,
             limits: limits, deadline: readinessDeadline, fixture: fixture, cancelled: cancelled, existing: false,
-            recordWitness: readinessWitnessEnabled)
+            recordWitness: readinessWitnessEnabled, workers: workers)
         return owner
     }
 
     private static func awaitReadiness(_ owner: Owner, configuration: Configuration, paths: Paths,
                                        limits: Limits, deadline: Date, fixture: Bool, cancelled: () -> Bool,
-                                       existing: Bool, recordWitness: Bool = false) throws {
+                                       existing: Bool, recordWitness: Bool = false,
+                                       workers: RPCWorkers? = nil) throws {
         var retryDelay: TimeInterval = 0.25
         while Date() < deadline {
             guard !cancelled() else { throw CancellationError() }
@@ -834,7 +937,7 @@ enum RCCRuntimeGatewayClient {
             do {
                 if try health(owner, configuration: configuration, paths: paths,
                     timeout: min(3, limits.rpc), readinessDeadline: deadline,
-                    fixture: fixture, cancelled: cancelled), Date() < deadline {
+                    fixture: fixture, workers: workers, cancelled: cancelled), Date() < deadline {
                     if recordWitness { recordReadinessWitness(owner) }
                     return
                 }
@@ -911,17 +1014,19 @@ enum RCCRuntimeGatewayClient {
         return env
     }
     private static func health(_ owner: Owner, configuration: Configuration, paths: Paths, timeout: TimeInterval,
-                               readinessDeadline: Date, fixture: Bool, cancelled: () -> Bool) throws -> Bool {
+                               readinessDeadline: Date, fixture: Bool, workers: RPCWorkers? = nil,
+                               cancelled: () -> Bool) throws -> Bool {
         let data = try rpc("health", parameters: Data("{}".utf8), owner: owner,
                            configuration: configuration, paths: paths, timeout: timeout, fixture: fixture,
                            cliBootstrapAllowance: readinessCLIBootstrapAllowance,
-                           hardDeadline: readinessDeadline, cancelled: cancelled)
+                           hardDeadline: readinessDeadline, workers: workers, cancelled: cancelled)
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
         return object["ok"] as? Bool == true && object["status"] as? String != "starting"
     }
     private static func rpc(_ method: String, parameters: Data, owner: Owner,
                             configuration: Configuration, paths: Paths, timeout: TimeInterval, fixture: Bool,
                             cliBootstrapAllowance: TimeInterval = 0, hardDeadline: Date? = nil,
+                            workers: RPCWorkers? = nil,
                             cancelled: () -> Bool = { false }) throws -> Data {
         var transportReturned = false
         defer { if !transportReturned { invalidateReadinessWitness(owner) } }
@@ -938,6 +1043,18 @@ enum RCCRuntimeGatewayClient {
         try createPrivateDirectory(call)
         let params = call.appendingPathComponent("params.json")
         try writePrivate(parameters, to: params)
+        if let workers {
+            guard !cancelled() else { throw CancellationError() }
+            guard boundedObserverDeadline == nil || Date() < boundedObserverDeadline! else { throw Failure.rpcTimeout }
+            if let worker = rpcWorker(workers, owner: owner, configuration: configuration, paths: paths, fixture: fixture),
+               let result = try rpcThroughWorker(worker, workers: workers, method: method, call: call, timeout: timeout,
+                   boundedObserverDeadline: boundedObserverDeadline, hardDeadline: hardDeadline, cancelled: cancelled) {
+                try? FileManager.default.removeItem(at: params)
+                transportReturned = true
+                return result
+            }
+            // No worker, or one that certainly never read this call: the CLI below.
+        }
         var env = try processEnvironment(configuration, paths: paths, owner: owner)
         env["OS1_RCC_RPC_ENTRY"] = configuration.identity.entryPath
         env["OS1_RCC_RPC_METHOD"] = method
@@ -964,12 +1081,7 @@ enum RCCRuntimeGatewayClient {
         guard !process.isRunning else { stopChild(process); throw Failure.rpcTimeout }
         guard hardDeadline == nil || Date() < processDeadline else { throw Failure.rpcTimeout }
         guard process.terminationReason == .exit, process.terminationStatus == 0 else {
-            if let bytes = try? readPrivate(call.appendingPathComponent("stdout.json"), maximum: maximumResponseBytes),
-               let failure = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-               failure["ok"] as? Bool == false,
-               let detail = failure["error"] as? [String: Any],
-               detail["type"] as? String == "gateway_request_error" { throw Failure.rpcRejected }
-            throw Failure.rpcFailed
+            throw unsuccessfulCall(call.appendingPathComponent("stdout.json"))
         }
         let result = try readPrivate(call.appendingPathComponent("stdout.json"), maximum: maximumResponseBytes)
         // Keep failed/uncertain RPC payloads for reconciliation; successful RPC
@@ -977,6 +1089,120 @@ enum RCCRuntimeGatewayClient {
         try? FileManager.default.removeItem(at: params)
         transportReturned = true
         return result
+    }
+    /// An unsuccessful call is an authenticated rejection only when its JSON
+    /// says so; anything else is an ambiguous transport failure.
+    private static func unsuccessfulCall(_ output: URL) -> Failure {
+        if let bytes = try? readPrivate(output, maximum: maximumResponseBytes),
+           let failure = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+           failure["ok"] as? Bool == false,
+           let detail = failure["error"] as? [String: Any],
+           detail["type"] as? String == "gateway_request_error" { return .rpcRejected }
+        return .rpcFailed
+    }
+    /// The run's worker for this exact owner, started on first use. One that
+    /// stopped after loading is replaced; one that never loaded the SDK sends
+    /// the rest of the run to the CLI.
+    private static func rpcWorker(_ workers: RPCWorkers, owner: Owner, configuration: Configuration,
+                                  paths: Paths, fixture: Bool) -> RPCWorker? {
+        guard !workers.disabled else { return nil }
+        if let current = workers.current {
+            if current.owner == owner, current.process.isRunning, current.outputBytes <= 1_048_576 { return current }
+            // Only a worker that stopped by itself before loading turns the run back.
+            let neverLoaded = !current.process.isRunning && !current.ready
+            workers.retire()
+            if neverLoaded { workers.disable(); return nil }
+        }
+        guard let started = try? startRPCWorker(owner: owner, configuration: configuration, paths: paths, fixture: fixture) else {
+            workers.disable(); return nil
+        }
+        workers.current = started
+        return started
+    }
+    private static func startRPCWorker(owner: Owner, configuration: Configuration, paths: Paths,
+                                       fixture: Bool) throws -> RPCWorker {
+        let ownerDirectory = URL(fileURLWithPath: owner.directory)
+        // The public SDK entry of the same pinned OpenClaw package as the CLI.
+        let sdk = URL(fileURLWithPath: configuration.identity.entryPath).deletingLastPathComponent()
+            .appendingPathComponent("dist/plugin-sdk/gateway-runtime.js")
+        var info = stat()
+        guard fixture || (lstat(sdk.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG) else { throw Failure.identityMismatch }
+        let directory = ownerDirectory.appendingPathComponent("rpc-worker-\(UUID().uuidString)", isDirectory: true)
+        try createPrivateDirectory(directory)
+        var env = try processEnvironment(configuration, paths: paths, owner: owner)
+        env["OS1_RCC_RPC_SDK"] = sdk.path
+        env["OS1_RCC_RPC_URL"] = "ws://127.0.0.1:\(owner.port)"
+        env["OS1_RCC_RPC_OWNER_DIRECTORY"] = ownerDirectory.path
+        env["OS1_RCC_RPC_METHODS"] = methodSet.sorted().joined(separator: ",")
+        env["OS1_RCC_RPC_READY"] = directory.appendingPathComponent("ready").path
+        let input = Pipe()
+        // A stopped worker makes the write fail; it must not signal this process.
+        guard fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else { throw Failure.privateStateInvalid }
+        let process = try launch(configuration.identity.nodePath,
+            arguments: fixture ? [configuration.identity.entryPath, "fixture-rpc-worker"] : ["--input-type=module", "--eval", rpcWorkerShim],
+            environment: env, workspace: paths.workspace,
+            out: directory.appendingPathComponent("stdout.txt"), err: directory.appendingPathComponent("stderr.txt"),
+            input: input.fileHandleForReading)
+        AttemptLatencyTrace.mark("rpc_worker_started")
+        return RPCWorker(owner: owner, process: process, input: input.fileHandleForWriting, directory: directory)
+    }
+    /// Starts the run's worker for the recorded owner while ensureGateway runs
+    /// its own checks, after the identity check every call makes. The worker
+    /// only loads the SDK: a call reaches it only after that call's regular
+    /// checks, and it serves no other owner.
+    private static func prestartRPCWorker(_ workers: RPCWorkers, configuration: Configuration, paths: Paths, fixture: Bool) {
+        guard (try? verifyInstalled(configuration.identity)) != nil,
+              !FileManager.default.fileExists(atPath: paths.startupIntent.path),
+              FileManager.default.fileExists(atPath: paths.metadata.path),
+              let bytes = try? readPrivate(paths.metadata, maximum: 16_384),
+              let owner = try? JSONDecoder().decode(Owner.self, from: bytes),
+              (try? validateOwnerPath(owner, paths: paths)) != nil,
+              let identity = try? identitySHA256(configuration.identity), owner.identitySHA256 == identity,
+              let environment = try? JSONSerialization.data(withJSONObject: configuration.bridgeEnvironment, options: [.sortedKeys]),
+              owner.configurationSHA256 == sha256(configuration.baseConfig + environment),
+              processMatches(owner, nodePath: configuration.identity.nodePath, fixture: fixture) else { return }
+        _ = rpcWorker(workers, owner: owner, configuration: configuration, paths: paths, fixture: fixture)
+    }
+    /// One call through the worker. Nil only when the worker certainly never
+    /// read it (its pipe refused the line, or it stopped before `ready`): the
+    /// caller then makes the call once with the CLI. Never sent twice.
+    private static func rpcThroughWorker(_ worker: RPCWorker, workers: RPCWorkers, method: String, call: URL,
+                                         timeout: TimeInterval, boundedObserverDeadline: Date?, hardDeadline: Date?,
+                                         cancelled: () -> Bool) throws -> Data? {
+        guard let request = try? JSONSerialization.data(withJSONObject: ["directory": call.path, "method": method,
+                  "timeout": String(Int(timeout * 1000))], options: [.sortedKeys]),
+              worker.take(request + Data("\n".utf8)) else {
+            workers.retire()
+            if !worker.ready { workers.disable() }
+            return nil
+        }
+        let output = call.appendingPathComponent("stdout.json"), done = call.appendingPathComponent("exit.json")
+        func finished() -> Bool { var info = stat(); return lstat(done.path, &info) == 0 }
+        let errorStart = worker.errorBytes
+        // The CLI's own watchdog: the shared readiness deadline, else timeout + 2.
+        let deadline = boundedObserverDeadline ?? Date().addingTimeInterval(timeout + 2)
+        while !finished() && worker.process.isRunning && Date() < deadline {
+            if cancelled() { workers.retire(); throw CancellationError() }
+            if fileSize(output) > maximumResponseBytes || worker.errorBytes - errorStart > 1_048_576 {
+                workers.retire(); throw Failure.rpcFailed
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        if !finished() {
+            let timedOut = worker.process.isRunning
+            workers.retire() // stopped before its `ready` is read below
+            guard worker.ready else { workers.disable(); return nil }
+            if timedOut { throw Failure.rpcTimeout }
+            throw unsuccessfulCall(output)
+        }
+        guard hardDeadline == nil || Date() < deadline else { throw Failure.rpcTimeout }
+        guard let marker = try? readPrivate(done, maximum: 64),
+              let object = try? JSONSerialization.jsonObject(with: marker) as? [String: Any], object.count == 1,
+              let status = object["status"] as? Int, status == 0 || status == 1 else {
+            workers.retire(); throw Failure.rpcFailed
+        }
+        guard status == 0 else { throw unsuccessfulCall(output) }
+        return try readPrivate(output, maximum: maximumResponseBytes)
     }
 
     private static func readinessWitnessURL(_ owner: Owner) -> URL {
@@ -1187,7 +1413,10 @@ enum RCCRuntimeGatewayClient {
         throw Failure.gatewayStartFailed
     }
     private static func launch(_ executable: String, arguments: [String], environment: [String: String],
-                               workspace: URL, out: URL, err: URL, qualityOfService: QualityOfService? = nil) throws -> Process {
+                               workspace: URL, out: URL, err: URL, qualityOfService: QualityOfService? = nil,
+                               input: FileHandle? = nil) throws -> Process {
+        // The child's copy is the only reader left once it runs.
+        defer { try? input?.close() }
         let outFD = open(out.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
         guard outFD >= 0 else { throw Failure.privateStateInvalid }
         let errFD = open(err.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
@@ -1199,7 +1428,7 @@ enum RCCRuntimeGatewayClient {
         // gateway/model worker launch keeps its existing scheduling policy.
         if let qualityOfService { process.qualityOfService = qualityOfService }
         process.environment = environment; process.currentDirectoryURL = workspace
-        process.standardOutput = outHandle; process.standardError = errHandle; process.standardInput = FileHandle.nullDevice
+        process.standardOutput = outHandle; process.standardError = errHandle; process.standardInput = input ?? FileHandle.nullDevice
         try process.run(); try? outHandle.close(); try? errHandle.close()
         return process
     }
@@ -1211,14 +1440,44 @@ enum RCCRuntimeGatewayClient {
         if process.isRunning { _ = kill(process.processIdentifier, SIGKILL) }
     }
     private static func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+    /// Build 449 latency (2026-11-14): every status read re-hashed node, the
+    /// CLI and the bridge (~180 MB). This process re-reads an installed file
+    /// only when its identity changed since this process hashed it: device,
+    /// inode, size and the nanosecond modification and change times, taken
+    /// from the same open descriptor before and after the read. Any write,
+    /// replacement or metadata change moves the change time, so a changed
+    /// install still fails closed. Each new process hashes everything again.
+    private final class HashedFiles: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [String: (identity: [Int64], hash: String)] = [:]
+        func hash(_ path: String, identity: [Int64]) -> String? {
+            lock.withLock { entries[path].flatMap { $0.identity == identity ? $0.hash : nil } }
+        }
+        func record(_ path: String, identity: [Int64], hash: String) {
+            lock.withLock { entries[path] = (identity, hash) }
+        }
+    }
+    private static let hashedFiles = HashedFiles()
+    private static func fileIdentity(_ info: stat) -> [Int64] {
+        [Int64(info.st_dev), Int64(bitPattern: info.st_ino), Int64(info.st_size),
+         Int64(info.st_mtimespec.tv_sec), Int64(info.st_mtimespec.tv_nsec),
+         Int64(info.st_ctimespec.tv_sec), Int64(info.st_ctimespec.tv_nsec)]
+    }
     private static func fileHash(_ url: URL) throws -> String {
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW)
         guard fd >= 0 else { throw Failure.identityMismatch }; defer { _ = close(fd) }
         var info = stat(); guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { throw Failure.identityMismatch }
+        let identity = fileIdentity(info)
+        if let known = hashedFiles.hash(url.path, identity: identity) { return known }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
         var hash = SHA256()
         while let bytes = try handle.read(upToCount: 1_048_576), !bytes.isEmpty { hash.update(data: bytes) }
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+        let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
+        var after = stat()
+        if fstat(fd, &after) == 0, fileIdentity(after) == identity {
+            hashedFiles.record(url.path, identity: identity, hash: digest)
+        }
+        return digest
     }
     private static func createPrivateDirectory(_ url: URL) throws {
         if mkdir(url.path, 0o700) != 0, errno != EEXIST { throw Failure.privateStateInvalid }

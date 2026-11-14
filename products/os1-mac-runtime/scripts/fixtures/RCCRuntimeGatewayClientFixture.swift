@@ -333,6 +333,8 @@ struct RCCRuntimeGatewayClientFixture {
             if passed { try? fm.removeItem(at: root) }
             else { print("Offline fixture failure evidence preserved privately: " + root.path) }
         }
+        // The same suite through the run's persistent client (build 449 latency).
+        if CommandLine.arguments.contains("--rpc-worker") { RCCRuntimeGatewayClient.offlineFixtureUsesRPCWorker = true }
         if CommandLine.arguments.contains("--owner-correction-only") { try ownerCorrectionFixture(root: root); passed = true; return }
         try resourceProjectionFixture(root: root)
         if CommandLine.arguments.contains("--resource-projection-only") { passed = true; return }
@@ -357,7 +359,31 @@ struct RCCRuntimeGatewayClientFixture {
             (root/'ready').write_text('ready')
             listener=socket.socket(); listener.bind(('127.0.0.1',int(sys.argv[-1]))); listener.listen()
             while True: time.sleep(.1)
+        if len(sys.argv)>1 and sys.argv[1]=='fixture-rpc-worker':
+            # The run's persistent client: each line is one call, answered by
+            # the same one-shot fake below, with its output and exit status.
+            import subprocess,signal
+            starts=root/'rpc-workers.json'; write(starts,(read(starts) if starts.exists() else 0)+1)
+            if (root/'worker-load-fails').exists(): sys.exit(1)
+            if (root/'worker-load-hangs').exists(): time.sleep(30)
+            child=[None]
+            def stop(*_):
+                if child[0] is not None and child[0].poll() is None: child[0].kill()
+                os._exit(0)
+            signal.signal(signal.SIGTERM,stop)
+            def private(p): return os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+            os.close(private(os.environ['OS1_RCC_RPC_READY']))
+            for line in sys.stdin:
+                call=json.loads(line); d=pathlib.Path(call['directory'])
+                served=root/'rpc-worker-calls.json'; write(served,(read(served) if served.exists() else 0)+1)
+                env=dict(os.environ,OS1_RCC_RPC_METHOD=call['method'],OS1_RCC_RPC_PARAMS=str(d/'params.json'))
+                out=private(str(d/'stdout.json'))
+                child[0]=subprocess.Popen([sys.executable,sys.argv[0],'fixture-rpc'],env=env,stdout=out); os.close(out)
+                code=child[0].wait()
+                done=private(str(d/'exit.json')); os.write(done,json.dumps({'status':0 if code==0 else 1}).encode()); os.close(done)
+            sys.exit(0)
         method=os.environ['OS1_RCC_RPC_METHOD']
+        calls=root/'rpc-calls.json'; write(calls,(read(calls) if calls.exists() else 0)+1)
         params=read(pathlib.Path(os.environ['OS1_RCC_RPC_PARAMS']))
         audit=root/'argv.json'; write(audit,sys.argv)
         if method=='health':
@@ -600,6 +626,24 @@ struct RCCRuntimeGatewayClientFixture {
             "default OFF created witness artifacts")
         try runWitness("witness_first", expectedHealth: 1)
         try runWitness("witness_reused", expectedHealth: 0)
+        if RCCRuntimeGatewayClient.offlineFixtureUsesRPCWorker {
+            // A worker that cannot load the SDK, or hangs before loading, never
+            // read the call: it goes to the one-shot CLI once, never twice.
+            let workerStarts = try JSONDecoder().decode(Int.self, from: Data(contentsOf: privateRoot.appendingPathComponent("rpc-workers.json")))
+            try require(workerStarts > 0, "runs did not use their worker")
+            for (marker, id) in [("worker-load-fails", "worker_load_fails"), ("worker-load-hangs", "worker_load_hangs")] {
+                let flag = privateRoot.appendingPathComponent(marker)
+                try Data("fixture".utf8).write(to: flag)
+                let answer = try RCCRuntimeGatewayClient.runForOfflineFixture(request: request(id),
+                    configuration: configuration, root: privateRoot, readinessWitnessEnabled: true)
+                try fm.removeItem(at: flag)
+                try require(try state(answer) == "returned_unverified", "worker fallback lost the answer: " + id)
+            }
+            let fallbackCounts = try JSONSerialization.jsonObject(with: Data(contentsOf: privateRoot.appendingPathComponent("submits.json"))) as! [String: Int]
+            try require(fallbackCounts["worker_load_fails"] == 1 && fallbackCounts["worker_load_hangs"] == 1,
+                "a worker fallback submitted twice")
+            try require(fm.fileExists(atPath: witnessPath.path), "a worker fallback revoked the readiness witness")
+        }
         let warmHealth = try healthCount()
         try refreshWitness()
         try require(try healthCount() == warmHealth + 1, "explicit warm reused stale health")
@@ -980,7 +1024,16 @@ struct RCCRuntimeGatewayClientFixture {
             throw NSError(domain: "fixture", code: 1, userInfo: [NSLocalizedDescriptionKey: "mutated module accepted"])
         } catch RCCRuntimeGatewayClient.Failure.identityMismatch { }
         try require(progress == ["running", "returned_unverified"], "progress not monotonic exact task snapshots")
+        if RCCRuntimeGatewayClient.offlineFixtureUsesRPCWorker {
+            // Fallback is the exception: the observed runs' calls went through workers.
+            let served = try JSONDecoder().decode(Int.self, from: Data(contentsOf: privateRoot.appendingPathComponent("rpc-worker-calls.json")))
+            let total = try JSONDecoder().decode(Int.self, from: Data(contentsOf: privateRoot.appendingPathComponent("rpc-calls.json")))
+            try require(served * 2 >= total, "workers served \(served) of \(total) calls")
+            print("RCC run client: workers served \(served) of \(total) fake calls (the rest are one-shot warm/status/quiesce/correct or fallbacks)")
+        }
         passed = true
-        print("RCC Runtime Gateway client: offline fake-transport checks PASS; same-task observer timeout/terminal/Stop/source/revision/rejection/owner/budget gates PASS; hosted/model calls 0; live task state untouched")
+        print("RCC Runtime Gateway client: offline fake-transport checks PASS" +
+              (RCCRuntimeGatewayClient.offlineFixtureUsesRPCWorker ? " through the run's persistent client (worker load failure/hang fall back once)" : "") +
+              "; same-task observer timeout/terminal/Stop/source/revision/rejection/owner/budget gates PASS; hosted/model calls 0; live task state untouched")
     }
 }
