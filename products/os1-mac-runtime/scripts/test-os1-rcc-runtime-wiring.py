@@ -2039,6 +2039,28 @@ check('if customStorageRoot == nil { MainStallProbe.shared.begin(submission.id) 
       and 'if now.timeIntervalSince(sent) >= 0.4 {' in PROBE and '"main-stalls.jsonl"' in PROBE
       and 'Timings\n/// and section names only, never conversation text.' in PROBE,
       "the App records main-actor stalls during a live run with the sections they fell in (timings only)")
+# 2026-11-14: a stall also records up to three samples of the main thread's
+# stack. The sampler copies everything it needs before suspending the main
+# thread, writes only into a buffer allocated once, takes no lock and looks
+# no symbol up while it is suspended, and always resumes it.
+suspended = PROBE[PROBE.index("guard thread_suspend(thread) == KERN_SUCCESS else { return 0 }"):PROBE.index("        thread_resume(thread)\n        return count")]
+check("let count = sampleMainStack(thread: thread, high: high, size: size)" in PROBE and
+      "private let frameBuffer = UnsafeMutablePointer<UInt>.allocate(capacity: MainStallProbe.maximumFrames)" in PROBE and
+      "if stallSamples.count < 3, lastSampleAt.map({ now.timeIntervalSince($0) >= 0.2 }) ?? true {" in PROBE and
+      "// Outside the lock: the main thread may be waiting for it." in PROBE and
+      all(token not in suspended for token in ("lock.lock()", "dladdr", "append(", "String(", "write(", "Date()", "print(")) and
+      "frame >= low, frame <= high &- 16" in suspended and
+      "if generation == stallGeneration && stallSeen { stallSamples.append(frames) }" in PROBE,
+      "stall samples: nothing that could wait on the main thread runs while it is suspended, and it is always resumed")
+# 2026-11-14 (delay work): the native adapter checks whether the host's
+# folder contains OS-1's live tree beside the inventory read and the
+# authorization (a signature check of the installed app, ~1.2 s), and reads
+# the answer where it computed it before.
+MAIN = (ROOT / "Sources/OS1/main.swift").read_text()
+check("let containedRootCheck = Task.detached(priority: .userInitiated) { OS1SourceWatch.containedRoot(workspace: hostWorkspace) }\n        timing.mark(.inventoryStarted)" in MAIN and
+      "let sourceRoot = await containedRootCheck.value" in MAIN and
+      MAIN.count("OS1SourceWatch.containedRoot(workspace: h.workspace)") == 0,
+      "the native adapter's contained-root check runs beside the inventory and authorization")
 check('if CommandLine.arguments.contains("--rpc-worker") { RCCRuntimeGatewayClient.offlineFixtureUsesRPCWorker = true }' in CLIENT_FIXTURE
       and "sys.argv[1]=='fixture-rpc-worker'" in CLIENT_FIXTURE
       and 'try require(fallbackCounts["worker_load_fails"] == 1 && fallbackCounts["worker_load_hangs"] == 1,' in CLIENT_FIXTURE,

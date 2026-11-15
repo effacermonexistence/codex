@@ -21596,6 +21596,13 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         guard sourceDelivery.evidence == nil || !surface.forcesChatLane else {
             throw OS1Error.message("RCC tool-free surface cannot silently consume a bound source; nothing dispatched")
         }
+        // 2026-11-14 (delay work): whether the host's folder contains OS-1's
+        // live tree costs a signature check of the installed app (about 1.2 s,
+        // mostly waiting on the trust daemon) and three git reads. It needs
+        // only the host's folder, so it runs beside the inventory read and the
+        // authorization; its answer is read where it was computed before.
+        let hostWorkspace = h.workspace
+        let containedRootCheck = Task.detached(priority: .userInitiated) { OS1SourceWatch.containedRoot(workspace: hostWorkspace) }
         timing.mark(.inventoryStarted)
         // The OpenClaw owner already selected this exact provider/config.
         // Unrelated provider discovery belongs to its catalog, not every
@@ -21678,7 +21685,7 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         timing.mark(.authorizationReady)
         var custody = OS1AttemptSourceState()
         let boundRoot = LocalProjectWorkspace.root(containing: h.workspace, projectID: "os1-clodex")
-        let sourceRoot = OS1SourceWatch.containedRoot(workspace: h.workspace)
+        let sourceRoot = await containedRootCheck.value
         let protectedRoot = sourceRoot ?? boundRoot
         let isFullAccess = t.continuation?.kind == .fullAccessRequired
         if let continuation = t.continuation {
