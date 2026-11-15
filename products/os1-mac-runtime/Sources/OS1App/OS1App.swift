@@ -11040,20 +11040,28 @@ private final class SessionStore: ObservableObject {
     }
 
     private var orderedSessions: [ConversationSession] {
-        sessions.sorted {
+        // 2026-11-14: the positions are sorted, not the conversations. Each
+        // sort moved these large values thousands of times (every field
+        // retained and released) on the main actor, on every sidebar update
+        // of a live run; the order is the same total order as before.
+        let all = sessions
+        let running = Set(activeRuns.keys).union(externallyOwnedParallelSubmissions.keys)
+        return all.indices.sorted { left, right in
             // A session actively running floats above pinned ones: the owner
             // wants to see the in-flight task without hunting past pins.
-            let lhsRunning = isSessionRunning($0.id)
-            let rhsRunning = isSessionRunning($1.id)
+            let lhsRunning = running.contains(all[left].id)
+            let rhsRunning = running.contains(all[right].id)
             if lhsRunning != rhsRunning { return lhsRunning }
-            if ($0.pinnedAt != nil) != ($1.pinnedAt != nil) { return $0.pinnedAt != nil }
-            if let first = $0.pinnedAt, let second = $1.pinnedAt {
-                if $0.sidebarPosition != $1.sidebarPosition { return ($0.sidebarPosition ?? Int.max) < ($1.sidebarPosition ?? Int.max) }
+            let lhsPinned = all[left].pinnedAt, rhsPinned = all[right].pinnedAt
+            if (lhsPinned != nil) != (rhsPinned != nil) { return lhsPinned != nil }
+            if let first = lhsPinned, let second = rhsPinned {
+                let lhsPosition = all[left].sidebarPosition, rhsPosition = all[right].sidebarPosition
+                if lhsPosition != rhsPosition { return (lhsPosition ?? Int.max) < (rhsPosition ?? Int.max) }
                 if first != second { return first > second }
             }
-            if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
-            return $0.id.uuidString < $1.id.uuidString
-        }
+            if all[left].updatedAt != all[right].updatedAt { return all[left].updatedAt > all[right].updatedAt }
+            return all[left].id.uuidString < all[right].id.uuidString
+        }.map { all[$0] }
     }
 
     private var simulationPresentationURL: URL {
@@ -19702,6 +19710,9 @@ private struct SessionSidebar: View {
     @State private var showMonitor = false
 
     var body: some View {
+        // 2026-11-14: ordered and filtered once per update. Every visible row
+        // used to sort all conversations again to find the first one.
+        let visible = store.filteredSessions
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text("OS-1")
@@ -19757,7 +19768,7 @@ private struct SessionSidebar: View {
                 Button { store.showArchived.toggle() } label: {
                     Image(systemName: store.showArchived ? "tray.full.fill" : "archivebox")
                 }.buttonStyle(.plain).help(store.showArchived ? os1Tr("현재 대화 보기", "Show current conversations") : os1Tr("보관한 대화 보기", "Show archived conversations"))
-                Text("\(store.filteredSessions.count)")
+                Text("\(visible.count)")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Theme.muted)
             }
@@ -19767,8 +19778,8 @@ private struct SessionSidebar: View {
 
             ScrollView {
                 LazyVStack(spacing: 4) {
-                    ForEach(store.filteredSessions) { session in
-                        if session.id == store.filteredSessions.first?.id && session.pinnedAt != nil {
+                    ForEach(visible) { session in
+                        if session.id == visible.first?.id && session.pinnedAt != nil {
                             Text(os1Tr("고정됨", "PINNED")).font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.muted)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 13)
                         }
