@@ -31,7 +31,9 @@ final class MainStallProbe: @unchecked Sendable {
     private var stallSamples: [[String]] = []
     private var lastSampleAt: Date?
     private var stallGeneration = 0
-    private let queue = DispatchQueue(label: "os1.main-stall-probe", qos: .utility)
+    // User-initiated: under memory pressure a utility queue was starved and
+    // missed samples of multi-second stalls (2026-11-14 live run).
+    private let queue = DispatchQueue(label: "os1.main-stall-probe", qos: .userInitiated)
     /// The main thread and its stack (read on the main thread at the first
     /// `begin`), and a frame buffer allocated once: the sampler allocates
     /// nothing while the main thread is suspended.

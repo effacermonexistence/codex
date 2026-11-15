@@ -2061,6 +2061,18 @@ check("let containedRootCheck = Task.detached(priority: .userInitiated) { OS1Sou
       "let sourceRoot = await containedRootCheck.value" in MAIN and
       MAIN.count("OS1SourceWatch.containedRoot(workspace: h.workspace)") == 0,
       "the native adapter's contained-root check runs beside the inventory and authorization")
+# 2026-11-14 (stack samples of live-run stalls): the sidebar poll (every 3 s)
+# read the published conversations per element for every native pin and
+# republished the native rows twice per pin. Owners are now looked up from
+# one pass per snapshot, the rows are published once and only on a change,
+# and the sidebar orders the conversations once per update.
+check("let all = sessions\n        return all.indices.filter { (provider == .codex ? all[$0].codexSessionID : all[$0].claudeSessionID) == id }" in APP and
+      "let ownersByNativeID = nativeOwnerIndexMap(provider)" in APP and "let owners = ownersByNativeID[id] ?? []" in APP and
+      "if rowsChanged { nativeSessions = rows }" in APP and "nativeSessions[index].isPinned = pin.pinned" not in APP and
+      "let visible = store.filteredSessions" in APP and
+      "ForEach(visible) { session in\n                        if session.id == visible.first?.id && session.pinnedAt != nil {" in APP and
+      "return all.indices.sorted { left, right in" in APP,
+      "the sidebar poll and the sidebar never walk the published conversations per pin or per row")
 check('if CommandLine.arguments.contains("--rpc-worker") { RCCRuntimeGatewayClient.offlineFixtureUsesRPCWorker = true }' in CLIENT_FIXTURE
       and "sys.argv[1]=='fixture-rpc-worker'" in CLIENT_FIXTURE
       and 'try require(fallbackCounts["worker_load_fails"] == 1 && fallbackCounts["worker_load_hangs"] == 1,' in CLIENT_FIXTURE,

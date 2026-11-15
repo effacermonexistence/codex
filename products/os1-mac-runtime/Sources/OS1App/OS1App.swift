@@ -13585,7 +13585,23 @@ private final class SessionStore: ObservableObject {
     }
 
     private func nativeOwnerIndices(_ provider: ProviderChoice, id: String) -> [Int] {
-        sessions.indices.filter { (provider == .codex ? sessions[$0].codexSessionID : sessions[$0].claudeSessionID) == id }
+        // 2026-11-14: the published array is read once. Reading it per element
+        // went through the property wrapper and copied each conversation; the
+        // sidebar poll (every 3 s) did that for every native pin and held the
+        // main actor 0.7-2.7 s at a time (stack samples of live-run stalls).
+        let all = sessions
+        return all.indices.filter { (provider == .codex ? all[$0].codexSessionID : all[$0].claudeSessionID) == id }
+    }
+    /// Every native id's owning conversations, in index order, from one pass:
+    /// the sidebar poll looks up every native pin.
+    private func nativeOwnerIndexMap(_ provider: ProviderChoice) -> [String: [Int]] {
+        let all = sessions
+        var owners: [String: [Int]] = [:]
+        for index in all.indices {
+            guard let id = provider == .codex ? all[index].codexSessionID : all[index].claudeSessionID else { continue }
+            owners[id, default: []].append(index)
+        }
+        return owners
     }
 
     // A backend can first become known after the user pinned an OS1 conversation.
@@ -13744,13 +13760,24 @@ private final class SessionStore: ObservableObject {
         }
         var changed = false
         var propagate: Set<UUID> = []
+        // Owners and native rows are looked up once per snapshot, not per pin
+        // (the loop changes neither a conversation's native ids nor any
+        // row's position, only pin fields). The rows' pin fields are applied
+        // to a copy and published once, and only when one changed: setting
+        // them in place published the whole list twice per pin, every 3 s.
+        let ownersByNativeID = nativeOwnerIndexMap(provider)
+        var rows = surface == provider ? nativeSessions : []
+        var rowsChanged = false
+        var nativeRows: [String: Int] = [:]
+        for (index, row) in rows.enumerated() where nativeRows[row.id] == nil { nativeRows[row.id] = index }
         for (id, pin) in pins {
             let key = SidebarOrder.key(provider: provider.rawValue, id: id)
             let old = observedNativePins.updateValue(pin, forKey: key)
-            if surface == provider, let index = nativeSessions.firstIndex(where: { $0.id == id }) {
-                nativeSessions[index].isPinned = pin.pinned; nativeSessions[index].pinPosition = pin.position
+            if let index = nativeRows[id], rows[index].isPinned != pin.pinned || rows[index].pinPosition != pin.position {
+                rows[index].isPinned = pin.pinned; rows[index].pinPosition = pin.position
+                rowsChanged = true
             }
-            let owners = nativeOwnerIndices(provider, id: id)
+            let owners = ownersByNativeID[id] ?? []
             guard sidebarIntents[key] == nil, old != pin,
                   owners.count == 1, let index = owners.first else { continue }
             let other = provider == .codex ? sessions[index].claudeSessionID : sessions[index].codexSessionID
@@ -13765,6 +13792,7 @@ private final class SessionStore: ObservableObject {
                 if old != nil { propagate.insert(sessions[index].id) }
             }
         }
+        if rowsChanged { nativeSessions = rows }
         if changed {
             if provider == .codex {
                 let ids = pins.filter { $0.value.pinned }
