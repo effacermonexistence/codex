@@ -10629,6 +10629,8 @@ private final class SessionStore: ObservableObject {
     @discardableResult
     func receiveAgentTask(_ snapshot: ParallelAgentTask.Snapshot, submission: PendingSubmission,
                           terminal: Bool = false) -> Bool {
+        let probe = MainStallProbe.shared.enter("agent_task")
+        defer { MainStallProbe.shared.exit(probe) }
         guard activeRuns[submission.sessionID]?.submissionID == submission.id,
               let graph = try? snapshot.validated(conversationID: submission.sessionID,
                   submissionID: submission.id, requestSHA256: appSHA256Hex(submission.executionRequest)) else { return false }
@@ -10652,7 +10654,9 @@ private final class SessionStore: ObservableObject {
             agentTaskSavedAt[submission.sessionID] = now
             save()
         }
+        let inspector = MainStallProbe.shared.enter("inspector")
         AgentTaskInspectorWindows.shared.update(state: agentTaskInspectorState(submission.sessionID))
+        MainStallProbe.shared.exit(inspector)
         return true
     }
 
@@ -12526,11 +12530,16 @@ private final class SessionStore: ObservableObject {
                 prepLatency.mark("refresh_capture_done")
                 if customStorageRoot == nil { prepLatency.write(submission: submission.id) }
                 activeRuns[submission.sessionID]?.handedRevision = sessions[refreshed].taskContext?.contextRevision
+                // Diagnostic: where the main actor's stalls go while this run is live.
+                if customStorageRoot == nil { MainStallProbe.shared.begin(submission.id) }
+                defer { MainStallProbe.shared.end(submission.id) }
                 let summary = try await runOperation(submission, refreshedContext, codexSessionID, claudeSessionID,
                     { [weak self] activity in
                         let delivered = Date()
                         Task { @MainActor in
                             guard let self, self.activeRuns[submission.sessionID]?.submissionID == submission.id else { return }
+                            let probe = MainStallProbe.shared.enter("activity")
+                            defer { MainStallProbe.shared.exit(probe) }
                             ActivityDisplayTiming.receive(session: submission.sessionID, submission: submission.id, activity: activity,
                                                           delivered: delivered)
                             self.activeRuns[submission.sessionID]?.activity = activity
@@ -12593,6 +12602,8 @@ private final class SessionStore: ObservableObject {
                         }
                     }
                 )
+                let postRun = MainStallProbe.shared.enter("post_run")
+                defer { MainStallProbe.shared.exit(postRun) }
                 guard let target = sessions.firstIndex(where: { $0.id == submission.sessionID }) else {
                     throw RunnerError.message("The queued OS-1 session no longer exists.")
                 }
@@ -14960,6 +14971,8 @@ private final class SessionStore: ObservableObject {
     }
 
     private func save() {
+        let probe = MainStallProbe.shared.enter("save")
+        defer { MainStallProbe.shared.exit(probe) }
         let directory = storageURL.deletingLastPathComponent()
         do {
             try fileManager.createDirectory(
@@ -14968,9 +14981,15 @@ private final class SessionStore: ObservableObject {
                 attributes: [.posixPermissions: 0o700]
             )
             let bounded = sessions.sorted { $0.updatedAt > $1.updatedAt }
-            var data = try JSONEncoder().encode(SessionEnvelope(schema: 4, sessions: bounded, queued: queuedSubmissions,
-                inFlight:Array(inFlightSubmissions.values), sidebarIntents: sidebarIntents,
-                nativePinnedOrders: nativePinnedOrders))
+            let encoded: Data
+            do {
+                let encoding = MainStallProbe.shared.enter("save_encode")
+                defer { MainStallProbe.shared.exit(encoding) }
+                encoded = try JSONEncoder().encode(SessionEnvelope(schema: 4, sessions: bounded, queued: queuedSubmissions,
+                    inFlight:Array(inFlightSubmissions.values), sidebarIntents: sidebarIntents,
+                    nativePinnedOrders: nativePinnedOrders))
+            }
+            var data = encoded
             // Conversations OS-1 could not decode go back into the file exactly
             // as they were found. Writing a store without them is how a single
             // bad field silently deleted the owner's work on every launch.
@@ -14988,6 +15007,8 @@ private final class SessionStore: ObservableObject {
                     }
                 }
             }
+            let writing = MainStallProbe.shared.enter("save_write")
+            defer { MainStallProbe.shared.exit(writing) }
             try data.write(to: storageURL, options: [.atomic, .completeFileProtectionUnlessOpen])
             try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: storageURL.path)
         } catch {

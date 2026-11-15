@@ -2008,6 +2008,16 @@ check('if method == "os1.rcc.status" || method == "health" { try? FileManager.de
       and 'body["delivered_time"] = delivered.timeIntervalSince1970' in (ROOT / "Sources/OS1App/ActivityDisplayTiming.swift").read_text()
       and "let delivered = Date()\n                        Task { @MainActor in" in APP,
       "a successful read through the worker removes its call folder; the App records when each activity reached it")
+# 2026-11-14 diagnosis: the main actor took live activities 1.5-2.4 s late during a run.
+# A run-scoped probe records stalls and the instrumented sections they happened in.
+PROBE = (ROOT / "Sources/OS1App/MainStallProbe.swift").read_text()
+check('if customStorageRoot == nil { MainStallProbe.shared.begin(submission.id) }\n                defer { MainStallProbe.shared.end(submission.id) }' in APP
+      and 'let probe = MainStallProbe.shared.enter("activity")' in APP and 'MainStallProbe.shared.enter("agent_task")' in APP
+      and 'MainStallProbe.shared.enter("save")' in APP and 'MainStallProbe.shared.enter("save_encode")' in APP
+      and 'MainStallProbe.shared.enter("save_write")' in APP and 'MainStallProbe.shared.enter("post_run")' in APP
+      and 'if now.timeIntervalSince(sent) >= 0.4 {' in PROBE and '"main-stalls.jsonl"' in PROBE
+      and 'Timings\n/// and section names only, never conversation text.' in PROBE,
+      "the App records main-actor stalls during a live run with the sections they fell in (timings only)")
 check('if CommandLine.arguments.contains("--rpc-worker") { RCCRuntimeGatewayClient.offlineFixtureUsesRPCWorker = true }' in CLIENT_FIXTURE
       and "sys.argv[1]=='fixture-rpc-worker'" in CLIENT_FIXTURE
       and 'try require(fallbackCounts["worker_load_fails"] == 1 && fallbackCounts["worker_load_hangs"] == 1,' in CLIENT_FIXTURE,
