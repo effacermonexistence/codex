@@ -138,6 +138,7 @@ final class MainStallProbe: @unchecked Sendable {
     /// preallocated buffer: suspend, read its registers, walk its frame
     /// records only inside its own stack, resume. Returns how many.
     private func sampleMainStack(thread: thread_act_t, high: UInt, size: UInt) -> Int {
+        #if arch(arm64)
         let buffer = frameBuffer, maximum = MainStallProbe.maximumFrames
         let low = high &- size
         // User-space code addresses fit in 47 bits; higher bits can carry a
@@ -167,6 +168,11 @@ final class MainStallProbe: @unchecked Sendable {
         }
         thread_resume(thread)
         return count
+        #else
+        // The frame walk reads arm64 frame records; an Intel Mac records its
+        // stalls without samples.
+        return 0
+        #endif
     }
 
     /// The sampled addresses as "image+0xoffset symbol" (after the resume:
