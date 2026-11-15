@@ -1130,6 +1130,33 @@ public enum LocalRequestClassifier {
     // context checkpoints, and the touch's own checkpoint holds its fixed
     // request, so a real reading restores an earlier one (430 of its ~930
     // prompt tokens) and evaluates the rest.
+    //
+    // 2026-11-14 (owner: "딜레이 원인도 찾아서 줄여"): the prefix touch. The
+    // server (Ollama 0.35.1's llama-server, `-b 512 -ub 512`) takes a
+    // checkpoint four tokens before the end of each prompt it evaluates and
+    // one a batch (512 tokens) before it, and restores a cached prompt only at
+    // a checkpoint before the first token that differs. Every reading so left
+    // a checkpoint inside its own request and one ~512 tokens back, and the
+    // next reading restored the one a batch back: on this Air every reading
+    // evaluated 501-517 of its ~940 tokens again (2.3-4.5 s), every check-in
+    // call 506-517 of its ~640 (3.0-4.4 s), and the touch after a reading
+    // ~500 (3-3.6 s). The touch is now the server's own rendering of the
+    // reading call up to its request (`renderedRequestPrefix`: the chatml
+    // system turn and the user turn's opening `<request>` line) plus the
+    // touch's request, sent raw and cut at one token: its checkpoint falls
+    // three tokens before where every request starts, so a reading restores
+    // it and evaluates only its own request. Every 10 minutes (and after the
+    // runner loads) the check-in call's prefix is touched the same way first,
+    // so the server's prompt cache keeps that call's prefix too; the
+    // reading's prefix is touched last, so the slot holds it. The readings'
+    // own calls are unchanged byte for byte. Measured 2026-11-14 on this Air
+    // (live, a fixed test request): a reading evaluated 32 tokens in 0.37-0.40 s
+    // (the call 3.4 s, was 8.8 s), the check-in call after it took 0.8-1.1 s
+    // (was 6.8 s), a touch after a reading 0.2 s (was 3.6 s). A classic touch
+    // right after the first prefix touch confirms the server renders the
+    // reading call that way (it then evaluates only its own 13 request
+    // tokens, 0.1-0.4 s; a different rendering evaluates hundreds, 2.2 s or
+    // more): unconfirmed, the classic touch keeps running, as before.
 
     /// The App's warm-keeping cadence. Clients that send no keep_alive get the
     /// server default (this Mac's Ollama: OLLAMA_KEEP_ALIVE=5m), so the model
@@ -1200,15 +1227,119 @@ public enum LocalRequestClassifier {
             }
         }
     }
-    /// One touch (owner order 2026-11-07): the reader's own reading call
-    /// (`readingSystemPrompt`, `readingSchemaJSON`, the shared context, the
-    /// reader's `keepAlive`) of `warmTouchRequest`, cut at one token. True when
-    /// Ollama answered; the token is discarded.
+    /// The opening of every call's user message (`userMessage`): the data tag
+    /// and its line break; the request follows it.
+    public static let requestOpening = "<request>\n"
+    /// 2026-11-14: the server's rendering of a call to `system` up to the
+    /// start of its request (llama-server's chatml template, the runner
+    /// Ollama 0.35.1 starts with `--chat-template chatml`): the system turn,
+    /// then the user turn's opening.
+    public static func renderedRequestPrefix(system: String) -> String {
+        "<|im_start|>system\n" + system + "<|im_end|>\n<|im_start|>user\n" + requestOpening
+    }
+    /// The prefix touch's raw prompt: the rendered prefix and the touch's
+    /// one-token request (`warmTouchRequest`), so the server's end-of-prompt
+    /// checkpoint (four tokens back) falls inside every call's shared prefix.
+    public static func prefixTouchPrompt(system: String) -> String {
+        renderedRequestPrefix(system: system) + warmTouchRequest
+    }
+    /// How often the check-in call's prefix is touched (and at the first
+    /// touch after the runner loads): its own prompt state sits in the
+    /// server's prompt cache while the slot holds the reading's.
+    public static let checkInTouchInterval: TimeInterval = 600
+    /// A classic touch right after a prefix touch evaluates only its own
+    /// request when the server renders the reading call as
+    /// `renderedRequestPrefix` says: measured 0.1-0.4 s; a different
+    /// rendering makes it evaluate hundreds of tokens (2.2 s or more at the
+    /// fastest rate this Air has shown). Below this bound it is confirmed.
+    public static let prefixConfirmationMS = 1_500
+    /// Unconfirmed checks (a slow Mac, a different rendering) before this
+    /// process keeps the classic touch for good.
+    public static let prefixConfirmationAttempts = 5
+
+    /// One touch's transport: `raw` is a prompt the server gets as written
+    /// (the generate endpoint, no template); otherwise a chat call of
+    /// `system` and `user` with `schema`. One token, the reader's residency
+    /// and runner options. The server's prompt evaluation in milliseconds
+    /// (-1 when it reported none), or nil when it did not answer.
+    public typealias Toucher = @Sendable (_ raw: String?, _ system: String, _ user: String, _ schema: String?) async -> Int?
+    public static func ollamaToucher(endpoint: URL = chatEndpoint, model: String,
+                                     timeout: TimeInterval = warmTouchTimeout) -> Toucher {
+        { raw, system, user, schema in
+            await RoutingOrderInterpreter.ollamaTouch(endpoint: endpoint, model: model, rawPrompt: raw, system: system,
+                                                      user: user, schema: schema, keepAlive: keepAlive, timeout: timeout)
+        }
+    }
+
+    /// What this process knows of the prefix touch: unchecked, confirmed
+    /// (and when the check-in call's prefix was last touched), or given up.
+    public final class PrefixTouchState: @unchecked Sendable {
+        public static let shared = PrefixTouchState()
+        public enum Step: Equatable, Sendable {
+            /// Unconfirmed: a prefix touch, then the classic touch that confirms it.
+            case confirm
+            /// Confirmed: the check-in prefix first when it is due, then the reading's.
+            case prefix(checkInDue: Bool)
+            /// Given up: the classic touch, as before 2026-11-14.
+            case classic
+        }
+        private let lock = NSLock()
+        private var confirmed: Bool?
+        private var unconfirmed = 0
+        private var checkInTouchedAt: Date?
+        public init() {}
+        public func step(now: Date) -> Step {
+            lock.lock(); defer { lock.unlock() }
+            switch confirmed {
+            case nil: return .confirm
+            case false?: return .classic
+            case true?:
+                let due = checkInTouchedAt.map { now.timeIntervalSince($0) >= LocalRequestClassifier.checkInTouchInterval || now < $0 } ?? true
+                return .prefix(checkInDue: due)
+            }
+        }
+        /// The classic touch's evaluation right after a prefix touch.
+        public func recordConfirmation(promptMS: Int) {
+            lock.lock(); defer { lock.unlock() }
+            guard confirmed == nil else { return }
+            if promptMS >= 0 && promptMS < LocalRequestClassifier.prefixConfirmationMS { confirmed = true; return }
+            unconfirmed += 1
+            if unconfirmed >= LocalRequestClassifier.prefixConfirmationAttempts { confirmed = false }
+        }
+        public func checkInTouched(at now: Date) { lock.lock(); checkInTouchedAt = now; lock.unlock() }
+        /// The runner (re)loaded: its prompt cache is empty, so the check-in
+        /// call's prefix is touched again at the next touch.
+        public func runnerLoaded() { lock.lock(); checkInTouchedAt = nil; lock.unlock() }
+        public var isConfirmed: Bool? { lock.lock(); defer { lock.unlock() }; return confirmed }
+    }
+
+    /// One touch (owner order 2026-11-07; the prefix touch since 2026-11-14):
+    /// confirmed, the check-in call's rendered prefix when due and then the
+    /// reading call's, each with the touch's request, raw, cut at one token;
+    /// unconfirmed, the reading call's prefix and then the classic touch that
+    /// confirms it; given up, the classic touch alone: the reader's own
+    /// reading call (`readingSystemPrompt`, `readingSchemaJSON`, the shared
+    /// context, the reader's `keepAlive`) of `warmTouchRequest`, cut at one
+    /// token. True when Ollama answered the touch that stays in the slot; every
+    /// token is discarded.
     public static func warmTouch(model: String, endpoint: URL = chatEndpoint,
-                                 timeout: TimeInterval = warmTouchTimeout) async -> Bool {
-        let ask = RoutingOrderInterpreter.ollamaAsk(endpoint: endpoint, model: model, timeout: timeout,
-                                                    schema: readingSchemaJSON, maximumTokens: 1, keepAlive: keepAlive)
-        return (try? await ask(readingSystemPrompt, userMessage(warmTouchRequest))) != nil
+                                 timeout: TimeInterval = warmTouchTimeout, now: Date = Date(),
+                                 state: PrefixTouchState = .shared, touch: Toucher? = nil) async -> Bool {
+        let touch = touch ?? ollamaToucher(endpoint: endpoint, model: model, timeout: timeout)
+        func classic() async -> Int? { await touch(nil, readingSystemPrompt, userMessage(warmTouchRequest), readingSchemaJSON) }
+        func prefix(_ system: String) async -> Int? { await touch(prefixTouchPrompt(system: system), "", "", nil) }
+        switch state.step(now: now) {
+        case .classic:
+            return await classic() != nil
+        case .confirm:
+            guard await prefix(readingSystemPrompt) != nil else { return false }
+            guard let confirming = await classic() else { return false }
+            state.recordConfirmation(promptMS: confirming)
+            return true
+        case .prefix(let checkInDue):
+            if checkInDue, await prefix(checkInSystemPrompt) != nil { state.checkInTouched(at: now) }
+            return await prefix(readingSystemPrompt) != nil
+        }
     }
     /// The poll's step: read Ollama's inventory and residency (fail fast when
     /// it is down), decide, and load or touch through the one Ollama client.
@@ -1225,7 +1356,8 @@ public enum LocalRequestClassifier {
                                 load: @Sendable (String) async -> Bool = { model in
                                     await RoutingOrderInterpreter.ollamaLoad(model: model, keepAlive: LocalRequestClassifier.keepAlive) },
                                 touch: @Sendable (String) async -> Bool = { model in
-                                    await LocalRequestClassifier.warmTouch(model: model) }) async -> WarmReceipt {
+                                    await LocalRequestClassifier.warmTouch(model: model) },
+                                prefixState: PrefixTouchState = .shared) async -> WarmReceipt {
         if let reason = warmGate(idle: idle, memoryPressure: memoryPressure) {
             return WarmReceipt(decision: .skip(reason), loaded: nil, latencyMS: 0)
         }
@@ -1241,6 +1373,9 @@ public enum LocalRequestClassifier {
         let started = Date()
         let ok: Bool
         if touching { ok = await touch(model) } else { ok = await load(model) }
+        // 2026-11-14: a loaded runner starts with an empty prompt cache, so
+        // the check-in call's prefix is touched again at the next touch.
+        if !touching && ok { prefixState.runnerLoaded() }
         return WarmReceipt(decision: decision, loaded: ok, latencyMS: max(0, Int(Date().timeIntervalSince(started) * 1000)))
     }
 

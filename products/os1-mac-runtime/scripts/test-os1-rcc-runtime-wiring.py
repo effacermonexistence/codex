@@ -1044,13 +1044,34 @@ check("await self?.keepRequestClassifierWarm()" in APP and APP.count("await self
 # failed or slow touch only.
 CLASSIFIER = (ROOT / "Sources/OS1Context/LocalRequestClassifier.swift").read_text()
 check("guard loaded.contains(where: { $0.name == model }) else { return .load(model: model) }\n        return .touch(model: model)" in CLASSIFIER and
-      "schema: readingSchemaJSON, maximumTokens: 1, keepAlive: keepAlive)" in CLASSIFIER and
-      "try? await ask(readingSystemPrompt, userMessage(warmTouchRequest))" in CLASSIFIER and
+      "func classic() async -> Int? { await touch(nil, readingSystemPrompt, userMessage(warmTouchRequest), readingSchemaJSON) }" in CLASSIFIER and
+      "await RoutingOrderInterpreter.ollamaTouch(endpoint: endpoint, model: model, rawPrompt: raw, system: system,\n" in CLASSIFIER and
+      "user: user, schema: schema, keepAlive: keepAlive, timeout: timeout)" in CLASSIFIER and
       "case .touch(let name): model = name; touching = true" in CLASSIFIER and
       "if touching { ok = await touch(model) } else { ok = await load(model) }" in CLASSIFIER and
       "warmRefreshMargin" not in CLASSIFIER and
       "if receipt.worthRecording {" in APP and "if case .load = receipt.decision {" not in APP,
       "a resident reader model is touched through its own reading call each poll; quick touches are not logged")
+# 2026-11-14 (delay work): the prefix touch. A confirmed process touches the
+# server's own rendering of the reading call (and every 10 minutes, or after
+# a load, the check-in call's) up to its request plus the touch's request,
+# raw, so the server's checkpoint falls inside every call's shared prefix; a
+# classic touch right after the first one confirms the rendering, and five
+# unconfirmed checks keep the classic touch. Every touch carries the reader's
+# context and residency (no runner reload).
+INTERPRETER = (ROOT / "Sources/OS1Context/RoutingOrderInterpreter.swift").read_text()
+check('"<|im_start|>system\\n" + system + "<|im_end|>\\n<|im_start|>user\\n" + requestOpening' in CLASSIFIER and
+      'public static let requestOpening = "<request>\\n"' in CLASSIFIER and
+      'return "<request>\\n" + defused + "\\n</request>"' in CLASSIFIER and
+      "renderedRequestPrefix(system: system) + warmTouchRequest" in CLASSIFIER and
+      "if checkInDue, await prefix(checkInSystemPrompt) != nil { state.checkInTouched(at: now) }\n            return await prefix(readingSystemPrompt) != nil" in CLASSIFIER and
+      "guard let confirming = await classic() else { return false }\n            state.recordConfirmation(promptMS: confirming)" in CLASSIFIER and
+      "if !touching && ok { prefixState.runnerLoaded() }" in CLASSIFIER and
+      "public static func ollamaTouch(endpoint: URL = endpoint, model: String, rawPrompt: String?," in INTERPRETER and
+      '"options": ["temperature": 0, "seed": 7, "num_predict": 1, "num_ctx": contextTokens]]' in INTERPRETER and
+      'body["raw"] = true; body["prompt"] = rawPrompt' in INTERPRETER and
+      'url = apiURL(endpoint, "generate")' in INTERPRETER,
+      "the touch keeps every reading's prompt prefix restorable (raw prefix touch, confirmed once, the reader's context and residency)")
 # Build 441 review: both idle jobs use the self-update gate's busy predicate
 # (runs, starts, a stop, a Fleet job) at the start and again before they act.
 check("func idleJobsBusy() -> Bool {" in APP and

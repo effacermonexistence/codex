@@ -1168,6 +1168,34 @@ public enum RoutingOrderInterpreter {
               let object = await ollamaJSON(endpoint, body: body, timeout: timeout) else { return false }
         return object["done"] as? Bool == true
     }
+    /// One touch of a resident model, its token discarded (2026-11-14, the
+    /// request classifier's prefix touch): with `rawPrompt`, the generate
+    /// endpoint with that prompt as the server gets it (`raw`: no template);
+    /// otherwise a chat call of `system` and `user` with `schema` as its
+    /// format. Either way one token, no thinking, temperature 0, seed 7, the
+    /// one shared context (build 446: a resident runner whose context differs
+    /// is reloaded) and `keepAlive`. The server's prompt evaluation in
+    /// milliseconds when it answered `done` (-1 when it reported none), else nil.
+    public static func ollamaTouch(endpoint: URL = endpoint, model: String, rawPrompt: String?,
+                                   system: String, user: String, schema: String?, keepAlive: String,
+                                   timeout: TimeInterval = 60,
+                                   contextTokens: Int = LocalModelSelection.contextTokens) async -> Int? {
+        var body: [String: Any] = ["model": model, "stream": false, "think": false, "keep_alive": keepAlive,
+                                   "options": ["temperature": 0, "seed": 7, "num_predict": 1, "num_ctx": contextTokens]]
+        let url: URL
+        if let rawPrompt {
+            body["raw"] = true; body["prompt"] = rawPrompt
+            url = apiURL(endpoint, "generate")
+        } else {
+            body["messages"] = [["role": "system", "content": system], ["role": "user", "content": user]]
+            if let schema, let format = try? JSONSerialization.jsonObject(with: Data(schema.utf8)) { body["format"] = format }
+            url = endpoint
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]),
+              let object = await ollamaJSON(url, body: data, timeout: timeout), object["done"] as? Bool == true else { return nil }
+        guard let nanoseconds = (object["prompt_eval_duration"] as? NSNumber)?.doubleValue, nanoseconds >= 0 else { return -1 }
+        return Int((nanoseconds / 1_000_000).rounded())
+    }
 
     // MARK: Self-test (no model, no config, no network)
 
