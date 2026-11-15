@@ -318,11 +318,23 @@ check("surface == .claude && !resumesNativeSession &&" in helper and
       "the HOME rule is the native path's usesSourceIsolation, Claude agent only, never for a resumed session")
 check("let checkInHint = rccStatusCheckInHint(ownerRequest: original, card: statusCheckInCard,\n" in native and
       "clearedByLocalReading: rccStatusClearedByLocalReading(taskID: t.taskID, request: original," in native and
-      "let nativePrompt = try providerPrompt(current: delegated, context: h.context, r2Evidence: sourceDelivery.payload,\n            workspaceContext: checkInHint, languageDirective: languageDirective)" in native and
+      "let nativePrompt = try providerPrompt(current: delegated, context: contextView.text, r2Evidence: sourceDelivery.payload,\n            workspaceContext: checkInHint, languageDirective: languageDirective)" in native and
       native.index("let delegated = envelope(rccAnswerHints(") < native.index("let checkInHint = rccStatusCheckInHint(") and
       "!clearedByLocalReading && StatusCheckIn.answersFromCard(ownerRequest) ? card() : \"\"" in MAIN and
       "try rccExecuteChildRulesSelfTest()" in MAIN,
       "a card check-in's RCC child carries the install-state card the direct path attaches; os1 self-test pins both rules")
+# Model-only scope enumeration is lazy; authentication/source gates still
+# consume the unprojected handoff. A display optimization is not new authority.
+check("let contextView = rccProviderContextView(context: h.context," in native and
+      "rccProviderContextViewEligible(surface: surface.rawValue" in native and
+      "localQualityProfile: localQualityProfile != nil" in native and
+      '!protectedRouteMaterialInEvidence(h.context ?? "")' in native and
+      native.count("context: contextView.text") == 2 and
+      "rccBoundSourceMaterialRefs(request: original, context: h.context)" in native and
+      "RCCNativeSourceDelivery.prepare(context: h.context, contextRefs: t.contextRefs)" in native and
+      native.index("let ownerAllowedSources =") < native.index("let contextView =") and
+      "try rccProviderContextViewSelfTest()" in MAIN,
+      "model context view is shared by answer/check only; raw source authority, protected scan and confined-profile fallback survive")
 check("const parts = /^\\s*(-?\\d{1,9})\\s*([+*\\-])\\s*(-?\\d{1,9})\\s*$/u.exec(instruction);" in PLUGIN and
       "arithmeticResult(node.instruction)" in PLUGIN and
       "/^\\s*(-?\\d{1,9})\\s*([+*\\-])\\s*(-?\\d{1,9})\\s*$/u" in ENVELOPE,

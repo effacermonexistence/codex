@@ -15757,6 +15757,7 @@ func selfTest() throws {
     try ownerPolicyRefreshSelfTest()
     try sourceApplicabilitySelfTest()
     try rccSourceHistorySelfTest()
+    try rccProviderContextViewSelfTest()
     let poisonedStage = "R2 원본을 새로 가져와 로그인해. QMGR 자료를 검색해."
     guard try r2RetrievalEvidence(poisonedStage, objective: nil) == nil else {
         throw OS1Error.message("nil owner retrieval decision reclassified stage handoff")
@@ -20199,6 +20200,17 @@ struct OS1Main {
                 try rccOperationalQualityWitnessSelfTest()
             try rccNativeLocalQualityProfileSelfTest()
                 try rccLocalEffectsAdmissionSelfTest()
+            case "self-test-provider-context-view":
+                LiveRunEnvironment.detachCurrentProcess()
+                try rccProviderContextViewSelfTest()
+                if arguments.count == 3, arguments[1] == "--context-file" {
+                    let view = rccProviderContextView(context: try readSessionContext(arguments[2]), eligible: true)
+                    if let receipt = view.receipt {
+                        print(String(decoding: try JSONEncoder().encode(receipt), as: UTF8.self))
+                    } else { print("{\"projected\":false}") }
+                } else if arguments.count != 1 {
+                    throw OS1Error.message("self-test-provider-context-view [--context-file PATH]")
+                }
             case "self-test-source-applicability":
                 LiveRunEnvironment.detachCurrentProcess()
                 try sourceApplicabilitySelfTest()
@@ -21808,12 +21820,21 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         // instruction, so the child is told to answer in the owner's language
         // (or the pinned one); see OS1Settings.delegatedLanguageDirective.
         let languageDirective = OS1Settings.load().delegatedLanguageDirective
-        let nativePrompt = try providerPrompt(current: delegated, context: h.context, r2Evidence: sourceDelivery.payload,
+        // Authorization and source selection above keep the exact host
+        // handoff. A read-capable Codex child gets a model-only view with
+        // lazy, metadata-only scope discovery, never raw archive contents.
+        // Preserve the original protected-material check before projection.
+        let contextView = rccProviderContextView(context: h.context,
+            eligible: rccProviderContextViewEligible(surface: surface.rawValue, scope: t.selectedConfig.scope,
+                tools: t.selectedConfig.tools, isolatedHome: isolatedHome,
+                localQualityProfile: localQualityProfile != nil, chatLane: surface.forcesChatLane) &&
+                !protectedRouteMaterialInEvidence(h.context ?? ""))
+        let nativePrompt = try providerPrompt(current: delegated, context: contextView.text, r2Evidence: sourceDelivery.payload,
             workspaceContext: checkInHint, languageDirective: languageDirective)
         // Review of H2: the note never changes a post-check's activation; the
         // deferred-deliverable check reads the same input without it.
         let deliverableCheckPrompt = delegated == noteless ? nativePrompt :
-            try providerPrompt(current: noteless, context: h.context, r2Evidence: sourceDelivery.payload, workspaceContext: checkInHint,
+            try providerPrompt(current: noteless, context: contextView.text, r2Evidence: sourceDelivery.payload, workspaceContext: checkInHint,
                                languageDirective: languageDirective)
         try sourceDelivery.recordPrepared(ticket: t, prompt: nativePrompt)
         let protected = protectedRoot.map { OS1SourceConfinement.protectedPaths(root: $0) } ?? []
