@@ -13535,7 +13535,8 @@ func runTaskWithOwnerPolicy(
     let preparation = requireReadOnly ? nil : PreparationIntent.detect(TaskWorkflow.preparationRequest(owner: ownerPrompt, stagePrompt: prompt))
     // Only an explicit preparation-only request is labelled "prepare"; a
     // continuation or "can it…?" question is ordinary work for the backend.
-    let kind: TaskContext.ObjectiveKind = preparation.map {
+    let kind: TaskContext.ObjectiveKind = preparation?.preparationOnly == true ? .prepare :
+        scopeResolution.scope == .workspaceWrite ? .modify : preparation.map {
         $0.preparationOnly ? .prepare : $0.modifies ? .modify : ($0.kind == .explainFromContext ? .explain : .other)
     } ?? TaskContext.ObjectiveKind.classify(objectiveRequest)
     // The dispatcher delegates execution capability, not guessed intent.
@@ -13547,12 +13548,11 @@ func runTaskWithOwnerPolicy(
     // cannot disagree; every other request keeps the executable envelope.
     // A review (ReviewPass) reads the code and changes nothing: it asks for a
     // read-only ticket, so Claude runs with its read-only tool set.
-    let resolvedScope = ConcurrentRouteFanoutRuntime.child ? TaskContext.Scope.readOnly :
-        ParallelAgentRuntime.isolatedWriter != nil ? TaskContext.Scope.workspaceWrite :
-        (workflowStage == nil && !requireReadOnly
-                         && ownerRequestRunsReadOnly(prompt, attachedSource: attachedSource != nil)) || readOnlyReview
-        ? TaskContext.Scope.readOnly
-        : ScopeResolution.delegationScope(internalReadOnly: internalReadOnly)
+    let executionEnvelope = ScopeResolution.executionEnvelope(objectiveRequest,
+        answerOnly: workflowStage == nil && ParallelAgentRuntime.isolatedWriter == nil &&
+            ownerRequestRunsReadOnly(prompt, attachedSource: attachedSource != nil),
+        requireReadOnly: internalReadOnly || readOnlyReview || ConcurrentRouteFanoutRuntime.child)
+    let resolvedScope = executionEnvelope.scope
     if taskState.objective.requestText != objectiveRequest || taskState.objective.kind != kind || taskState.objective.scope != resolvedScope {
         taskState.setObjective(TaskContext.Objective(requestText: objectiveRequest, kind: kind,
             scope: resolvedScope, prohibitions: scopeResolution.prohibitions), now: objectiveStartedAt)
@@ -20933,7 +20933,9 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     if let contract = input.taskContract, contract.scope == .workspaceWrite, contract.bindingsChecked,
        request.mode != .explicitRoutingTest {
         contractBackedWrite = true
-        input.ownerScope = RCCCatalogFacts.ownerScope(request, profileAnswer: false)
+        // This exact, current contract is the already verified owner grant;
+        // don't reclassify its bounded-preservation wording a second time.
+        input.ownerScope = host.requireReadOnly ? .readOnly : .workspaceWrite
         input.chatLaneEligible = claudeChatLane(provider: "claude", permission: "read_only", hasSource: hasMaterial,
             objective: request.request,
             ownerSelected: RCCNativeCatalogBuilder.normalizedPreference(host.providerPreference) == "claude-chat")
@@ -21824,7 +21826,12 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         // handoff. A read-capable Codex child gets a model-only view with
         // lazy, metadata-only scope discovery, never raw archive contents.
         // Preserve the original protected-material check before projection.
-        let contextView = rccProviderContextView(context: h.context,
+        // Model-only projection: the same current scope as the signed ticket.
+        // Original h.context stays untouched for custody/authorization above.
+        let executionContext = try SessionHandoff.executionView(h.context, request: original,
+            scope: t.selectedConfig.scope == .workspaceWrite ? .workspaceWrite : .readOnly,
+            requireReadOnly: h.requireReadOnly)
+        let contextView = rccProviderContextView(context: executionContext,
             eligible: rccProviderContextViewEligible(surface: surface.rawValue, scope: t.selectedConfig.scope,
                 tools: t.selectedConfig.tools, isolatedHome: isolatedHome,
                 localQualityProfile: localQualityProfile != nil, chatLane: surface.forcesChatLane) &&

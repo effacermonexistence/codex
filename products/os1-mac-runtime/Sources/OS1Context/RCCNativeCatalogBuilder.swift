@@ -426,14 +426,14 @@ public enum RCCNativeCatalogBuilder {
 
     // MARK: Admission facts (build 407)
 
-    /// A scope hint is not write authority. Only a registered owner contract
-    /// rechecked by RCCCatalogFacts for this objective/context/source/tree/
-    /// policy can resolve a conservative text-classifier ambiguity. A public
-    /// draft is not registered authority, nor is partial test coverage quality
-    /// parity. Host read-only always wins; conflicting owner/chat facts do
-    /// not authorize an override of the existing conservative classifier.
+    /// Consume the host's resolved execution envelope, not a second lexical
+    /// classifier with a different default. Explicit host/text restrictions
+    /// and a narrower bound contract still win. With no host envelope, retain
+    /// the conservative legacy fallback. This changes scope consistency, not
+    /// task-quality coverage, model capability or publication authorization.
     private static func catalogReadOnly(_ input: Input) -> Bool {
         if input.requireReadOnly { return true }
+        let lexical = ScopeResolution.resolve(input.request)
         if let bound = input.taskContract, bound.bindingsChecked,
            bound.objectiveSHA256 == input.requestSHA256,
            bound.validUntilMS > Int64(input.now.timeIntervalSince1970 * 1000),
@@ -441,10 +441,15 @@ public enum RCCNativeCatalogBuilder {
             bound.referencePolicySHA256].allSatisfy(RCCRuntimeContract.isHash),
            bound.sourceSHA256.map(RCCRuntimeContract.isHash) ?? true {
             if bound.scope == .readOnly { return true }
+            // Preserve the pre-existing exact, rechecked owner grant that
+            // resolves a bounded-preservation parser ambiguity. An ordinary
+            // broad owner hint does not bypass the restriction below.
             if bound.scope == .workspaceWrite, input.ownerScope == .workspaceWrite,
                !input.chatLaneEligible, input.explicitRouteSurfaces == nil { return false }
         }
-        return ScopeResolution.resolve(input.request).scope == .readOnly
+        if lexical.prohibitions.contains("do not modify files") { return true }
+        if let ownerScope = input.ownerScope { return ownerScope != .workspaceWrite }
+        return lexical.scope == .readOnly
     }
 
     /// The deterministic request class (R0/R2), from host predicates only:
@@ -475,10 +480,15 @@ public enum RCCNativeCatalogBuilder {
     /// (`RCCClassOwnerDecision`); a caller passing none never gets a certificate.
     public static func admissionFacts(_ input: Input,
                                       references: [String: RCCClassMeasurement.Reference] = [:]) -> AdmissionFacts? {
-        guard let ownerScope = input.ownerScope else { return nil }
+        guard input.ownerScope != nil else { return nil }
+        // Emit the same final envelope used to construct candidate rows. A
+        // stale broad hint narrowed by a hard fence must not survive as a
+        // contradictory owner_scope beside a readonly request class.
+        let readOnly = catalogReadOnly(input)
+        let ownerScope: RCCRuntimeContract.Scope = readOnly ? .readOnly : .workspaceWrite
         let requestClass = requestClass(explicitRoute: input.explicitRouteSurfaces != nil,
-            catalogReadOnly: catalogReadOnly(input),
-            ownerScope: ownerScope, chatLaneEligible: input.chatLaneEligible,
+            catalogReadOnly: readOnly,
+            ownerScope: ownerScope, chatLaneEligible: readOnly && input.chatLaneEligible,
             textOperation: ClaudeChatLane.selfContainedTextOperation(input.request), hasMaterial: input.hasMaterialRefs)
         var certificate: RCCRuntimeContract.ClassCertificate? = nil
         var rejection: RCCClassMeasurement.Rejection? = nil
@@ -501,7 +511,7 @@ public enum RCCNativeCatalogBuilder {
                 }
             }
         }
-        return AdmissionFacts(ownerScope: ownerScope, chatLaneEligible: input.chatLaneEligible, requestClass: requestClass,
+        return AdmissionFacts(ownerScope: ownerScope, chatLaneEligible: readOnly && input.chatLaneEligible, requestClass: requestClass,
                          taskContract: input.taskContract, classCertificate: certificate,
                          classProviderPin: input.classTable.providerPin(for: requestClass), classCertificateRejection: rejection,
                          requestProfile: input.requestProfile,
@@ -562,7 +572,7 @@ public enum RCCNativeCatalogBuilder {
         func exclude(_ provider: String, _ reason: String) { excluded[provider, default: [:]][reason, default: 0] += 1 }
         let readOnly = catalogReadOnly(input)
         let scopes = readOnly ? ["read_only"] : ["read_only", "workspace_write"]
-        let chatAllowed = input.chatLaneEligible && !input.hasMaterialRefs
+        let chatAllowed = (readOnly || input.explicitRouteSurfaces != nil) && input.chatLaneEligible && !input.hasMaterialRefs
         let nowMS = Int64(input.now.timeIntervalSince1970 * 1000)
         struct Row { var fields: [String: Any]; var provider: String; var model: String; var surface: String; var effort: String; var scope: String; var id: String; var remaining: Double?; var action: String }
         var rows: [Row] = []

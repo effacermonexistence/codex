@@ -891,6 +891,33 @@ final class SourceContextTests {
         XCTAssertEqual(decoded.taskContext?.objective.prohibitions, ["do not change the server"])
         XCTAssertEqual(decoded.taskContext?.activeDecisions.map(\.text), ["Node 20.20.2 only"])
         XCTAssertTrue(decoded.transcript.hasSuffix("답\n\n"))
+        // A corrected execution scope reaches the model without changing the
+        // original custody bytes, source, decisions or history.
+        let command = "가능하면 하던 작업 계속 해."
+        var stale = context
+        stale.objective = .init(requestText: command, kind: .explain, completionConditions: ["artifact exists"],
+                                scope: .readOnly, prohibitions: ["do not deploy"])
+        let raw = try SessionHandoff(transcript: "retained history", source: ref, taskContext: stale, priorMessageCount: 17).encoded()
+        let view = try SessionHandoff.decode(SessionHandoff.executionView(raw, request: command, scope: .workspaceWrite))
+        XCTAssertEqual(view.taskContext?.objective.scope, .workspaceWrite)
+        XCTAssertEqual(view.taskContext?.objective.kind, .modify)
+        XCTAssertEqual(view.taskContext?.objective.completionConditions, ["artifact exists"])
+        XCTAssertEqual(view.taskContext?.objective.prohibitions, ["do not deploy"])
+        XCTAssertEqual(view.source, ref)
+        XCTAssertEqual(view.transcript, "retained history")
+        XCTAssertEqual(view.priorMessageCount, 17)
+        XCTAssertEqual(view.taskContext?.activeDecisions, stale.activeDecisions)
+        XCTAssertEqual(try SessionHandoff.decode(raw).taskContext?.objective.scope, .readOnly)
+        XCTAssertThrowsError(try SessionHandoff.executionView(raw, request: command, scope: .workspaceWrite, requireReadOnly: true))
+        var restricted = stale
+        restricted.objective.prohibitions = ["do not modify files"]
+        let restrictedRaw = try SessionHandoff(transcript: "", source: ref, taskContext: restricted).encoded()
+        XCTAssertThrowsError(try SessionHandoff.executionView(restrictedRaw, request: command, scope: .workspaceWrite))
+        let historical = try SessionHandoff.decode(SessionHandoff.executionView(raw, request: "왜 멈췄는지 설명해줘", scope: .readOnly))
+        XCTAssertEqual(historical.taskContext?.objective.scope, .readOnly)
+        XCTAssertEqual(historical.taskContext?.objective.kind, .explain)
+        XCTAssertTrue(historical.transcript.contains("Historical objective"))
+        XCTAssertEqual(try SessionHandoff.executionView("plain source", request: command, scope: .workspaceWrite), "plain source")
         // A v2 envelope still decodes, without a task context.
         let v2 = try SessionHandoff.decode("{\"format\":\"os1-session-handoff-v2\",\"transcript\":\"hi\",\"source\":null}")
         XCTAssertEqual(v2.transcript, "hi")

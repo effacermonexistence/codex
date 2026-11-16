@@ -185,7 +185,13 @@ test('owner routing words keep the owner tuple; a certifying source keeps priori
   const material = task({materials: ['material-1']});
   assert.notEqual(admittedRoute(hostPlan(material, catalog(material)).nodes[0], material, catalog(material)).class, 'graded');
   const writer = task(), wc = catalog(writer, {ownerScope: 'workspace_write', chat: false, requestClass: 'readonly_lookup'});
-  assert.notEqual(admittedRoute(hostPlan(writer, wc).nodes[0], writer, wc).class, 'graded');
+  assert.throws(() => hostPlan(writer, wc), {code: 'catalog_scope_facts_conflict'},
+    'the old broad-owner/read-only-class contradiction is rejected, not silently downgraded');
+  const coherentWriter = {...wc, request_class: 'writer', candidates: wc.candidates
+    .filter(row => !row.surface.endsWith('-chat'))
+    .map(row => ({...row, scope: 'workspace_write', permission_profile: 'workspace_write',
+      tools: ['read', 'write', 'execute'], allowed_paths: ['/private/graded-fixture']}))};
+  assert.notEqual(admittedRoute(hostPlan(writer, coherentWriter).nodes[0], writer, coherentWriter).class, 'graded');
   // The build-440 owner-decision certificate (a state-only check-in) wins.
   const checkIn = task({request: '너 되냐?'});
   const certified = catalog(checkIn, {patch: {class_certificates: {chat_explanatory: {certificate_id: 'owner-chat-fast-20261027',

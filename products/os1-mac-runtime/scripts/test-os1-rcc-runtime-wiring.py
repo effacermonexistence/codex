@@ -325,7 +325,8 @@ check("let checkInHint = rccStatusCheckInHint(ownerRequest: original, card: stat
       "a card check-in's RCC child carries the install-state card the direct path attaches; os1 self-test pins both rules")
 # Model-only scope enumeration is lazy; authentication/source gates still
 # consume the unprojected handoff. A display optimization is not new authority.
-check("let contextView = rccProviderContextView(context: h.context," in native and
+check("let executionContext = try SessionHandoff.executionView(h.context, request: original," in native and
+      "let contextView = rccProviderContextView(context: executionContext," in native and
       "rccProviderContextViewEligible(surface: surface.rawValue" in native and
       "localQualityProfile: localQualityProfile != nil" in native and
       '!protectedRouteMaterialInEvidence(h.context ?? "")' in native and

@@ -12,9 +12,11 @@ enum RCCCatalogFacts {
     /// Build 441 part 2: `profile` is the catalog's combined request profile
     /// (nil: the keyword profile, as before).
     static func ownerScope(_ request: C.Request, profileAnswer: Bool = true, profile: RequestProfile? = nil) -> C.Scope {
-        ownerRequestRunsReadOnly(request.request, attachedSource: !request.materialRefs.isEmpty, profileAnswer: profileAnswer,
-                                 profile: profile)
-            ? .readOnly : .workspaceWrite
+        let envelope = ScopeResolution.executionEnvelope(request.request,
+            answerOnly: ownerRequestRunsReadOnly(request.request, attachedSource: !request.materialRefs.isEmpty,
+                                                profileAnswer: profileAnswer, profile: profile),
+            requireReadOnly: request.hostContext?.requireReadOnly == true)
+        return envelope.scope == .workspaceWrite ? .workspaceWrite : .readOnly
     }
 
     /// R0(a): the owner contract for exactly this request text, re-checked now

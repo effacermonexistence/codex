@@ -185,6 +185,125 @@ func runRCCNativeCatalogBuilderFixtures() throws {
               referencePolicySHA256: String(repeating: "4", count: 64),
               validUntilMS: Int64(now.addingTimeInterval(600).timeIntervalSince1970 * 1000), bindingsChecked: true)
     }
+    // Execution-envelope continuity: conditional feasibility wording does
+    // not erase an actual instruction to continue. The envelope is a backend
+    // capability, not permission to disregard the original constraints.
+    let conditionalForkContinuation = "야 OS1 이거 클론드 코드거든. OS1 포크 있는 거 계속 하던 거 진행할 수 있냐? 할 수 있으면 해. 못하면 못 한다 하고. 그럼 못하면 왜를 붙여야 된다 왜 안 되냐고. 되면 하는 거고 계속 해 이거."
+    let conditionalContinuations = [
+        conditionalForkContinuation,
+        "Can you continue the existing website changes? If you can, do it; otherwise explain the blocker. Continue the work.",
+        "기존 정산 도구에서 하던 작업 계속 진행할 수 있으면 해. 안 되면 이유를 알려줘. 계속 해.",
+        "Resume the existing data-import repair if possible. Otherwise report why it cannot proceed.",
+    ]
+    for request in conditionalContinuations {
+        let envelope = ScopeResolution.executionEnvelope(request, answerOnly: false)
+        try check(envelope.scope == .workspaceWrite,
+                  "a conditional execution directive retains the executable workspace envelope")
+        var value = input(request, chat: false)
+        value.ownerScope = .workspaceWrite
+        value.taskContract = nil
+        let output = try B.build(value)
+        try check(output.admission?.ownerScope == .workspaceWrite && output.admission?.requestClass == .writer &&
+                  output.admission?.chatLaneEligible == false && output.candidates.contains {
+                      $0["scope"] as? String == "workspace_write"
+                  }, "trusted executable continuation has writer class AND writer candidates without a quality contract")
+        let wire = try C.decodeCatalog(B.catalogData(output, taskID: value.taskID, requestSHA256: value.requestSHA256))
+        try check(wire.ownerScope == .workspaceWrite && wire.requestClass == .writer && wire.chatLaneEligible == false,
+                  "the emitted continuation catalog preserves coherent effective owner scope and writer class")
+        value.requireReadOnly = true
+        let restricted = try B.build(value)
+        try check(restricted.admission?.ownerScope == .readOnly && restricted.admission?.requestClass == .readonlyLookup &&
+                  !restricted.candidates.isEmpty && restricted.candidates.allSatisfy {
+                      $0["scope"] as? String == "read_only"
+                  }, "an explicit host read-only restriction still defeats an executable continuation")
+    }
+    try check(ScopeResolution.executionEnvelope(conditionalForkContinuation, answerOnly: true).scope == .workspaceWrite,
+              "a loose answer-only hint does not replace the owner's explicit continue/do-it instruction")
+    let readinessOnly = "Explain whether the existing fork is ready to continue. Do not modify files."
+    try check(ScopeResolution.executionEnvelope(readinessOnly, answerOnly: true).scope == .readOnly &&
+              ScopeResolution.executionEnvelope("Is the existing fork ready?", answerOnly: true).scope == .readOnly,
+              "readiness-only and answer-only questions remain read-only")
+    for request in [
+        "문장 \"계속 해 주세요\"는 존댓말이야?",
+        "친구가 계속 해 주세요라고 했다는 말이야.",
+        "계속 진행할 수 있냐?",
+    ] {
+        try check(ScopeResolution.resolve(request).scope == .readOnly &&
+                  ScopeResolution.executionEnvelope(request, answerOnly: true).scope == .readOnly,
+                  "quoted, reported or readiness-only continuation language is not a current work directive")
+    }
+    var staleChatHint = input(writeRequest, chat: true)
+    staleChatHint.ownerScope = .workspaceWrite
+    let staleChatOutput = try B.build(staleChatHint)
+    try check(staleChatOutput.admission?.requestClass == .writer &&
+              staleChatOutput.admission?.ownerScope == .workspaceWrite &&
+              staleChatOutput.admission?.chatLaneEligible == false &&
+              staleChatOutput.candidates.contains { $0["scope"] as? String == "workspace_write" } &&
+              staleChatOutput.candidates.allSatisfy { !(($0["tools"] as? [String]) ?? []).isEmpty },
+              "a stale chat hint cannot replace a clean executable owner scope or introduce tool-free rows")
+    let staleChatWire = try C.decodeCatalog(B.catalogData(staleChatOutput, taskID: staleChatHint.taskID,
+                                                        requestSHA256: staleChatHint.requestSHA256))
+    try check(staleChatWire.ownerScope == .workspaceWrite && staleChatWire.requestClass == .writer &&
+              staleChatWire.chatLaneEligible == false,
+              "the stale-chat correction is coherent in the emitted catalog")
+    var mixedExecutionAndChat = input("Implement the pending workspace change with Codex and explain the supplied note with Claude chat.", chat: true)
+    mixedExecutionAndChat.ownerScope = .workspaceWrite
+    mixedExecutionAndChat.explicitRouteSurfaces = ["codex", "claude-chat"]
+    let mixedExecutionCatalog = try B.build(mixedExecutionAndChat)
+    try check(mixedExecutionCatalog.admission?.requestClass == .explicitRoute &&
+              mixedExecutionCatalog.candidates.contains {
+                  $0["surface"] as? String == "codex" && $0["scope"] as? String == "workspace_write"
+              } && mixedExecutionCatalog.candidates.contains {
+                  $0["surface"] as? String == "claude-chat" && $0["scope"] as? String == "read_only" &&
+                      (($0["tools"] as? [String]) ?? []).isEmpty
+              } && mixedExecutionCatalog.candidates.filter { $0["surface"] as? String == "claude-chat" }.allSatisfy {
+                  $0["scope"] as? String == "read_only"
+              }, "explicit mixed execution/tool-free fanout preserves each child's distinct scope and surface")
+    try check(ScopeResolution.executionEnvelope(conditionalForkContinuation, answerOnly: false, requireReadOnly: true).scope == .readOnly,
+              "the hard host read-only flag cannot widen through a continuation directive")
+    let continuationNoWrite = conditionalForkContinuation + " 파일은 수정하지 마. 설명만 해."
+    let noWriteEnvelope = ScopeResolution.executionEnvelope(continuationNoWrite, answerOnly: false)
+    try check(noWriteEnvelope.scope == .readOnly && !noWriteEnvelope.prohibitions.isEmpty,
+              "an explicit no-write prohibition survives conditional continuation wording")
+    var continuationDenied = input(continuationNoWrite, chat: false)
+    continuationDenied.ownerScope = .workspaceWrite
+    let deniedContinuation = try B.build(continuationDenied)
+    try check(deniedContinuation.admission?.ownerScope == .readOnly &&
+              deniedContinuation.admission?.requestClass == .readonlyLookup &&
+              !deniedContinuation.candidates.isEmpty && deniedContinuation.candidates.allSatisfy {
+                  $0["scope"] as? String == "read_only"
+              }, "no-write narrowing reaches both candidates and final admission owner_scope")
+    var continuationBoundRO = input(conditionalForkContinuation, chat: false)
+    continuationBoundRO.ownerScope = .workspaceWrite
+    continuationBoundRO.taskContract = boundContract(conditionalForkContinuation, scope: .readOnly)
+    let boundROOutput = try B.build(continuationBoundRO)
+    try check(boundROOutput.admission?.ownerScope == .readOnly &&
+              boundROOutput.admission?.requestClass == .readonlyLookup &&
+              boundROOutput.admission?.taskContract?.scope == .readOnly &&
+              boundROOutput.admission?.taskContract?.coverage == .partial &&
+              !boundROOutput.candidates.isEmpty && boundROOutput.candidates.allSatisfy {
+                  $0["scope"] as? String == "read_only"
+              }, "a current bound read-only contract narrows the effective owner scope without quality inflation")
+    let boundROWire = try C.decodeCatalog(B.catalogData(boundROOutput, taskID: continuationBoundRO.taskID,
+                                                      requestSHA256: continuationBoundRO.requestSHA256))
+    try check(boundROWire.ownerScope == .readOnly && boundROWire.requestClass == .readonlyLookup,
+              "bound read-only narrowing is serialized as read-only rather than an inconsistent writer owner_scope")
+    var missingOwner = input("Is the existing fork available?", chat: false)
+    missingOwner.ownerScope = nil
+    let unknownContinuation = try B.build(missingOwner)
+    try check(unknownContinuation.admission == nil && !unknownContinuation.candidates.isEmpty &&
+              unknownContinuation.candidates.allSatisfy { $0["scope"] as? String == "read_only" },
+              "missing owner scope invents neither executable authority nor admission facts from a readiness question")
+    let migratedContinuation = TaskContext.migrated(conversationID: UUID(), request: conditionalForkContinuation,
+        workspace: "/fixture/existing-fork", sourceContext: nil, codexSessionID: nil, claudeSessionID: nil, now: now)
+    try check(migratedContinuation.objective.requestText == conditionalForkContinuation &&
+              migratedContinuation.objective.scope == .workspaceWrite && migratedContinuation.objective.kind == .modify,
+              "migration preserves original conditional continuation text, executable scope and modify objective")
+    let migratedReadiness = TaskContext.migrated(conversationID: UUID(), request: readinessOnly,
+        workspace: "/fixture/existing-fork", sourceContext: nil, codexSessionID: nil, claudeSessionID: nil, now: now)
+    try check(migratedReadiness.objective.scope == .readOnly && migratedReadiness.objective.kind == .explain,
+              "migration keeps readiness/no-write explanation read-only rather than inheriting a writer envelope")
+
     for request in [publicBoundedRepair, publicBoundedRepair.decomposedStringWithCanonicalMapping,
                     "Fix output.py only. Do not modify validation files or README.md."] {
         var value = input(request, chat: false)
@@ -452,14 +571,12 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         // All signed native-supported efforts, including ultra, are retained. Within a pool
         // the strongest provider-stated tier leads (build 378): frontier fable,
         // then workhorse opus, then efficient sonnet, whatever the native order.
-        "claude-chat/fable/low/read_only", "claude-chat/fable/xhigh/read_only", "claude-chat/fable/max/read_only",
         "claude/fable/low/read_only", "claude/fable/low/workspace_write",
         "claude/fable/xhigh/read_only", "claude/fable/xhigh/workspace_write",
         "claude/fable/max/read_only", "claude/fable/max/workspace_write",
-        "claude-chat/claude-opus-5-5/xhigh/read_only", "claude-chat/claude-opus-5-5/max/read_only",
         "claude/claude-opus-5-5/xhigh/read_only", "claude/claude-opus-5-5/xhigh/workspace_write",
         "claude/claude-opus-5-5/max/read_only", "claude/claude-opus-5-5/max/workspace_write",
-        "claude-chat/sonnet/medium/read_only", "claude/sonnet/medium/read_only", "claude/sonnet/medium/workspace_write",
+        "claude/sonnet/medium/read_only", "claude/sonnet/medium/workspace_write",
         // Codex models here have no tier (older generations): native priority
         // (gpt-6-sol before gpt-5.6-luna), not action name, orders them.
         "codex/gpt-6-sol/low/read_only", "codex/gpt-6-sol/low/workspace_write",
@@ -473,11 +590,13 @@ func runRCCNativeCatalogBuilderFixtures() throws {
               base.pools[1].score.map { abs($0 - 0.0125) < 1e-9 } == true, "pool score = share x remaining / hours")
     try check(reasons(base) == ["claude:model_unavailable:1", "codex:reference_unavailable:1"],
               "per-provider exclusions; ultra is admitted; a pool with no frontier model says so: \(reasons(base))")
-    let legacy = legacyRows(input(), chatRefused: false)
+    // A writer's stale chat hint no longer creates tool-free rows. The
+    // remaining native rows keep the former identity and exact field bytes.
+    let legacy = legacyRows(input(), chatRefused: true)
     let legacyComparable = try Set(legacy.filter { $0["surface"] as? String != "gpt-chat" }.map(rowBytes))
     try check(try Set(base.candidates.map(rowBytes)) == legacyComparable && legacyComparable.count == base.candidates.count,
               "every row keeps the former id hash tuple and exact field bytes")
-    try check(legacy.contains { $0["surface"] as? String == "gpt-chat" } &&
+    try check(legacyRows(input(), chatRefused: false).contains { $0["surface"] as? String == "gpt-chat" } &&
               !base.candidates.contains { ["gpt-chat", "chatgpt"].contains($0["surface"] as? String ?? "") },
               "the former builder emitted gpt-chat; the new one never does")
     try check(try tuples(B.build(input())) == tuples(base), "same inputs, same order")
@@ -1484,14 +1603,17 @@ func runRCCNativeCatalogBuilderFixtures() throws {
               "claude-chat rows exist only when the chat-lane predicate holds")
     try check(!(try B.build(input(material: true))).candidates.contains { $0["surface"] as? String == "claude-chat" },
               "attached material never reaches the tool-free lane")
-    let chatOnly = try B.build(input(preference: "claude-chat"))
+    let writerChatChoice = try B.build(input(preference: "claude-chat"))
+    try check(writerChatChoice.candidates.isEmpty,
+              "a stale chat hint on an ordinary writer cannot create tool-free execution or a silent native fallback")
+    let chatOnly = try B.build(input("Explain the login function", preference: "claude-chat", readOnly: true))
     try check(!chatOnly.candidates.isEmpty && chatOnly.candidates.allSatisfy { $0["surface"] as? String == "claude-chat" && $0["scope"] as? String == "read_only" },
               "an explicit Claude chat choice yields only gated chat rows")
     let refused = try B.build(input(preference: "claude-chat", chat: false))
     try check(refused.candidates.isEmpty && reasons(refused).contains("claude:chat_gate_refused:7"),
               "an explicit Claude chat choice the gate refuses holds with chat_gate_refused: \(reasons(refused))")
     try check(B.providersToProbe(input(preference: "claude-chat", chat: false)).isEmpty, "a refused chat choice probes nothing")
-    let anthropic = try B.build(input(preference: "claude"))
+    let anthropic = try B.build(input("Explain the login function", preference: "claude", readOnly: true))
     try check(Set(anthropic.candidates.map { $0["surface"] as! String }) == ["claude", "claude-chat"],
               "the Anthropic tile admits its gated chat lane")
 

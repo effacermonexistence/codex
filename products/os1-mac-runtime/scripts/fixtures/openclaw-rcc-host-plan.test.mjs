@@ -12,7 +12,7 @@ import { chmod, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createRCCRuntime, hostContextFingerprint } from '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs';
+import { createRCCRuntime, hostContextFingerprint, hostPlan } from '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs';
 
 const sha = text => createHash('sha256').update(text).digest('hex');
 const policyText = 'RCC host-plan fixture policy: candidates do not grant authority.';
@@ -92,6 +92,47 @@ async function host(t, dir, {catalogFor = request => catalog(request), execute =
   };
   return {runtime, tickets, run, planCalls: () => planCalls};
 }
+
+// One host-resolved envelope must survive every downstream projection. These
+// are scope-contract regressions, not a new natural-language classifier.
+test('conditional continuation and readiness-only retain their distinct coherent host envelopes', async t => {
+  const dir=await fixture(t);
+  const pairs=[
+    ['Can you continue work on the fork? If you can, do it; otherwise report the blocker.',true,'workspace_write'],
+    ['Can you continue work on the fork? Check readiness only; do not resume or modify files.',false,'read_only'],
+    ['하던 구현을 계속해. 가능하면 진행하고 못 하면 막힌 이유를 말해.',true,'workspace_write'],
+    ['하던 구현을 계속할 수 있는지만 확인해. 지금은 진행하지 말고 설명만 해.',false,'read_only'],
+  ];
+  for(const [request,write,scope] of pairs){
+    const q=task(dir,request,{write}),c=catalog(q),plan=hostPlan(q,c);
+    assert.equal(plan.nodes[0].scope,scope);
+    assert.equal(plan.nodes[0].instruction,request,'no prompt rewrite replaces the owner object');
+    assert.equal(plan.nodes[0].owned_paths.length,write?1:0);
+  }
+});
+
+test('ordinary catalog scope contradictions fail before planning or executor dispatch, never widening or narrowing',async t=>{
+  const dir=await fixture(t);
+  for(const cls of ['readonly_lookup','readonly_material','chat_explanatory','text_operation','writer']){
+    const write=cls!=='writer';
+    const q=task(dir,'Continue the authorized implementation if possible; otherwise report the blocker.',{write,materials:cls==='readonly_material'?['material-1']:[]});
+    const c=catalog(q,{facts:{owner_scope:write?'workspace_write':'read_only',request_class:cls,
+      chat_lane_eligible:['chat_explanatory','text_operation'].includes(cls)}});
+    assert.throws(()=>hostPlan(q,c),{code:'catalog_scope_facts_conflict'},cls);
+    const h=await host(t,dir,{catalogFor:()=>c});
+    const done=await h.run(q);
+    assert.equal(done.state,'held',cls);assert.equal(done.error,'catalog_binding_invalid',cls);
+    assert.equal(h.planCalls(),0,cls);assert.equal(h.tickets.length,0,cls);
+  }
+});
+
+test('explicit route catalogs retain their exception and original route instructions rather than a common-class scope rejection',async t=>{
+  const dir=await fixture(t),routes=[{surface:'codex',instruction:'Inspect the supplied report; do not modify it.'}];
+  const q=task(dir,'Run the explicitly named route.',{write:true,mode:'explicit_routing_test',routes});
+  const c=catalog(q,{facts:{owner_scope:'workspace_write',request_class:'explicit_route',chat_lane_eligible:false}});
+  const plan=hostPlan(q,c);
+  assert.equal(plan.nodes.length,1);assert.equal(plan.nodes[0].instruction,routes[0].instruction);
+});
 
 test('Auto never calls the planner: every request runs as one host node, byte-exact, at the reference (R7, R8)', async t => {
   const dir = await fixture(t);

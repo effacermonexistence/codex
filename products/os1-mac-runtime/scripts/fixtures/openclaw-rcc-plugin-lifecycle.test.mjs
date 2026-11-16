@@ -180,7 +180,14 @@ process.exit(91);`;
     assert.equal(first.snapshot.state, 'returned_unverified', first.snapshot.error);
     const [record] = await ledgerLines();
     assert.equal(record.law?.family, 'F2', 'a law-routed task');
-    assert.match(record.law.argmin, /^codex:gpt-6-astra@/);
+    // The catalog's fresh quota/reset facts can change the Codex argmin.
+    // Verify the exact delivered tuple/ledger binding, not one model name.
+    // The old Core reproduces the Sol selection under this same fixture.
+    const selected = first.snapshot.children[0].selected_config;
+    assert.equal(selected.surface, 'codex');
+    assert.equal(record.law.argmin, `${selected.surface}:${selected.model}@${selected.effort}`);
+    assert.ok(catalog.candidates.some(row => row.surface === selected.surface && row.model === selected.model &&
+      row.effort === selected.effort && row.scope === selected.scope), 'the delivered tuple belongs to the actual catalog');
     const before = record.law.anchors?.knowledge;
     assert.ok(before > 0 && before < 1, 'the light band carries its anchor: ' + JSON.stringify(record.law.anchors));
     // The one correction entry, through the Gateway method.

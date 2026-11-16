@@ -973,7 +973,8 @@ test('a writer that does work is priced on the agentic shape; the same reading a
     assert.equal(q, Math.round(lawQuota(TABLE, {surface, model, effort}, 'agentic').q * 1e6) / 1e6, key);
   }
   // The same request answered by a read-only node (no write rows): its family's answer shape.
-  const readOnly = lawAs(q, ['coding'], {}, c => ({...c, owner_scope: 'read_only', candidates: c.candidates.filter(row => row.scope === 'read_only')}));
+  const readOnly = lawAs(q, ['coding'], {}, c => ({...c, owner_scope: 'read_only', request_class: 'readonly_lookup',
+    candidates: c.candidates.filter(row => row.scope === 'read_only')}));
   const answered = routeOf(q.request, readOnly);
   assert.equal(answered.scope, 'read_only');
   assert.equal(answered.law.shape, 'answer');
@@ -1184,24 +1185,24 @@ test('local first: a light tool-free reading binds the local row on the first tu
   assert.ok(!routes[plan.nodes[0].id].law.candidates.some(([key]) => key.startsWith('local:')));
 });
 
-test('the grant never picks the model: an owner write grant on a read-only node changes nothing', () => {
-  // Review of 447: the owner's scope alone (the node still runs read-only)
-  // never removes the local row or moves a request to the reference.
+test('a stale broad grant beside an ordinary read-only class is rejected, never silently narrowed or widened', () => {
+  // The original broad-hint fixture remains an explicit negative case. The
+  // host now supplies one resolved owner envelope; Core cannot choose which
+  // contradictory fact was authoritative or silently turn work into a read.
   for (const q of OWNER.questions) {
     if (q.pending || q.expected_route.startsWith('calculator')) continue;
     // A read-only request class (the corpus's grant-only rows): the node runs read-only either way.
     const readOnly = lawOf(q, c => ({...c, owner_scope: 'read_only', request_class: c.request_class === 'writer' ? 'readonly_lookup' :
       c.request_class, candidates: c.candidates.filter(row => row.scope === 'read_only')}));
     const granted = {...readOnly, owner_scope: 'workspace_write'};
-    const a = routeOf(q.request, readOnly), b = routeOf(q.request, granted);
-    assert.equal(b.route, a.route, `#${q.n} ${q.request}`);
+    const a = routeOf(q.request, readOnly);
+    assert.throws(() => hostPlan(runtimeTask(q, granted), granted), {code: 'catalog_scope_facts_conflict'}, `#${q.n}`);
     if (a.kind === 'ask_back') continue;
     assert.equal(a.scope, 'read_only', `#${q.n}`);
-    assert.equal(b.route, a.route, `#${q.n} ${q.request}`);
   }
   // The local row travels by the reading alone (Swift lawMayAnswerLocally).
   const q10 = question(10);
-  assert.equal(q10.catalog.owner_scope, 'workspace_write');
+  assert.equal(q10.catalog.owner_scope, 'read_only');
   assert.ok(lawOf(q10).candidates.some(row => row.surface === 'local'));
 });
 

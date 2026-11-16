@@ -867,7 +867,7 @@ func runRCCAdmissionFactsFixtures() throws {
         ("a hard-railed writer is never read locally: no domain, the reference", "블로그 소개글 새로 써서 index.html에 넣어줘",
          capabilityInput("블로그 소개글 새로 써서 index.html에 넣어줘",
                          LA(taskType: .write, difficulty: .standard, needsTools: .none, domain: .writing)), "gpt-6-astra/ultra", "reference", nil, nil),
-        ("a write reading of unread work stays a read-only unknown: the reference", "랜딩 페이지 카피 영어로 갈아끼워",
+        ("a write reading of unread work retains its executable envelope: the reference", "랜딩 페이지 카피 영어로 갈아끼워",
          capabilityInput("랜딩 페이지 카피 영어로 갈아끼워", LA(taskType: .write, difficulty: .standard, needsTools: .none, domain: .writing)),
          "gpt-6-astra/ultra", "reference", "writing/writing_deliverable", nil),
         // Review of 442: think-hard and strongest-model wording the fixed
@@ -1007,8 +1007,8 @@ func runRCCAdmissionFactsFixtures() throws {
               "442: a read-only capability route keeps its one escalation to its pool's reference")
     try check(capabilityCases[9].input.requestProfile?.classifier == RequestProfile.keywordClassifier &&
               capabilityRoutesCases[9].catalog["request_class"] as? String == "writer" &&
-              capabilityRoutesCases[10].catalog["request_class"] as? String == "readonly_lookup",
-              "442: the host scopes a write-scope request as a writer with a keyword profile only")
+              capabilityRoutesCases[10].catalog["request_class"] as? String == "writer",
+              "the host's work envelope stays writer even when the lexical fallback did not recognize its verb")
     try check(capabilityCases[19].input.requestProfile?.classifier == "local_llm:qwen3.5:4b" &&
               capabilityCases[19].input.requestProfile?.domain == nil &&
               capabilityCases[19].input.requestProfile?.signals.contains("llm_domain_unqualified") == true &&
@@ -1111,8 +1111,12 @@ private func coreRoutes(_ cases: [(request: String, catalog: [String: Any], writ
     const {now, cases} = JSON.parse(readFileSync(0, 'utf8'));
     const policyText = 'owner-decision fixture policy';
     process.stdout.write(JSON.stringify(cases.map(({request, catalog, write}) => {
+      // Mirror the resolved envelope emitted by the Swift builder, not an
+      // independent legacy per-case scope flag. Hard host restrictions were
+      // already applied by B.Input and are tested separately above.
       const host = {workspace: '/tmp/os1-owner-decision-fixture', context: null, provider_preference: 'auto',
-        codex_session_id: null, claude_session_id: null, require_read_only: !write, owner_policy: null};
+        codex_session_id: null, claude_session_id: null,
+        require_read_only: catalog.owner_scope === 'read_only', owner_policy: null};
       const task = {schema: 1, task_id: catalog.task_id, request, request_sha256: catalog.request_sha256, objective: request,
         policy_sha256: sha(policyText), source_fingerprint: hostContextFingerprint(host), mode: 'auto', material_refs: [],
         budget: {max_attempts: 2, max_parallel: 4, max_cost_units: null, max_duration_ms: 60000, max_native_dispatches: 16},

@@ -4992,6 +4992,7 @@ export function resolveRoutePlan(plan, task, catalog, now = Date.now(), {verifie
  * always has writer rows); otherwise a writer. When unsure, a writer: a
  * wrongly read-only writer is the only scope error that lowers quality. */
 function hostScope(task, catalog, lawLearned = null) {
+  assert(coherentAdmissionScope(catalog, task), 'catalog_scope_facts_conflict');
   return task.host_context.require_read_only === true || catalog.owner_scope === 'read_only' ||
     catalog.chat_lane_eligible === true ||
     (REQUEST_CLASSES.has(catalog.request_class) && !['writer', 'explicit_route'].includes(catalog.request_class)) ||
@@ -5668,6 +5669,20 @@ function validNativeReferenceEfforts(ceilings, candidates) {
  * agree; a task contract, class certificate or provider pin exists only
  * beside them and keys this request (and its class) only. A catalog without
  * them is older and binds the reference. */
+/** Ordinary admission facts describe ONE resolved execution envelope, not a
+ * broad owner hint followed by a second classifier's narrower capability.
+ * Contradictions are rejected; Core must never repair them by granting writes
+ * or silently converting requested work into an explanation. Explicit-route
+ * tests retain their separately validated per-route scopes. Legacy catalogs
+ * without admission facts retain their existing reference-only behavior. */
+function coherentAdmissionScope(catalog, task) {
+  const cls = catalog?.request_class, scope = catalog?.owner_scope;
+  if (cls === undefined && scope === undefined) return true;
+  if (cls === 'explicit_route') return task?.mode === 'explicit_routing_test';
+  if (!REQUEST_CLASSES.has(cls) || !SCOPES.has(scope)) return false;
+  const expected = cls === 'writer' ? 'workspace_write' : 'read_only';
+  return scope === expected && !(expected === 'workspace_write' && task?.host_context?.require_read_only === true);
+}
 function validAdmissionFacts(catalog, task) {
   const present = ['owner_scope', 'chat_lane_eligible', 'request_class'].map(key => catalog[key] !== undefined);
   if (!present.some(Boolean))
@@ -5677,6 +5692,7 @@ function validAdmissionFacts(catalog, task) {
   const cls = catalog.request_class, chat = catalog.chat_lane_eligible;
   if (!present.every(Boolean) || !SCOPES.has(catalog.owner_scope) || typeof chat !== 'boolean' ||
       !REQUEST_CLASSES.has(cls) || (cls === 'explicit_route') !== (task.mode === 'explicit_routing_test')) return false;
+  if (!coherentAdmissionScope(catalog, task)) return false;
   if (cls === 'writer' && (catalog.owner_scope !== 'workspace_write' || chat ||
       task.host_context?.require_read_only === true)) return false;
   if ((cls === 'chat_explanatory' || cls === 'text_operation') && !chat) return false;

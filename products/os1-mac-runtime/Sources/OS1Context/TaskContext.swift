@@ -191,8 +191,10 @@ public struct TaskContext: Codable, Equatable, Sendable {
     /// reading their own fields.
     public static func migrated(conversationID: UUID, request: String, workspace: String?, sourceContext: SourceReference?,
                                 codexSessionID: String?, claudeSessionID: String?, now: Date = Date()) -> TaskContext {
+        let resolution = ScopeResolution.resolve(request)
         var context = TaskContext(conversationID: conversationID,
-                                  objective: Objective(requestText: request, kind: ObjectiveKind.classify(request)), now: now)
+                                  objective: Objective(requestText: request, kind: ObjectiveKind.classify(request),
+                                                       scope: resolution.scope, prohibitions: resolution.prohibitions), now: now)
         if let workspace, !workspace.isEmpty {
             context.project = ProjectBaseline(projectID: "workspace:" + URL(fileURLWithPath: workspace).lastPathComponent,
                                               workspace: workspace)
@@ -779,7 +781,7 @@ public enum OwnerIntentText {
             }
             return count % 2 == 1
         }
-        let action = #"delete |remove |fix |repair |modify |implement |create |write |save |rename |update |edit |수정해|고쳐|삭제해|빼"#
+        let action = #"delete |remove |fix |repair |modify |implement |create |write |save |rename |update |edit |수정해|고쳐|삭제해|빼|계속\s*(?:해|하)|(?:진행|재개)\s*(?:해|하)|이어(?:서)?\s*(?:해|가)|\b(?:continue|resume)\s"#
         while let start = source[cursor...].firstIndex(of: opening) {
             let prefix = source[cursor..<start]
             if opening != closing && prefix.contains(closing) { ambiguous = true }
@@ -844,6 +846,22 @@ public enum OwnerIntentText {
 public struct ScopeResolution: Equatable, Sendable {
     public let scope: TaskContext.Scope
     public let prohibitions: [String]
+
+    /// One host-owned capability envelope for admission and dispatch. A
+    /// workspace envelope permits the backend to carry out the owner's actual
+    /// task; it does not turn questions, quoted text or future plans into orders.
+    /// The answer-only decision can narrow an otherwise unclassified request,
+    /// never erase an explicit work directive. Hard host and no-write fences
+    /// always win. Model/effort selection must not independently reclassify it.
+    public static func executionEnvelope(_ prompt: String, answerOnly: Bool,
+                                         requireReadOnly: Bool = false) -> ScopeResolution {
+        let resolved = resolve(prompt)
+        if requireReadOnly || resolved.prohibitions.contains("do not modify files") {
+            return ScopeResolution(scope: .readOnly, prohibitions: resolved.prohibitions)
+        }
+        return ScopeResolution(scope: resolved.scope == .workspaceWrite || !answerOnly ? .workspaceWrite : .readOnly,
+                               prohibitions: resolved.prohibitions)
+    }
 
     /// Backend capability is not a natural-language intent classification.
     /// Ordinary owner tasks receive the executable workspace envelope; their
@@ -1301,6 +1319,12 @@ public struct ScopeResolution: Equatable, Sendable {
     static let capabilityImperative = #"(?:고쳐|바꿔|만들어|지워|옮겨|넣어|빼|(?:수정|변경|편집|삭제|추가|구현|설치|배포|저장|작성|생성|적용|반영|교체|업데이트)\s*해)(?:라|요)?(?=\s|[,!]|$)"#
     static let capabilityQuestionMaxCharacters = 200
 
+    // Continuing existing work is an execution order, even when it follows
+    // "can you?" or "if possible". Match imperative endings, not bare task
+    // nouns, ability questions, status reports or quoted examples. This is
+    // evaluated on the same authority/negation-stripped view as file edits.
+    static let continuationDirectivePattern = #"(?i)(?<![가-힣A-Za-z])(?:계속\s*(?:해(?:라|요|줘|주세요)?|하(?:세요|십시오|자))|(?:진행|재개)\s*(?:해(?:라|요|줘|주세요)?|하(?:세요|십시오|자))|이어(?:서)?\s*(?:해(?:라|요|줘|주세요)?|가(?:라|요)?|가세요))(?:\s*(?:줘|주세요|이거|그거|이\s*작업|그\s*작업))?\s*(?=[.!;]|$)|(?:^|(?<=[.!?;\n]))\s*(?:(?:if\s+(?:you\s+can|possible)|then|please)\s*[,;]?\s*)*(?:continue|resume)\s+(?:(?:the|this|that|our|existing|previous|remaining)\s+)*(?:work|task|implementation|repair|development|project)\b"#
+
     // A question may illustrate the change it asks about with an example or
     // with someone else's wish: "…커스터마이징 하는게 가능해? 예를 들어서 뭐
     // 메뉴바를 바꾸고 싶대 … 바꿔! 한번 바꿔주냐?" (2026-09-30: dispatched as a
@@ -1528,6 +1552,7 @@ public struct ScopeResolution: Equatable, Sendable {
         let editPaths = directEditPaths(editView)
         let asksEdit = positiveEdit.contains(where: editView.contains) ||
             positiveFileEditPatterns.contains { editView.range(of: $0, options: .regularExpression) != nil } ||
+            editView.range(of: continuationDirectivePattern, options: .regularExpression) != nil ||
             !editPaths.isEmpty
         if protectedPaths.contains(where: { protected in editPaths.contains { edited in
             edited == protected || edited.hasPrefix(protected + "/") ||

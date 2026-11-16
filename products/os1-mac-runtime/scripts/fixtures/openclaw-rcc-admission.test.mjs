@@ -125,6 +125,9 @@ test('malformed admission facts hold the task as catalog_binding_invalid', async
     ['explicit_route outside an explicit route test', lookup, {...base, request_class: 'explicit_route'}],
     ['material class without material', lookup, {...base, request_class: 'readonly_material'}],
     ['writer on a read-only host', lookup, facts('writer')],
+    ['write envelope with ordinary read-only class', writer, {...base, owner_scope: 'workspace_write'}],
+    ['read envelope with writer class', lookup, {...facts('writer'), owner_scope: 'read_only'}],
+    ['write envelope with chat class', writer, facts('chat_explanatory', {owner_scope: 'workspace_write'})],
     ['writer that is chat-eligible', writer, {...facts('writer'), chat_lane_eligible: true}],
     ['contract for another objective', lookup, {...base, task_contract: contract(lookup, {objective_sha256: sha('other')})}],
     ['contract under another policy', lookup, {...base, task_contract: contract(lookup, {reference_policy_sha256: sha('p')})}],
@@ -473,9 +476,10 @@ test('hostPlan (R2, R7): one byte-exact node whose scope the host decides; expli
   assert.equal(hostPlan(writer, pools(writer, facts('writer'))).nodes[0].scope, 'workspace_write');
   // An owner request that runs read-only, the chat lane, or a read-only class
   // makes a host that allows writes still plan a reader.
-  for (const extra of [{...facts('readonly_lookup')}, {...facts('writer'), owner_scope: 'read_only'},
-    {...facts('chat_explanatory')}])
+  for (const extra of [{...facts('readonly_lookup')}, {...facts('chat_explanatory')}])
     assert.equal(hostPlan(writer, pools(writer, extra)).nodes[0].scope, 'read_only', JSON.stringify(extra));
+  assert.throws(() => hostPlan(writer, pools(writer, {...facts('writer'), owner_scope: 'read_only'})),
+    {code: 'catalog_scope_facts_conflict'}, 'a contradictory class cannot silently narrow the resolved envelope');
   // No facts on a host that allows writes: a writer (the scope error that never lowers quality).
   assert.equal(hostPlan(writer, pools(writer)).nodes[0].scope, 'workspace_write');
   // An explicit route test: one node per route that still runs, keyed by

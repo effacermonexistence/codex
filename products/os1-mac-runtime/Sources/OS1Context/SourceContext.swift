@@ -76,6 +76,35 @@ public struct SessionHandoff: Codable, Sendable {
         }
         return SessionHandoff(transcript: value, source: nil)
     }
+
+    /// Model-only view of the current, already authorized execution contract.
+    /// Authorization, source custody and hashes continue to use the original
+    /// handoff bytes. Do not let an old UI objective advertise a conflicting
+    /// permission to the worker after the signed dispatcher chose its scope.
+    public static func executionView(_ value: String?, request: String, scope: TaskContext.Scope,
+                                     requireReadOnly: Bool = false) throws -> String? {
+        // Scope is supplied by the validated owner contract + signed ticket,
+        // not inferred here again. The host's absolute boundary still wins.
+        guard scope != .workspaceWrite || !requireReadOnly else { throw SourceContextError.invalid }
+        let original = try decode(value)
+        guard var context = original.taskContext else { return value }
+        let sameObjective = context.objective.requestText == request
+        var transcript = original.transcript
+        if !sameObjective {
+            // Preserve the old objective as historical context, not a new
+            // claim that it was the instruction for this execution.
+            transcript += "\n\nHistorical objective (not the current execution contract):\n" +
+                context.objective.requestText + "\nHistorical scope: " + context.objective.scope.rawValue
+        }
+        let prohibitions = sameObjective ? context.objective.prohibitions : []
+        guard scope != .workspaceWrite || !prohibitions.contains("do not modify files") else { throw SourceContextError.invalid }
+        context.objective = TaskContext.Objective(requestText: request, kind: TaskContext.ObjectiveKind.classify(request),
+                                                  completionConditions: sameObjective ? context.objective.completionConditions : [],
+                                                  scope: scope, prohibitions: prohibitions,
+                                                  pendingDecisions: sameObjective ? context.objective.pendingDecisions : [])
+        return try SessionHandoff(transcript: transcript, source: original.source, taskContext: context,
+                                  memoryPaging: original.memoryPaging, priorMessageCount: original.priorMessageCount).encoded()
+    }
 }
 
 public enum SourceContextError: LocalizedError {

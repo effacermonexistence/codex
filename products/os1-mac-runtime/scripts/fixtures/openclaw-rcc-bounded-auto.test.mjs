@@ -265,7 +265,7 @@ test('with no runnable reference bounded Auto holds before any planner call or d
   assert.match(h.runtime._load(q.task_id).error,/^no_dispatchable_candidate:/);
 });
 
-test('App-shaped bounded options: the real local compiler is not asked (K3) and no cheap row binds', async t => {
+test('App-shaped legacy broad owner hint plus read-only class holds before planner or dispatch', async t => {
   let calls=0;
   const options=adaptiveRuntimeOptions({pluginConfig:{bounded_auto:true},complete:async request=>{
     calls++;
@@ -280,11 +280,8 @@ test('App-shaped bounded options: the real local compiler is not asked (K3) and 
     catalog:async q=>{const c=withCheap(q);c.owner_scope='workspace_write';return c;}});
   const q=writerTask(h.directory);
   const original=JSON.stringify(q),done=await h.run(q),saved=h.runtime._load(q.task_id);
-  assert.equal(calls,0);assert.equal(done.state,'returned_unverified',JSON.stringify(done));
-  assert.equal(h.tickets.length,1);assert.equal(saved.plan_provenance,'host_exact_request');
-  assert.equal(saved.adaptive_routing.quality_certificate,false);
-  assert(h.tickets.every(x=>x.selected_config.scope==='read_only'&&x.selected_config.model==='gpt-6-astra'&&x.selected_config.effort==='ultra'));
-  assert(h.tickets.every(x=>x.original_request===q.request&&x.original_objective===q.objective));
+  assert.equal(calls,0);assert.equal(done.state,'held',JSON.stringify(done));
+  assert.equal(done.error,'catalog_binding_invalid');assert.equal(h.tickets.length,0);
   assert.equal(JSON.stringify(q),original,'original task/policy/source unchanged');
 });
 
@@ -297,7 +294,7 @@ test('effective scope is contained by owner ceiling and cannot create a final wr
   assert.equal(view.catalog_sha256,wide.expectedBinding.catalog_sha256,'catalog hash not rewritten to hide capability/effective distinction');
 });
 
-test('write ceiling never enables a model finalizer hint for an effective read task',async t=>{
+test('a contradictory write ceiling cannot reach a model finalizer hint or read-only fallback dispatch',async t=>{
   const options=adaptiveRuntimeOptions({pluginConfig:{bounded_auto:true},complete:async()=>{
     const raw=JSON.parse(proposal());raw.final_output_proposal.host_finalizer_candidate_id='writer_hint';
     return {provider:'ollama',model:'qwen3.5:4b',responseModel:'qwen3.5:4b',stopReason:'stop',
@@ -307,7 +304,5 @@ test('write ceiling never enables a model finalizer hint for an effective read t
     c.candidates.push({...c.candidates[0],id:'writer_hint',scope:'workspace_write',permission_profile:'workspace_write',tools:['read','write','execute'],allowed_paths:['**'],configuration_sha256:H('writer_hint')});return c;}});
   const q=task(h.directory);q.host_context.require_read_only=false;q.source_fingerprint=hostContextFingerprint(q.host_context);
   const done=await h.run(q),saved=h.runtime._load(q.task_id);
-  assert.equal(done.state,'returned_unverified');assert.equal(h.tickets.length,1,'rejected hint preserves exact host fallback');
-  assert(h.tickets.every(x=>x.selected_config.scope==='read_only'));assert.equal(saved.plan_provenance,'host_exact_request');
-  assert.equal(saved.adaptive_routing.live_plan_changed,false);assert.equal(saved.adaptive_routing.quality_certificate,false);
+  assert.equal(done.state,'held');assert.equal(done.error,'catalog_binding_invalid');assert.equal(h.tickets.length,0);
 });
