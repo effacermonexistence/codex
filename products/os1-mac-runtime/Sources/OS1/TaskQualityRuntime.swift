@@ -1605,14 +1605,20 @@ enum RCCOperationalQuality {
     }
     /// Admission closure for the same owner boundary before the local planner.
     /// Legacy/undeclared catalogs return byte-identically, not a new catalog.
-    static func constrainCatalogData(_ data: Data, request: C.Request, sourceBound: Bool,
+    /// `sourceBound` is read only for an owner boundary (2026-11-15, delay
+    /// work): the catalog's caller asks whether the host folder contains
+    /// OS-1's live tree (a signature check and git reads in a tree iCloud may
+    /// have evicted, ~11 s when one timed out), and without a boundary the
+    /// catalog returns unchanged and never used the answer.
+    static func constrainCatalogData(_ data: Data, request: C.Request, sourceBound: @autoclosure () -> Bool,
         rootURL: URL = PreparedTaskQuality.root) throws -> Data {
         guard let boundary = try localEffectsBoundary(request: request, rootURL: rootURL) else { return data }
+        let bound = sourceBound()
         var catalog = try C.decodeCatalog(data, request: request)
         var removed: [String: Int] = [:]
         catalog.candidates = catalog.candidates.filter { row in
             let scopeAllowed = (boundary.scope == .workspaceWrite && request.hostContext?.requireReadOnly != true) || row.scope == .readOnly
-            let keep = scopeAllowed && supportsLocalEffects(config: row.exactConfig, sourceBound: sourceBound,
+            let keep = scopeAllowed && supportsLocalEffects(config: row.exactConfig, sourceBound: bound,
                 nativeResume: false, permissionContinuation: false)
             if !keep {
                 let provider = row.quotaPool == .anthropicShared ? "claude" : row.quotaPool == .openAICodex ? "codex" : nil
@@ -2522,6 +2528,10 @@ func rccLocalEffectsAdmissionSelfTest() throws {
         do { try body() } catch { count += 1; return }; throw OS1Error.message("Local boundary admission fixture: " + label)
     }
     try check(try Q.constrainCatalogData(bytes, request: request, sourceBound: false, rootURL: base) == bytes, "undeclared catalog remains byte-identical")
+    final class Asked: @unchecked Sendable { var count = 0; func bound() -> Bool { count += 1; return true } }
+    let asked = Asked()
+    try check(try Q.constrainCatalogData(bytes, request: request, sourceBound: asked.bound(), rootURL: base) == bytes && asked.count == 0,
+              "undeclared catalog never asks whether the host folder holds OS-1's live tree")
     try Q.enforceLocalEffectsAdmission(declared: false, profileAvailable: false); count += 1
     try Q.enforceLocalEffectsAdmission(declared: true, profileAvailable: true); count += 1
     try reject("declared boundary never permits missing actual profile") { try Q.enforceLocalEffectsAdmission(declared: true, profileAvailable: false) }
@@ -2595,6 +2605,9 @@ func rccLocalEffectsAdmissionSelfTest() throws {
     try check(constrained.modelTiers?[claude.model] == nil && constrained.quotaScores?[claude.model] == nil && constrained.nativeReferenceEfforts?["claude"] == nil, "metadata closes over surviving models")
     let held = try C.decodeCatalog(Q.constrainCatalogData(bytes, request: request, sourceBound: true, rootURL: base))
     try check(held.candidates.isEmpty && held.exclusions?.contains(where: { $0.reason == "explicit_constraint_unavailable" }) == true, "unsupported source-bound workspace yields explained empty hold")
+    let askedOnce = Asked()
+    let heldAgain = try C.decodeCatalog(Q.constrainCatalogData(bytes, request: request, sourceBound: askedOnce.bound(), rootURL: base))
+    try check(askedOnce.count == 1 && heldAgain == held, "a declared boundary asks whether the folder holds OS-1's tree once, not per row")
     // K14: an informational unclassified_model exclusion closes over the
     // surviving rows. It leaves with its filtered-out pool (Claude here, every
     // pool when source-bound) and stays while its pool still offers the row.

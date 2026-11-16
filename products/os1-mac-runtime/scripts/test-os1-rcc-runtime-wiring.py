@@ -2075,10 +2075,24 @@ check("let count = sampleMainStack(thread: thread, high: high, size: size)" in P
 # authorization (a signature check of the installed app, ~1.2 s), and reads
 # the answer where it computed it before.
 MAIN = (ROOT / "Sources/OS1/main.swift").read_text()
-check("let containedRootCheck = Task.detached(priority: .userInitiated) { OS1SourceWatch.containedRoot(workspace: hostWorkspace) }\n        timing.mark(.inventoryStarted)" in MAIN and
-      "let sourceRoot = await containedRootCheck.value" in MAIN and
-      MAIN.count("OS1SourceWatch.containedRoot(workspace: h.workspace)") == 0,
+check("? Task.detached(priority: .userInitiated) { OS1SourceWatch.containedRoot(workspace: hostWorkspace) } : nil\n        timing.mark(.inventoryStarted)" in MAIN and
+      "if let containedRootCheck { sourceRoot = await containedRootCheck.value } else { sourceRoot = nil }" in MAIN and
+      MAIN.count("OS1SourceWatch.containedRoot(workspace: h.workspace)") == 1 and
+      "sourceBound: (needsSourceRoot ? sourceRoot : OS1SourceWatch.containedRoot(workspace: h.workspace)) != nil," in MAIN,
       "the native adapter's contained-root check runs beside the inventory and authorization")
+# 2026-11-15 (delay work): only a writer, a continuation or an owner isolation
+# reads whether the host folder holds OS-1's live tree; a read-only attempt
+# takes no source snapshot and keeps no watch (seven git reads in a tree iCloud
+# evicts), the catalog asks only for an owner boundary, and a folder that
+# cannot hold the root the installed app names is answered without a
+# signature check or git.
+TASK_QUALITY = (ROOT / "Sources/OS1/TaskQualityRuntime.swift").read_text()
+check("let needsSourceRoot = t.continuation != nil || t.selectedConfig.scope == .workspaceWrite ||\n            t.selectedConfig.permissionProfile == .workspaceWrite || t.executionIsolation != nil || t.executionIsolationSHA256 != nil" in MAIN and
+      "if let protectedRoot, t.selectedConfig.scope == .workspaceWrite {\n            protectedSourceAtDispatch = .init(root: protectedRoot, head: gitHead(protectedRoot)," in MAIN and
+      "capture: { OS1SourceWatch(root: $0, head: nil, fingerprint: nil) })" in MAIN and
+      "sourceBound: @autoclosure () -> Bool," in TASK_QUALITY and "let bound = sourceBound()" in TASK_QUALITY and
+      "case .named(let named): guard LocalProjectWorkspace.executionPath(named).hasPrefix(prefix) else { return nil }" in (ROOT / "Sources/OS1/SelfUpdateCommands.swift").read_text(),
+      "the contained-root check runs only where its answer is read, and never for a folder that cannot hold the named root")
 # 2026-11-14 (stack samples of live-run stalls): the sidebar poll (every 3 s)
 # read the published conversations per element for every native pin and
 # republished the native rows twice per pin. Owners are now looked up from
@@ -2093,19 +2107,27 @@ check("let all = sessions\n        return all.indices.filter { (provider == .cod
       "the sidebar poll and the sidebar never walk the published conversations per pin or per row")
 # 2026-11-15 (delay work): the installed build's source evidence (three git
 # reads, 10 s timeouts, in a tree whose git directory iCloud evicts) is kept in
-# one private record for every OS-1 process, bound to the root's .git entry,
-# used for 7 days at most and re-read in the background after an hour; a
-# process checks the installed app's signature once per 30 s.
+# one private record for every OS-1 process, bound by lstat alone to the
+# .git entry, HEAD, commondir, configs, packed-refs, grafts, replace refs and
+# the branch ref (never ctime or flags), written only when that state did not
+# move while git ran; a process checks the installed app's signature once per
+# 30 s.
 SELF_UPDATE = (ROOT / "Sources/OS1/SelfUpdateCommands.swift").read_text()
 check("sourceMatches: { os1SourceRootMatchesRecorded($0, commit: $1) })" in SELF_UPDATE and
       SELF_UPDATE.count("sourceMatches: os1SourceRootMatches)") == 1 and
       'appendingPathComponent(".os1/rcc-runtime/source-root-evidence.json"))' in SELF_UPDATE and
-      "static let freshFor: TimeInterval = 3_600" in SELF_UPDATE and "static let usableFor: TimeInterval = 7 * 86_400" in SELF_UPDATE and
+      "static let usableFor: TimeInterval = 7 * 86_400" in SELF_UPDATE and
+      'var paths = [gitDirectory + "/HEAD", gitDirectory + "/commondir", gitDirectory + "/config.worktree",' in SELF_UPDATE and
+      'if let ref { paths.append(commonDirectory + "/" + ref) }' in SELF_UPDATE and
+      "st_ctimespec" not in SELF_UPDATE.split("struct OS1SourceRootEvidenceStore")[1].split("func os1SourceRootMatchesRecorded")[0] and
+      "info.st_flags & dataless == 0" in SELF_UPDATE and
+      "if let before, let after = OS1SourceRootEvidenceStore.observe(root: root, home: store.home), after == before {" in SELF_UPDATE and
+      "if marked, store.usable(root: root, commit: commit, now: now) != nil { return true }" in SELF_UPDATE and
       "(info.st_mode & 0o022) == 0" in SELF_UPDATE and "attributes: [.posixPermissions: 0o600]) else { return }" in SELF_UPDATE and
       "case .differs: store.remove(root: root, commit: commit)" in SELF_UPDATE and "case .unknown: break" in SELF_UPDATE and
-      "static let reuseFor: TimeInterval = 30" in SELF_UPDATE and
+      "detachNewThread" not in SELF_UPDATE and "static let reuseFor: TimeInterval = 30" in SELF_UPDATE and
       "guard installedOS1SourceEvidenceRecordSelfTest() else" in MAIN and 'case "self-test-source-evidence":' in MAIN,
-      "the installed source evidence is shared across processes and never waits on git while a usable record exists")
+      "the installed source evidence is shared across processes, exact to git's inputs, and never waits on git while it stands")
 check('if CommandLine.arguments.contains("--rpc-worker") { RCCRuntimeGatewayClient.offlineFixtureUsesRPCWorker = true }' in CLIENT_FIXTURE
       and "sys.argv[1]=='fixture-rpc-worker'" in CLIENT_FIXTURE
       and 'try require(fallbackCounts["worker_load_fails"] == 1 && fallbackCounts["worker_load_hangs"] == 1,' in CLIENT_FIXTURE,

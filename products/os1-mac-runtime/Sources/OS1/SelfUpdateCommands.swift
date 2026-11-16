@@ -882,52 +882,132 @@ private func os1SourceRootMatches(_ root: String, commit: String) -> Bool {
 /// (2026-11-15, delay work). The live tree's git directory can live in iCloud
 /// Drive; on a nearly full disk macOS evicts its files (461 of 954 were), and
 /// the first git read after an eviction or a reboot waits for the download
-/// (20.4 s measured). The three reads above have 10 s timeouts, so a light
-/// Codex question waited ~12 s in its catalog and ~10 s again in its native
-/// attempt, and a timed-out read answered "not OS-1's tree" for that one call.
+/// (20.4 s measured). The three reads above have 10 s timeouts: between
+/// 2026-11-04 and 11-15, 31 of 71 requests waited ~11 s in their catalog and
+/// most of them ~11 s again before their native dispatch, and a timed-out read
+/// answered "not OS-1's tree" for that one call.
 ///
-/// A root that matched keeps matching unless its checkout is replaced or its
-/// history rewritten. A record is bound to the root's `.git` entry (a linked
-/// worktree's link file bytes, or the directory's device and inode — never a
-/// file inside the git directory, which may be evicted), answers at once for
-/// 7 days at most, and is read again in the background once it is an hour
-/// old. Only an answer git finished changes it: a match writes it, a finished
-/// "no" removes it at once, a timeout leaves it as it was.
+/// A record keeps one finished "matches" for a root and a commit, bound to
+/// what that answer depends on and checked with lstat alone (nothing inside
+/// the git directory is opened on a hit): the root's `.git` entry (a linked
+/// worktree's link file bytes, read in the working tree, or the directory's
+/// identity), and the device, inode, size and modification time (never the
+/// change time or flags, which an eviction moves) of the worktree's HEAD,
+/// commondir and config.worktree, the common config, packed-refs, info/grafts,
+/// refs/replace, the branch ref HEAD named, and the user's git configs. git
+/// replaces each of these files through a lock file and a rename, so a
+/// checkout, a reset, a commit, a ref or origin change all miss, and
+/// `merge-base --is-ancestor` of a fixed commit and a fixed HEAD never
+/// changes. A record is written only when that state was the same before and
+/// after git ran, is used for 7 days at most, and a finished "no" removes it;
+/// a timeout changes nothing.
 struct OS1SourceRootEvidenceStore: Sendable {
     static let live = OS1SourceRootEvidenceStore(url: FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".os1/rcc-runtime/source-root-evidence.json"))
-    static let freshFor: TimeInterval = 3_600
     static let usableFor: TimeInterval = 7 * 86_400
     static let maximumRecords = 16
 
+    struct GitState: Codable, Equatable, Sendable {
+        let entry: String
+        let gitDirectory: String
+        let commonDirectory: String
+        let ref: String?
+        let identities: [String]
+        enum CodingKeys: String, CodingKey {
+            case entry, ref, identities
+            case gitDirectory = "git_directory"
+            case commonDirectory = "common_directory"
+        }
+    }
     struct Record: Codable, Equatable, Sendable {
         let root: String
         let commit: String
-        let gitEntry: String
+        let state: GitState
         let verifiedAt: Double
         enum CodingKeys: String, CodingKey {
-            case root, commit
-            case gitEntry = "git_entry"
+            case root, commit, state
             case verifiedAt = "verified_at"
         }
     }
     private struct File: Codable { let schema: Int; let records: [Record] }
 
     let url: URL
+    /// Whose git configs count (a fixture's scratch home).
+    let home: URL
+    init(url: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+        self.url = url
+        self.home = home
+    }
 
-    /// The root's `.git` entry as it is now, read without opening anything
-    /// inside the git directory it may point to. nil when there is none.
-    static func gitEntry(root: String) -> String? {
-        let path = URL(fileURLWithPath: root).appendingPathComponent(".git").path
+    /// The root's `.git` entry and the git directory it names: a link file's
+    /// bytes (it sits in the working tree, not in the git directory), or a
+    /// directory's identity. nil when there is none.
+    static func entry(root: String) -> (entry: String, gitDirectory: String)? {
+        let dotGit = URL(fileURLWithPath: root).appendingPathComponent(".git").path
         var info = stat()
-        guard lstat(path, &info) == 0 else { return nil }
+        guard lstat(dotGit, &info) == 0 else { return nil }
         switch info.st_mode & S_IFMT {
-        case S_IFDIR: return "dir:\(info.st_dev):\(info.st_ino)"
+        case S_IFDIR: return ("dir:\(info.st_dev):\(info.st_ino)", dotGit)
         case S_IFREG:
-            guard info.st_size <= 4_096, let bytes = FileManager.default.contents(atPath: path) else { return nil }
-            return "file:" + sha256Hex(bytes)
+            guard info.st_size <= 4_096, let bytes = FileManager.default.contents(atPath: dotGit),
+                  let text = String(data: bytes, encoding: .utf8),
+                  let line = text.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("gitdir:") }) else { return nil }
+            let value = line.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespaces)
+            guard !value.isEmpty else { return nil }
+            let directory = value.hasPrefix("/") ? value
+                : URL(fileURLWithPath: root).appendingPathComponent(value).standardizedFileURL.path
+            return ("file:" + sha256Hex(bytes), directory)
         default: return nil
         }
+    }
+
+    /// Type, device, inode, size and modification time; "-" when absent.
+    static func identity(_ path: String) -> String {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return "-" }
+        return "\(info.st_mode & S_IFMT):\(info.st_dev):\(info.st_ino):\(info.st_size):" +
+            "\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec)"
+    }
+
+    static func identities(gitDirectory: String, commonDirectory: String, ref: String?, home: URL) -> [String] {
+        var paths = [gitDirectory + "/HEAD", gitDirectory + "/commondir", gitDirectory + "/config.worktree",
+                     commonDirectory + "/config", commonDirectory + "/packed-refs", commonDirectory + "/info/grafts",
+                     commonDirectory + "/refs/replace", home.appendingPathComponent(".gitconfig").path,
+                     home.appendingPathComponent(".config/git/config").path]
+        if let ref { paths.append(commonDirectory + "/" + ref) }
+        return paths.map { $0 + "=" + identity($0) }
+    }
+
+    /// The state as it is now, when a record may be written: HEAD's ref and
+    /// the common directory are read only when they are present on disk
+    /// (never an evicted file, which would wait for its download). nil then,
+    /// and nothing is recorded.
+    static func observe(root: String, home: URL) -> GitState? {
+        guard let (entry, gitDirectory) = entry(root: root) else { return nil }
+        func present(_ path: String) -> String? {
+            var info = stat()
+            let dataless: UInt32 = 0x4000_0000 // SF_DATALESS
+            guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size <= 4_096,
+                  info.st_flags & dataless == 0, let bytes = FileManager.default.contents(atPath: path) else { return nil }
+            return String(data: bytes, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard let head = present(gitDirectory + "/HEAD") else { return nil }
+        var commonDirectory = gitDirectory
+        var commondir = stat()
+        if lstat(gitDirectory + "/commondir", &commondir) == 0 {
+            guard let relative = present(gitDirectory + "/commondir"), !relative.isEmpty else { return nil }
+            commonDirectory = relative.hasPrefix("/") ? relative
+                : URL(fileURLWithPath: gitDirectory).appendingPathComponent(relative).standardizedFileURL.path
+        }
+        var ref: String?
+        if head.hasPrefix("ref: ") {
+            let name = String(head.dropFirst("ref: ".count))
+            guard name.hasPrefix("refs/"), !name.contains(".."),
+                  name.range(of: "^[A-Za-z0-9._/-]+$", options: .regularExpression) != nil else { return nil }
+            ref = name
+        }
+        return GitState(entry: entry, gitDirectory: gitDirectory, commonDirectory: commonDirectory, ref: ref,
+                        identities: identities(gitDirectory: gitDirectory, commonDirectory: commonDirectory, ref: ref, home: home))
     }
 
     /// Only this user's own file that nobody else can write is read.
@@ -943,11 +1023,16 @@ struct OS1SourceRootEvidenceStore: Sendable {
         return file.records
     }
 
-    func usable(root: String, commit: String, gitEntry: String, now: Date) -> Record? {
-        records().first {
-            $0.root == root && $0.commit == commit && $0.gitEntry == gitEntry &&
-                $0.verifiedAt <= now.timeIntervalSince1970 + 60 &&
-                now.timeIntervalSince1970 - $0.verifiedAt < OS1SourceRootEvidenceStore.usableFor
+    /// This root and commit's record while everything it is bound to stands.
+    func usable(root: String, commit: String, now: Date) -> Record? {
+        guard let current = OS1SourceRootEvidenceStore.entry(root: root) else { return nil }
+        return records().first { record in
+            record.root == root && record.commit == commit && record.state.entry == current.entry &&
+                record.state.gitDirectory == current.gitDirectory &&
+                record.verifiedAt <= now.timeIntervalSince1970 + 60 &&
+                now.timeIntervalSince1970 - record.verifiedAt < OS1SourceRootEvidenceStore.usableFor &&
+                OS1SourceRootEvidenceStore.identities(gitDirectory: record.state.gitDirectory,
+                    commonDirectory: record.state.commonDirectory, ref: record.state.ref, home: home) == record.state.identities
         }
     }
 
@@ -974,47 +1059,23 @@ struct OS1SourceRootEvidenceStore: Sendable {
     }
 }
 
-/// Background re-reads already under way in this process, one per root and commit.
-private final class OS1SourceRootRefreshes: @unchecked Sendable {
-    static let shared = OS1SourceRootRefreshes()
-    private let lock = NSLock()
-    private var running: Set<String> = []
-    func begin(_ key: String) -> Bool { lock.withLock { running.insert(key).inserted } }
-    func end(_ key: String) { lock.withLock { _ = running.remove(key) } }
-}
-
-/// `os1SourceRootMatches` for the live install, through the shared record.
-/// A usable record answers at once; otherwise git answers exactly as before.
+/// `os1SourceRootMatches` for the live install, through the shared record:
+/// the marker as always, then a usable record answers; otherwise git answers
+/// exactly as before and its finished answer updates the record.
 func os1SourceRootMatchesRecorded(_ root: String, commit: String, store: OS1SourceRootEvidenceStore = .live, now: Date = Date(),
-                                  evidence: @escaping @Sendable (String, String) -> OS1SourceRootGitEvidence = { os1SourceRootGitEvidence($0, commit: $1) },
-                                  background: (@escaping @Sendable () -> Void) -> Void = { Thread.detachNewThread($0) }) -> Bool {
-    @Sendable func settle(_ answer: OS1SourceRootGitEvidence, entry: String?, at time: Date) {
-        switch answer {
-        case .matches:
-            if let entry { store.record(.init(root: root, commit: commit, gitEntry: entry, verifiedAt: time.timeIntervalSince1970)) }
-        case .differs: store.remove(root: root, commit: commit)
-        case .unknown: break
-        }
-    }
-    let entry = OS1SourceRootEvidenceStore.gitEntry(root: root)
-    if let entry, let known = store.usable(root: root, commit: commit, gitEntry: entry, now: now) {
-        let key = root + "\u{0}" + commit
-        if now.timeIntervalSince1970 - known.verifiedAt >= OS1SourceRootEvidenceStore.freshFor,
-           OS1SourceRootRefreshes.shared.begin(key) {
-            background {
-                defer { OS1SourceRootRefreshes.shared.end(key) }
-                let answer = evidence(root, commit)
-                // The checkout may have been replaced meanwhile: bind what
-                // git just read to the `.git` entry as it is after the read.
-                let after = OS1SourceRootEvidenceStore.gitEntry(root: root)
-                settle(answer, entry: after == entry ? after : nil, at: Date())
-            }
-        }
-        return true
-    }
+                                  evidence: (String, String) -> OS1SourceRootGitEvidence = { os1SourceRootGitEvidence($0, commit: $1) }) -> Bool {
+    let marked = LocalProjectWorkspace.root(containing: root, projectID: "os1-clodex").map(LocalProjectWorkspace.executionPath) == root
+    if marked, store.usable(root: root, commit: commit, now: now) != nil { return true }
+    let before = OS1SourceRootEvidenceStore.observe(root: root, home: store.home)
     let answer = evidence(root, commit)
-    let after = OS1SourceRootEvidenceStore.gitEntry(root: root)
-    settle(answer, entry: after != nil && after == entry ? after : nil, at: Date())
+    switch answer {
+    case .matches:
+        if let before, let after = OS1SourceRootEvidenceStore.observe(root: root, home: store.home), after == before {
+            store.record(.init(root: root, commit: commit, state: after, verifiedAt: Date().timeIntervalSince1970))
+        }
+    case .differs: store.remove(root: root, commit: commit)
+    case .unknown: break
+    }
     return answer == .matches
 }
 
@@ -1048,6 +1109,27 @@ private final class InstalledOS1SourceMetadataMemo: @unchecked Sendable {
     func remember(_ metadata: InstalledOS1SourceMetadata, identity: [Int64], at: Date) {
         lock.withLock { entry = (identity, at, metadata) }
     }
+}
+
+/// The source root the installed app names, read without a signature check
+/// or git: `.unnamed` when it carries no source keys (or is absent), so the
+/// registered checkouts are searched as before; `.invalid` when its keys
+/// cannot verify (no absolute root, an unreadable plist), which
+/// `installedOS1SourceMetadata` also answers with nothing.
+enum InstalledOS1SourceRootName: Equatable { case unnamed, invalid, named(String) }
+func installedOS1SourceRootNamed(_ plist: [String: Any]?) -> InstalledOS1SourceRootName {
+    guard let plist else { return .invalid }
+    guard ["OS1SourceCommit", "OS1SourceRoot", "OS1SourceRepository", "OS1SourceTreeClean"].contains(where: { plist[$0] != nil }) else {
+        return .unnamed
+    }
+    guard let supplied = plist["OS1SourceRoot"] as? String, supplied.hasPrefix("/") else { return .invalid }
+    return .named(LocalProjectWorkspace.executionPath(supplied))
+}
+private func installedOS1SourceRootNamed() -> InstalledOS1SourceRootName {
+    let path = installedAppURL.appendingPathComponent("Contents/Info.plist")
+    guard FileManager.default.fileExists(atPath: path.path) else { return .unnamed }
+    guard let data = try? Data(contentsOf: path), data.count <= 200_000 else { return .invalid }
+    return installedOS1SourceRootNamed(try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
 }
 
 private func installedOS1SourceMetadata() -> InstalledOS1SourceMetadata {
@@ -1149,11 +1231,19 @@ func installedOS1SourceIdentitySelfTest() -> Bool {
 }
 
 /// Scratch-only fixture of the shared source evidence record: no git, no
-/// install, no live record file. Evidence and background work are injected.
+/// install, no live record file. A scratch worktree layout stands in for the
+/// git directory and git's answers are injected.
 func installedOS1SourceEvidenceRecordSelfTest() -> Bool {
     let files = FileManager.default
     let scratch = files.temporaryDirectory.appendingPathComponent("os1-source-evidence-" + UUID().uuidString)
     defer { try? files.removeItem(at: scratch) }
+    // The name the installed app gives, read without a signature or git.
+    guard installedOS1SourceRootNamed(nil) == .invalid,
+          installedOS1SourceRootNamed(["CFBundleIdentifier": "com.omaragi.os1"]) == .unnamed,
+          installedOS1SourceRootNamed(["OS1SourceCommit": String(repeating: "a", count: 40)]) == .invalid,
+          installedOS1SourceRootNamed(["OS1SourceRoot": "relative/source"]) == .invalid,
+          installedOS1SourceRootNamed(["OS1SourceRoot": scratch.path + "/x/../source"]) ==
+            .named(LocalProjectWorkspace.executionPath(scratch.path + "/source")) else { return false }
     final class Calls: @unchecked Sendable {
         let lock = NSLock(); var count = 0; var answer = OS1SourceRootGitEvidence.matches
         func ask() -> OS1SourceRootGitEvidence { lock.withLock { count += 1; return answer } }
@@ -1161,59 +1251,91 @@ func installedOS1SourceEvidenceRecordSelfTest() -> Bool {
         var total: Int { lock.withLock { count } }
     }
     do {
-        let root = scratch.appendingPathComponent("live").path
-        try files.createDirectory(atPath: root, withIntermediateDirectories: true)
-        let link = URL(fileURLWithPath: root).appendingPathComponent(".git")
-        try Data("gitdir: /nonexistent/.git/worktrees/live\n".utf8).write(to: link)
-        let store = OS1SourceRootEvidenceStore(url: scratch.appendingPathComponent("evidence.json"))
+        let common = scratch.appendingPathComponent("common.git")
+        let gitDirectory = common.appendingPathComponent("worktrees/live")
+        let root = scratch.appendingPathComponent("live")
+        let home = scratch.appendingPathComponent("home")
+        for folder in [gitDirectory, common.appendingPathComponent("refs/heads/os1"), common.appendingPathComponent("info"),
+                       root.appendingPathComponent(SelfUpdate.runtimeRelativePath), home] {
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        // Replaced like git does (a new file renamed over the old one).
+        func replace(_ url: URL, _ text: String) throws {
+            let next = url.deletingLastPathComponent().appendingPathComponent("." + url.lastPathComponent + ".lock")
+            try Data(text.utf8).write(to: next)
+            guard rename(next.path, url.path) == 0 else { throw OS1Error.message("fixture rename failed") }
+        }
+        try replace(root.appendingPathComponent(SelfUpdate.runtimeRelativePath + "/Package.swift"), "// fixture marker\n")
+        try replace(root.appendingPathComponent(".git"), "gitdir: " + gitDirectory.path + "\n")
+        try replace(gitDirectory.appendingPathComponent("HEAD"), "ref: refs/heads/os1/live\n")
+        try replace(gitDirectory.appendingPathComponent("commondir"), "../..\n")
+        try replace(common.appendingPathComponent("config"), "[remote \"origin\"]\n\turl = https://github.com/effacermonexistence/codex.git\n")
+        try replace(common.appendingPathComponent("packed-refs"), "# pack-refs\n")
+        let ref = common.appendingPathComponent("refs/heads/os1/live")
+        try replace(ref, String(repeating: "b", count: 40) + "\n")
+        let rootPath = LocalProjectWorkspace.executionPath(root.path)
+        let store = OS1SourceRootEvidenceStore(url: scratch.appendingPathComponent("evidence.json"), home: home)
         let commit = String(repeating: "a", count: 40)
         let calls = Calls()
-        var deferred: [@Sendable () -> Void] = []
-        func ask(at now: Date) -> Bool {
-            os1SourceRootMatchesRecorded(root, commit: commit, store: store, now: now,
-                evidence: { _, _ in calls.ask() }, background: { deferred.append($0) })
+        func ask(at now: Date = Date(), during: () -> Void = {}) -> Bool {
+            os1SourceRootMatchesRecorded(rootPath, commit: commit, store: store, now: now,
+                evidence: { _, _ in during(); return calls.ask() })
         }
-        let t0 = Date()
-        // No record: git answers, and its match is recorded.
-        guard ask(at: t0), calls.total == 1, store.records().count == 1,
-              let entry = OS1SourceRootEvidenceStore.gitEntry(root: root), store.records().first?.gitEntry == entry else { return false }
+        // No record: git answers, and its match is recorded with the state it read.
+        guard ask(), calls.total == 1, let first = store.records().first, store.records().count == 1,
+              first.state.ref == "refs/heads/os1/live",
+              LocalProjectWorkspace.executionPath(first.state.commonDirectory) == LocalProjectWorkspace.executionPath(common.path),
+              first.state.identities.contains(where: { $0.hasPrefix(ref.path + "=") && !$0.hasSuffix("=-") }) else { return false }
         var info = stat()
         guard stat(store.url.path, &info) == 0, (info.st_mode & 0o777) == 0o600 else { return false }
-        // A fresh record answers without git and schedules nothing.
-        guard ask(at: Date()), calls.total == 1, deferred.isEmpty else { return false }
-        // An hour-old record answers at once and is read again in the background;
-        // a finished "no" there removes it.
-        let stale = Date().addingTimeInterval(OS1SourceRootEvidenceStore.freshFor + 60)
+        // Unchanged state: the record answers without git.
+        guard ask(), ask(), calls.total == 1 else { return false }
+        // A commit or reset (the branch ref), a checkout (HEAD), an origin
+        // change (the config), packed refs, the user's git config: each misses.
+        let changes: [() throws -> Void] = [
+            { try replace(ref, String(repeating: "c", count: 40) + "\n") },
+            { try replace(gitDirectory.appendingPathComponent("HEAD"), "ref: refs/heads/os1/live\n") },
+            { try replace(common.appendingPathComponent("config"), "[remote \"origin\"]\n\turl = https://example.invalid/x.git\n") },
+            { try replace(common.appendingPathComponent("packed-refs"), "# pack-refs again\n") },
+            { try replace(home.appendingPathComponent(".gitconfig"), "[url \"x\"]\n") },
+        ]
+        for (index, change) in changes.enumerated() {
+            try change()
+            guard ask(), calls.total == 2 + index, ask(), calls.total == 2 + index else { return false }
+        }
+        // A finished "no" removes the record at once.
+        try replace(ref, String(repeating: "d", count: 40) + "\n")
         calls.set(.differs)
-        guard ask(at: stale), calls.total == 1, deferred.count == 1 else { return false }
-        deferred.removeFirst()()
-        guard calls.total == 2, store.records().isEmpty else { return false }
-        // Without a record, a timed-out read is not a match and records nothing.
+        guard !ask(), store.records().isEmpty else { return false }
+        // A timeout is not a match and records nothing.
         calls.set(.unknown)
-        guard !ask(at: Date()), calls.total == 3, store.records().isEmpty else { return false }
-        // A timeout during a background read keeps the record.
+        guard !ask(), store.records().isEmpty else { return false }
+        // A state that changed while git ran is not recorded.
         calls.set(.matches)
-        guard ask(at: Date()), calls.total == 4, store.records().count == 1 else { return false }
-        calls.set(.unknown)
-        guard ask(at: stale), deferred.count == 1 else { return false }
-        deferred.removeFirst()()
-        guard calls.total == 5, store.records().count == 1 else { return false }
-        // Past 7 days a record is not used; git answers again.
-        calls.set(.matches)
-        let expired = Date().addingTimeInterval(OS1SourceRootEvidenceStore.usableFor + 60)
-        guard ask(at: expired), calls.total == 6 else { return false }
-        // A replaced checkout (another `.git` entry) is not covered by the old record.
-        try Data("gitdir: /elsewhere/.git/worktrees/live\n".utf8).write(to: link)
-        guard ask(at: Date()), calls.total == 7, store.records().count == 1,
-              store.records().first?.gitEntry == OS1SourceRootEvidenceStore.gitEntry(root: root) else { return false }
+        guard ask(during: { try? replace(ref, String(repeating: "e", count: 40) + "\n") }), store.records().isEmpty else { return false }
+        guard ask(), store.records().count == 1 else { return false }
+        let recorded = calls.total
+        // Without the marker, a record is not used (git decides, as before).
+        let marker = root.appendingPathComponent(SelfUpdate.runtimeRelativePath + "/Package.swift")
+        try files.removeItem(at: marker)
+        guard ask(), calls.total == recorded + 1 else { return false }
+        try replace(marker, "// fixture marker\n")
+        // Past 7 days a record is not used.
+        guard ask(), calls.total == recorded + 1,
+              ask(at: Date().addingTimeInterval(OS1SourceRootEvidenceStore.usableFor + 60)), calls.total == recorded + 2 else { return false }
+        // A replaced `.git` link (another worktree) is another record.
+        try replace(root.appendingPathComponent(".git"), "gitdir: " + gitDirectory.path + "/\n")
+        guard ask(), calls.total == recorded + 3 else { return false }
         // A record others can write is never trusted.
         guard chmod(store.url.path, 0o620) == 0, store.records().isEmpty, chmod(store.url.path, 0o600) == 0 else { return false }
         // Records stay bounded, newest first.
+        guard let state = store.records().first?.state else { return false }
         for index in 0..<(OS1SourceRootEvidenceStore.maximumRecords + 4) {
-            store.record(.init(root: root + "-\(index)", commit: commit, gitEntry: "dir:1:\(index)", verifiedAt: t0.timeIntervalSince1970))
+            store.record(.init(root: rootPath + "-\(index)", commit: commit, state: state, verifiedAt: Date().timeIntervalSince1970))
         }
         let kept = store.records()
-        return kept.count == OS1SourceRootEvidenceStore.maximumRecords && kept.first?.root == root + "-\(OS1SourceRootEvidenceStore.maximumRecords + 3)"
+        return kept.count == OS1SourceRootEvidenceStore.maximumRecords &&
+            kept.first?.root == rootPath + "-\(OS1SourceRootEvidenceStore.maximumRecords + 3)"
     } catch { return false }
 }
 
@@ -1438,12 +1560,23 @@ struct OS1SourceWatch: Equatable {
     }
 
     /// OS-1's live tree when `workspace` contains it without being inside it.
+    /// When the installed app carries source keys, only the root it names can
+    /// be the answer (`liveOS1Workspace` returns it verified, or nothing): a
+    /// folder that cannot hold that root is answered before any signature
+    /// check or git read (2026-11-15: 12 of 19 stalled native attempts ran in
+    /// a folder that could never contain the live tree).
     static func containedRoot(workspace: String) -> String? {
         let folder = LocalProjectWorkspace.executionPath(workspace)
-        guard LocalProjectWorkspace.root(containing: folder, projectID: "os1-clodex") == nil,
-              let live = liveOS1Workspace(outside: folder) else { return nil }
+        let prefix = folder == "/" ? "/" : folder + "/"
+        guard LocalProjectWorkspace.root(containing: folder, projectID: "os1-clodex") == nil else { return nil }
+        switch installedOS1SourceRootNamed() {
+        case .unnamed: break
+        case .invalid: return nil
+        case .named(let named): guard LocalProjectWorkspace.executionPath(named).hasPrefix(prefix) else { return nil }
+        }
+        guard let live = liveOS1Workspace(outside: folder) else { return nil }
         let root = LocalProjectWorkspace.executionPath(live)
-        return root.hasPrefix(folder == "/" ? "/" : folder + "/") ? root : nil
+        return root.hasPrefix(prefix) ? root : nil
     }
 
     static func capture(workspace: String) -> OS1SourceWatch? {

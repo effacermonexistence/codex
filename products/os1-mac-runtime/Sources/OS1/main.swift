@@ -21621,8 +21621,15 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         // mostly waiting on the trust daemon) and three git reads. It needs
         // only the host's folder, so it runs beside the inventory read and the
         // authorization; its answer is read where it was computed before.
+        // 2026-11-15: only a writer, a continuation or an owner isolation
+        // reads it (the git reads sat in an evicted iCloud tree: 9.7 s before
+        // a read-only Codex question's dispatch). A read-only attempt skips
+        // it; an owner boundary found later asks for it there.
         let hostWorkspace = h.workspace
-        let containedRootCheck = Task.detached(priority: .userInitiated) { OS1SourceWatch.containedRoot(workspace: hostWorkspace) }
+        let needsSourceRoot = t.continuation != nil || t.selectedConfig.scope == .workspaceWrite ||
+            t.selectedConfig.permissionProfile == .workspaceWrite || t.executionIsolation != nil || t.executionIsolationSHA256 != nil
+        let containedRootCheck = needsSourceRoot
+            ? Task.detached(priority: .userInitiated) { OS1SourceWatch.containedRoot(workspace: hostWorkspace) } : nil
         timing.mark(.inventoryStarted)
         // The OpenClaw owner already selected this exact provider/config.
         // Unrelated provider discovery belongs to its catalog, not every
@@ -21705,7 +21712,8 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         timing.mark(.authorizationReady)
         var custody = OS1AttemptSourceState()
         let boundRoot = LocalProjectWorkspace.root(containing: h.workspace, projectID: "os1-clodex")
-        let sourceRoot = await containedRootCheck.value
+        let sourceRoot: String?
+        if let containedRootCheck { sourceRoot = await containedRootCheck.value } else { sourceRoot = nil }
         let protectedRoot = sourceRoot ?? boundRoot
         let isFullAccess = t.continuation?.kind == .fullAccessRequired
         if let continuation = t.continuation {
@@ -21729,7 +21737,9 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         }
         let sourceStep = try await prepareOS1AttemptSource(provider: provider, permissionProfile: signed.permissionProfile,
             sharedLeaseRoot: sourceRoot, firstAttempt: true, fullAccess: isFullAccess, claudeAlternative: { false },
-            ticketFresh: { ticketValid(signed, forAtLeast: 10) }, state: &custody)
+            ticketFresh: { ticketValid(signed, forAtLeast: 10) }, state: &custody,
+            // The adapter keeps only the lease: its watch is never read here.
+            capture: { OS1SourceWatch(root: $0, head: nil, fingerprint: nil) })
         guard case .proceed = sourceStep else { throw OS1Error.message("RCC source custody requires fresh authorization; no backend dispatched") }
         defer { OS1SourceConfinement.activeRoots = []; withExtendedLifetime(custody.lease) {} }
         // The catalog admitted this chat-lane row through the chat gate, so
@@ -21782,7 +21792,8 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
             sourceBound: sourceRoot != nil, nativeResume: t.nativeResumeSessionID != nil,
             permissionContinuation: t.continuation != nil)
         if ownerLocalBoundary != nil, RCCOperationalQuality.supportsLocalEffects(config: t.selectedConfig,
-            sourceBound: sourceRoot != nil, nativeResume: t.nativeResumeSessionID != nil, permissionContinuation: t.continuation != nil) {
+            sourceBound: (needsSourceRoot ? sourceRoot : OS1SourceWatch.containedRoot(workspace: h.workspace)) != nil,
+            nativeResume: t.nativeResumeSessionID != nil, permissionContinuation: t.continuation != nil) {
             localQualityProfile = try RCCNativeLocalQualityProfile(ticket: t, workspace: workspace, boundary: ownerLocalBoundary)
         } else { localQualityProfile = nil }
         // A declared job boundary is mandatory from the FIRST dispatch,
@@ -21852,7 +21863,10 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         try sourceDelivery.recordPrepared(ticket: t, prompt: nativePrompt)
         let protected = protectedRoot.map { OS1SourceConfinement.protectedPaths(root: $0) } ?? []
         sourceConfined = sourceRoot != nil && t.selectedConfig.scope == .workspaceWrite
-        if let protectedRoot {
+        // Read only by a writer (a bound repair's source after the turn, or a
+        // confined attempt's handback): a read-only attempt takes no snapshot
+        // (four git reads in the live tree before its dispatch, 2026-11-15).
+        if let protectedRoot, t.selectedConfig.scope == .workspaceWrite {
             protectedSourceAtDispatch = .init(root: protectedRoot, head: gitHead(protectedRoot),
                                              fingerprint: OS1SourceWatch.fingerprint(root: protectedRoot))
             sourceBeforeClean = rccSourceIsVerifiedClean(protectedRoot)
