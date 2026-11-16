@@ -2091,6 +2091,21 @@ check("let all = sessions\n        return all.indices.filter { (provider == .cod
       "ForEach(visible) { session in\n                        if session.id == visible.first?.id && session.pinnedAt != nil {" in APP and
       "return all.indices.sorted { left, right in" in APP,
       "the sidebar poll and the sidebar never walk the published conversations per pin or per row")
+# 2026-11-15 (delay work): the installed build's source evidence (three git
+# reads, 10 s timeouts, in a tree whose git directory iCloud evicts) is kept in
+# one private record for every OS-1 process, bound to the root's .git entry,
+# used for 7 days at most and re-read in the background after an hour; a
+# process checks the installed app's signature once per 30 s.
+SELF_UPDATE = (ROOT / "Sources/OS1/SelfUpdateCommands.swift").read_text()
+check("sourceMatches: { os1SourceRootMatchesRecorded($0, commit: $1) })" in SELF_UPDATE and
+      SELF_UPDATE.count("sourceMatches: os1SourceRootMatches)") == 1 and
+      'appendingPathComponent(".os1/rcc-runtime/source-root-evidence.json"))' in SELF_UPDATE and
+      "static let freshFor: TimeInterval = 3_600" in SELF_UPDATE and "static let usableFor: TimeInterval = 7 * 86_400" in SELF_UPDATE and
+      "(info.st_mode & 0o022) == 0" in SELF_UPDATE and "attributes: [.posixPermissions: 0o600]) else { return }" in SELF_UPDATE and
+      "case .differs: store.remove(root: root, commit: commit)" in SELF_UPDATE and "case .unknown: break" in SELF_UPDATE and
+      "static let reuseFor: TimeInterval = 30" in SELF_UPDATE and
+      "guard installedOS1SourceEvidenceRecordSelfTest() else" in MAIN and 'case "self-test-source-evidence":' in MAIN,
+      "the installed source evidence is shared across processes and never waits on git while a usable record exists")
 check('if CommandLine.arguments.contains("--rpc-worker") { RCCRuntimeGatewayClient.offlineFixtureUsesRPCWorker = true }' in CLIENT_FIXTURE
       and "sys.argv[1]=='fixture-rpc-worker'" in CLIENT_FIXTURE
       and 'try require(fallbackCounts["worker_load_fails"] == 1 && fallbackCounts["worker_load_hangs"] == 1,' in CLIENT_FIXTURE,

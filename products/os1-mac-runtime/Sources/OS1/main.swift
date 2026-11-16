@@ -15750,6 +15750,7 @@ func selfTest() throws {
         }
     }
     guard installedOS1SourceIdentitySelfTest() else { throw OS1Error.message("Installed source identity fixture failed") }
+    guard installedOS1SourceEvidenceRecordSelfTest() else { throw OS1Error.message("Installed source evidence record fixture failed") }
     try taskQualityRuntimeSelfTest()
     try ManagedPreview.selfTest()
     try browserMCPSelfTest()
@@ -20215,6 +20216,11 @@ struct OS1Main {
                 LiveRunEnvironment.detachCurrentProcess()
                 try sourceApplicabilitySelfTest()
                 try rccSourceHistorySelfTest()
+            case "self-test-source-evidence":
+                LiveRunEnvironment.detachCurrentProcess()
+                guard installedOS1SourceIdentitySelfTest() else { throw OS1Error.message("Installed source identity fixture failed") }
+                guard installedOS1SourceEvidenceRecordSelfTest() else { throw OS1Error.message("Installed source evidence record fixture failed") }
+                print("OS-1 installed source evidence: identity and shared record fixtures PASS; git 0 live reads, live record untouched")
             case "self-test":
                 // A fixture, never part of a live run it was started in.
                 LiveRunEnvironment.detachCurrentProcess()
