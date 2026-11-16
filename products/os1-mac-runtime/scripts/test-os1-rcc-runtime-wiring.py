@@ -1069,16 +1069,21 @@ check("guard loaded.contains(where: { $0.name == model }) else { return .load(mo
 # server's own rendering of the reading call (and every 10 minutes, or after
 # a load, the check-in call's) up to its request plus the touch's request,
 # raw, so the server's checkpoint falls inside every call's shared prefix; a
-# classic touch right after the first one confirms the rendering, and five
-# unconfirmed checks keep the classic touch. Every touch carries the reader's
-# context and residency (no runner reload).
+# classic touch right after the first one confirms the rendering. Ten
+# unconfirmed checks in a row (2026-11-15: a paging Mac failed four) pause the
+# check for 30 minutes or until the runner loads, never for good, and the
+# check-in prefix is touched while checking too. Every touch carries the
+# reader's context and residency (no runner reload).
 INTERPRETER = (ROOT / "Sources/OS1Context/RoutingOrderInterpreter.swift").read_text()
 check('"<|im_start|>system\\n" + system + "<|im_end|>\\n<|im_start|>user\\n" + requestOpening' in CLASSIFIER and
       'public static let requestOpening = "<request>\\n"' in CLASSIFIER and
       'return "<request>\\n" + defused + "\\n</request>"' in CLASSIFIER and
       "renderedRequestPrefix(system: system) + warmTouchRequest" in CLASSIFIER and
       "if checkInDue, await prefix(checkInSystemPrompt) != nil { state.checkInTouched(at: now) }\n            return await prefix(readingSystemPrompt) != nil" in CLASSIFIER and
-      "guard let confirming = await classic() else { return false }\n            state.recordConfirmation(promptMS: confirming)" in CLASSIFIER and
+      "guard let confirming = await classic() else { return false }\n            state.recordConfirmation(promptMS: confirming, now: now)" in CLASSIFIER and
+      "case .confirm(let checkInDue):\n            if checkInDue, await prefix(checkInSystemPrompt) != nil { state.checkInTouched(at: now) }\n            guard await prefix(readingSystemPrompt) != nil else { return false }" in CLASSIFIER and
+      "pausedUntil = now.addingTimeInterval(LocalRequestClassifier.prefixConfirmationPause)" in CLASSIFIER and
+      "if !confirmed { pausedUntil = nil; unconfirmed = 0 }" in CLASSIFIER and "{ confirmed = false }" not in CLASSIFIER and
       "if !touching && ok { prefixState.runnerLoaded() }" in CLASSIFIER and
       "public static func ollamaTouch(endpoint: URL = endpoint, model: String, rawPrompt: String?," in INTERPRETER and
       '"options": ["temperature": 0, "seed": 7, "num_predict": 1, "num_ctx": contextTokens]]' in INTERPRETER and

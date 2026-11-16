@@ -1250,12 +1250,24 @@ public enum LocalRequestClassifier {
     /// A classic touch right after a prefix touch evaluates only its own
     /// request when the server renders the reading call as
     /// `renderedRequestPrefix` says: measured 0.1-0.4 s; a different
-    /// rendering makes it evaluate hundreds of tokens (2.2 s or more at the
-    /// fastest rate this Air has shown). Below this bound it is confirmed.
+    /// rendering makes it evaluate hundreds of tokens. Below this bound it is
+    /// confirmed. The fastest rate seen (2026-11-15, just after a boot: 915
+    /// tokens in 2.07 s) could let a rendering that differs only in its last
+    /// ~500 tokens pass; its readings then restore the prefix touch's
+    /// checkpoint 512 tokens back, about as far back as the classic touch's
+    /// own, so nothing is lost against the classic touch. An earlier
+    /// difference re-evaluates the whole prompt and fails.
     public static let prefixConfirmationMS = 1_500
-    /// Unconfirmed checks (a slow Mac, a different rendering) before this
-    /// process keeps the classic touch for good.
-    public static let prefixConfirmationAttempts = 5
+    /// Unconfirmed checks in a row before the classic touch takes over, and
+    /// for how long before the check starts again. 2026-11-15: on a paging
+    /// Mac the confirming touch's 13 tokens took 2.0-2.6 s four times in a
+    /// row (the server copies two 50 MiB checkpoints while it evaluates
+    /// them) and passed on the fifth try; five strikes used to keep the
+    /// classic touch for the whole App session, which re-evaluates ~515
+    /// tokens of every reading. A real rendering change is still caught:
+    /// it fails every check, and only the checks are repeated.
+    public static let prefixConfirmationAttempts = 10
+    public static let prefixConfirmationPause: TimeInterval = 1_800
 
     /// One touch's transport: `raw` is a prompt the server gets as written
     /// (the generate endpoint, no template); otherwise a chat call of
@@ -1271,53 +1283,67 @@ public enum LocalRequestClassifier {
         }
     }
 
-    /// What this process knows of the prefix touch: unchecked, confirmed
-    /// (and when the check-in call's prefix was last touched), or given up.
+    /// What this process knows of the prefix touch: still checking, confirmed
+    /// (and when the check-in call's prefix was last touched), or paused
+    /// after `prefixConfirmationAttempts` unconfirmed checks in a row.
     public final class PrefixTouchState: @unchecked Sendable {
         public static let shared = PrefixTouchState()
         public enum Step: Equatable, Sendable {
-            /// Unconfirmed: a prefix touch, then the classic touch that confirms it.
-            case confirm
+            /// Unconfirmed: the check-in prefix when it is due, the reading's
+            /// prefix, then the classic touch that confirms it.
+            case confirm(checkInDue: Bool)
             /// Confirmed: the check-in prefix first when it is due, then the reading's.
             case prefix(checkInDue: Bool)
-            /// Given up: the classic touch, as before 2026-11-14.
+            /// Paused: the classic touch, as before 2026-11-14.
             case classic
         }
         private let lock = NSLock()
-        private var confirmed: Bool?
+        private var confirmed = false
         private var unconfirmed = 0
+        private var pausedUntil: Date?
         private var checkInTouchedAt: Date?
         public init() {}
         public func step(now: Date) -> Step {
             lock.lock(); defer { lock.unlock() }
-            switch confirmed {
-            case nil: return .confirm
-            case false?: return .classic
-            case true?:
-                let due = checkInTouchedAt.map { now.timeIntervalSince($0) >= LocalRequestClassifier.checkInTouchInterval || now < $0 } ?? true
-                return .prefix(checkInDue: due)
+            if !confirmed, let until = pausedUntil {
+                // A clock set back before the pause began also ends it.
+                if now < until, now >= until.addingTimeInterval(-LocalRequestClassifier.prefixConfirmationPause) { return .classic }
+                pausedUntil = nil; unconfirmed = 0
             }
+            let due = checkInTouchedAt.map { now.timeIntervalSince($0) >= LocalRequestClassifier.checkInTouchInterval || now < $0 } ?? true
+            return confirmed ? .prefix(checkInDue: due) : .confirm(checkInDue: due)
         }
         /// The classic touch's evaluation right after a prefix touch.
-        public func recordConfirmation(promptMS: Int) {
+        public func recordConfirmation(promptMS: Int, now: Date) {
             lock.lock(); defer { lock.unlock() }
-            guard confirmed == nil else { return }
-            if promptMS >= 0 && promptMS < LocalRequestClassifier.prefixConfirmationMS { confirmed = true; return }
+            guard !confirmed, pausedUntil == nil else { return }
+            if promptMS >= 0 && promptMS < LocalRequestClassifier.prefixConfirmationMS { confirmed = true; unconfirmed = 0; return }
             unconfirmed += 1
-            if unconfirmed >= LocalRequestClassifier.prefixConfirmationAttempts { confirmed = false }
+            if unconfirmed >= LocalRequestClassifier.prefixConfirmationAttempts {
+                pausedUntil = now.addingTimeInterval(LocalRequestClassifier.prefixConfirmationPause)
+            }
         }
         public func checkInTouched(at now: Date) { lock.lock(); checkInTouchedAt = now; lock.unlock() }
         /// The runner (re)loaded: its prompt cache is empty, so the check-in
-        /// call's prefix is touched again at the next touch.
-        public func runnerLoaded() { lock.lock(); checkInTouchedAt = nil; lock.unlock() }
-        public var isConfirmed: Bool? { lock.lock(); defer { lock.unlock() }; return confirmed }
+        /// call's prefix is touched again at the next touch, and an
+        /// unconfirmed process starts checking again.
+        public func runnerLoaded() {
+            lock.lock(); defer { lock.unlock() }
+            checkInTouchedAt = nil
+            if !confirmed { pausedUntil = nil; unconfirmed = 0 }
+        }
+        /// true confirmed, false paused, nil still checking.
+        public var isConfirmed: Bool? {
+            lock.lock(); defer { lock.unlock() }
+            return confirmed ? true : pausedUntil == nil ? nil : false
+        }
     }
 
     /// One touch (owner order 2026-11-07; the prefix touch since 2026-11-14):
     /// confirmed, the check-in call's rendered prefix when due and then the
     /// reading call's, each with the touch's request, raw, cut at one token;
-    /// unconfirmed, the reading call's prefix and then the classic touch that
-    /// confirms it; given up, the classic touch alone: the reader's own
+    /// unconfirmed, the same prefixes and then the classic touch that
+    /// confirms them; paused, the classic touch alone: the reader's own
     /// reading call (`readingSystemPrompt`, `readingSchemaJSON`, the shared
     /// context, the reader's `keepAlive`) of `warmTouchRequest`, cut at one
     /// token. True when Ollama answered the touch that stays in the slot; every
@@ -1331,10 +1357,11 @@ public enum LocalRequestClassifier {
         switch state.step(now: now) {
         case .classic:
             return await classic() != nil
-        case .confirm:
+        case .confirm(let checkInDue):
+            if checkInDue, await prefix(checkInSystemPrompt) != nil { state.checkInTouched(at: now) }
             guard await prefix(readingSystemPrompt) != nil else { return false }
             guard let confirming = await classic() else { return false }
-            state.recordConfirmation(promptMS: confirming)
+            state.recordConfirmation(promptMS: confirming, now: now)
             return true
         case .prefix(let checkInDue):
             if checkInDue, await prefix(checkInSystemPrompt) != nil { state.checkInTouched(at: now) }
