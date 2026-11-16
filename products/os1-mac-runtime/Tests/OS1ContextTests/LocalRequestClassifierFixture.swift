@@ -1121,15 +1121,33 @@ func runLocalRequestClassifierFixtures() throws {
               L.prefixTouchPrompt(system: L.checkInSystemPrompt).hasSuffix("<|im_start|>user\n<request>\nok"),
               "the prefix touch is the chatml system turn, the user turn's request opening and the touch's request")
     try check(L.checkInTouchInterval == 600 && L.prefixConfirmationMS == 1_500 && L.prefixConfirmationAttempts == 10 &&
-              L.prefixConfirmationPause == 1_800,
-              "the check-in prefix every 10 minutes; confirmed under 1.5 s; ten unconfirmed checks pause checking for 30 minutes")
+              L.prefixConfirmationPause == 1_800 && L.prefixMismatchesToPause == 2,
+              "the check-in prefix every 10 minutes; counts decide, time only without them (under 1.5 s); two counted " +
+              "mismatches or ten timed strikes pause checking for 30 minutes")
+    // 2026-11-15: Ollama 0.35.1 reports the reuse. The live replay of the
+    // App's own touches: prefix 915 tokens, 911 reused; classic 928, 915 reused.
+    typealias M = L.TouchMetrics
+    let prefixTouch = M(promptMS: 100, promptCount: 915, cachedCount: 911)
+    func classicTouch(_ ms: Int, reused: Int?) -> M { M(promptMS: ms, promptCount: 928, cachedCount: reused) }
+    func timed(_ ms: Int) -> M { M(promptMS: ms) }
+    let V = L.PrefixTouchState.self
+    try check(V.verdict(prefix: prefixTouch, classic: classicTouch(486, reused: 915)) == .match &&
+              V.verdict(prefix: prefixTouch, classic: classicTouch(2_543, reused: 911)) == .match &&
+              V.verdict(prefix: prefixTouch, classic: classicTouch(1_013, reused: 403)) == .mismatch &&
+              V.verdict(prefix: prefixTouch, classic: classicTouch(400, reused: nil)) == .unknown &&
+              V.verdict(prefix: timed(100), classic: classicTouch(400, reused: 915)) == .unknown &&
+              V.verdict(prefix: prefixTouch, classic: M(promptMS: 400, promptCount: 915, cachedCount: 915)) == .unknown &&
+              V.verdict(prefix: prefixTouch, classic: M(promptMS: 400, promptCount: 928, cachedCount: 929)) == .unknown,
+              "the classic touch reused the prefix touch's prompt (less its last four tokens): a match; less: a mismatch; " +
+              "missing or incoherent counts: unknown")
     let pts = L.PrefixTouchState()
     try check(pts.step(now: now) == .confirm(checkInDue: true) && pts.isConfirmed == nil, "a new process confirms the prefix touch first")
-    pts.recordConfirmation(promptMS: 1_500, now: now); pts.recordConfirmation(promptMS: -1, now: now)
-    try check(pts.step(now: now) == .confirm(checkInDue: true), "a slow or unreported check is not a confirmation")
-    pts.recordConfirmation(promptMS: 1_499, now: now)
+    pts.recordConfirmation(prefix: timed(100), classic: timed(1_500), now: now)
+    pts.recordConfirmation(prefix: timed(100), classic: timed(-1), now: now)
+    try check(pts.step(now: now) == .confirm(checkInDue: true), "without counts, a slow or unreported check is not a confirmation")
+    pts.recordConfirmation(prefix: timed(100), classic: timed(1_499), now: now)
     try check(pts.isConfirmed == true && pts.step(now: now) == .prefix(checkInDue: true), "confirmed: the check-in prefix is due at once")
-    pts.recordConfirmation(promptMS: 9_000, now: now)
+    pts.recordConfirmation(prefix: prefixTouch, classic: classicTouch(400, reused: 403), now: now)
     try check(pts.isConfirmed == true, "a confirmed process never goes back")
     pts.checkInTouched(at: now)
     try check(pts.step(now: now.addingTimeInterval(599)) == .prefix(checkInDue: false) &&
@@ -1138,42 +1156,57 @@ func runLocalRequestClassifierFixtures() throws {
               "the check-in prefix again after 10 minutes (or a clock that went back)")
     pts.runnerLoaded()
     try check(pts.step(now: now.addingTimeInterval(1)) == .prefix(checkInDue: true), "a loaded runner: the check-in prefix again")
+    // The 2026-11-14 19:50 paging check: 2.5 s, yet 915 of 928 reused.
+    let paging = L.PrefixTouchState()
+    paging.recordConfirmation(prefix: M(promptMS: 4_185, promptCount: 915, cachedCount: 911), classic: classicTouch(2_543, reused: 915), now: now)
+    try check(paging.isConfirmed == true, "a matching rendering is confirmed however slow the paging Mac is")
+    let differs = L.PrefixTouchState()
+    differs.recordConfirmation(prefix: prefixTouch, classic: classicTouch(1_013, reused: 403), now: now)
+    try check(differs.step(now: now) == .confirm(checkInDue: true) && differs.isConfirmed == nil,
+              "one counted mismatch (another call may have come between the touches): still checking")
+    differs.recordConfirmation(prefix: prefixTouch, classic: classicTouch(1_013, reused: 403), now: now)
+    try check(differs.isConfirmed == false && differs.step(now: now.addingTimeInterval(1_799)) == .classic,
+              "two in a row, however fast: a different rendering, the classic touch for 30 minutes")
+    try check(differs.step(now: now.addingTimeInterval(1_800)) == .confirm(checkInDue: true), "then the check starts again")
+    differs.recordConfirmation(prefix: prefixTouch, classic: classicTouch(1_013, reused: 403), now: now)
+    differs.recordConfirmation(prefix: prefixTouch, classic: classicTouch(486, reused: 915), now: now)
+    try check(differs.isConfirmed == true, "a mismatch then a match: confirmed")
     let given = L.PrefixTouchState()
-    for _ in 0..<9 { given.recordConfirmation(promptMS: 2_400, now: now) }
-    try check(given.step(now: now) == .confirm(checkInDue: true), "nine unconfirmed checks: still checking")
-    given.recordConfirmation(promptMS: 2_400, now: now)
+    for _ in 0..<9 { given.recordConfirmation(prefix: timed(100), classic: timed(2_400), now: now) }
+    try check(given.step(now: now) == .confirm(checkInDue: true), "without counts, nine unconfirmed checks: still checking")
+    given.recordConfirmation(prefix: timed(100), classic: timed(2_400), now: now)
     try check(given.isConfirmed == false && given.step(now: now) == .classic, "ten: the classic touch takes over")
-    given.recordConfirmation(promptMS: 100, now: now)
+    given.recordConfirmation(prefix: prefixTouch, classic: classicTouch(400, reused: 915), now: now)
     try check(given.step(now: now.addingTimeInterval(1_799)) == .classic && given.isConfirmed == false,
               "paused for 30 minutes; a check result while paused changes nothing")
     try check(given.step(now: now.addingTimeInterval(1_800)) == .confirm(checkInDue: true) && given.isConfirmed == nil,
-              "after 30 minutes the check starts again (a paging Mac is not a different rendering)")
-    for _ in 0..<10 { given.recordConfirmation(promptMS: 2_400, now: now.addingTimeInterval(1_800)) }
+              "after 30 minutes the check starts again")
+    for _ in 0..<10 { given.recordConfirmation(prefix: timed(100), classic: timed(2_400), now: now.addingTimeInterval(1_800)) }
     try check(given.step(now: now.addingTimeInterval(1_801)) == .classic &&
               given.step(now: now.addingTimeInterval(1_799)) == .confirm(checkInDue: true),
               "paused again by ten more; a clock set back before the pause ends it")
     let pausedLoad = L.PrefixTouchState()
-    for _ in 0..<10 { pausedLoad.recordConfirmation(promptMS: 2_400, now: now) }
+    for _ in 0..<10 { pausedLoad.recordConfirmation(prefix: timed(100), classic: timed(2_400), now: now) }
     pausedLoad.runnerLoaded()
     try check(pausedLoad.step(now: now) == .confirm(checkInDue: true) && pausedLoad.isConfirmed == nil,
               "a runner load ends the pause: the check starts again")
-    for _ in 0..<9 { pausedLoad.recordConfirmation(promptMS: 2_400, now: now) }
-    pausedLoad.recordConfirmation(promptMS: 300, now: now)
+    for _ in 0..<9 { pausedLoad.recordConfirmation(prefix: timed(100), classic: timed(2_400), now: now) }
+    pausedLoad.recordConfirmation(prefix: timed(100), classic: timed(300), now: now)
     try check(pausedLoad.isConfirmed == true && pausedLoad.step(now: now) == .prefix(checkInDue: true),
               "a fast check after slow ones confirms")
     // A paused state for the transport check below.
     let pausedNow = L.PrefixTouchState()
-    for _ in 0..<10 { pausedNow.recordConfirmation(promptMS: 2_400, now: now) }
+    for _ in 0..<10 { pausedNow.recordConfirmation(prefix: timed(100), classic: timed(2_400), now: now) }
     final class Touches: @unchecked Sendable {
         var calls: [String] = []
-        var answers: [Int?] = []
-        func next(_ raw: String?, _ system: String, _ user: String, _ schema: String?) -> Int? {
+        var answers: [M?] = []
+        func next(_ raw: String?, _ system: String, _ user: String, _ schema: String?) -> M? {
             if let raw { calls.append(raw.contains(L.checkInSystemPrompt) ? "prefix:checkin" : raw.contains(L.readingSystemPrompt) ? "prefix:reading" : "prefix:?") }
             else { calls.append(system == L.readingSystemPrompt && user == L.userMessage("ok") && schema == L.readingSchemaJSON ? "classic" : "chat:?") }
-            return answers.isEmpty ? 0 : answers.removeFirst()
+            return answers.isEmpty ? M(promptMS: 0) : answers.removeFirst()
         }
     }
-    func touched(_ state: L.PrefixTouchState, _ answers: [Int?], at: Date = now) -> (Bool, [String]) {
+    func touched(_ state: L.PrefixTouchState, _ answers: [M?], at: Date = now) -> (Bool, [String]) {
         let log = Touches(); log.answers = answers
         final class Box: @unchecked Sendable { var value = false }
         let box = Box(), done = DispatchSemaphore(value: 0)
@@ -1185,17 +1218,18 @@ func runLocalRequestClassifierFixtures() throws {
         return (box.value, log.calls)
     }
     let fresh = L.PrefixTouchState()
-    let (confirmOK, confirmCalls) = touched(fresh, [2_000, 3_000, 210])
+    let (confirmOK, confirmCalls) = touched(fresh, [timed(2_000), M(promptMS: 3_000, promptCount: 915, cachedCount: 911),
+                                                    classicTouch(2_600, reused: 915)])
     try check(confirmOK && confirmCalls == ["prefix:checkin", "prefix:reading", "classic"] && fresh.isConfirmed == true,
-              "unconfirmed: the check-in prefix (due), the reading's prefix, then the classic touch that confirms it: \(confirmCalls)")
-    let (steadyOK, steadyCalls) = touched(fresh, [110], at: now.addingTimeInterval(60))
+              "unconfirmed: the check-in prefix (due), the reading's prefix, then the classic touch whose reuse confirms it: \(confirmCalls)")
+    let (steadyOK, steadyCalls) = touched(fresh, [timed(110)], at: now.addingTimeInterval(60))
     try check(steadyOK && steadyCalls == ["prefix:reading"], "a minute later: the reading's prefix alone: \(steadyCalls)")
-    let (dueOK, dueCalls) = touched(fresh, [4_000, 120], at: now.addingTimeInterval(600))
+    let (dueOK, dueCalls) = touched(fresh, [timed(4_000), timed(120)], at: now.addingTimeInterval(600))
     try check(dueOK && dueCalls == ["prefix:checkin", "prefix:reading"], "confirmed: the check-in prefix first, the reading's last: \(dueCalls)")
     let (lostOK, lostCalls) = touched(fresh, [nil], at: now.addingTimeInterval(660))
     try check(!lostOK && lostCalls == ["prefix:reading"], "a touch Ollama did not answer is a failed touch")
-    let dueAgain = L.PrefixTouchState(); dueAgain.recordConfirmation(promptMS: 200, now: now)
-    let (checkInLostOK, checkInLostCalls) = touched(dueAgain, [nil, 130])
+    let dueAgain = L.PrefixTouchState(); dueAgain.recordConfirmation(prefix: timed(100), classic: timed(200), now: now)
+    let (checkInLostOK, checkInLostCalls) = touched(dueAgain, [nil, timed(130)])
     try check(checkInLostOK && checkInLostCalls == ["prefix:checkin", "prefix:reading"] && dueAgain.step(now: now) == .prefix(checkInDue: true),
               "a check-in prefix Ollama did not answer stays due; the reading's prefix still runs: \(checkInLostCalls)")
     let unanswered = L.PrefixTouchState()
@@ -1204,13 +1238,13 @@ func runLocalRequestClassifierFixtures() throws {
               unanswered.step(now: now) == .confirm(checkInDue: true),
               "an unanswered prefix touch confirms nothing and sends no classic touch")
     let slowCheck = L.PrefixTouchState()
-    let (slowOK, slowCalls) = touched(slowCheck, [3_000, 3_000, 2_600])
+    let (slowOK, slowCalls) = touched(slowCheck, [timed(3_000), timed(3_000), timed(2_600)])
     try check(slowOK && slowCalls == ["prefix:checkin", "prefix:reading", "classic"] && slowCheck.isConfirmed == nil &&
               slowCheck.step(now: now) == .confirm(checkInDue: false),
-              "a classic touch that evaluated hundreds of tokens does not confirm")
-    let (classicOK, classicCalls) = touched(pausedNow, [300])
+              "without counts, a classic touch slower than the bound does not confirm")
+    let (classicOK, classicCalls) = touched(pausedNow, [timed(300)])
     try check(classicOK && classicCalls == ["classic"], "paused: the classic touch alone, as before: \(classicCalls)")
-    let loads = L.PrefixTouchState(); loads.recordConfirmation(promptMS: 100, now: now); loads.checkInTouched(at: now)
+    let loads = L.PrefixTouchState(); loads.recordConfirmation(prefix: timed(100), classic: timed(100), now: now); loads.checkInTouched(at: now)
     final class Once: @unchecked Sendable { var value: L.WarmReceipt? }
     let once = Once(), loadDone = DispatchSemaphore(value: 0)
     Task.detached {

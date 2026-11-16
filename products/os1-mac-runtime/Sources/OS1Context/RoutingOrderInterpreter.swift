@@ -1168,18 +1168,42 @@ public enum RoutingOrderInterpreter {
               let object = await ollamaJSON(endpoint, body: body, timeout: timeout) else { return false }
         return object["done"] as? Bool == true
     }
+    /// One touch's answer: the server's prompt evaluation in milliseconds
+    /// (-1 when it reported none), the prompt's tokens (`prompt_eval_count`:
+    /// all of them, reused or evaluated) and how many the server reused from
+    /// its cache (`prompt_eval_cached_count`; Ollama 0.35.1 sends it with both
+    /// endpoints and leaves out a zero one). A count is nil when not sent.
+    public struct TouchMetrics: Equatable, Sendable {
+        public var promptMS: Int
+        public var promptCount: Int?
+        public var cachedCount: Int?
+        public init(promptMS: Int, promptCount: Int? = nil, cachedCount: Int? = nil) {
+            self.promptMS = promptMS; self.promptCount = promptCount; self.cachedCount = cachedCount
+        }
+        /// A `done` answer's metrics, else nil.
+        public init?(answer object: [String: Any]) {
+            guard object["done"] as? Bool == true else { return nil }
+            func count(_ key: String) -> Int? {
+                guard let value = (object[key] as? NSNumber)?.intValue, value >= 0 else { return nil }
+                return value
+            }
+            let nanoseconds = (object["prompt_eval_duration"] as? NSNumber)?.doubleValue ?? -1
+            self.init(promptMS: nanoseconds >= 0 ? Int((nanoseconds / 1_000_000).rounded()) : -1,
+                      promptCount: count("prompt_eval_count"), cachedCount: count("prompt_eval_cached_count"))
+        }
+    }
     /// One touch of a resident model, its token discarded (2026-11-14, the
     /// request classifier's prefix touch): with `rawPrompt`, the generate
     /// endpoint with that prompt as the server gets it (`raw`: no template);
     /// otherwise a chat call of `system` and `user` with `schema` as its
     /// format. Either way one token, no thinking, temperature 0, seed 7, the
     /// one shared context (build 446: a resident runner whose context differs
-    /// is reloaded) and `keepAlive`. The server's prompt evaluation in
-    /// milliseconds when it answered `done` (-1 when it reported none), else nil.
+    /// is reloaded) and `keepAlive`. The answer's metrics when the server
+    /// answered `done`, else nil.
     public static func ollamaTouch(endpoint: URL = endpoint, model: String, rawPrompt: String?,
                                    system: String, user: String, schema: String?, keepAlive: String,
                                    timeout: TimeInterval = 60,
-                                   contextTokens: Int = LocalModelSelection.contextTokens) async -> Int? {
+                                   contextTokens: Int = LocalModelSelection.contextTokens) async -> TouchMetrics? {
         var body: [String: Any] = ["model": model, "stream": false, "think": false, "keep_alive": keepAlive,
                                    "options": ["temperature": 0, "seed": 7, "num_predict": 1, "num_ctx": contextTokens]]
         let url: URL
@@ -1192,9 +1216,8 @@ public enum RoutingOrderInterpreter {
             url = endpoint
         }
         guard let data = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]),
-              let object = await ollamaJSON(url, body: data, timeout: timeout), object["done"] as? Bool == true else { return nil }
-        guard let nanoseconds = (object["prompt_eval_duration"] as? NSNumber)?.doubleValue, nanoseconds >= 0 else { return -1 }
-        return Int((nanoseconds / 1_000_000).rounded())
+              let object = await ollamaJSON(url, body: data, timeout: timeout) else { return nil }
+        return TouchMetrics(answer: object)
     }
 
     // MARK: Self-test (no model, no config, no network)
