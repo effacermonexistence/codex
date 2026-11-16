@@ -2136,19 +2136,24 @@ check("sourceMatches: { os1SourceRootMatchesRecorded($0, commit: $1) })" in SELF
 # 2026-11-15 (App main actor, idle and in runs): the maintenance tick ran in
 # two loops (every ~1.5 s), wrote a nil approval over nil every tick (a full
 # re-render of every view of the store), read the published conversations per
-# element, and every render rebuilt the hidden garden's rows; outcome files
-# were decoded every tick.
+# element, and every render rebuilt the garden's rows by joining and counting
+# every conversation's current answer (the rows never show it); outcome files
+# were decoded every tick. The garden keeps publishing hidden or shown: its
+# page tracks arrivals from those snapshots.
 GARDEN = (ROOT / "Sources/OS1App/SimulationGardenView.swift").read_text()
 SELF_UPDATE_CONTEXT = (ROOT / "Sources/OS1Context/SelfUpdate.swift").read_text()
 check("if nativeAppApproval == nil, let pending = NativeAppApproval.pending(submissions: submissions) { nativeAppApproval = pending }" in APP and
       "if nativeAppApproval == nil { nativeAppApproval = NativeAppApproval.pending(submissions: submissions) }" not in APP and
       "guard !store.maintenanceLoopRunning else { return }\n            while !Task.isCancelled {\n                store.runMaintenanceTick()" in APP and
-      ": .hidden(accentHex: store.appSettings.resolvedAccentColor)," in APP and
-      "guard ready, snapshot.visible, let bytes = try? JSONEncoder().encode(snapshot)," in GARDEN and
+      "OS1SimulationGarden(snapshot: gardenSnapshot, onAction: gardenAction)" in APP and ".hidden(accentHex:" not in APP and
+      "let outcome = simulationOutcomeSummary(session)\n            let latestOwnerAt = outcome.requestAt" in APP and
+      "try simulationOutcomeSummarySelfTest()" in APP and
+      "guard ready, lastJSON.isEmpty || snapshot != lastPublished, let bytes = try? JSONEncoder().encode(snapshot)," in GARDEN and
+      "snapshot.visible, let bytes" not in GARDEN and
       "let all = sessions, running = activeRuns\n        for index in all.indices {" in APP and
       "for session in sessions where session.taskContext?.sourcePreparation != nil && selfUpdateHold == nil {" in APP and
       "return outcomeDecodes.outcomes(directory: directory, names: names.filter { $0.hasSuffix(\".json\") }) { url in" in SELF_UPDATE_CONTEXT,
-      "the App's maintenance runs once per 3 s without forcing renders, and a hidden garden costs nothing")
+      "the App's maintenance runs once per 3 s without forcing renders, and the garden publishes as before without building every answer")
 check('if CommandLine.arguments.contains("--rpc-worker") { RCCRuntimeGatewayClient.offlineFixtureUsesRPCWorker = true }' in CLIENT_FIXTURE
       and "sys.argv[1]=='fixture-rpc-worker'" in CLIENT_FIXTURE
       and 'try require(fallbackCounts["worker_load_fails"] == 1 && fallbackCounts["worker_load_hangs"] == 1,' in CLIENT_FIXTURE,

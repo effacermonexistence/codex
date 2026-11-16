@@ -36,11 +36,6 @@ struct OS1GardenSnapshot: Codable, Equatable {
     var selectedResultRevision: String? = nil
     var tokenPool: OS1GardenTokenPool = .unavailable
     var tokenPools: [String: OS1GardenTokenPool] = [:]
-
-    /// What a hidden garden gets: no rows, and nothing is published.
-    static func hidden(accentHex: String) -> OS1GardenSnapshot {
-        OS1GardenSnapshot(sessions: [], selectedID: nil, selectedOutput: "", notice: "", visible: false, accentHex: accentHex)
-    }
 }
 
 struct OS1SimulationGarden: NSViewRepresentable {
@@ -91,19 +86,21 @@ struct OS1SimulationGarden: NSViewRepresentable {
         var snapshot: OS1GardenSnapshot
         var onAction: @MainActor (String, String?, String?) -> SimulationSessionControl.ControlOutcome
         private var lastJSON = ""
+        private var lastPublished: OS1GardenSnapshot?
         private var commands = SimulationSessionControl.Deduplicator()
 
         init(snapshot: OS1GardenSnapshot, onAction: @escaping @MainActor (String, String?, String?) -> SimulationSessionControl.ControlOutcome) {
             self.snapshot = snapshot; self.onAction = onAction
         }
 
-        /// Only a visible garden is published: the page keeps its last
-        /// visible state while hidden, and the next render after it shows
-        /// again sends the whole snapshot.
+        /// Every render of the window calls this, hidden or shown: a snapshot
+        /// equal to the one the page already has is not encoded again
+        /// (2026-11-15). Clearing lastJSON (reload, failed delivery) sends it.
         func publish() {
-            guard ready, snapshot.visible, let bytes = try? JSONEncoder().encode(snapshot),
+            guard ready, lastJSON.isEmpty || snapshot != lastPublished, let bytes = try? JSONEncoder().encode(snapshot),
                   let json = String(data: bytes, encoding: .utf8), json != lastJSON else { return }
             lastJSON = json
+            lastPublished = snapshot
             webView?.evaluateJavaScript("window.os1SimulationUpdate && window.os1SimulationUpdate(\(json));") { [weak self] _, error in
                 if error != nil { self?.lastJSON = "" }
             }

@@ -234,6 +234,50 @@ private func reviewedDrafts(_ steps: [AppRunStep]) -> [AppRunStep] {
     steps.filter { $0.revasDisposition == "reviewed_draft" && stepRecordIsVerified($0) }
 }
 
+/// The garden rows' outcome summary is the full outcome's revision, time and
+/// result flag, and the request time is the latest visible owner message's,
+/// for every conversation of up to three messages (each role, empty or not,
+/// shown or native-managed) with and without a failure, and for long ones.
+@MainActor
+private func simulationOutcomeSummarySelfTest() throws {
+    let shapes: [(MessageRole, Bool, Bool)] = [MessageRole.user, .assistant, .receipt, .system].flatMap { role in
+        [(role, false, false), (role, true, false), (role, false, true), (role, true, true)]
+    }
+    var sequences: [[(MessageRole, Bool, Bool)]] = [[]]
+    var frontier: [[(MessageRole, Bool, Bool)]] = [[]]
+    for _ in 1...3 {
+        frontier = frontier.flatMap { prefix in shapes.map { prefix + [$0] } }
+        sequences += frontier
+    }
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    let long = String(repeating: "가나다라마", count: 3_000)
+    sequences += [[(.user, true, false), (.assistant, true, false)], [(.assistant, true, false), (.user, true, false), (.receipt, false, false)]]
+    var checked = 0
+    for (index, sequence) in sequences.enumerated() {
+        for failed in [false, true] {
+            var session = ConversationSession(workspace: "/tmp")
+            session.messages = sequence.enumerated().map { offset, shape in
+                var message = ChatMessage(role: shape.0, text: shape.1 ? (index >= sequences.count - 2 ? long : "본문 \(offset)") : "",
+                                          timestamp: start.addingTimeInterval(Double(offset)))
+                if shape.2 { message.nativeManagedTurnID = "turn-\(offset)" }
+                return message
+            }
+            if failed {
+                session.lastBackendFailure = BackendFailureNotice(provider: "codex", sessionID: nil,
+                    blocker: .effectsUncertain, dispatchStage: .dispatched)
+            }
+            let full = simulationOutcome(session), summary = simulationOutcomeSummary(session)
+            let requestAt = session.visibleMessages.last(where: { $0.role == .user })?.timestamp
+            guard summary.revision == full.revision, summary.timestamp == full.timestamp,
+                  summary.hasResult == full.hasResult, summary.requestAt == requestAt else {
+                throw RunnerError.message("OS-1 garden: the outcome summary differs from the full outcome for shape \(index), failed \(failed)")
+            }
+            checked += 1
+        }
+    }
+    print("Garden outcome summary: \(checked) conversation shapes equal the full outcome's revision, time and result flag")
+}
+
 @MainActor
 private func taskContextSelfTest() throws {
     try responseAvailabilityReceiptSelfTest()
@@ -6119,6 +6163,45 @@ private func simulationOutcome(_ session: ConversationSession) -> OS1SimulationO
         text: text, timestamp: last.timestamp, hasResult: !text.isEmpty)
 }
 
+/// What the garden's rows read of an outcome (2026-11-15): its revision, its
+/// time and whether it has a result, plus the current request's time. They
+/// are exactly simulationOutcome's, read backwards over the messages without
+/// copying them or building the result text: the rows never show the text,
+/// and joining and counting every conversation's current answer on each
+/// render of the window was the costliest part of a render.
+private struct OS1SimulationOutcomeSummary: Equatable {
+    let revision: String?
+    let timestamp: Date?
+    let hasResult: Bool
+    let requestAt: Date?
+}
+
+private func simulationOutcomeSummary(_ session: ConversationSession) -> OS1SimulationOutcomeSummary {
+    var last: ChatMessage?
+    var outcomes = 0
+    var earliestOutcomeEmpty = true
+    for message in session.messages.reversed() where message.nativeManagedTurnID == nil {
+        switch message.role {
+        case .user:
+            guard let last else {
+                return OS1SimulationOutcomeSummary(revision: nil, timestamp: nil, hasResult: false, requestAt: message.timestamp)
+            }
+            // simulationOutcome's text is non-empty exactly when a failure
+            // prefixes it, two or more outcomes are joined (the separator), or
+            // the one outcome has text; truncation never empties it.
+            let failed = session.lastFailure != nil || session.lastBackendFailure != nil
+            return OS1SimulationOutcomeSummary(revision: message.id.uuidString + ":" + last.id.uuidString,
+                timestamp: last.timestamp, hasResult: failed || outcomes > 1 || !earliestOutcomeEmpty,
+                requestAt: message.timestamp)
+        case .assistant, .system, .receipt:
+            if last == nil { last = message }
+            outcomes += 1
+            earliestOutcomeEmpty = message.text.isEmpty
+        }
+    }
+    return OS1SimulationOutcomeSummary(revision: nil, timestamp: nil, hasResult: false, requestAt: nil)
+}
+
 private struct ConversationSession: Codable, Identifiable, Sendable {
     let id: UUID
     var title: String
@@ -11131,8 +11214,8 @@ private final class SessionStore: ObservableObject {
                 $0.sessionID == session.id && pausedQueueIDs.contains($0.id)
             }
             let effectiveActive = running || (stopping && unresolved)
-            let outcome = simulationOutcome(session)
-            let latestOwnerAt = session.visibleMessages.last(where: { $0.role == .user })?.timestamp
+            let outcome = simulationOutcomeSummary(session)
+            let latestOwnerAt = outcome.requestAt
             let currentCompleted = session.lastCompletedAt.map { completed in
                 latestOwnerAt.map { $0 <= completed } ?? false
             } ?? false
@@ -17106,6 +17189,7 @@ private struct OS1DesktopApp: App {
                 try routeFanoutDetailsSelfTest()
                 try runtimeRequestTransportSelfTest()
                 try taskContextSelfTest()
+                try simulationOutcomeSummarySelfTest()
                 try memoryPagingHandoffSelfTest()
                 try interactionSelfTest()
                 try transcriptLatencySelfTest()
@@ -18246,12 +18330,7 @@ private struct RootView: View {
                 .opacity(profileNavigation.governanceOpen || simulationVisible ? 0 : 1)
                 .allowsHitTesting(!profileNavigation.governanceOpen && !simulationVisible)
                 .accessibilityHidden(profileNavigation.governanceOpen || simulationVisible)
-                // Hidden, the garden gets an empty snapshot and publishes
-                // nothing (2026-11-15): its rows copy every conversation's
-                // messages and join every outcome on each render of this view.
-                OS1SimulationGarden(snapshot: simulationVisible ? gardenSnapshot
-                                        : .hidden(accentHex: store.appSettings.resolvedAccentColor),
-                                    onAction: gardenAction)
+                OS1SimulationGarden(snapshot: gardenSnapshot, onAction: gardenAction)
                     .opacity(simulationVisible ? 1 : 0)
                     .allowsHitTesting(simulationVisible)
                     .accessibilityHidden(!simulationVisible)
