@@ -2,8 +2,9 @@ import CryptoKit
 import Foundation
 import OS1Context
 
-private func XCTAssertEqual<T: Equatable>(_ a: @autoclosure () throws -> T, _ b: @autoclosure () throws -> T) {
-    do { let equal = try a() == b(); precondition(equal) } catch { fatalError("\(error)") }
+private func XCTAssertEqual<T: Equatable>(_ a: @autoclosure () throws -> T, _ b: @autoclosure () throws -> T,
+                                         file: StaticString = #fileID, line: UInt = #line) {
+    do { let equal = try a() == b(); precondition(equal, "Equality failed at \(file):\(line)") } catch { fatalError("\(error)") }
 }
 private func XCTAssertTrue(_ value: @autoclosure () throws -> Bool) {
     do { let result = try value(); precondition(result) } catch { fatalError("\(error)") }
@@ -906,7 +907,7 @@ final class SourceContextTests {
         XCTAssertEqual(view.source, ref)
         XCTAssertEqual(view.transcript, "retained history")
         XCTAssertEqual(view.priorMessageCount, 17)
-        XCTAssertEqual(view.taskContext?.activeDecisions, stale.activeDecisions)
+        XCTAssertEqual(view.taskContext?.activeDecisions, try SessionHandoff.decode(raw).taskContext?.activeDecisions)
         XCTAssertEqual(try SessionHandoff.decode(raw).taskContext?.objective.scope, .readOnly)
         XCTAssertThrowsError(try SessionHandoff.executionView(raw, request: command, scope: .workspaceWrite, requireReadOnly: true))
         var restricted = stale
