@@ -1071,7 +1071,9 @@ check("guard loaded.contains(where: { $0.name == model }) else { return .load(mo
 # raw, so the server's checkpoint falls inside every call's shared prefix; a
 # classic touch right after the first one confirms the rendering by the
 # server's own reuse count (2026-11-15: time failed a matching rendering on a
-# paging Mac four times in a row); time decides only without counts. Two
+# paging Mac four times in a row): the prefix touch's prompt reused is a match,
+# less a mismatch (Ollama leaves out a zero count), more is the classic call's
+# own cached copy and decides nothing; time decides only without counts. Two
 # counted mismatches or ten timed strikes pause the check for 30 minutes or
 # until the runner loads, never for good, and the check-in prefix is touched
 # while checking too. Every touch carries the reader's context and residency
@@ -1084,7 +1086,9 @@ check('"<|im_start|>system\\n" + system + "<|im_end|>\\n<|im_start|>user\\n" + r
       "if checkInDue, await prefix(checkInSystemPrompt) != nil { state.checkInTouched(at: now) }\n            return await prefix(readingSystemPrompt) != nil" in CLASSIFIER and
       "guard let confirming = await classic() else { return false }\n            state.recordConfirmation(prefix: touched, classic: confirming, now: now)" in CLASSIFIER and
       "case .confirm(let checkInDue):\n            if checkInDue, await prefix(checkInSystemPrompt) != nil { state.checkInTouched(at: now) }\n            guard let touched = await prefix(readingSystemPrompt) else { return false }" in CLASSIFIER and
+      "let reused = classic.cachedCount ?? 0" in CLASSIFIER and "if reused > prefixTokens + 1 { return .inconclusive }" in CLASSIFIER and
       "return reused >= prefixTokens - 4 ? .match : .mismatch" in CLASSIFIER and
+      "case .inconclusive:\n                // Neither a confirmation nor a strike: the next check decides.\n                return" in CLASSIFIER and
       "if mismatches >= LocalRequestClassifier.prefixMismatchesToPause { pause(now) }" in CLASSIFIER and
       "pausedUntil = now.addingTimeInterval(LocalRequestClassifier.prefixConfirmationPause)" in CLASSIFIER and
       "if !confirmed { pausedUntil = nil; unconfirmed = 0; mismatches = 0 }" in CLASSIFIER and "{ confirmed = false }" not in CLASSIFIER and
@@ -2113,20 +2117,35 @@ check("let all = sessions\n        return all.indices.filter { (provider == .cod
 # 2026-11-15 (delay work): the installed build's source evidence (three git
 # reads, 10 s timeouts, in a tree whose git directory iCloud evicts) is kept in
 # one private record for every OS-1 process, bound by lstat alone to the
-# .git entry, HEAD, commondir, configs, packed-refs, grafts, replace refs and
-# the branch ref (never ctime or flags), written only when that state did not
-# move while git ran; a process checks the installed app's signature once per
-# 30 s.
+# .git entry, HEAD, commondir, configs (linked ones followed; the system's
+# too), packed-refs, grafts, replace refs, shallow, alternates, reftable and
+# the branch ref (never ctime or flags), git's environment and binary,
+# written only when that state did not move while git ran and, after git's
+# reads, the refs are files, the branch ref an object name and no config
+# includes another; a process keeps a finished signature verdict for 30 s
+# (never a timeout) and asks the source tree every time.
 SELF_UPDATE = (ROOT / "Sources/OS1/SelfUpdateCommands.swift").read_text()
 check("sourceMatches: { os1SourceRootMatchesRecorded($0, commit: $1) })" in SELF_UPDATE and
       SELF_UPDATE.count("sourceMatches: os1SourceRootMatches)") == 1 and
-      'appendingPathComponent(".os1/rcc-runtime/source-root-evidence.json"))' in SELF_UPDATE and
+      'appendingPathComponent(".os1/rcc-runtime/source-root-evidence.json"),' in SELF_UPDATE and
+      'home: ProcessInfo.processInfo.environment["HOME"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }' in SELF_UPDATE and
       "static let usableFor: TimeInterval = 7 * 86_400" in SELF_UPDATE and
       'var paths = [gitDirectory + "/HEAD", gitDirectory + "/commondir", gitDirectory + "/config.worktree",' in SELF_UPDATE and
       'if let ref { paths.append(commonDirectory + "/" + ref) }' in SELF_UPDATE and
       "st_ctimespec" not in SELF_UPDATE.split("struct OS1SourceRootEvidenceStore")[1].split("func os1SourceRootMatchesRecorded")[0] and
       "info.st_flags & dataless == 0" in SELF_UPDATE and
-      "if let before, let after = OS1SourceRootEvidenceStore.observe(root: root, home: store.home), after == before {" in SELF_UPDATE and
+      "if let before, let after = OS1SourceRootEvidenceStore.observe(root: root, configs: store.outsideConfigs, verifying: true),\n           after == before {" in SELF_UPDATE and
+      'guard name.hasPrefix("refs/heads/"), name != "refs/heads/.invalid", !name.contains(".."),' in SELF_UPDATE and
+      'for path in [gitDirectory + "/reftable", commonDirectory + "/reftable"] where lstat(path, &info) == 0 { return nil }' in SELF_UPDATE and
+      'value.range(of: "^([0-9a-f]{40}|[0-9a-f]{64})$", options: .regularExpression) != nil else { return nil }' in SELF_UPDATE and
+      '!text.lowercased().contains("include") else { return nil }' in SELF_UPDATE and
+      '"/Applications/Xcode.app/Contents/Developer/usr/share/git-core/gitconfig",' in SELF_UPDATE and
+      '"environment=" + sha256Hex(Data(relevant.utf8))' in SELF_UPDATE and
+      "let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)" in SELF_UPDATE and
+      "let fd = open(path, O_RDONLY | O_NONBLOCK | (follow ? 0 : O_NOFOLLOW))" in SELF_UPDATE and
+      "InstalledOS1SourceMetadataMemo" not in SELF_UPDATE and
+      'guard let result = try? commandOutput("/usr/bin/codesign", ["--verify", "--strict", installedAppURL.path], timeout: 20)\n    else { return false }' in SELF_UPDATE and
+      "signatureVerified: installedOS1SignatureVerified," in SELF_UPDATE and
       "if marked, store.usable(root: root, commit: commit, now: now) != nil { return true }" in SELF_UPDATE and
       "(info.st_mode & 0o022) == 0" in SELF_UPDATE and "attributes: [.posixPermissions: 0o600]) else { return }" in SELF_UPDATE and
       "case .differs: store.remove(root: root, commit: commit)" in SELF_UPDATE and "case .unknown: break" in SELF_UPDATE and
@@ -2134,16 +2153,16 @@ check("sourceMatches: { os1SourceRootMatchesRecorded($0, commit: $1) })" in SELF
       "guard installedOS1SourceEvidenceRecordSelfTest() else" in MAIN and 'case "self-test-source-evidence":' in MAIN,
       "the installed source evidence is shared across processes, exact to git's inputs, and never waits on git while it stands")
 # 2026-11-15 (App main actor, idle and in runs): the maintenance tick ran in
-# two loops (every ~1.5 s), wrote a nil approval over nil every tick (a full
-# re-render of every view of the store), read the published conversations per
+# two loops (every ~1.5 s); its one publish per tick (a nil approval over nil)
+# stays, since it re-renders what the tick changed unpublished; it read the published conversations per
 # element, and every render rebuilt the garden's rows by joining and counting
 # every conversation's current answer (the rows never show it); outcome files
 # were decoded every tick. The garden keeps publishing hidden or shown: its
 # page tracks arrivals from those snapshots.
 GARDEN = (ROOT / "Sources/OS1App/SimulationGardenView.swift").read_text()
 SELF_UPDATE_CONTEXT = (ROOT / "Sources/OS1Context/SelfUpdate.swift").read_text()
-check("if nativeAppApproval == nil, let pending = NativeAppApproval.pending(submissions: submissions) { nativeAppApproval = pending }" in APP and
-      "if nativeAppApproval == nil { nativeAppApproval = NativeAppApproval.pending(submissions: submissions) }" not in APP and
+check("if nativeAppApproval == nil { nativeAppApproval = NativeAppApproval.pending(submissions: submissions) }" in APP and
+      "let pending = NativeAppApproval.pending(submissions: submissions) { nativeAppApproval = pending }" not in APP and
       "guard !store.maintenanceLoopRunning else { return }\n            while !Task.isCancelled {\n                store.runMaintenanceTick()" in APP and
       "OS1SimulationGarden(snapshot: gardenSnapshot, onAction: gardenAction)" in APP and ".hidden(accentHex:" not in APP and
       "let outcome = simulationOutcomeSummary(session)\n            let latestOwnerAt = outcome.requestAt" in APP and
@@ -2152,8 +2171,11 @@ check("if nativeAppApproval == nil, let pending = NativeAppApproval.pending(subm
       "snapshot.visible, let bytes" not in GARDEN and
       "let all = sessions, running = activeRuns\n        for index in all.indices {" in APP and
       "for session in sessions where session.taskContext?.sourcePreparation != nil && selfUpdateHold == nil {" in APP and
-      "return outcomeDecodes.outcomes(directory: directory, names: names.filter { $0.hasSuffix(\".json\") }) { url in" in SELF_UPDATE_CONTEXT,
-      "the App's maintenance runs once per 3 s without forcing renders, and the garden publishes as before without building every answer")
+      "return outcomeDecodes.outcomes(directory: directory, names: names.filter { $0.hasSuffix(\".json\") }) { url in" in SELF_UPDATE_CONTEXT and
+      "guard stat(url.path, &info) == 0 else {" in SELF_UPDATE_CONTEXT and
+      "guard case .read(let outcome) = decode(url) else { return nil }" in SELF_UPDATE_CONTEXT and
+      "guard let data = try? Data(contentsOf: url) else { return .unread }" in SELF_UPDATE_CONTEXT,
+      "the App's maintenance runs once per 3 s (one publish per tick, as before), and the garden publishes as before without building every answer")
 check('if CommandLine.arguments.contains("--rpc-worker") { RCCRuntimeGatewayClient.offlineFixtureUsesRPCWorker = true }' in CLIENT_FIXTURE
       and "sys.argv[1]=='fixture-rpc-worker'" in CLIENT_FIXTURE
       and 'try require(fallbackCounts["worker_load_fails"] == 1 && fallbackCounts["worker_load_hangs"] == 1,' in CLIENT_FIXTURE,

@@ -293,8 +293,8 @@ public enum SelfUpdate {
         let directory = outcomesDirectory(home: home)
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return [] }
         return outcomeDecodes.outcomes(directory: directory, names: names.filter { $0.hasSuffix(".json") }) { url in
-            guard let data = try? Data(contentsOf: url), data.count <= 65_536 else { return nil }
-            return try? decoder.decode(Outcome.self, from: data)
+            guard let data = try? Data(contentsOf: url) else { return .unread }
+            return .read(data.count <= 65_536 ? try? decoder.decode(Outcome.self, from: data) : nil)
         }.sorted { $0.completedAt < $1.completedAt }
     }
 
@@ -303,20 +303,29 @@ public enum SelfUpdate {
     /// all long reported) on the main actor to find the unreported ones. A file
     /// is read again only when its device, inode, size or modification time
     /// changed (`saveOutcome` replaces it through a rename, a new inode), or
-    /// when its identity could not be read.
+    /// when its identity could not be read. Only bytes actually read are
+    /// kept: a read that failed (a transient error) is tried again next time.
     public final class OutcomeDecodes: @unchecked Sendable {
+        /// One file's read: its bytes decoded (nil when they are not an
+        /// outcome), or not read at all.
+        public enum Read { case read(Outcome?), unread }
         private let lock = NSLock()
         private var entries: [String: (identity: [Int64], outcome: Outcome?)] = [:]
         private var readCount = 0
         /// Files read so far (the fixture's evidence that unchanged ones are not).
         public var reads: Int { lock.lock(); defer { lock.unlock() }; return readCount }
-        func outcomes(directory: URL, names: [String], decode: (URL) -> Outcome?) -> [Outcome] {
+        func outcomes(directory: URL, names: [String], decode: (URL) -> Read) -> [Outcome] {
             lock.lock(); defer { lock.unlock() }
             var kept: [String: (identity: [Int64], outcome: Outcome?)] = [:]
             let found = names.compactMap { name -> Outcome? in
                 let url = directory.appendingPathComponent(name)
                 var info = stat()
-                guard lstat(url.path, &info) == 0 else { readCount += 1; return decode(url) }
+                // The file the decode reads (a link's target), not the entry.
+                guard stat(url.path, &info) == 0 else {
+                    readCount += 1
+                    if case .read(let outcome) = decode(url) { return outcome }
+                    return nil
+                }
                 let identity = [Int64(info.st_dev), Int64(bitPattern: info.st_ino), Int64(info.st_size),
                                 Int64(info.st_mtimespec.tv_sec), Int64(info.st_mtimespec.tv_nsec)]
                 if let known = entries[url.path], known.identity == identity {
@@ -324,7 +333,7 @@ public enum SelfUpdate {
                     return known.outcome
                 }
                 readCount += 1
-                let outcome = decode(url)
+                guard case .read(let outcome) = decode(url) else { return nil }
                 kept[url.path] = (identity, outcome)
                 return outcome
             }

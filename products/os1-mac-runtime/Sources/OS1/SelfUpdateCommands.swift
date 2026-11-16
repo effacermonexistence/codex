@@ -894,16 +894,23 @@ private func os1SourceRootMatches(_ root: String, commit: String) -> Bool {
 /// identity), and the device, inode, size and modification time (never the
 /// change time or flags, which an eviction moves) of the worktree's HEAD,
 /// commondir and config.worktree, the common config, packed-refs, info/grafts,
-/// refs/replace, the branch ref HEAD named, and the user's git configs. git
-/// replaces each of these files through a lock file and a rename, so a
-/// checkout, a reset, a commit, a ref or origin change all miss, and
-/// `merge-base --is-ancestor` of a fixed commit and a fixed HEAD never
-/// changes. A record is written only when that state was the same before and
-/// after git ran, is used for 7 days at most, and a finished "no" removes it;
-/// a timeout changes nothing.
+/// refs/replace, shallow, objects/info/alternates, either reftable, the
+/// branch ref HEAD named, the user's and the system's git configs (and what
+/// a linked one names), plus the git OS-1 runs, the developer directory it
+/// selects and a digest of git's environment. git replaces each of these
+/// files through a lock file and a rename, so a checkout, a reset, a commit,
+/// a ref or origin change all miss, and `merge-base --is-ancestor` of a
+/// fixed commit and a fixed HEAD never changes. A record is written only
+/// when that state was the same before and after git ran, and when, after
+/// git's own reads, the refs are files (no reftable), HEAD names a branch
+/// whose ref is an object name (not a symbolic ref) and no config includes
+/// another file; it is used for 7 days at most, and a finished "no" removes
+/// it; a timeout changes nothing.
 struct OS1SourceRootEvidenceStore: Sendable {
     static let live = OS1SourceRootEvidenceStore(url: FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".os1/rcc-runtime/source-root-evidence.json"))
+        .appendingPathComponent(".os1/rcc-runtime/source-root-evidence.json"),
+        home: ProcessInfo.processInfo.environment["HOME"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
+            ?? FileManager.default.homeDirectoryForCurrentUser)
     static let usableFor: TimeInterval = 7 * 86_400
     static let maximumRecords = 16
 
@@ -932,11 +939,14 @@ struct OS1SourceRootEvidenceStore: Sendable {
     private struct File: Codable { let schema: Int; let records: [Record] }
 
     let url: URL
-    /// Whose git configs count (a fixture's scratch home).
+    /// Whose git configs count: the HOME git finds them in (a fixture's scratch home).
     let home: URL
-    init(url: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+    /// The config files git reads besides the repository's (a fixture names its own).
+    let outsideConfigs: [String]
+    init(url: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser, outsideConfigs: [String]? = nil) {
         self.url = url
         self.home = home
+        self.outsideConfigs = outsideConfigs ?? OS1SourceRootEvidenceStore.outsideConfigPaths(home: home)
     }
 
     /// The root's `.git` entry and the git directory it names: a link file's
@@ -949,7 +959,7 @@ struct OS1SourceRootEvidenceStore: Sendable {
         switch info.st_mode & S_IFMT {
         case S_IFDIR: return ("dir:\(info.st_dev):\(info.st_ino)", dotGit)
         case S_IFREG:
-            guard info.st_size <= 4_096, let bytes = FileManager.default.contents(atPath: dotGit),
+            guard info.st_size <= 4_096, let bytes = regularFileBytes(dotGit, limit: 4_096, follow: false),
                   let text = String(data: bytes, encoding: .utf8),
                   let line = text.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("gitdir:") }) else { return nil }
             let value = line.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespaces)
@@ -961,35 +971,84 @@ struct OS1SourceRootEvidenceStore: Sendable {
         }
     }
 
-    /// Type, device, inode, size and modification time; "-" when absent.
+    /// Type, device, inode, size and modification time; "-" when absent. A
+    /// link (a symlinked ~/.gitconfig) is also bound to what it names: git
+    /// reads, and `git config` writes, through it.
     static func identity(_ path: String) -> String {
+        func fields(_ info: stat) -> String {
+            "\(info.st_mode & S_IFMT):\(info.st_dev):\(info.st_ino):\(info.st_size):" +
+                "\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec)"
+        }
         var info = stat()
         guard lstat(path, &info) == 0 else { return "-" }
-        return "\(info.st_mode & S_IFMT):\(info.st_dev):\(info.st_ino):\(info.st_size):" +
-            "\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec)"
+        guard (info.st_mode & S_IFMT) == S_IFLNK else { return fields(info) }
+        var target = stat()
+        return fields(info) + "->" + (stat(path, &target) == 0 ? fields(target) : "-")
     }
 
-    static func identities(gitDirectory: String, commonDirectory: String, ref: String?, home: URL) -> [String] {
+    /// A regular file's bytes up to `limit`, opened without blocking (a FIFO
+    /// in its place never hangs a request) and checked on the open file.
+    static func regularFileBytes(_ path: String, limit: Int, follow: Bool) -> Data? {
+        let fd = open(path, O_RDONLY | O_NONBLOCK | (follow ? 0 : O_NOFOLLOW))
+        guard fd >= 0 else { return nil }
+        defer { _ = close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size <= limit else { return nil }
+        return try? FileHandle(fileDescriptor: fd, closeOnDealloc: false).readToEnd()
+    }
+
+    /// The config files git reads besides the repository's: the user's, where
+    /// git finds them from this environment, and the system's for the gits
+    /// OS-1 may run (Apple's git also reads its Xcode or Command Line Tools
+    /// gitconfig).
+    static func outsideConfigPaths(home: URL) -> [String] {
+        let environment = ProcessInfo.processInfo.environment
+        var paths = [home.appendingPathComponent(".gitconfig").path, home.appendingPathComponent(".config/git/config").path]
+        if let value = environment["XDG_CONFIG_HOME"], value.hasPrefix("/") { paths.append(value + "/git/config") }
+        for key in ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"] {
+            if let value = environment[key], value.hasPrefix("/") { paths.append(value) }
+        }
+        return paths + ["/etc/gitconfig", "/Applications/Xcode.app/Contents/Developer/usr/share/git-core/gitconfig",
+                        "/Library/Developer/CommandLineTools/usr/share/git-core/gitconfig",
+                        "/opt/homebrew/etc/gitconfig", "/usr/local/etc/gitconfig"]
+    }
+
+    /// What else git's answer depends on: its environment (GIT_*, HOME,
+    /// XDG_CONFIG_HOME, DEVELOPER_DIR; a digest, never the values), the git
+    /// OS-1 runs, and the developer directory /usr/bin/git selects.
+    static func environmentIdentities() -> [String] {
+        let environment = ProcessInfo.processInfo.environment
+        let relevant = environment.filter { $0.key.hasPrefix("GIT_") || ["HOME", "XDG_CONFIG_HOME", "DEVELOPER_DIR"].contains($0.key) }
+            .sorted { $0.key < $1.key }.map { $0.key + "=" + $0.value }.joined(separator: "\u{0}")
+        let git = (try? findExecutable("git")) ?? "-"
+        return ["environment=" + sha256Hex(Data(relevant.utf8)), "git=" + git + "=" + identity(git),
+                "/var/db/xcode_select_link=" + identity("/var/db/xcode_select_link")]
+    }
+
+    static func identities(gitDirectory: String, commonDirectory: String, ref: String?, configs: [String]) -> [String] {
         var paths = [gitDirectory + "/HEAD", gitDirectory + "/commondir", gitDirectory + "/config.worktree",
-                     commonDirectory + "/config", commonDirectory + "/packed-refs", commonDirectory + "/info/grafts",
-                     commonDirectory + "/refs/replace", commonDirectory + "/shallow", commonDirectory + "/objects/info/alternates",
-                     home.appendingPathComponent(".gitconfig").path,
-                     home.appendingPathComponent(".config/git/config").path]
+                     gitDirectory + "/reftable", commonDirectory + "/config", commonDirectory + "/packed-refs",
+                     commonDirectory + "/info/grafts", commonDirectory + "/refs/replace", commonDirectory + "/shallow",
+                     commonDirectory + "/objects/info/alternates", commonDirectory + "/reftable"] + configs
         if let ref { paths.append(commonDirectory + "/" + ref) }
-        return paths.map { $0 + "=" + identity($0) }
+        return paths.map { $0 + "=" + identity($0) } + environmentIdentities()
     }
 
     /// The state as it is now, when a record may be written: HEAD's ref and
     /// the common directory are read only when they are present on disk
     /// (never an evicted file, which would wait for its download). nil then,
-    /// and nothing is recorded.
-    static func observe(root: String, home: URL) -> GitState? {
+    /// and nothing is recorded. `verifying` (after git ran, whose reads
+    /// brought its files back) also refuses what the identities cannot see:
+    /// refs kept in a reftable, a branch ref that is itself a symbolic ref,
+    /// a config that includes another file, or such a file still evicted.
+    static func observe(root: String, configs: [String], verifying: Bool = false) -> GitState? {
         guard let (entry, gitDirectory) = entry(root: root) else { return nil }
-        func present(_ path: String) -> String? {
+        func present(_ path: String, limit: Int = 4_096, follow: Bool = false) -> String? {
             var info = stat()
             let dataless: UInt32 = 0x4000_0000 // SF_DATALESS
-            guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size <= 4_096,
-                  info.st_flags & dataless == 0, let bytes = FileManager.default.contents(atPath: path) else { return nil }
+            guard (follow ? stat(path, &info) : lstat(path, &info)) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+                  info.st_size <= limit, info.st_flags & dataless == 0,
+                  let bytes = regularFileBytes(path, limit: limit, follow: follow) else { return nil }
             return String(data: bytes, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         guard let head = present(gitDirectory + "/HEAD") else { return nil }
@@ -1003,17 +1062,30 @@ struct OS1SourceRootEvidenceStore: Sendable {
         var ref: String?
         if head.hasPrefix("ref: ") {
             let name = String(head.dropFirst("ref: ".count))
-            guard name.hasPrefix("refs/"), !name.contains(".."),
+            // A branch; never the stub a reftable repository keeps in HEAD.
+            guard name.hasPrefix("refs/heads/"), name != "refs/heads/.invalid", !name.contains(".."),
                   name.range(of: "^[A-Za-z0-9._/-]+$", options: .regularExpression) != nil else { return nil }
             ref = name
         }
+        if verifying {
+            var info = stat()
+            for path in [gitDirectory + "/reftable", commonDirectory + "/reftable"] where lstat(path, &info) == 0 { return nil }
+            if let ref, lstat(commonDirectory + "/" + ref, &info) == 0 {
+                guard let value = present(commonDirectory + "/" + ref),
+                      value.range(of: "^([0-9a-f]{40}|[0-9a-f]{64})$", options: .regularExpression) != nil else { return nil }
+            }
+            for path in [commonDirectory + "/config", gitDirectory + "/config.worktree"] + configs
+                where lstat(path, &info) == 0 {
+                guard let text = present(path, limit: 1_000_000, follow: true), !text.lowercased().contains("include") else { return nil }
+            }
+        }
         return GitState(entry: entry, gitDirectory: gitDirectory, commonDirectory: commonDirectory, ref: ref,
-                        identities: identities(gitDirectory: gitDirectory, commonDirectory: commonDirectory, ref: ref, home: home))
+                        identities: identities(gitDirectory: gitDirectory, commonDirectory: commonDirectory, ref: ref, configs: configs))
     }
 
     /// Only this user's own file that nobody else can write is read.
     func records() -> [Record] {
-        let fd = open(url.path, O_RDONLY | O_NOFOLLOW)
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { return [] }
         defer { _ = close(fd) }
         var info = stat()
@@ -1033,7 +1105,7 @@ struct OS1SourceRootEvidenceStore: Sendable {
                 record.verifiedAt <= now.timeIntervalSince1970 + 60 &&
                 now.timeIntervalSince1970 - record.verifiedAt < OS1SourceRootEvidenceStore.usableFor &&
                 OS1SourceRootEvidenceStore.identities(gitDirectory: record.state.gitDirectory,
-                    commonDirectory: record.state.commonDirectory, ref: record.state.ref, home: home) == record.state.identities
+                    commonDirectory: record.state.commonDirectory, ref: record.state.ref, configs: outsideConfigs) == record.state.identities
         }
     }
 
@@ -1067,11 +1139,12 @@ func os1SourceRootMatchesRecorded(_ root: String, commit: String, store: OS1Sour
                                   evidence: (String, String) -> OS1SourceRootGitEvidence = { os1SourceRootGitEvidence($0, commit: $1) }) -> Bool {
     let marked = LocalProjectWorkspace.root(containing: root, projectID: "os1-clodex").map(LocalProjectWorkspace.executionPath) == root
     if marked, store.usable(root: root, commit: commit, now: now) != nil { return true }
-    let before = OS1SourceRootEvidenceStore.observe(root: root, home: store.home)
+    let before = OS1SourceRootEvidenceStore.observe(root: root, configs: store.outsideConfigs)
     let answer = evidence(root, commit)
     switch answer {
     case .matches:
-        if let before, let after = OS1SourceRootEvidenceStore.observe(root: root, home: store.home), after == before {
+        if let before, let after = OS1SourceRootEvidenceStore.observe(root: root, configs: store.outsideConfigs, verifying: true),
+           after == before {
             store.record(.init(root: root, commit: commit, state: after, verifiedAt: Date().timeIntervalSince1970))
         }
     case .differs: store.remove(root: root, commit: commit)
@@ -1081,14 +1154,16 @@ func os1SourceRootMatchesRecorded(_ root: String, commit: String, store: OS1Sour
 }
 
 /// One process asks for the installed source several times per request (a
-/// catalog up to three times, each with a signature check of ~1.2 s). The
-/// answer is reused in this process for 30 s while the installed app's
-/// Info.plist, signature resources and executable keep their identity.
-private final class InstalledOS1SourceMetadataMemo: @unchecked Sendable {
-    static let shared = InstalledOS1SourceMetadataMemo()
+/// catalog up to three times), each with a signature check of ~1.2 s. A
+/// finished check's verdict is reused in this process for 30 s while the
+/// installed app's Info.plist, signature resources and executable keep their
+/// identity. A check that did not finish (a timeout) is never kept, and the
+/// source tree is asked every time (its shared record, else git, as before).
+private final class InstalledOS1SignatureMemo: @unchecked Sendable {
+    static let shared = InstalledOS1SignatureMemo()
     static let reuseFor: TimeInterval = 30
     private let lock = NSLock()
-    private var entry: (identity: [Int64], at: Date, metadata: InstalledOS1SourceMetadata)?
+    private var entry: (identity: [Int64], at: Date, verified: Bool)?
     static func identity(app: URL) -> [Int64]? {
         var identity: [Int64] = []
         for relative in ["Contents/Info.plist", "Contents/_CodeSignature/CodeResources", "Contents/MacOS/OS1App"] {
@@ -1100,16 +1175,29 @@ private final class InstalledOS1SourceMetadataMemo: @unchecked Sendable {
         }
         return identity
     }
-    func metadata(identity: [Int64], now: Date) -> InstalledOS1SourceMetadata? {
+    func verdict(identity: [Int64], now: Date) -> Bool? {
         lock.withLock {
             guard let entry, entry.identity == identity, now >= entry.at,
-                  now.timeIntervalSince(entry.at) < InstalledOS1SourceMetadataMemo.reuseFor else { return nil }
-            return entry.metadata
+                  now.timeIntervalSince(entry.at) < InstalledOS1SignatureMemo.reuseFor else { return nil }
+            return entry.verified
         }
     }
-    func remember(_ metadata: InstalledOS1SourceMetadata, identity: [Int64], at: Date) {
-        lock.withLock { entry = (identity, at, metadata) }
+    func remember(_ verified: Bool, identity: [Int64], at: Date) {
+        lock.withLock { entry = (identity, at, verified) }
     }
+}
+
+private func installedOS1SignatureVerified() -> Bool {
+    let started = Date()
+    let identity = InstalledOS1SignatureMemo.identity(app: installedAppURL)
+    if let identity, let known = InstalledOS1SignatureMemo.shared.verdict(identity: identity, now: started) { return known }
+    guard let result = try? commandOutput("/usr/bin/codesign", ["--verify", "--strict", installedAppURL.path], timeout: 20)
+    else { return false }
+    // Remembered only when the app did not change while it was checked.
+    if let identity, InstalledOS1SignatureMemo.identity(app: installedAppURL) == identity {
+        InstalledOS1SignatureMemo.shared.remember(result.0 == 0, identity: identity, at: started)
+    }
+    return result.0 == 0
 }
 
 /// The source root the installed app names, read without a signature check
@@ -1136,19 +1224,11 @@ private func installedOS1SourceRootNamed() -> InstalledOS1SourceRootName {
 private func installedOS1SourceMetadata() -> InstalledOS1SourceMetadata {
     let path = installedAppURL.appendingPathComponent("Contents/Info.plist")
     guard FileManager.default.fileExists(atPath: path.path) else { return .absent }
-    let started = Date()
-    let identity = InstalledOS1SourceMetadataMemo.identity(app: installedAppURL)
-    if let identity, let known = InstalledOS1SourceMetadataMemo.shared.metadata(identity: identity, now: started) { return known }
     guard let data = try? Data(contentsOf: path), data.count <= 200_000,
           let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return .invalid }
-    let metadata = installedOS1SourceMetadata(plist, home: FileManager.default.homeDirectoryForCurrentUser,
-        signatureVerified: { (try? commandOutput("/usr/bin/codesign", ["--verify", "--strict", installedAppURL.path], timeout: 20))?.0 == 0 },
+    return installedOS1SourceMetadata(plist, home: FileManager.default.homeDirectoryForCurrentUser,
+        signatureVerified: installedOS1SignatureVerified,
         sourceMatches: { os1SourceRootMatchesRecorded($0, commit: $1) })
-    // Remembered only when the app did not change while it was checked.
-    if let identity, InstalledOS1SourceMetadataMemo.identity(app: installedAppURL) == identity {
-        InstalledOS1SourceMetadataMemo.shared.remember(metadata, identity: identity, at: started)
-    }
-    return metadata
 }
 
 private func recordedOS1InstalledSourceCommit() -> String? {
@@ -1275,7 +1355,9 @@ func installedOS1SourceEvidenceRecordSelfTest() -> Bool {
         let ref = common.appendingPathComponent("refs/heads/os1/live")
         try replace(ref, String(repeating: "b", count: 40) + "\n")
         let rootPath = LocalProjectWorkspace.executionPath(root.path)
-        let store = OS1SourceRootEvidenceStore(url: scratch.appendingPathComponent("evidence.json"), home: home)
+        // Only the scratch home's configs: the fixture never depends on this Mac's git configs.
+        let configs = [home.appendingPathComponent(".gitconfig").path, home.appendingPathComponent(".config/git/config").path]
+        let store = OS1SourceRootEvidenceStore(url: scratch.appendingPathComponent("evidence.json"), home: home, outsideConfigs: configs)
         let commit = String(repeating: "a", count: 40)
         let calls = Calls()
         func ask(at now: Date = Date(), during: () -> Void = {}) -> Bool {
@@ -1331,8 +1413,44 @@ func installedOS1SourceEvidenceRecordSelfTest() -> Bool {
         // A replaced `.git` link (another worktree) is another record.
         try replace(root.appendingPathComponent(".git"), "gitdir: " + gitDirectory.path + "/\n")
         guard ask(), calls.total == recorded + 3 else { return false }
-        // A record others can write is never trusted.
+        // A record others can write is never trusted, and a FIFO where the
+        // record belongs reads as none without blocking.
         guard chmod(store.url.path, 0o620) == 0, store.records().isEmpty, chmod(store.url.path, 0o600) == 0 else { return false }
+        let fifo = scratch.appendingPathComponent("fifo.json")
+        guard mkfifo(fifo.path, 0o600) == 0,
+              OS1SourceRootEvidenceStore(url: fifo, home: home, outsideConfigs: configs).records().isEmpty else { return false }
+        // What the identities cannot see is refused when recording, after
+        // git ran: a branch ref that is a symbolic ref, a reftable, a config
+        // include. git answers each time instead, as before.
+        let strict = OS1SourceRootEvidenceStore(url: scratch.appendingPathComponent("strict.json"), home: home, outsideConfigs: configs)
+        func askStrict() -> Bool {
+            os1SourceRootMatchesRecorded(rootPath, commit: commit, store: strict, evidence: { _, _ in calls.ask() })
+        }
+        calls.set(.matches)
+        var asked = calls.total
+        try replace(ref, "ref: refs/heads/os1/other\n")
+        guard askStrict(), askStrict(), calls.total == asked + 2, strict.records().isEmpty else { return false }
+        try replace(ref, String(repeating: "a", count: 40) + "\n")
+        try files.createDirectory(at: common.appendingPathComponent("reftable"), withIntermediateDirectories: true)
+        asked = calls.total
+        guard askStrict(), askStrict(), calls.total == asked + 2, strict.records().isEmpty else { return false }
+        try files.removeItem(at: common.appendingPathComponent("reftable"))
+        let origin = "[remote \"origin\"]\n\turl = https://github.com/effacermonexistence/codex.git\n"
+        try replace(common.appendingPathComponent("config"), origin + "[includeIf \"gitdir:~/x/\"]\n\tpath = other\n")
+        asked = calls.total
+        guard askStrict(), askStrict(), calls.total == asked + 2, strict.records().isEmpty else { return false }
+        try replace(common.appendingPathComponent("config"), origin)
+        asked = calls.total
+        guard askStrict(), askStrict(), calls.total == asked + 1, strict.records().count == 1 else { return false }
+        // A linked ~/.gitconfig: a write through the link misses.
+        let linked = scratch.appendingPathComponent("gitconfig-target")
+        try replace(linked, "[user]\n")
+        try files.removeItem(at: home.appendingPathComponent(".gitconfig"))
+        try files.createSymbolicLink(at: home.appendingPathComponent(".gitconfig"), withDestinationURL: linked)
+        asked = calls.total
+        guard askStrict(), askStrict(), calls.total == asked + 1 else { return false }
+        try Data("[user]\n\tname = fixture\n".utf8).write(to: linked)
+        guard askStrict(), calls.total == asked + 2 else { return false }
         // Records stay bounded, newest first.
         guard let state = store.records().first?.state else { return false }
         for index in 0..<(OS1SourceRootEvidenceStore.maximumRecords + 4) {

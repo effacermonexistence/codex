@@ -1133,13 +1133,28 @@ func runLocalRequestClassifierFixtures() throws {
     let V = L.PrefixTouchState.self
     try check(V.verdict(prefix: prefixTouch, classic: classicTouch(486, reused: 915)) == .match &&
               V.verdict(prefix: prefixTouch, classic: classicTouch(2_543, reused: 911)) == .match &&
+              V.verdict(prefix: prefixTouch, classic: classicTouch(300, reused: 916)) == .match &&
               V.verdict(prefix: prefixTouch, classic: classicTouch(1_013, reused: 403)) == .mismatch &&
-              V.verdict(prefix: prefixTouch, classic: classicTouch(400, reused: nil)) == .unknown &&
+              V.verdict(prefix: prefixTouch, classic: classicTouch(300, reused: 910)) == .mismatch &&
+              V.verdict(prefix: prefixTouch, classic: classicTouch(400, reused: nil)) == .mismatch &&
+              V.verdict(prefix: prefixTouch, classic: classicTouch(100, reused: 924)) == .inconclusive &&
+              V.verdict(prefix: prefixTouch, classic: classicTouch(100, reused: 917)) == .inconclusive &&
               V.verdict(prefix: timed(100), classic: classicTouch(400, reused: 915)) == .unknown &&
+              V.verdict(prefix: prefixTouch, classic: timed(400)) == .unknown &&
               V.verdict(prefix: prefixTouch, classic: M(promptMS: 400, promptCount: 915, cachedCount: 915)) == .unknown &&
               V.verdict(prefix: prefixTouch, classic: M(promptMS: 400, promptCount: 928, cachedCount: 929)) == .unknown,
-              "the classic touch reused the prefix touch's prompt (less its last four tokens): a match; less: a mismatch; " +
-              "missing or incoherent counts: unknown")
+              "the classic touch reused the prefix touch's prompt (from its end checkpoint to all of it and the sampled " +
+              "token): a match; less (a left-out count is zero): a mismatch; more, the classic call's own cached copy " +
+              "(2026-11-15 slot log: 924 of 928 after another prompt): inconclusive; missing or incoherent counts: unknown")
+    let inconclusive = L.PrefixTouchState()
+    for _ in 0..<20 { inconclusive.recordConfirmation(prefix: prefixTouch, classic: classicTouch(100, reused: 924), now: now) }
+    try check(inconclusive.isConfirmed == nil && inconclusive.step(now: now) == .confirm(checkInDue: true),
+              "a classic touch that reused its own earlier copy, however fast, never confirms and never strikes")
+    inconclusive.recordConfirmation(prefix: prefixTouch, classic: classicTouch(1_013, reused: 403), now: now)
+    inconclusive.recordConfirmation(prefix: prefixTouch, classic: classicTouch(100, reused: 924), now: now)
+    inconclusive.recordConfirmation(prefix: prefixTouch, classic: classicTouch(400, reused: nil), now: now)
+    try check(inconclusive.isConfirmed == false && inconclusive.step(now: now) == .classic,
+              "a mismatch, an inconclusive check, then a full re-evaluation (no reuse count): two mismatches in a row")
     let pts = L.PrefixTouchState()
     try check(pts.step(now: now) == .confirm(checkInDue: true) && pts.isConfirmed == nil, "a new process confirms the prefix touch first")
     pts.recordConfirmation(prefix: timed(100), classic: timed(1_500), now: now)

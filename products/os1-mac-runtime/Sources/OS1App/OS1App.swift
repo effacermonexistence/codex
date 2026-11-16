@@ -14580,10 +14580,10 @@ private final class SessionStore: ObservableObject {
         if nativeAppApproval.map({ !submissions.contains($0.submissionID) || $0.expiresAt <= Date() }) == true {
             nativeAppApproval = nil
         }
-        // Only a pending approval is published (2026-11-15): writing nil over
-        // nil every tick still sent objectWillChange, so every view of the
-        // store (the hidden garden's rows included) re-rendered every ~1.5 s.
-        if nativeAppApproval == nil, let pending = NativeAppApproval.pending(submissions: submissions) { nativeAppApproval = pending }
+        // This write publishes on every tick, nil over nil too, and that is
+        // what re-renders the window after a tick that changed unpublished
+        // state (a released restart hold, a time-based label); keep it.
+        if nativeAppApproval == nil { nativeAppApproval = NativeAppApproval.pending(submissions: submissions) }
         // settings.json is the source of truth for every OS-1 process; a
         // change made outside this app (CLI, another session) must reach the
         // rail without a restart.

@@ -1249,20 +1249,21 @@ public enum LocalRequestClassifier {
     public static let checkInTouchInterval: TimeInterval = 600
     /// The check (2026-11-15): a classic touch right after a prefix touch
     /// continues the prefix touch's prompt when the server renders the
-    /// reading call as `renderedRequestPrefix` says, so the server reuses at
-    /// least the prefix touch's end checkpoint (its prompt less four tokens;
-    /// measured: 915 of 928 reused). Ollama 0.35.1 reports the reuse
-    /// (`prompt_eval_cached_count`), so the check reads it and no machine
-    /// state can fake it: on a paging Mac the same 13 tokens took 2.0-2.6 s
-    /// four times in a row (the server copies two 50 MiB checkpoints while it
-    /// evaluates them) and a time bound failed a matching rendering. A
-    /// smaller reuse is a different rendering. Without counts the check falls
-    /// back to time: below this bound it is confirmed (0.1-0.7 s measured
-    /// when matched). The fastest rate seen, ~500 tokens in 0.97 s, could let
-    /// a rendering that differs only in its last ~500 tokens pass; its
-    /// readings then restore the prefix touch's checkpoint 512 tokens back,
-    /// about as far back as the classic touch's own, so nothing is lost
-    /// against the classic touch.
+    /// reading call as `renderedRequestPrefix` says, so the server reuses
+    /// that prompt: at least its end checkpoint (four tokens back) and at
+    /// most all of it and the one token it sampled (measured: 915 of 928
+    /// reused after a 915-token prefix). Ollama 0.35.1 reports the reuse
+    /// (`prompt_eval_cached_count`, left out when zero), and the check reads
+    /// it instead of a time: on a paging Mac the same 13 tokens took
+    /// 2.0-2.6 s four times in a row (the server copies two 50 MiB
+    /// checkpoints while it evaluates them) and a time bound failed a
+    /// matching rendering. Less reuse is a different rendering. More reuse
+    /// than the prefix touch's prompt came from another cached copy (the
+    /// server's RAM prompt cache keeps the classic call's own earlier state,
+    /// and loads it when the slot holds a poor match, as it does after a
+    /// different rendering), so it says nothing either way. Only answers
+    /// without a prompt count fall back to time: below this bound it is
+    /// confirmed (0.1-0.7 s measured when matched).
     public static let prefixConfirmationMS = 1_500
     /// Counted mismatches in a row (one may be another call between the two
     /// touches), or timed checks in a row without counts, before the classic
@@ -1301,13 +1302,18 @@ public enum LocalRequestClassifier {
             case classic
         }
         /// What the two touches' counts say: the classic touch reused the
-        /// prefix touch's prompt (match) or less of it (mismatch); unknown
-        /// when either count is missing or they do not fit together.
-        public enum Verdict: Equatable, Sendable { case match, mismatch, unknown }
+        /// prefix touch's prompt (match: from its end checkpoint to all of it
+        /// and its sampled token) or less of it (mismatch; a left-out reuse
+        /// count is zero); more than that came from another cached copy and
+        /// is inconclusive; unknown when a prompt count is missing or the
+        /// counts do not fit together (the time decides then).
+        public enum Verdict: Equatable, Sendable { case match, mismatch, inconclusive, unknown }
         public static func verdict(prefix: TouchMetrics, classic: TouchMetrics) -> Verdict {
             guard let prefixTokens = prefix.promptCount, let classicTokens = classic.promptCount,
-                  let reused = classic.cachedCount, prefixTokens > 4, classicTokens > prefixTokens,
-                  reused <= classicTokens else { return .unknown }
+                  prefixTokens > 4, classicTokens > prefixTokens else { return .unknown }
+            let reused = classic.cachedCount ?? 0
+            guard reused <= classicTokens else { return .unknown }
+            if reused > prefixTokens + 1 { return .inconclusive }
             return reused >= prefixTokens - 4 ? .match : .mismatch
         }
         private let lock = NSLock()
@@ -1337,6 +1343,9 @@ public enum LocalRequestClassifier {
             case .mismatch:
                 mismatches += 1
                 if mismatches >= LocalRequestClassifier.prefixMismatchesToPause { pause(now) }
+            case .inconclusive:
+                // Neither a confirmation nor a strike: the next check decides.
+                return
             case .unknown:
                 mismatches = 0
                 if classic.promptMS >= 0 && classic.promptMS < LocalRequestClassifier.prefixConfirmationMS {

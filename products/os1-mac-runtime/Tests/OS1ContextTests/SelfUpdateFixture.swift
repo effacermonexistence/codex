@@ -248,6 +248,17 @@ func runSelfUpdateFixtures() throws {
     try SelfUpdate.markReported(success, home: home)
     check(SelfUpdate.unreportedOutcomes(home: home).map(\.id) == ["two"] && SelfUpdate.outcomeDecodes.reads == readsBefore + 1,
           "reported outcome leaves the queue: only its replaced file is read again")
+    // A file that could not be read is read again next time, never kept as
+    // no outcome: a new version is unreadable (no permission), then readable
+    // with the same identity (chmod moves only the change time).
+    try SelfUpdate.saveOutcome(failure, home: home)
+    let failurePath = SelfUpdate.outcomesDirectory(home: home).appendingPathComponent("two.json").path
+    check(chmod(failurePath, 0o000) == 0, "fixture: make the outcome unreadable")
+    let unreadable = SelfUpdate.unreportedOutcomes(home: home).map(\.id)
+    check(chmod(failurePath, 0o600) == 0, "fixture: make the outcome readable again")
+    let readBack = SelfUpdate.unreportedOutcomes(home: home).map(\.id)
+    check((unreadable == [] || getuid() == 0) && readBack == ["two"],
+          "an outcome that failed to read is read again, not kept as none: \(unreadable) then \(readBack)")
     check(success.summary.contains("build 126 (0.9.60)") && success.summary.contains("검사 9개 PASS") && success.summary.contains("세션 83→83") && success.summary.contains("커밋 ccccccc"),
           "success summary names build, checks, sessions and commit: \(success.summary)")
     check(failure.summary.contains("설치 실패") && failure.summary.contains("이전 빌드를 유지") && failure.summary.contains("app did not quit"), "failure summary keeps the cause")
