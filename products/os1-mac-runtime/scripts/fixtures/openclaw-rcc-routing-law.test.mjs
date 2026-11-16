@@ -631,12 +631,15 @@ test('DESIGN-9 step 1: the skills the reader names map to tiers by skill and ban
   assert.deepEqual(tiers(r('explain', 'light', 'none', ['math'])), ['T3M']);
   assert.deepEqual(tiers(r('design', 'deep', 'none', ['math'])), ['T3M']);
   assert.deepEqual(tiers(r('explain', 'standard', 'none', ['knowledge', 'math'])), ['T1', 'T1F', 'T3M']);
-  // Coding: C1 light, C2 standard, C3 deep or long agentic (a new system
-  // built on the agentic shape: a design or write task).
+  // Coding: C1 light, C2 standard, C3 deep. Execution cost shape is
+  // independent: only a deep design/write may use long_agentic. These are
+  // mechanical policy expectations, not empirical task-quality labels.
   assert.deepEqual(tiers(r('action', 'light', 'workspace', ['coding'])), ['C1']);
   assert.deepEqual(tiers(r('action', 'standard', 'execution', ['coding'])), ['C2']);
   assert.deepEqual(tiers(r('action', 'deep', 'execution', ['coding'])), ['C3']);
-  assert.deepEqual(tiers(r('design', 'standard', 'workspace', ['coding']), true), ['C3']);
+  assert.deepEqual(tiers(r('design', 'standard', 'workspace', ['coding']), true), ['C2']);
+  assert.deepEqual(tiers(r('write', 'light', 'execution', ['coding']), true), ['C1']);
+  assert.deepEqual(tiers(r('design', 'deep', 'workspace', ['coding']), true), ['C3']);
   assert.deepEqual(tiers(r('design', 'standard', 'none', ['coding']), false), ['C2']);
   // Writing: W1 for work on a supplied text (summary, edit, translation,
   // analysis), W2 for a new deliverable; a task type never decides it
@@ -954,9 +957,13 @@ test('a writer that does work is priced on the agentic shape; the same reading a
   const routed = routeOf(q.request, lawAs(q, ['coding']));
   assert.equal(routed.scope, 'workspace_write');
   assert.equal(routed.law.shape, 'agentic');
-  // DESIGN-9 section 4.1: a long agentic build (a new site on the agentic
-  // shape) is coding's C3, never a family's list.
-  assert.deepEqual([routed.law.skills, routed.law.tiers], [['coding:long_agentic'], ['C3']]);
+  // This frozen standard reading stays scoped C2 despite its agentic
+  // quota shape. The criterion repair changes neither its reading nor the
+  // measured evidence; a genuinely deep build still receives C3 below.
+  assert.deepEqual([routed.law.skills, routed.law.tiers], [['coding:scoped'], ['C2']]);
+  const deepWriter = routeOf(q.request, lawAs(q, ['coding'], {difficulty: 'deep'}));
+  assert.equal(deepWriter.law.shape, 'agentic');
+  assert.deepEqual([deepWriter.law.skills, deepWriter.law.tiers], [['coding:long_agentic'], ['C3']]);
   // Every row is priced on the agentic shape (the route here is the Claude
   // reference: coding's measured misread as a document, W1, is material).
   for (const [key, , q] of routed.law.candidates.filter(([, , q]) => Number.isFinite(q))) {
