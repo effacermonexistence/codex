@@ -36,6 +36,11 @@ struct OS1GardenSnapshot: Codable, Equatable {
     var selectedResultRevision: String? = nil
     var tokenPool: OS1GardenTokenPool = .unavailable
     var tokenPools: [String: OS1GardenTokenPool] = [:]
+
+    /// What a hidden garden gets: no rows, and nothing is published.
+    static func hidden(accentHex: String) -> OS1GardenSnapshot {
+        OS1GardenSnapshot(sessions: [], selectedID: nil, selectedOutput: "", notice: "", visible: false, accentHex: accentHex)
+    }
 }
 
 struct OS1SimulationGarden: NSViewRepresentable {
@@ -92,8 +97,11 @@ struct OS1SimulationGarden: NSViewRepresentable {
             self.snapshot = snapshot; self.onAction = onAction
         }
 
+        /// Only a visible garden is published: the page keeps its last
+        /// visible state while hidden, and the next render after it shows
+        /// again sends the whole snapshot.
         func publish() {
-            guard ready, let bytes = try? JSONEncoder().encode(snapshot),
+            guard ready, snapshot.visible, let bytes = try? JSONEncoder().encode(snapshot),
                   let json = String(data: bytes, encoding: .utf8), json != lastJSON else { return }
             lastJSON = json
             webView?.evaluateJavaScript("window.os1SimulationUpdate && window.os1SimulationUpdate(\(json));") { [weak self] _, error in

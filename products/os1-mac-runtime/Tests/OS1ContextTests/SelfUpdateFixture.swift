@@ -242,8 +242,12 @@ func runSelfUpdateFixtures() throws {
     try SelfUpdate.saveOutcome(success, home: home)
     check((try FileManager.default.attributesOfItem(atPath: SelfUpdate.outcomesDirectory(home: home).path)[.posixPermissions] as? NSNumber)?.intValue == 0o700, "outcome directory is private")
     check(SelfUpdate.unreportedOutcomes(home: home).map(\.id) == ["one", "two"], "outcomes ordered by completion, all unreported")
+    let readsBefore = SelfUpdate.outcomeDecodes.reads
+    check(SelfUpdate.unreportedOutcomes(home: home).map(\.id) == ["one", "two"] && SelfUpdate.outcomeDecodes.reads == readsBefore,
+          "unchanged outcome files are not read again (the App's tick re-read all of them every 3 s)")
     try SelfUpdate.markReported(success, home: home)
-    check(SelfUpdate.unreportedOutcomes(home: home).map(\.id) == ["two"], "reported outcome leaves the queue")
+    check(SelfUpdate.unreportedOutcomes(home: home).map(\.id) == ["two"] && SelfUpdate.outcomeDecodes.reads == readsBefore + 1,
+          "reported outcome leaves the queue: only its replaced file is read again")
     check(success.summary.contains("build 126 (0.9.60)") && success.summary.contains("검사 9개 PASS") && success.summary.contains("세션 83→83") && success.summary.contains("커밋 ccccccc"),
           "success summary names build, checks, sessions and commit: \(success.summary)")
     check(failure.summary.contains("설치 실패") && failure.summary.contains("이전 빌드를 유지") && failure.summary.contains("app did not quit"), "failure summary keeps the cause")

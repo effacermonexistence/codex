@@ -10684,11 +10684,15 @@ private final class SessionStore: ObservableObject {
     /// its output is complete merely because the GUI has no owned Process.
     func refreshExternalParallelCustody() {
         var changed = false
-        for index in sessions.indices {
-            let conversationID = sessions[index].id
-            guard activeRuns[conversationID] == nil,
+        // Read once (2026-11-15): reading the published conversations and runs
+        // per element copied every conversation each tick. This loop changes
+        // only its own conversation and no run, so the copies stay exact.
+        let all = sessions, running = activeRuns
+        for index in all.indices {
+            let conversationID = all[index].id
+            guard running[conversationID] == nil,
                   let candidate = externallyOwnedParallelSubmissions[conversationID]
-                    ?? inFlightSubmissions[conversationID] ?? sessions[index].lastFailure,
+                    ?? inFlightSubmissions[conversationID] ?? all[index].lastFailure,
                   candidate.recoveryParentID == nil else { continue }
             let observed = LiveParallelParentCustody.observe(candidate, root: parallelAgentTaskRoot)
             if let observed, observed.ownerBusy {
@@ -13848,7 +13852,9 @@ private final class SessionStore: ObservableObject {
     /// no automatic mutation, login, remote-source substitution or UI reveal.
     func resumeRegisteredSourcePreparations(root: URL = RegisteredProjectSource.defaultRoot) {
         // One retry per identity: never spend it while a staged build holds new work.
-        for session in sessions where selfUpdateHold == nil {
+        // The conversation's own preparation is checked first (2026-11-15): the
+        // published hold and runs were read for every conversation each tick.
+        for session in sessions where session.taskContext?.sourcePreparation != nil && selfUpdateHold == nil {
             // Cheap current state and artifact presence precede request
             // interpretation. An absent registration cannot authorize retry,
             // so polling it must not repeatedly parse held owner requests or
@@ -14491,7 +14497,10 @@ private final class SessionStore: ObservableObject {
         if nativeAppApproval.map({ !submissions.contains($0.submissionID) || $0.expiresAt <= Date() }) == true {
             nativeAppApproval = nil
         }
-        if nativeAppApproval == nil { nativeAppApproval = NativeAppApproval.pending(submissions: submissions) }
+        // Only a pending approval is published (2026-11-15): writing nil over
+        // nil every tick still sent objectWillChange, so every view of the
+        // store (the hidden garden's rows included) re-rendered every ~1.5 s.
+        if nativeAppApproval == nil, let pending = NativeAppApproval.pending(submissions: submissions) { nativeAppApproval = pending }
         // settings.json is the source of truth for every OS-1 process; a
         // change made outside this app (CLI, another session) must reach the
         // rail without a restart.
@@ -18237,7 +18246,12 @@ private struct RootView: View {
                 .opacity(profileNavigation.governanceOpen || simulationVisible ? 0 : 1)
                 .allowsHitTesting(!profileNavigation.governanceOpen && !simulationVisible)
                 .accessibilityHidden(profileNavigation.governanceOpen || simulationVisible)
-                OS1SimulationGarden(snapshot: gardenSnapshot, onAction: gardenAction)
+                // Hidden, the garden gets an empty snapshot and publishes
+                // nothing (2026-11-15): its rows copy every conversation's
+                // messages and join every outcome on each render of this view.
+                OS1SimulationGarden(snapshot: simulationVisible ? gardenSnapshot
+                                        : .hidden(accentHex: store.appSettings.resolvedAccentColor),
+                                    onAction: gardenAction)
                     .opacity(simulationVisible ? 1 : 0)
                     .allowsHitTesting(simulationVisible)
                     .accessibilityHidden(!simulationVisible)
@@ -18338,7 +18352,11 @@ private struct RootView: View {
         }
         .task {
             // Independent of the sidebar poll above, so a stalled backend read
-            // can never delay a queued recovery or a staged self-update.
+            // can never delay a queued recovery or a staged self-update. The
+            // live store runs its own loop (it also serves a windowless
+            // relaunch); with this one too the tick ran every ~1.5 s on the
+            // main actor (2026-11-15). This loop serves a store without it.
+            guard !store.maintenanceLoopRunning else { return }
             while !Task.isCancelled {
                 store.runMaintenanceTick()
                 try? await Task.sleep(for: .seconds(3))
