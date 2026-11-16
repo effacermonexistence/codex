@@ -134,9 +134,10 @@ check(ENVELOPE.count("LocalClassifierHints.answerNote(") == 1 and
 # Review of H2: the note never changes a post-check's activation. The
 # deferred-deliverable check (the one post-check that read the whole native
 # input) reads the same input built from the note-free envelope, with the same
-# owner-language section (owner order 2026-11-10).
+# owner-language section (owner order 2026-11-10). Since ad7bc915 both prompts
+# take the same lazily referenced model-context view (contextView.text).
 check("let deliverableCheckPrompt = delegated == noteless ? nativePrompt :" in adapter and
-      "try providerPrompt(current: noteless, context: h.context, r2Evidence: sourceDelivery.payload, workspaceContext: checkInHint,\n"
+      "try providerPrompt(current: noteless, context: contextView.text, r2Evidence: sourceDelivery.payload, workspaceContext: checkInHint,\n"
       "                               languageDirective: languageDirective)" in adapter and
       "deliverableCheckPrompt: deliverableCheckPrompt," in adapter and
       MAIN.count("claudeOutputDefersRequestedDeliverable(answer, prompt: deliverableCheckPrompt ?? prompt)") == 1 and
