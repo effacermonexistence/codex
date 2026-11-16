@@ -972,7 +972,8 @@ struct OS1SourceRootEvidenceStore: Sendable {
     static func identities(gitDirectory: String, commonDirectory: String, ref: String?, home: URL) -> [String] {
         var paths = [gitDirectory + "/HEAD", gitDirectory + "/commondir", gitDirectory + "/config.worktree",
                      commonDirectory + "/config", commonDirectory + "/packed-refs", commonDirectory + "/info/grafts",
-                     commonDirectory + "/refs/replace", home.appendingPathComponent(".gitconfig").path,
+                     commonDirectory + "/refs/replace", commonDirectory + "/shallow", commonDirectory + "/objects/info/alternates",
+                     home.appendingPathComponent(".gitconfig").path,
                      home.appendingPathComponent(".config/git/config").path]
         if let ref { paths.append(commonDirectory + "/" + ref) }
         return paths.map { $0 + "=" + identity($0) }
@@ -1291,13 +1292,17 @@ func installedOS1SourceEvidenceRecordSelfTest() -> Bool {
         // Unchanged state: the record answers without git.
         guard ask(), ask(), calls.total == 1 else { return false }
         // A commit or reset (the branch ref), a checkout (HEAD), an origin
-        // change (the config), packed refs, the user's git config: each misses.
+        // change (the config), packed refs, the user's git config, a shallow
+        // or alternate object store (what merge-base can still reach): each misses.
         let changes: [() throws -> Void] = [
             { try replace(ref, String(repeating: "c", count: 40) + "\n") },
             { try replace(gitDirectory.appendingPathComponent("HEAD"), "ref: refs/heads/os1/live\n") },
             { try replace(common.appendingPathComponent("config"), "[remote \"origin\"]\n\turl = https://example.invalid/x.git\n") },
             { try replace(common.appendingPathComponent("packed-refs"), "# pack-refs again\n") },
             { try replace(home.appendingPathComponent(".gitconfig"), "[url \"x\"]\n") },
+            { try replace(common.appendingPathComponent("shallow"), String(repeating: "f", count: 40) + "\n") },
+            { try files.createDirectory(at: common.appendingPathComponent("objects/info"), withIntermediateDirectories: true)
+              try replace(common.appendingPathComponent("objects/info/alternates"), "/elsewhere/objects\n") },
         ]
         for (index, change) in changes.enumerated() {
             try change()
