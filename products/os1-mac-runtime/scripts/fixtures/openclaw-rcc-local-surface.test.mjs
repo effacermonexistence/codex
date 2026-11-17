@@ -711,6 +711,19 @@ test('route-all runs every route that can run and skips the rest with its reason
   const held = await wait(named, strict);
   assert.equal(held.state, 'held'); assert.equal(held.error, 'explicit_route_surface_unavailable:claude:non_subscription');
   assert.equal(Object.hasOwn(held, 'skipped_routes'), false);
+  // Review of 59989b2c: an inventory-only notice (a native model with no
+  // execution profile) is diagnostics and is never named in the hold.
+  const noticed = await make('b2', value => {
+    const rows = withoutChat(value);
+    rows.exclusions = [...rows.exclusions,
+      {provider: 'claude', reason: 'unprofiled_native_model', count: 1, models: ['claude-haiku-5-5']}];
+    return rows;
+  });
+  const strictNoticed = explicitTask(join(stateDir, 'b2'));
+  await noticed.submit(strictNoticed);
+  const heldNoticed = await wait(noticed, strictNoticed);
+  assert.equal(heldNoticed.state, 'held');
+  assert.equal(heldNoticed.error, 'explicit_route_surface_unavailable:claude:non_subscription');
   // Best effort with nothing runnable still holds, with the first reason.
   const nothing = await make('c', value => ({...catalog(value), model_tiers: {},
     candidates: [LOCAL_ROW({availability: 'unavailable'})],

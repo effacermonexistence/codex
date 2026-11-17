@@ -256,7 +256,13 @@ test('U7: the exclusion never explains an empty catalog and needs a tiered catal
     ['provider with no rows', value => tierCatalog(value, {codex: NEW_CODEX, claude: [],
       exclusions: [UNCLASSIFIED('codex'), UNCLASSIFIED('claude')]}), 'catalog_binding_invalid'],
     ['a real reason still explains an empty catalog', value => ({...tierCatalog(value, {codex: [], claude: []}),
-      exclusions: [{provider: 'codex', reason: 'quota_zero', count: 1}]}), 'no_routable_candidate:quota_zero']];
+      exclusions: [{provider: 'codex', reason: 'quota_zero', count: 1}]}), 'no_routable_candidate:quota_zero'],
+    // Review of 59989b2c: an inventory-only notice is never named in a hold.
+    ['an unprofiled native model beside a real reason is not named in the hold', value => ({...tierCatalog(value, {codex: [], claude: []}),
+      exclusions: [{provider: 'codex', reason: 'quota_zero', count: 1},
+        {provider: 'codex', reason: 'unprofiled_native_model', count: 1, models: ['gpt-6.2-sol']}]}), 'no_routable_candidate:quota_zero'],
+    ['an unprofiled native model alone never explains an empty catalog', value => ({...tierCatalog(value, {codex: [], claude: []}),
+      exclusions: [{provider: 'codex', reason: 'unprofiled_native_model', count: 1, models: ['gpt-6.2-sol']}]}), 'catalog_binding_invalid']];
   for (const [name, catalog, expected] of cases) {
     const held = await run(t, dir, name, {catalog});
     assert.equal(held.done.state, 'held', name);

@@ -6384,8 +6384,11 @@ export function validateCatalog(catalog, task) {
   // An empty catalog is an explicit, explained hold rather than an opaque
   // binding error: say which configured profiles were excluded and why.
   if (catalog.candidates.length === 0)
+    // An inventory-only notice (a native model with no execution profile) is
+    // diagnostics: it never explains a hold and is not named in one.
     throw new RCCRuntimeError('no_routable_candidate:' +
-      [...new Set(catalog.exclusions.map(item => item.reason))].sort().join(','));
+      [...new Set(catalog.exclusions.filter(item => item.reason !== 'unprofiled_native_model')
+        .map(item => item.reason))].sort().join(','));
   const ids = new Set();
   for (const c of catalog.candidates) {
     assert(keysWithin(c, ['id', 'surface', 'transport', 'account_id', 'model', 'effort', 'tools', 'scope',
@@ -9444,8 +9447,8 @@ class RCCRuntime {
         // observed unavailable (the readiness probe failed), or absent.
         return route.surface === 'local' ?
           [catalog.candidates.some(localWorkerRow) ? 'local_model_not_ready' : 'local_model_absent'] :
-          [...new Set((catalog.exclusions ?? []).filter(item => item.provider === provider)
-            .map(item => item.reason))].sort();
+          [...new Set((catalog.exclusions ?? []).filter(item => item.provider === provider &&
+            item.reason !== 'unprofiled_native_model').map(item => item.reason))].sort();
       };
       const effective = effectiveExplicitRoutes(task);
       const unavailable = effective.filter(route => !runnable(route));
