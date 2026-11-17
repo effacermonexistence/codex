@@ -1011,6 +1011,39 @@ func runRCCNativeCatalogBuilderFixtures() throws {
                   bound.hasPrefix("openai_codex/\(model)/max/"),
                   "3a: \"use \(model) reasoning:max\" binds \(model)@max: \(reasons(exactOut)) \(bound)")
     }
+    // Follow-up: a version-qualified name binds that exact version, never
+    // the family's tiered model ("6.2 astra" is not gpt-6-astra).
+    for (request, model) in [("6.2 아스트라로 돌려", "gpt-6.2-astra"), ("아스트라 6.2로 돌려", "gpt-6.2-astra"),
+                             ("gpt 6.2 sol로 돌려", "gpt-6.2-sol"), ("6.2 sol 써줘", "gpt-6.2-sol"),
+                             ("6.1 테라로 돌려", "gpt-6.1-terra"), ("use gpt 6 astra for this", "gpt-6-astra"),
+                             ("오퍼스 5.5로 돌려", "claude-opus-5-5")] {
+        var named = lineupInput(request)
+        named.routingIntentPolicyVersion = C.RoutingIntentV2.version; named.enableRoutingIntentV2 = true
+        let out = try B.build(named)
+        let pool = model.hasPrefix("gpt") ? "openai_codex" : "anthropic_shared"
+        let bound = try route(out)
+        try check(out.intentV2?.exactModel == model && reasons(out).isEmpty && bound.hasPrefix("\(pool)/\(model)/"),
+                  "follow-up: \"\(request)\" binds \(model): \(reasons(out)) \(bound)")
+    }
+    // The named version has a profile but no offered row (Claude Fable 5.2 on
+    // a CLI that does not list it): the exact pin holds with
+    // explicit_constraint_unavailable, never another Fable.
+    var unlisted = referenceInput("페이블 5.2로 돌려")
+    unlisted.profiles += ["low", "max"].map { B.Profile(action: "k14_claude-fable-5-2_\($0)", provider: "claude",
+                                                         model: "claude-fable-5-2", effort: $0) }
+    unlisted.routingIntentPolicyVersion = C.RoutingIntentV2.version; unlisted.enableRoutingIntentV2 = true
+    let unlistedOut = try B.build(unlisted)
+    let unlistedBound = try route(unlistedOut)
+    try check(unlistedOut.intentV2?.exactModel == "claude-fable-5-2" && unlistedOut.candidates.isEmpty &&
+              reasons(unlistedOut).contains { $0.contains("explicit_constraint_unavailable") } &&
+              !unlistedBound.contains("fable-5-1"),
+              "follow-up: an unoffered named version holds as unavailable, never another version: \(reasons(unlistedOut)) \(unlistedBound)")
+    // The named version has no profile at all: the exact-id path refuses the
+    // intent (Failure.intentUnresolved), never a substitute.
+    var unknown = referenceInput("소네트 5로 돌려")
+    unknown.routingIntentPolicyVersion = C.RoutingIntentV2.version; unknown.enableRoutingIntentV2 = true
+    do { _ = try B.build(unknown); try check(false, "follow-up: an unknown named version must not build") }
+    catch B.Failure.intentUnresolved { checks += 1 }
 
     // ---- Build 407-g: the per-kind table end to end -----------------------
     // The host facts this builder emits (owner_scope, chat_lane_eligible,
@@ -1963,6 +1996,70 @@ func runRCCNativeCatalogBuilderFixtures() throws {
                   !parsed.requireNativeCeiling && parsed.qualityTarget == nil,
                   "task subject/constraint does not become an execution setting: \(text)")
     }
+    // Follow-up of stage 3a (2026-11-17): a family named WITH its version
+    // pins that exact model (the exact-id path), in either order, Latin or
+    // Korean, with or without gpt/claude: every versioned model that has a
+    // profile in Config/production.json. Never another version of the family.
+    let shippedModels: Set<String> = ["claude-fable-5-1", "claude-fable-5-2", "claude-haiku-4-5-20251001", "claude-haiku-5-5",
+        "claude-opus-5-5", "claude-sonnet-5-5", "fable", "opus", "sonnet", "gpt-5.3-codex-spark", "gpt-5.4", "gpt-5.4-mini",
+        "gpt-5.5", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol",
+        "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-daybreak-blue-latest", "local-deterministic"]
+    func shipped(_ text: String) -> C.RoutingIntentV2 { RoutingIntent.parseV2(text, knownModelIDs: shippedModels) }
+    let versioned: [(id: String, family: String, korean: String, version: String, provider: String)] = [
+        ("gpt-6.2-astra", "astra", "아스트라", "6.2", "gpt"), ("gpt-6-astra", "astra", "아스트라", "6", "gpt"),
+        ("gpt-6.2-sol", "sol", "솔", "6.2", "gpt"), ("gpt-6.1-sol", "sol", "솔", "6.1", "gpt"),
+        ("gpt-6-sol", "sol", "솔", "6", "gpt"), ("gpt-5.6-sol", "sol", "솔", "5.6", "gpt"),
+        ("gpt-6.1-terra", "terra", "테라", "6.1", "gpt"), ("gpt-5.6-terra", "terra", "테라", "5.6", "gpt"),
+        ("gpt-6-luna", "luna", "루나", "6", "gpt"), ("gpt-5.6-luna", "luna", "루나", "5.6", "gpt"),
+        ("claude-fable-5-2", "fable", "페이블", "5.2", "claude"), ("claude-fable-5-1", "fable", "페이블", "5.1", "claude"),
+        ("claude-opus-5-5", "opus", "오퍼스", "5.5", "claude"), ("claude-sonnet-5-5", "sonnet", "소네트", "5.5", "claude"),
+        ("claude-haiku-5-5", "haiku", "하이쿠", "5.5", "claude"),
+        ("claude-haiku-4-5-20251001", "haiku", "하이쿠", "4.5", "claude"),
+    ]
+    for model in versioned {
+        let (f, k, v, w) = (model.family, model.korean, model.version, model.provider)
+        // A version before the family needs its decimal point or the provider word ("gpt 6 astra").
+        var phrasings = ["\(k) \(v)로 돌려", "\(f) \(v)로 돌려", "use \(f) \(v) for this", "run this on \(w) \(f) \(v)",
+                         "\(w) \(v) \(f)로 돌려", "use \(w) \(v) \(f) for this", "\(k) \(v) 써줘", "\(w) \(k) \(v)로 실행해",
+                         "\(f) \(v) max", "use \(w) \(v) \(f)"]
+        if v.contains(".") { phrasings += ["\(v) \(k) 써줘", "\(v) \(f) 써줘", "use \(v) \(f) for this", "\(v) \(f)로 돌려"] }
+        // "솔로" reads as "solo": Sol takes no bare Korean particle (as without a version).
+        if v.contains("."), k != "솔" { phrasings += ["\(v) \(k)로 돌려", "\(v) \(k)로 실행해"] }
+        for text in phrasings {
+            let parsed = shipped(text)
+            try check(parsed.state == "resolved" && parsed.exactModel == model.id && parsed.modelFamily == nil,
+                      "a version-qualified family name pins the exact model: \(text) -> \(parsed.exactModel ?? "nil") \(parsed.state)")
+        }
+    }
+    try check(shipped("opus 5.5 max").effort == "max" && shipped("하이쿠 5.5로 최대 리즈닝으로 돌려").exactModel == "claude-haiku-5-5" &&
+              shipped("하이쿠 5.5로 최대 리즈닝으로 돌려").requireNativeCeiling,
+              "a version-qualified name keeps its effort word")
+    // A family word without a version keeps today's reading exactly.
+    for (text, family) in [("아스트라로 돌려", "astra"), ("use opus for this", "opus"), ("솔 써줘", "sol"),
+                            ("테라로 돌려", "terra"), ("use sonnet for this", "sonnet"), ("3 opus로 돌려", "opus"),
+                            ("가격이 2.5배라도 아스트라로 돌려", "astra")] {
+        let parsed = shipped(text)
+        try check(parsed.state == "resolved" && parsed.modelFamily == family && parsed.exactModel == nil,
+                  "a family word with no version keeps the family: \(text)")
+    }
+    // A number not beside a family word triggers nothing.
+    for text in ["6.2 버전으로 돌려", "2026.11.17 일정 정리해줘", "가격이 2.5배야", "release 6.2 notes를 요약해줘",
+                 "explain the terra luna 2.0 crash", "file_v6.2.txt 열어줘", "5.5% 할인 계산해줘"] {
+        let parsed = shipped(text)
+        try check(parsed.exactModel == nil && parsed.modelFamily == nil, "a bare number names no model: \(text)")
+    }
+    // The named version has no profile: never another version; the
+    // exact-id path leaves the intent unresolved (the catalog build refuses it).
+    for text in ["sonnet 5로 돌려", "use opus 4.8 for this", "페이블 5로 돌려", "gpt 6.3 astra로 돌려", "6.0 sol로 돌려"] {
+        let parsed = shipped(text)
+        try check(parsed.state == "unresolved" && parsed.exactModel == nil && parsed.modelFamily == nil,
+                  "an unknown version is never another version of the family: \(text) \(parsed.state)")
+    }
+    // A gpt/claude word of the other provider is not a version pin.
+    try check(shipped("use claude 6.2 astra for this").exactModel == nil, "a mismatched provider word pins nothing")
+    // The legacy parser (no v2 marker) still carries only the family.
+    try check(RoutingIntent.parse("6.2 astra로 돌려") == RoutingIntent(effort: nil, modelFamily: "astra"),
+              "the legacy v1 reading is unchanged")
     let providerV2: [(String, [String])] = [
         ("Use Codex without changing authentication", ["codex"]),
         ("Use Codex now", ["codex"]),
@@ -1995,8 +2092,10 @@ func runRCCNativeCatalogBuilderFixtures() throws {
                   parsed.exactModel == nil && parsed.modelFamily == nil && parsed.effort == nil,
                   "actual execution-target phrase survives unrelated task prohibition: \(text)")
     }
-    try check(v2("use opus 5.5 for this").modelFamily == "opus" &&
-              v2("opus 5.5로 리뷰해줘").modelFamily == "opus" &&
+    // Follow-up of stage 3a (2026-11-17): a family named with its version is
+    // the exact model (it was the family before), the family alone stays.
+    try check(v2("use opus 5.5 for this").exactModel == "claude-opus-5-5" && v2("use opus 5.5 for this").modelFamily == nil &&
+              v2("opus 5.5로 리뷰해줘").exactModel == "claude-opus-5-5" &&
               v2("opus max").modelFamily == "opus" && v2("opus max").effort == "max",
               "owned family/version/tuple settings retain their original constraints")
     let qualityAboutV2 = v2("Use Codex to explain how maximum reasoning affects output quality")

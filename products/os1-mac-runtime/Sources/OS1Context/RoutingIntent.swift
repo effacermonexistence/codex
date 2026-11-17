@@ -307,6 +307,11 @@ extension RoutingIntent {
             matches(body, #"gpt-|claude-|codex|코덱스|클로드|reasoning|effort|리즈닝|추론|model\s*:"#) {
             result.state = "unresolved"; return result
         }
+        // Follow-up of stage 3a (2026-11-17): a family word named WITH its
+        // version ("6.2 아스트라로", "astra 6.2", "gpt 6.2 sol", "fable 5.2",
+        // "하이쿠 5.5") names that exact model, never another version of the
+        // family. Rewritten to the exact id, it takes the exact-id path below.
+        body = versionQualifiedModelIDs(body, knownModelIDs: knownModelIDs)
         // Only control-shaped spans own settings. Provider/model/effort words
         // inside the task argument are data, even when another span says use/run.
         let providerToken = #"(?:codex|코덱스|claude(?:\s+code)?|클로드(?:\s*코드)?|클라우드\s*코드|chatgpt|챗\s*지?피티|gpt\s*chat|채찌피티)"#
@@ -439,7 +444,7 @@ extension RoutingIntent {
             let routes = routeSpans(clause).filter { !taskArgument($0.range) && !informational(clause, $0) }
             var settings = routes
             let familyToken = "(?:" + familyWords.map { "(?:" + $0.pattern + ")" }.joined(separator: "|") + ")"
-            let tuple = familyToken + #"(?:\s+[0-9]+(?:\.[0-9]+)*)?\s+"# + effortValue
+            let tuple = "(?:" + familyToken + #"|(?:gpt|claude)-[a-z0-9][a-z0-9.\-]*)(?:\s+[0-9]+(?:\.[0-9]+)*)?\s+"# + effortValue
             settings += spans(clause, #"^\s*("# + tuple + ")" + end, kind: "tuple") +
                 spans(clause, #"\b(?:use|using)\s+(?:the\s+)?("# + tuple + ")" + end, kind: "tuple")
             // Assignments have their own syntax, but an assignment mentioned
@@ -510,7 +515,13 @@ extension RoutingIntent {
                 case "superlative": result.state = "unresolved"
                 case "tuple":
                     let intent = parse(setting.value)
-                    if let family = intent.modelFamily { families.insert(family) }
+                    // An exact id (a version-qualified name rewritten above)
+                    // pins that model; its family word is not read again.
+                    if let id = setting.value.range(of: #"^(?:gpt|claude)-[a-z0-9][a-z0-9.\-]*"#, options: .regularExpression)
+                        .map({ String(setting.value[$0]) }) {
+                        if let actual = knownModelIDs.first(where: { $0.lowercased() == id }) { models.insert(actual) }
+                        else { result.state = "unresolved" }
+                    } else if let family = intent.modelFamily { families.insert(family) }
                     if let effort = intent.effort { efforts.insert(effort) }
                 case "model":
                     if let actual = knownModelIDs.first(where: { $0.lowercased() == setting.value }) { models.insert(actual) }
@@ -537,5 +548,56 @@ extension RoutingIntent {
         result.effort = efforts.count == 1 ? efforts.first : nil
         result.requireNativeCeiling = ceiling
         return result
+    }
+
+    /// OpenAI families (`gpt-<version>-<family>`); the others are Claude
+    /// (`claude-<family>-<version with "-">`).
+    static let openAIFamilies: Set<String> = ["sol", "luna", "terra", "astra", "daybreak"]
+
+    /// The exact model id a family word and a version name together: the
+    /// known id (an execution profile or a native model) equal to the
+    /// canonical id, or that id plus a date suffix ("haiku 4.5" ->
+    /// claude-haiku-4-5-20251001) when exactly one exists; otherwise the
+    /// canonical id itself, which the exact-id path reports as unresolved
+    /// (never another version of the family).
+    static func versionedModelID(family: String, version: String, knownModelIDs: Set<String>) -> String {
+        let canonical = openAIFamilies.contains(family) ? "gpt-\(version)-\(family)" :
+            "claude-\(family)-" + version.replacingOccurrences(of: ".", with: "-")
+        let known = knownModelIDs.map { $0.lowercased() }
+        if known.contains(canonical) { return canonical }
+        let dated = known.filter { $0.hasPrefix(canonical + "-") &&
+            $0.dropFirst(canonical.count + 1).range(of: #"^[0-9]{8}$"#, options: .regularExpression) != nil }
+        return dated.count == 1 ? dated[0] : canonical
+    }
+
+    /// Rewrites every version-qualified family name in `body` (lowercased)
+    /// to its exact model id: a version then the family ("6.2 astra",
+    /// "gpt 6.2 sol", "6.2 아스트라") or the family then the version ("astra
+    /// 6.2", "claude opus 5.5", "하이쿠 5.5"). A version before the family
+    /// needs a decimal point or a gpt/claude word ("gpt 6 astra"), so a count
+    /// ("3 opus로") is never read as a version. A number not beside a family
+    /// word, a version that continues into another number or id ("5-5",
+    /// "2.5.1") and a gpt/claude word of the other provider are left alone.
+    static func versionQualifiedModelIDs(_ body: String, knownModelIDs: Set<String>) -> String {
+        var text = body
+        let version = #"([0-9]+(?:\.[0-9]+)?)(?![0-9]|[.\-][0-9])"#
+        let provider = #"(?:(gpt|claude|클로드)[\s\-]*)?"#
+        for (family, pattern) in familyWords where family != "daybreak" {
+            let openAI = openAIFamilies.contains(family)
+            for (form, regexText) in [(0, #"(?<![a-z0-9.\-])"# + provider + #"(?<![0-9.])([0-9]+(?:\.[0-9]+)?)[\s\-]*(?:"# + pattern + ")"),
+                                      (1, #"(?<![a-z0-9.\-])"# + provider + "(?:" + pattern + #")[\s\-]*"# + version)] {
+                guard let regex = try? NSRegularExpression(pattern: regexText) else { continue }
+                let ns = text as NSString
+                for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).reversed() {
+                    let word = match.range(at: 1).location == NSNotFound ? nil : ns.substring(with: match.range(at: 1))
+                    let number = ns.substring(with: match.range(at: 2))
+                    if let word, (word == "gpt") != openAI { continue }
+                    if form == 0, word == nil, !number.contains(".") { continue }
+                    let id = versionedModelID(family: family, version: number, knownModelIDs: knownModelIDs)
+                    text = (text as NSString).replacingCharacters(in: match.range, with: id)
+                }
+            }
+        }
+        return text
     }
 }
