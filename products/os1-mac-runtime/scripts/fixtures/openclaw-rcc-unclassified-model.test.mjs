@@ -320,7 +320,7 @@ test('U9: the token is bounded, idempotent and survives truncation; a local dete
   assert.equal(tokens(byID.a.routing_decision.reason), 1, byID.a.routing_decision.reason);
 });
 
-test('unprofiled native models: validated bounded IDs, no route/hold change, same K14 diagnostics', async t => {
+test('unprofiled native models: validated bounded IDs, diagnostics only, no per-answer review', async t => {
   const dir=await fixture(t), request=task(dir,'Explain the workspace boundary.');
   const c=tierCatalog(request), marked={...c,exclusions:[{provider:'claude',reason:'unprofiled_native_model',count:1,models:['claude-future-fixture']}]};
   const runtime=await createRCCRuntime({stateDir:join(dir,'coverage'),hostAutoPlan:true,catalog:async()=>marked,
@@ -331,11 +331,28 @@ test('unprofiled native models: validated bounded IDs, no route/hold change, sam
     verifyTask:async()=>({schema:1,task_id:request.task_id,task_verified:false,output:null,parity_state:'unverified',reason:'fixture'})});
   t.after(()=>runtime.close()); await runtime.submit(request); const done=await runtime.wait({schema:1,task_id:request.task_id},{timeoutMs:10000});
   assert.equal(done.state,'returned_unverified',done.error);
-  assert.match(done.children[0].routing_decision.reason,/reference_review_required/);
+  assert.doesNotMatch(done.children[0].routing_decision.reason,/reference_review_required/);
   for(const models of [['../escape'],Array.from({length:33},(_,i)=>'model-'+i),['x','x'],['x\n']]) {
     const bad={...marked,exclusions:[{provider:'claude',reason:'unprofiled_native_model',count:100,models}]};
     const {validateCatalog}=await import('../../Resources/openclaw-os1-bridge/rcc-runtime.mjs');
     assert.equal(typeof validateCatalog, 'function');
     assert.throws(()=>validateCatalog(bad,request), /catalog_binding_invalid/);
   }
+});
+
+// Normalize only run identity/clock/resource observations, never public behavior.
+test('unprofiled inventory leaves completed public delivery unchanged', async t => {
+  const dir = await fixture(t);
+  const exclusion = {provider:'codex',reason:'unprofiled_native_model',count:1,models:['gpt-6.2-sol']};
+  const plain = await run(t,await fixture(t),'same-inventory-request',{catalog:value=>tierCatalog(value)});
+  const flagged = await run(t,await fixture(t),'same-inventory-request',{catalog:value=>tierCatalog(value,{exclusions:[exclusion]})});
+  assert.equal(flagged.done.state,'completed');
+  const projection = done => JSON.parse(JSON.stringify(done, (key,value) => {
+    if (['task_id','request_sha256','attempt_id','native_receipt','started_at_ms','finished_at_ms',
+      'resource_usage','last_event_seq'].includes(key)) return undefined;
+    return value;
+  }));
+  assert.deepEqual(projection(flagged.done),projection(plain.done));
+  assert.deepEqual(flagged.runtime._load(flagged.request.task_id).catalog.exclusions,[exclusion]);
+  assert.ok(!JSON.stringify(flagged.done).includes('reference_review_required'));
 });

@@ -393,7 +393,7 @@ const MAX_RE_RESOLUTIONS = 2;
 const HELD_PRE_DISPATCH_ERRORS = new Set(['native_pre_dispatch_failed', 'pre_dispatch_failed',
   'native_configuration_or_authorization_unavailable', NATIVE_AUTHORIZATION_REFUSED]);
 const RE_RESOLVABLE_FAILURES = new Set(['candidate_unavailable', 'candidate_quota_unknown_or_exhausted',
-  'candidate_missing', 'selected_candidate_disappeared']);
+  'candidate_missing', 'selected_candidate_disappeared', 'quota_evidence_expired']);
 // A native catalog probe that failed (not a binding/configuration change) is
 // retried this many times before the task is held.
 const MAX_TRANSIENT_REFRESH_FAILURES = 3;
@@ -4613,6 +4613,9 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
     const receipt = {schema: 2, policy: ROUTING_LAW_POLICY, table: ROUTING_LAW_TABLE_SHA256.slice(0, 16), family,
       band, skills: skills.map(({skill, variant}) => skill + ':' + variant), tiers: [...tiers], shape, reading,
       reader: admission.reader ?? 'none',
+      // Inventory coverage is diagnostics only, never a delivery-review token.
+      ...((catalog.exclusions ?? []).some(e => e.reason === 'unprofiled_native_model') ? {
+        inventory_exclusions: immutable(catalog.exclusions.filter(e => e.reason === 'unprofiled_native_model'))} : {}),
       // Round 5 of 449 (D1): the reading's hypotheses (bands, reader skills,
       // tool needs) every non-reference row was judged on in expectation:
       // the estimator's form, the readings each estimate rests on, every
@@ -5999,7 +6002,7 @@ function validInformationalExclusions(catalog) {
 }
 /** K14: whether this catalog offers an unclassified model. */
 function referenceReviewRequired(catalog) {
-  return Array.isArray(catalog?.exclusions) && catalog.exclusions.some(item => INFORMATIONAL_EXCLUSIONS.has(item?.reason));
+  return Array.isArray(catalog?.exclusions) && catalog.exclusions.some(item => item?.reason === 'unclassified_model');
 }
 /** K14: `reason` with one `reference_review_required` segment appended
  * (idempotent), within the 1 KiB public reason bound: trailing diagnostic
@@ -11260,7 +11263,13 @@ class RCCRuntime {
       const law = record.law;
       record.law = Object.fromEntries(['schema', 'policy', 'table', 'family', 'band', 'shape', 'argmin', 'eq',
         'candidates_digest', 'bind_exclusions', 'quota_evidence'].filter(k => Object.hasOwn(law, k)).map(k => [k, law[k]]));
-      record.law.candidates = null; record.law.metadata_in_side_file = true;
+      // Preserve the exclusion accounting even if the verbose model list
+      // cannot fit inline. Full metadata is in the side file only if stored.
+      if (Array.isArray(law.inventory_exclusions)) record.law.inventory_exclusions = law.inventory_exclusions
+        .map(({provider, reason, count}) => ({provider, reason, count}));
+      record.law.candidates = null;
+      if (law.candidates_digest?.side_file?.status === 'stored') record.law.metadata_in_side_file = true;
+      else record.law.metadata_dropped = true;
     }
     return record;
   }

@@ -1645,7 +1645,9 @@ enum RCCOperationalQuality {
                 exclusions[index].count += removed[provider]!
             } else { exclusions.append(.init(provider: provider, reason: "explicit_constraint_unavailable", count: removed[provider]!)) }
         }
-        if catalog.candidates.isEmpty && removed.isEmpty && exclusions.isEmpty {
+        if catalog.candidates.isEmpty && removed.isEmpty && !exclusions.contains(where: {
+            !C.Exclusion.informational.contains($0.reason)
+        }) {
             // An unsupported non-native row has no honest provider name in
             // the existing exclusion enum. Hold rather than invent one.
             throw Failure.localEffectsCapabilityUnavailable
@@ -2626,6 +2628,19 @@ func rccLocalEffectsAdmissionSelfTest() throws {
         reviewed.exclusions?.contains(where: { $0.provider == "claude" && $0.reason == "unclassified_model" }) == false &&
         reviewed.exclusions?.contains(.init(provider: "claude", reason: "explicit_constraint_unavailable", count: 2)) == true,
         "an unclassified Claude row the boundary removes takes its informational exclusion along; Codex keeps its own")
+    // An unsupported local row leaves no native removal count. Inventory
+    // diagnostics cannot explain that empty result or bypass the typed failure.
+    var informationalLocal = catalog
+    var localOnly = cheap
+    localOnly.surface = .local; localOnly.transport = .local; localOnly.quotaPool = .none
+    informationalLocal.candidates = [localOnly]
+    informationalLocal.modelTiers = nil; informationalLocal.quotaScores = nil
+    informationalLocal.nativeReferenceEfforts = nil
+    informationalLocal.exclusions = [.init(provider: "codex", reason: "unprofiled_native_model", count: 1, models: ["gpt-6.2-sol"])]
+    do {
+        _ = try Q.constrainCatalogData(C.encode(informationalLocal), request: request, sourceBound: true, rootURL: base)
+        try check(false, "informational-only empty constrained catalog must throw")
+    } catch Q.Failure.localEffectsCapabilityUnavailable { count += 1 }
     let reviewedHeld = try C.decodeCatalog(Q.constrainCatalogData(unclassifiedBytes, request: request, sourceBound: true, rootURL: base))
     try check(reviewedHeld.candidates.isEmpty &&
         reviewedHeld.exclusions?.contains(where: { $0.reason == "unclassified_model" }) == false &&

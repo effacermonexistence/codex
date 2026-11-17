@@ -356,3 +356,22 @@ test('reuse across 120s quota boundary keeps retained evidence without a second 
   assert.equal(done.state,'returned_unverified',done.error);assert.equal(h.catalogCalls(),1);assert.equal(h.refreshCalls(),0);
   assert.equal(h.tickets.length,1);assert.deepEqual(h.reuse.map(e=>e.value),[true]);
 });
+
+for (const expiry of ['retention','reset']) test(`expired refreshed row re-resolves to other pool: ${expiry}`, async t => {
+  const dir = await fixture(t);
+  const h = await host(t,dir,{hostAutoPlan:false,catalogFor:(value,n)=>{
+    const c = catalog(value);
+    if(n > 1) for(const row of c.candidates.filter(r=>r.quota_pool==='openai_codex')) {
+      const now=Date.now(), at=now-(expiry==='retention'?601000:10000);
+      row.quota_evidence={observed_at_ms:at,observed_remaining_fraction:.7,
+        fresh_until_ms:at+120000,retention_until_ms:at+600000,reset_at_ms:expiry==='reset'?now-1:now+3600000};
+    }
+    return c;
+  }});
+  const request=task(dir,'What does the interval rule in this workspace mean?');
+  const done=await h.run(request);
+  assert.equal(done.state,'returned_unverified',done.error);
+  assert.deepEqual(h.tickets.map(tuple),['claude:claude-fable-5-1/max']);
+  assert.match(done.children[0].routing_decision.reason,/re_resolved_after:quota_evidence_expired/);
+  assert.ok(h.catalogCalls()>=2);
+});

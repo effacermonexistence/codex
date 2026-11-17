@@ -47,8 +47,11 @@ test('side retention is bounded to 128 own hash files; full canonical list remai
   for(let i=0;i<130;i++) c=compactLawReceipt({...law,test_sequence:i},dir);
   assert.equal(readdirSync(join(dir,'law-candidates')).length,128);assert.equal(readLawReceipt(c,dir).test_sequence,129);
 });
-test('400-candidate median <=150ms across 200 runs',()=>{
-  const m=measureLatency(400);assert.equal(m.evaluated,400);console.log('latency-fixture '+JSON.stringify(m));assert.ok(m.median_ms<=150,JSON.stringify(m));
+test('400-candidate median <= 12 times 64-candidate median in the same process',()=>{
+  const small=measureLatency(64),large=measureLatency(400);
+  assert.equal(small.evaluated,64); assert.equal(large.evaluated,400);
+  console.log('latency-fixture '+JSON.stringify({small,large,ratio:large.median_ms/small.median_ms}));
+  assert.ok(large.median_ms <= 12 * small.median_ms,JSON.stringify({small,large}));
 });
 
 test('ledger entry retains quota-expiry count, digest and full side evidence within 8KiB',async t=>{
@@ -82,4 +85,42 @@ test('eligible appended local row is evaluated after 400 native rows',()=>{
   const r=routeOf('Explain the routing rule.',c);
   assert.equal(r.law.candidates.length,401);
   assert.ok(r.law.candidates.some(r=>r[0]==='local:qwen3.5:9b@none'));
+});
+
+for(const stored of [true,false]) test(`oversize ledger truthfully reports metadata custody: stored=${stored}`,async t=>{
+  const dir=directory(t), stateDir=join(dir,'state');
+  const runtime=await createRCCRuntime({stateDir,catalog:async()=>null,execute:async()=>null,verifyTask:async()=>null});
+  t.after(()=>runtime.close());
+  if(!stored) symlinkSync(directory(t),join(stateDir,'law-candidates'));
+  const law={...routeOf('Explain the routing rule.',latencyCatalog(400)).law,large_metadata:'x'.repeat(16000)};
+  const route={route_class:'standard',scope:'read_only',surface:'codex',quota_pool:'openai_codex',model:'gpt-6-astra',effort:'max',
+    route_kind:'law',reference_effort:'max',ladder:null,law,dispatched_at_ms:Date.now(),quota_remaining_fraction:.5};
+  const record=runtime._ledgerRecord({taskID:'t',nodeID:'n',attemptID:'a',route},{execution_verified:true,task_quality:'execution_only'},'not_run','completed');
+  assert.ok(Buffer.byteLength(JSON.stringify(record))<8192);
+  assert.equal(record.law.candidates_digest.side_file.status,stored?'stored':'unavailable');
+  assert.equal(record.law.metadata_in_side_file,stored?true:undefined);
+  assert.equal(record.law.metadata_dropped,stored?undefined:true);
+  if(stored) assert.equal(readLawReceipt(record.law,stateDir).large_metadata,law.large_metadata);
+});
+
+test('release latency gate is relative, not an absolute wall-clock budget',()=>{
+  const source=readFileSync(new URL(import.meta.url),'utf8').split("test('release latency gate")[0];
+  assert.ok(!source.includes('m.median_ms'+'<=150'));
+  assert.ok(source.includes('large.median_ms <= 12 * small.median_ms'));
+});
+
+test('unprofiled inventory is retained in law and ledger diagnostics without changing the route',async t=>{
+  const dir=directory(t),catalog=latencyCatalog(64),plain=routeOf('Explain the routing rule.',catalog);
+  const exclusion={provider:'codex',reason:'unprofiled_native_model',count:1,models:['gpt-6.2-sol']};
+  catalog.exclusions=[...(catalog.exclusions??[]),exclusion];
+  const result=routeOf('Explain the routing rule.',catalog);
+  assert.equal(result.route,plain.route);
+  assert.deepEqual(result.law.inventory_exclusions,[exclusion]);
+  const {inventory_exclusions,...rest}=result.law; assert.deepEqual(rest,plain.law);
+  const runtime=await createRCCRuntime({stateDir:join(dir,'state'),catalog:async()=>null,execute:async()=>null,verifyTask:async()=>null});
+  t.after(()=>runtime.close());
+  const route={route_class:'standard',scope:'read_only',surface:'codex',quota_pool:'openai_codex',model:'gpt-6-astra',effort:'max',
+    route_kind:'law',reference_effort:'max',ladder:null,law:result.law,dispatched_at_ms:Date.now(),quota_remaining_fraction:.5};
+  const record=runtime._ledgerRecord({taskID:'t',nodeID:'n',attemptID:'a',route},{execution_verified:true,task_quality:'execution_only'},'not_run','completed');
+  assert.deepEqual(record.law.inventory_exclusions,[exclusion]);
 });

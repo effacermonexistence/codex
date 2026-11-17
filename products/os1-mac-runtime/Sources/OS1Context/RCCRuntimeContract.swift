@@ -2358,8 +2358,8 @@ public enum RCCRuntimeContract {
             delivered(child) && child.selectedConfig.map({ $0.transport != .local }) == true &&
                 child.routingDecision?.reason.split(separator: ";").contains(Substring(referenceReviewToken)) == true
         }) else { return nil }
-        return os1Tr("분류 또는 실행 프로필이 없는 네이티브 모델이 있어 기존 레퍼런스를 유지합니다 · 레퍼런스 검토 필요",
-                     "A native model is unclassified or unprofiled; the reference stays the existing classified model · reference review required (update model tiers / execution profiles)")
+        return os1Tr("분류되지 않은 새 모델이 있어 레퍼런스는 기존 분류 모델로 유지됩니다 · 레퍼런스 검토 필요(ModelTiers 갱신 시 해소)",
+                     "An unclassified new model is offered; the reference stays the existing classified model · reference review required (cleared by updating ModelTiers)")
     }
     /// K12b negotiation: a typed partial answers only a request that asked for
     /// result contract v2. A host that did not treats one as a contract breach.

@@ -117,6 +117,8 @@ python3 "$script_dir/test-local-controller-provisioning.py"
 python3 "$script_dir/test-client-scan-policy.py"
 python3 "$script_dir/test-os1-openclaw-sidecar-wiring.py"
 python3 "$script_dir/test-os1-rcc-runtime-wiring.py"
+python3 "$script_dir/test-native-model-coverage.py"
+python3 "$script_dir/test-informational-empty-guard.py"
 python3 "$script_dir/test-native-local-quality-tmp-boundary.py" --self-test
 python3 "$script_dir/test-maintenance-notify-qualification.py"
 python3 "$script_dir/test-native-local-qualification-wiring.py"

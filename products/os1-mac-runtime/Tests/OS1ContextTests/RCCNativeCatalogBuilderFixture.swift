@@ -655,9 +655,14 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         let out = try B.build(unfresh)
         let bytes = try B.catalogData(out, taskID: "task-fixture", requestSHA256: C.digest(Data(writeRequest.utf8)))
         let codexRows = try C.decodeCatalog(bytes).candidates.filter { $0.exactConfig.quotaPool == .openAICodex }
-        try check(!codexRows.isEmpty && codexRows.allSatisfy {
-            $0.quotaRemainingFraction == nil && $0.quotaObservedAtMS == nil && $0.quotaValidUntilMS == nil
-        }, "quota \(label): Codex rows decode with all-null (unknown) quota")
+        if observedAt < now {
+            try check(codexRows.isEmpty && out.exclusions.contains { $0.provider == "codex" && $0.reason == "quota_evidence_expired" },
+                      "expired quota is accounted for without candidate rows")
+        } else {
+            try check(!codexRows.isEmpty && codexRows.allSatisfy {
+                $0.quotaRemainingFraction == nil && $0.quotaObservedAtMS == nil && $0.quotaValidUntilMS == nil
+            }, "quota \(label): Codex rows decode with all-null (unknown) quota")
+        }
     }
     var foreign = input()
     foreign.codexQuota = quota("another-account", used: 10, resetIn: 48)
@@ -1684,6 +1689,22 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     let notices = coverage.exclusions.filter { $0.reason == "unprofiled_native_model" }
     try check(notices.count == 2 && notices.allSatisfy { $0.count == 1 && $0.models?.count == 1 }, "distinct native missing models per provider")
     _ = try C.decodeCatalog(B.catalogData(coverage, taskID: missing.taskID, requestSHA256: missing.requestSHA256))
+    var aliasCoverage = input()
+    aliasCoverage.claudeModels = [
+        .init(model: "haiku", supportedEfforts: ["low"], nativeRank: 0, resolvedModel: "claude-haiku-5-5"),
+        .init(model: "claude-haiku-5-5", supportedEfforts: ["low"], nativeRank: 0, resolvedModel: "claude-haiku-5-5")]
+    let aliasOut = try B.build(aliasCoverage)
+    try check(aliasOut.exclusions.contains { $0.reason == "unprofiled_native_model" && $0.models == ["claude-haiku-5-5"] },
+              "alias profile does not cover the resolved model")
+    aliasCoverage.profiles.append(.init(action: "resolved", provider: "claude", model: "claude-haiku-5-5", effort: "low"))
+    try check(!(try B.build(aliasCoverage)).exclusions.contains { $0.provider == "claude" && $0.reason == "unprofiled_native_model" },
+              "resolved profile covers aliases")
+    var informationalOnly = input(preference: "local")
+    informationalOnly.profiles = []
+    informationalOnly.codexModels = [.init(slug: "gpt-unprofiled", supportedEfforts: ["low"], priority: 0)]
+    informationalOnly.claudeModels = []
+    do { _ = try B.build(informationalOnly); try check(false, "informational-only empty catalog must throw") }
+    catch B.Failure.unexplainedEmptyCatalog { checks += 1 }
     for age: Double in [0, 119, 120, 121.8, 599, 600, 601, 700] {
         var aged = input()
         aged.now = now.addingTimeInterval(age - 5)
@@ -1695,7 +1716,10 @@ func runRCCNativeCatalogBuilderFixtures() throws {
             try check(q.freshUntilMS == q.observedAtMS + 120_000 && q.retentionUntilMS == q.observedAtMS + 600_000,
                       "fresh and retention boundaries are not build timestamps")
         }
-        if age > 600 { try check(out.exclusions.contains { $0.reason == "quota_evidence_expired" }, "host records expired evidence") }
+        if age > 600 {
+            try check(out.exclusions.contains { $0.reason == "quota_evidence_expired" }, "host records expired evidence")
+            try check(decoded.candidates.isEmpty, "expired host readings are exclusions, not candidate rows")
+        }
     }
 
     // Host -> serialized contract -> actual Core helper differential. Includes
@@ -1713,7 +1737,7 @@ func runRCCNativeCatalogBuilderFixtures() throws {
             windows: [.init(bucket: "general", usedPercent: 0, resetsAt: now.addingTimeInterval(10000)),
                       .init(bucket: "model", usedPercent: index % 3 == 0 ? 92 : 10,
                             resetsAt: now.addingTimeInterval(index % 5 == 0 ? 300 : 900), model: model)])
-        var value = input(); value.now = now.addingTimeInterval(Double(buildMS) / 1000)
+        var value = input(); value.now = now.addingTimeInterval(Double(min(buildMS, 299_000)) / 1000)
         if provider == "codex" { value.codexQuota = q } else { value.claudeQuota = q }
         let out = try B.build(value)
         let row = out.candidates.first { $0["model"] as? String == model }!

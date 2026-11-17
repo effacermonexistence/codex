@@ -216,6 +216,8 @@ struct NativeClaudeModel {
     let model: String
     let invocation: String
     let efforts: [String]
+    // Metadata only: invocation may be an alias, coverage names the resolved ID.
+    var resolvedModel: String? = nil
 }
 
 enum ModelAvailability {
@@ -328,6 +330,13 @@ enum ModelAvailability {
                 native: ["opus", "sonnet", "fable"]).map(\.model) == ["opus", "sonnet", "fable", "zeta"],
             inventoryOrdered([ClaudeModelCapability(model: "b", supportedEfforts: []), ClaudeModelCapability(model: "a", supportedEfforts: [])],
                 native: []).map(\.model) == ["b", "a"],
+            // Coverage requires the resolved ID, not the invocation alias.
+            unprofiledResolvedModels(claudeRows([["value": "haiku", "resolvedModel": "claude-haiku-5-5"]]),
+                profiled: ["haiku"]) == ["claude-haiku-5-5"],
+            unprofiledResolvedModels(claudeRows([["value": "haiku", "resolvedModel": "claude-haiku-5-5"]]),
+                profiled: ["claude-haiku-5-5"]).isEmpty,
+            unprofiledResolvedModels(claudeRows([["value": "fable", "resolvedModel": "claude-fable-5-2",
+                "supportsEffort": true, "supportedEffortLevels": ["max"]]]), profiled: ["fable"]) == ["claude-fable-5-2"],
             // Every name of one native row shares that row's rank.
             nativeRowRanks(claudeRows([fable, sonnet])) ==
                 ["claude-fable-5-1": 0, "fable": 0, "sonnet": 1, "claude-sonnet-5": 1],
@@ -488,7 +497,7 @@ enum ModelAvailability {
             for name in [value, resolved] + (alias.map { [$0] } ?? []) where !names.contains(name) { names.append(name) }
             for model in names where isSafeModelIdentifier(model) {
                 if !result.contains(where: { $0.model == model }) {
-                    result.append(NativeClaudeModel(model: model, invocation: value, efforts: efforts))
+                    result.append(NativeClaudeModel(model: model, invocation: value, efforts: efforts, resolvedModel: resolved))
                 }
             }
         }
@@ -659,6 +668,12 @@ enum ModelAvailability {
     /// Configured capabilities in the native inventory's own order (the order
     /// Claude itself lists its models), not the alphabetical configured order.
     /// Uses this run's fresh inventory probe; without one the order is kept.
+    // Extracted coverage accounting; native execution and order are unchanged.
+    static func unprofiledResolvedModels(_ native: [NativeClaudeModel], profiled: Set<String>) -> [String] {
+        // Coverage never follows the alias's profile. The parser carries the
+        // exact resolved identity even when the configured catalog only has aliases.
+        return Array(Set(native.map { $0.resolvedModel ?? $0.model }).subtracting(profiled)).sorted()
+    }
     static func inventoryOrdered(_ capabilities: [ClaudeModelCapability], workspace: String) -> [ClaudeModelCapability] {
         guard let native = ClaudeInventoryCache.shared.models(workspace: workspace, maxAge: 600) else { return capabilities }
         return inventoryOrdered(capabilities, native: native.map(\.model))

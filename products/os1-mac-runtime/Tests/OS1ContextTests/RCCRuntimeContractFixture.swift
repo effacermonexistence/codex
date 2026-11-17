@@ -616,6 +616,9 @@ func runRCCRuntimeContractFixture() throws {
               (try C.decodeSnapshot(C.encode(reviewedCompleted))) == reviewedCompleted &&
               C.referenceReviewNotice(reviewedCompleted)?.isEmpty == false,
               "a completed model-backed delivery with the exact token carries the reference review notice")
+    try check(C.referenceReviewNotice(reviewedCompleted) == os1Tr(
+        "분류되지 않은 새 모델이 있어 레퍼런스는 기존 분류 모델로 유지됩니다 · 레퍼런스 검토 필요(ModelTiers 갱신 시 해소)",
+        "An unclassified new model is offered; the reference stays the existing classified model · reference review required (cleared by updating ModelTiers)"), "K14 notice wording remains unchanged")
     var reviewedUnverified = reviewedCompleted; reviewedUnverified.state = .returnedUnverified
     reviewedUnverified.result?.taskVerified = false; reviewedUnverified.result?.taskQuality = .executionOnly
     reviewedUnverified.children = [reviewed(reviewReason, state: .succeeded)]

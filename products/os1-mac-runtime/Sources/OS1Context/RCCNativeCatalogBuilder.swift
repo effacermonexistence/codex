@@ -120,8 +120,10 @@ public enum RCCNativeCatalogBuilder {
         public var model: String
         public var supportedEfforts: [String]
         public var nativeRank: Int?
-        public init(model: String, supportedEfforts: [String], nativeRank: Int? = nil) {
+        public var resolvedModel: String?
+        public init(model: String, supportedEfforts: [String], nativeRank: Int? = nil, resolvedModel: String? = nil) {
             self.model = model; self.supportedEfforts = supportedEfforts; self.nativeRank = nativeRank
+            self.resolvedModel = resolvedModel
         }
     }
     public enum Auth: Equatable, Sendable { case signedOut, nonSubscription, subscription }
@@ -732,7 +734,10 @@ public enum RCCNativeCatalogBuilder {
                             "limiting_reset_at_ms": quota.observedLimitingReset(accountID: account, model: profile.model, now: quota.observedAt).map { Int64($0.timeIntervalSince1970 * 1000) as Any } ?? NSNull(),
                             "reset_at_ms": reset.map { Int64($0.timeIntervalSince1970 * 1000) as Any } ?? NSNull()]
                 if input.now.timeIntervalSince(quota.observedAt) > BackendHealth.QuotaSnapshot.retainedMaximumAge ||
-                    reset.map({ $0 <= input.now }) == true { exclude(profile.provider, "quota_evidence_expired") }
+                    reset.map({ $0 <= input.now }) == true {
+                    exclude(profile.provider, "quota_evidence_expired")
+                    continue // accounted for above; never offer an expired row
+                }
             }
             if remaining == 0 { exclude(profile.provider, "quota_zero"); continue }
             for scope in scopes {
@@ -933,13 +938,12 @@ public enum RCCNativeCatalogBuilder {
             }
         }
         // Native inventory coverage is informational, never a dispatch hold.
-        // Alias names belonging to a profiled native Claude row are covered.
+        // Only a profile naming the resolved native ID covers that inventory row.
         var missingModels: [String: [String]] = [:]
         for provider in ["codex", "claude"] {
             let profiled = Set(input.profiles.filter { $0.provider == provider }.map(\.model))
-            let coveredRanks = Set(input.claudeModels.filter { profiled.contains($0.model) }.compactMap(\.nativeRank))
             let native = provider == "codex" ? input.codexModels.map(\.slug) :
-                input.claudeModels.filter { $0.nativeRank.map { !coveredRanks.contains($0) } ?? true }.map(\.model)
+                input.claudeModels.map { $0.resolvedModel ?? $0.model }
             let missing = Set(input.unprofiledNativeModels[provider] ?? Array(Set(native).subtracting(profiled))).filter {
                 $0.range(of: #"^[a-z0-9][a-z0-9._-]{0,127}\z"#, options: .regularExpression) != nil
             }.sorted()
@@ -957,7 +961,9 @@ public enum RCCNativeCatalogBuilder {
         }
         let local = localRow(input)
         guard rows.count + local.count <= maximumCandidates else { throw Failure.exceedsBound(rows.count + local.count) }
-        guard !rows.isEmpty || !local.isEmpty || !exclusions.isEmpty else { throw Failure.unexplainedEmptyCatalog }
+        guard !rows.isEmpty || !local.isEmpty || exclusions.contains(where: {
+            !RCCRuntimeContract.Exclusion.informational.contains($0.reason)
+        }) else { throw Failure.unexplainedEmptyCatalog }
         var tiers: [String: String] = [:]
         var nativeReferenceEfforts: [String: [String: String]] = [:]
         for row in rows {

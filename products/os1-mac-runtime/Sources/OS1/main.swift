@@ -21072,13 +21072,11 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         let ranks = native.map(ModelAvailability.nativeRowRanks) ?? [:]
         if let native {
             let profiledNames = Set(input.profiles.filter { $0.provider == "claude" }.map(\.model))
-            let covered = Set(native.filter { profiledNames.contains($0.model) }.compactMap { ranks[$0.model] })
-            input.unprofiledNativeModels["claude"] = Array(Set(native.filter {
-                ranks[$0.model].map { !covered.contains($0) } ?? true
-            }.map(\.invocation)))
+            input.unprofiledNativeModels["claude"] = ModelAvailability.unprofiledResolvedModels(native, profiled: profiledNames)
         }
         input.claudeModels = (native.map { ModelAvailability.inventoryOrdered(claude, native: $0.map(\.model)) } ?? claude)
-            .map { .init(model: $0.model, supportedEfforts: $0.supportedEfforts, nativeRank: ranks[$0.model]) }
+            .map { model in .init(model: model.model, supportedEfforts: model.supportedEfforts, nativeRank: ranks[model.model],
+                resolvedModel: native?.first(where: { $0.model == model.model })?.resolvedModel) }
     }
     if !probesDeferred, let quotaProbe {
         // The shared observation: fresh, or retained after a failed refresh
