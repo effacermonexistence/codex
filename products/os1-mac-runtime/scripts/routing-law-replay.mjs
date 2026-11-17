@@ -903,25 +903,33 @@ export function ownerTable(catalogRows, intents = {}, extras = {}, headroom = nu
 export function regimeHeadroom(regime, real = null, at = null) {
   const now = at ?? (real ? Date.parse(real.generated_at) : Date.UTC(2026, 9, 30));
   const week = 10080 * 60000;
-  const pools = {};
+  const pools = {}, planMismatches = {};
+  const observedPlan = (pool, state, declared) => {
+    const observed = state.plan;
+    if (observed && declared && observed !== declared)
+      planMismatches[pool] = {observed, declared};
+    return observed ? {...state} : {...state, ...(declared ? {plan: declared, plan_source: 'regime_declared'} : {})};
+  };
   for (const pool of POOLS) {
     const spec = regime[pool];
     if (spec?.from === 'pools') {
       if (!real?.pools?.[pool]) throw new Error('regime ' + regime.name + ' needs the real pools file for ' + pool);
-      pools[pool] = {...real.pools[pool], ...(spec.plan ? {plan: spec.plan} : {})};
+      pools[pool] = observedPlan(pool, real.pools[pool], spec.plan);
     } else if (spec?.from === 'open_codex_account') {
       const open = (real?.sources?.codex?.account_weeks ?? []).filter(w => w.open_at_now && w.window_minutes === 10080)
         .sort((a, b) => a.last_used_percent - b.last_used_percent)[0];
       if (!open) throw new Error('regime ' + regime.name + ': no open Codex account-week in the pools file');
-      pools[pool] = {observed_at_ms: now, valid_until_ms: now + 600000, ...(spec.plan ? {plan: spec.plan} : {}),
-        windows: [{used_percent: open.last_used_percent, resets_at_ms: Date.parse(open.resets_at), window_minutes: 10080}]};
+      pools[pool] = observedPlan(pool, {observed_at_ms: now, valid_until_ms: now + 600000,
+        ...(open.plan ? {plan: open.plan.startsWith('codex:') ? open.plan : 'codex:' + open.plan,
+          plan_source: 'rate_limit_snapshot'} : {}),
+        windows: [{used_percent: open.last_used_percent, resets_at_ms: Date.parse(open.resets_at), window_minutes: 10080}]}, spec.plan);
     } else if (spec && Number.isFinite(spec.used_percent) && Number.isFinite(spec.ttr)) {
       pools[pool] = {observed_at_ms: now, valid_until_ms: now + 600000, ...(spec.plan ? {plan: spec.plan} : {}),
         windows: (spec.windows ?? [{used_percent: spec.used_percent, ttr: spec.ttr, window_minutes: 10080}])
           .map(({ttr, ...w}) => ({...w, resets_at_ms: now + Math.round(ttr * w.window_minutes * 60000)}))};
     } else throw new Error('bad regime ' + regime.name + ' ' + pool);
   }
-  return {kind: 'pools', name: regime.name, pools, generated_at_ms: now};
+  return {kind: 'pools', name: regime.name, pools, generated_at_ms: now, plan_mismatches: planMismatches};
 }
 /** The release gate across every regime: PASS only when each regime with a
  * derived exchange passes on both bases (the objective only; Astra starts,
@@ -940,7 +948,7 @@ export function sweep(catalogRows, routes446, intents, regimes, real = null, ext
       return counts;
     }, {})]));
     const owner = extras ? ownerTable(catalogRows, intents, extras, headroom, drafts) : null;
-    out[regime.name] = {spec: regime, rates: corpus.rates, astra_starts: corpus.astra_starts,
+    out[regime.name] = {spec: regime, plan_mismatches: headroom.plan_mismatches, rates: corpus.rates, astra_starts: corpus.astra_starts,
       all_reference_non_reference: corpus.all_reference_non_reference,
       astra_by_family: corpus.astra_by_family, totals: corpus.totals, gate: corpus.gate, gate_modeled: corpus.gate_modeled,
       per_family_draw_vs_all_reference: corpus.per_family_draw_vs_all_reference, f1_routes: corpus.f1_routes,

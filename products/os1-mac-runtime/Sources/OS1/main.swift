@@ -174,6 +174,7 @@ struct ActiveCodexCatalog {
     var quotaWindow: CodexQuotaWindow? = nil
     var quotaSnapshot: BackendHealth.QuotaSnapshot? = nil
     var providerAccountKey: String? = nil
+    var providerUserKey: String? = nil
     /// Models removed from `models` only because their quota bucket (their
     /// own or the general one) is exhausted. The RCC catalog builder still
     /// needs them: the pool's reference model is decided before quota.
@@ -234,6 +235,7 @@ func observedBackendHealth(claudeCatalog: [ClaudeModelCapability], codexCatalog:
         resetsAt: codexCatalog.quotaResetsAt, executablePresent: (try? findExecutable("codex")) != nil,
         window: codexCatalog.quotaWindow)
     codex.providerAccountKey = codexCatalog.providerAccountKey
+    codex.providerUserKey = codexCatalog.providerUserKey
     if let quota = codexCatalog.quotaSnapshot, let remaining = quota.effectiveRemaining(accountID: quota.accountID, now: now) {
         codex.quota = quota; codex.windowUsedPercent = 100 - remaining
         codex.windowResetsAt = quota.limitingReset(accountID: quota.accountID, now: now)
@@ -420,7 +422,7 @@ func executableCodexCatalog(_ catalog: ActiveCodexCatalog, config: RuntimeConfig
     // Keep the account's quota facts: dropping them here hid the reset time
     // from health and would hide the window from the burn policy.
     return ActiveCodexCatalog(models: models, source: catalog.source, quotaResetsAt: catalog.quotaResetsAt,
-                              quotaWindow: catalog.quotaWindow, quotaSnapshot: catalog.quotaSnapshot, providerAccountKey: catalog.providerAccountKey)
+                              quotaWindow: catalog.quotaWindow, quotaSnapshot: catalog.quotaSnapshot, providerAccountKey: catalog.providerAccountKey, providerUserKey: catalog.providerUserKey)
 }
 
 /// Why the Claude Code rail cannot run, with the owner's fix when there is
@@ -13973,7 +13975,7 @@ func runTaskWithOwnerPolicy(
                 defaultEffort: efforts.contains(row.defaultEffort) ? row.defaultEffort : efforts[0],
                 supportedEfforts: efforts, priority: row.priority)
         }, source: codexCatalog.source, quotaResetsAt: codexCatalog.quotaResetsAt,
-            quotaWindow: codexCatalog.quotaWindow, quotaSnapshot: codexCatalog.quotaSnapshot, providerAccountKey: codexCatalog.providerAccountKey)
+            quotaWindow: codexCatalog.quotaWindow, quotaSnapshot: codexCatalog.quotaSnapshot, providerAccountKey: codexCatalog.providerAccountKey, providerUserKey: codexCatalog.providerUserKey)
         observedClaudeCatalog = observedClaudeCatalog.compactMap { row in
             guard selected.contains(row.model) else { return nil }
             let efforts = workflowStage.preferredEfforts(row.supportedEfforts)
@@ -14117,7 +14119,7 @@ the actual completed work and remaining limits. Do not repeat the prior answer's
     if nativeSurfaceSelection.receiptPath != nil {
         codexCatalog = ActiveCodexCatalog(models: codexCatalog.models.filter { nativeSurfaceSelection.allowedCodexModels.contains($0.slug) },
             source: codexCatalog.source, quotaResetsAt: codexCatalog.quotaResetsAt,
-            quotaWindow: codexCatalog.quotaWindow, quotaSnapshot: codexCatalog.quotaSnapshot, providerAccountKey: codexCatalog.providerAccountKey)
+            quotaWindow: codexCatalog.quotaWindow, quotaSnapshot: codexCatalog.quotaSnapshot, providerAccountKey: codexCatalog.providerAccountKey, providerUserKey: codexCatalog.providerUserKey)
         claudeCatalog = claudeCatalog.filter { nativeSurfaceSelection.allowedClaudeModels.contains($0.model) }
         hasClaudeExecutable = !claudeCatalog.isEmpty
         inputContext.availableClaudeModels = claudeCatalog

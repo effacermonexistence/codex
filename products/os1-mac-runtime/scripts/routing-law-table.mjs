@@ -295,20 +295,54 @@ export function snapshotQuota(quotaDir, pricesBytes = readFileSync(join(ROOT, IN
     cells, context};
 }
 
-/** Strict dollar-basis audit, separate from the frozen migration identity.
- * Never relabel rounded q/k as measured USD to make this check pass. */
-export function validateIdentityCostBasis(snapshot) {
+/** Independent quota-to-dollar diagnostic. Percentages are rounded to 1e-6
+ * and measured dollars to 1e-6, so their joint absolute rounding bound is
+ * 0.5e-6/k + 0.5e-6 (plus floating-point slack), not an arbitrary percentage.
+ * Disagreements are reported, never substituted into the compiler's USD.
+ * Direct measured cells are checked against cost_median on the preserved
+ * legacy quota grid. Anchored/derived cells are not raw-median estimands. */
+export function validateIdentityCostBasis(snapshot, policy, compiledQuota) {
+  const report = {checked: 0, differences: [], ungrouped: [], compiled_checked: 0,
+    compiled_non_median: [], tolerance: '0.5e-6/k_legacy + 0.5e-6 USD + floating-point slack'};
+  const providers = {openai: 'openai_codex', anthropic: 'anthropic_shared'};
+  const keyOf = c => [c.source, c.provider, c.model, c.effort, c.shape].join('|');
   for (const cell of snapshot.cells) {
-    for (const suffix of ['median', 'premium_median']) {
-      const cost = cell['cost_' + suffix], identity = cell['identity_cost_' + suffix];
-      if (cost === null && identity === null) continue;
-      if (!Number.isFinite(cost) || !Number.isFinite(identity) ||
-          Math.abs(identity - cost) > 1e-9 * Math.abs(cost))
-        throw new Error('identity_cost_' + suffix + ' differs from measured cost basis: ' +
-          [cell.source, cell.provider, cell.model, cell.effort, cell.shape].join('|'));
+    const pool = providers[cell.provider];
+    if (!pool) continue;
+    const key = keyOf(cell), group = Object.entries(policy.model_groups?.[pool] ?? {}).find(([, models]) => models.includes(cell.model))?.[0];
+    if (!group) { report.ungrouped.push(key); continue; }
+    const k = legacyKappa(policy, pool, cell.model);
+    const projected = cell.pct_median / k, measured = cell.cost_median;
+    const tolerance = 0.5e-6 / k + 0.5e-6 + 1e-12 * Math.max(1, Math.abs(measured));
+    report.checked++;
+    if (!Number.isFinite(cell.pct_median) || !Number.isFinite(measured) || Math.abs(projected - measured) > tolerance)
+      report.differences.push({cell: key, k_legacy: k, pct_median: cell.pct_median,
+        projected_usd: projected, cost_median: measured, delta_usd: projected - measured, tolerance_usd: tolerance});
+  }
+  for (const [key, row] of Object.entries(compiledQuota)) {
+    const provider = row.pool === 'openai_codex' ? 'openai' : row.pool === 'anthropic_shared' ? 'anthropic' : null;
+    if (!provider) continue;
+    for (const shape of ['answer', 'agentic']) {
+      const cell = row[shape];
+      if (!cell) continue;
+      // Independently select the measured source rather than trusting the
+      // compiled basis string (a changed basis cannot bypass this check).
+      const hit = ['os1', 'owner'].map(source => snapshot.cells.find(c => c.source === source &&
+        c.provider === provider && c.model === row.model && c.effort === row.effort && c.shape === shape &&
+        c.n >= policy.measured_min_n)).find(Boolean);
+      if (shape === 'answer' || !hit) {
+        report.compiled_non_median.push({cell: key + '|' + shape, basis: cell.basis,
+          reason: shape === 'answer' ? 'common-context anchor, not raw cost_median' : 'derived, no eligible measured cell'});
+        continue;
+      }
+      const k = legacyKappa(policy, row.pool, row.model);
+      const expected = round(hit.cost_median * k, 6) / k;
+      if (!Number.isFinite(hit.cost_median) || !Number.isFinite(cell.usd) || cell.usd !== expected)
+        throw new Error('compiled usd differs from measured cost_median on legacy quota grid: ' + key + '|' + shape);
+      report.compiled_checked++;
     }
   }
-  return true;
+  return report;
 }
 
 /** p_fail evidence (DESIGN-8 step 3: p_fail(c, family); step 5: every
@@ -1703,9 +1737,16 @@ export function compileKappa(input, policy) {
       if (!Number.isFinite(m.points ?? checked?.points))
         throw new Error('kappa ' + id(p, g, c) + ': Codex measured row missing movement points; provide points or hash-matched kappa_fit_checks');
       if (m.cls?.startsWith(cls) && m.solo_check === undefined && checked?.solo_check === undefined)
-        throw new Error('kappa ' + id(p, g, c) + ': Codex dispatch fit missing solo_check; provide evidence (null only for no solo sample) or hash-matched kappa_fit_checks');
+        throw new Error('kappa ' + id(p, g, c) + ': Codex dispatch fit missing solo_check; provide evidence (null requires a recorded sub-threshold solo count) or hash-matched kappa_fit_checks');
     }
     const solo = m && Object.hasOwn(m, 'solo_check') ? m.solo_check : checked?.solo_check ?? null;
+    // Null is not evidence of absence. Only a row's explicit count or the
+    // hash-matched receipt can establish too few solo turns to require D2.
+    if (m && plan.provider === 'openai_codex' && m.cls?.startsWith(cls) && solo === null) {
+      const turns = m.solo_n_turns ?? checked?.solo_check?.n_turns;
+      if (!Number.isSafeInteger(turns) || turns < 0 || turns >= rules.solo_check_min_turns)
+        throw new Error('kappa ' + id(p, g, c) + ': null solo_check requires a recorded count below solo_check_min_turns');
+    }
     if (solo !== null && (!Number.isSafeInteger(solo.n_turns) || solo.n_turns < 0 ||
         (solo.n_turns >= rules.solo_check_min_turns && !Number.isFinite(solo.ratio))))
       throw new Error('kappa ' + id(p, g, c) + ': invalid solo_check evidence');
@@ -1898,8 +1939,9 @@ export function main(argv = process.argv.slice(2)) {
     return 0;
   }
   if (command === 'check-cost-basis') {
-    validateIdentityCostBasis(JSON.parse(readFileSync(join(ROOT, INPUTS.quota), 'utf8')));
-    process.stdout.write('quota identity USD matches measured cost basis within 1e-9 relative\n');
+    const input = readInputs();
+    const report = validateIdentityCostBasis(JSON.parse(input.quota), JSON.parse(input.policy), compileTable(input).quota);
+    process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     return 0;
   }
   const bytes = canonical(compileTable(readInputs()));

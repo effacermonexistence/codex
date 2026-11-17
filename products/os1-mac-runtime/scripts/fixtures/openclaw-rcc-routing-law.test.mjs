@@ -16,7 +16,7 @@ import {copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileS
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {lawCatalog, routeOf, routeOf as routeOfShipped, clockOf, OWNER_QUESTIONS, priceRoute, atHeadroom, regimeHeadroom, constraintOf} from '../routing-law-replay.mjs';
+import {lawCatalog, routeOf, routeOf as routeOfShipped, clockOf, OWNER_QUESTIONS, priceRoute, atHeadroom, regimeHeadroom, constraintOf, sweep} from '../routing-law-replay.mjs';
 import {ROUTING_LAW_TABLE_SHA256, ROUTING_POLICIES, routingLawTable, lawFamily, lawEvidence, lawQuota, lawPFail,
   lawJudgedOutcome, lawLearnedPFail, revasVerdict, revasCheckInstruction, revasRepairInstruction, revasPrefix,
   lawPoolPrice, lawRowRate, lawKappaPlan, lawKappa, lawQuotaReceipt, validLawPools, lawExpectedQuota, lawAskBack, lawCheckIn, lawNamesFactDomain, lawKey, lawTiers, lawSkills, lawBand, lawAnchor, lawDeficit, lawOwnerPFail,
@@ -4226,7 +4226,7 @@ test('fix1 legacy reference fallback keeps build-450 ungrouped model eligibility
   assert.throws(() => routeOf(q.request, c), /no_dispatchable_candidate/);
 });
 
-test('fix1 snapshot uses model_groups for every conversion and has a strict independent dollar-basis audit', () => {
+test('fix2 cost audit recomputes quota projection through model_groups, not compatibility aliases', () => {
   const dir = mkdtempSync(join(tmpdir(), 'os1-snapshot-cost-'));
   try {
     writeFileSync(join(dir, 'claude_turns.csv'), 'ent,calls_total,weekly_pct,effort,model,output,cost_total,input,cache_write,cache_read\n');
@@ -4238,16 +4238,21 @@ test('fix1 snapshot uses model_groups for every conversion and has a strict inde
     assert.deepEqual(a, b);
     assert.equal(a.cells[0].identity_cost_median, 1);
     assert.equal(a.cells[0].legacy_projection_cost_median, 1, 'Daybreak uses explicit sol group, not regex luna');
-    assert.equal(validateIdentityCostBasis(a), true);
-    const bad = structuredClone(a); bad.cells[0].identity_cost_median *= 1.00001;
-    assert.throws(() => validateIdentityCostBasis(bad), /differs from measured cost basis/);
+    assert.equal(validateIdentityCostBasis(a, K_POLICY, {}).differences.length, 0);
+    const bad = structuredClone(a); bad.cells[0].pct_median *= 1.1;
+    assert.equal(validateIdentityCostBasis(bad, K_POLICY, {}).differences.length, 1);
+    bad.cells[0].identity_cost_median = bad.cells[0].legacy_projection_cost_median = 999;
+    assert.equal(validateIdentityCostBasis(bad, K_POLICY, {}).differences.length, 1,
+      'stored aliases cannot hide measured percentage disagreement');
   } finally { rmSync(dir, {recursive: true, force: true}); }
 });
 
 
 test('fix1 every snapshot cell is measured dollars; compiler ignores quota-derived identity projections', () => {
   const input = readInputs(), snapshot = JSON.parse(input.quota);
-  assert.equal(validateIdentityCostBasis(snapshot), true);
+  const audit = validateIdentityCostBasis(snapshot, K_POLICY, compileTable(input).quota);
+  assert.ok(audit.checked > 0 && audit.compiled_checked > 0);
+  assert.ok(audit.differences.length > 0, 'historical discrepancies are listed, not failed');
   assert.equal(snapshot.cells.length, 79);
   for (const c of snapshot.cells) {
     assert.equal(c.identity_cost_median, c.cost_median);
@@ -4269,4 +4274,96 @@ test('fix1 every snapshot cell is measured dollars; compiler ignores quota-deriv
   }
   changed.quota = Buffer.from(JSON.stringify(snapshot));
   assert.notDeepEqual(compileTable(changed).quota, baseline.quota, 'actual measured dollar costs must control USD');
+});
+
+
+test('fix2 observed plans outrank declared real regimes and mismatches reach sweep output', () => {
+  const real = {generated_at: new Date(K_NOW).toISOString(), pools: {
+    anthropic_shared: {...kPool('claude:pro:*', [kWindow(10080, 10)]), plan_source: 'get_usage'},
+    openai_codex: {...kPool('codex:prolite', [kWindow(10080, 10)]), plan_source: 'rate_limit_snapshot'}},
+    sources: {codex: {account_weeks: [{open_at_now: true, window_minutes: 10080, last_used_percent: 13,
+      plan: 'prolite', resets_at: new Date(K_NOW + 604800000).toISOString()}]}}};
+  const before = structuredClone(real);
+  for (const from of ['pools', 'open_codex_account']) {
+    const regime = {name: 'observed', openai_codex: {from, plan: 'codex:promax'},
+      anthropic_shared: {from: 'pools', plan: 'claude:max:no_session'}};
+    const h = regimeHeadroom(regime, real);
+    assert.equal(h.pools.openai_codex.plan, 'codex:prolite');
+    assert.equal(h.pools.openai_codex.plan_source, 'rate_limit_snapshot');
+    assert.equal(h.pools.anthropic_shared.plan, 'claude:pro:*');
+    assert.deepEqual(h.plan_mismatches.openai_codex, {observed: 'codex:prolite', declared: 'codex:promax'});
+    const rate = lawRowRate(kCatalog(h.pools), TABLE, kCandidate('gpt-6.1-sol'), K_NOW);
+    assert.equal(rate.binding.kappa, 1.4603);
+    const result = sweep([], [], {}, [regime], real);
+    assert.deepEqual(result.regimes.observed.plan_mismatches, h.plan_mismatches);
+    regime.openai_codex.plan = 'codex:prolite';
+    assert.equal(regimeHeadroom(regime, real).plan_mismatches.openai_codex, undefined);
+    delete regime.openai_codex.plan;
+    assert.equal(regimeHeadroom(regime, real).pools.openai_codex.plan, 'codex:prolite');
+  }
+  assert.deepEqual(real, before);
+  delete real.pools.openai_codex.plan;
+  delete real.sources.codex.account_weeks[0].plan;
+  for (const from of ['pools', 'open_codex_account']) {
+    const h = regimeHeadroom({name: 'fallback', openai_codex: {from, plan: 'codex:promax'},
+      anthropic_shared: {from: 'pools'}}, real);
+    assert.equal(h.pools.openai_codex.plan, 'codex:promax');
+    assert.equal(h.pools.openai_codex.plan_source, 'regime_declared');
+    assert.deepEqual(h.plan_mismatches, {});
+  }
+});
+
+test('fix2 null solo evidence requires a recorded sub-threshold count', () => {
+  const fresh = () => {
+    const input = JSON.parse(readInputs().kappa);
+    for (const m of input.measured) {
+      const checked = K_POLICY.kappa_fit_checks.cells[`${m.plan}|${m.group}|${m.window}`];
+      if (checked) { m.points = checked.points; m.solo_check = checked.solo_check; }
+    }
+    return input;
+  };
+  for (const changedHash of [false, true]) {
+    const input = fresh();
+    if (changedHash) input.sources[K_POLICY.kappa_fit_checks.source] = 'new-source';
+    const row = input.measured.find(m => m.plan === 'codex:promax');
+    row.solo_check = null;
+    assert.throws(() => compileKappa(input, K_POLICY), /null solo_check requires/);
+    for (const count of [5, 14, -1, 0.5]) {
+      row.solo_n_turns = count;
+      assert.throws(() => compileKappa(input, K_POLICY), /null solo_check requires/);
+    }
+    for (const count of [0, 4]) {
+      row.solo_n_turns = count;
+      assert.equal(compileKappa(input, K_POLICY).plans['codex:promax'].windows['all/10080'].sol.basis, 'measured');
+    }
+    row.solo_check = {n_turns: 14, ratio: 3};
+    assert.equal(compileKappa(input, K_POLICY).plans['codex:promax'].windows['all/10080'].sol.basis, 'measured_thin');
+  }
+  const historical = fresh();
+  historical.measured.find(m => m.plan === 'codex:pro').solo_check = null;
+  assert.equal(compileKappa(historical, K_POLICY).plans['codex:pro'].windows['all/10080'].sol.basis, 'measured_thin',
+    'hash-matched two-turn receipt permits null without inventing zero turns');
+  historical.sources[K_POLICY.kappa_fit_checks.source] = 'new-source';
+  assert.throws(() => compileKappa(historical, K_POLICY), /null solo_check requires/);
+});
+
+test('fix2 cost audit reports discrepancies but rejects changed compiled measured dollars', () => {
+  const input = readInputs(), snapshot = JSON.parse(input.quota), compiled = compileTable(input).quota;
+  const report = validateIdentityCostBasis(snapshot, K_POLICY, compiled);
+  assert.equal(report.checked + report.ungrouped.length, snapshot.cells.length);
+  const changedPct = structuredClone(snapshot);
+  changedPct.cells.find(c => c.model === 'gpt-6.1-sol').pct_median *= 100;
+  const diagnostic = validateIdentityCostBasis(changedPct, K_POLICY, compiled);
+  assert.notDeepEqual(diagnostic.differences, report.differences);
+  let mutations = 0;
+  for (const [key, row] of Object.entries(compiled)) {
+    if (!/^measured_(os1|owner)$/.test(row.agentic?.basis ?? '')) continue;
+    const bad = structuredClone(compiled);
+    bad[key].agentic.usd += 0.01;
+    bad[key].agentic.basis = 'token_model:forged';
+    assert.throws(() => validateIdentityCostBasis(snapshot, K_POLICY, bad), /compiled usd differs/);
+    mutations++;
+  }
+  assert.equal(mutations, report.compiled_checked);
+  assert.ok(mutations > 0);
 });

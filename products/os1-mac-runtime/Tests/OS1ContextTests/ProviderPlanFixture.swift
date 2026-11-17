@@ -108,16 +108,44 @@ func runProviderPlanFixtures() throws {
     let retained = BackendHealth(claude: .init(state:.missing),codex:current,checkedAt:now).retainingQuota(
         from: BackendHealth(claude:.init(state:.missing),codex:prior,checkedAt:now),accountIDs:["codex":"fixture"],now:now)
     try check(retained.codex.quota == nil, "changed provider account invalidates retained quota")
-    func retains(_ snapshot: Q, _ key: String?, accountID: String = "fixture") -> Bool {
+    func retains(_ snapshot: Q, _ key: String?, userKey: String? = nil, accountID: String = "fixture") -> Bool {
         var p = BackendHealth.Backend(state: .usable); p.quota = snapshot
-        var c = BackendHealth.Backend(state: .usable); c.providerAccountKey = key
+        var c = BackendHealth.Backend(state: .usable); c.providerAccountKey = key; c.providerUserKey = userKey
         return BackendHealth(claude: .init(state: .missing), codex: c, checkedAt: now).retainingQuota(
             from: BackendHealth(claude: .init(state: .missing), codex: p, checkedAt: now),
             accountIDs: ["codex": accountID], now: now).codex.quota != nil
     }
     try check(retains(q, q.providerAccountKey), "same account-key snapshot retained")
     let failedReadKey = ProviderPlan.codexAccountKey(rateLimits: nil, account: account)
-    try check(retains(q, failedReadKey), "account-key snapshot survives user-key failed refresh")
+    try check(q.providerUserKey == failedReadKey, "snapshot keeps both account and user hashes")
+    try check(retains(q, failedReadKey, userKey: failedReadKey), "dual-key snapshot survives same-user failed refresh")
+    let otherUserKey = ProviderPlan.codexIdentityKeys(rateLimits: nil, account: ["userId": "other"]).user
+    try check(!retains(q, otherUserKey, userKey: otherUserKey), "dual-key snapshot drops different-user failed refresh in same home")
+    var legacyAccountOnly = q; legacyAccountOnly.providerUserKey = nil
+    try check(retains(legacyAccountOnly, otherUserKey, userKey: otherUserKey), "legacy account-only snapshot has no shared user evidence")
+    let switchedKeys = ProviderPlan.codexIdentityKeys(rateLimits: ["accountId": "new"], account: account)
+    try check(!retains(q, switchedKeys.acct, userKey: switchedKeys.user), "changed account drops even with matching user")
+    try check(!retains(q, q.providerAccountKey, userKey: otherUserKey), "changed user drops even with matching account")
+    let switchedSnapshot = try require(Q.codexRateLimits([
+        "accountId": "new", "rateLimits": ["limitId": "codex", "planType": "plus", "primary": window]],
+        accountID: "fixture", models: [], observedAt: now, account: ["userId": "other"]), "successful account-switch read")
+    try check(!retains(q, switchedSnapshot.providerAccountKey, userKey: switchedSnapshot.providerUserKey), "actual rate-limit read identifies account switch")
+    var refreshed = BackendHealth.Backend(state: .usable); refreshed.quota = switchedSnapshot
+    refreshed.providerAccountKey = switchedSnapshot.providerAccountKey; refreshed.providerUserKey = switchedSnapshot.providerUserKey
+    var previous = BackendHealth.Backend(state: .usable); previous.quota = q
+    let refresh = BackendHealth(claude: .init(state: .missing), codex: refreshed, checkedAt: now).retainingQuota(
+        from: BackendHealth(claude: .init(state: .missing), codex: previous, checkedAt: now),
+        accountIDs: ["codex": "fixture"], now: now)
+    try check(refresh.codex.quota == switchedSnapshot && refresh.codex.quota?.plan?.key == "codex:plus", "successful refresh uses new account quota, never retained prior")
+    let dualRoundtrip = try JSONDecoder().decode(Q.self, from: JSONEncoder().encode(q))
+    try check(dualRoundtrip.providerUserKey == failedReadKey && dualRoundtrip.providerAccountKey == q.providerAccountKey, "both keys survive JSON roundtrip")
+    var oldCodexJSON = try require(JSONSerialization.jsonObject(with: JSONEncoder().encode(q)) as? [String: Any], "old Codex JSON")
+    oldCodexJSON.removeValue(forKey: "providerUserKey")
+    let oldCodex = try JSONDecoder().decode(Q.self, from: JSONSerialization.data(withJSONObject: oldCodexJSON))
+    try check(oldCodex.providerUserKey == nil && retains(oldCodex, otherUserKey), "old Codex JSON decodes and retains without user evidence")
+    var untyped = oldCodex; untyped.providerAccountKey = "legacy-untyped-hash"
+    try check(retains(untyped, otherUserKey), "untyped legacy keys remain non-conflicting")
+    try check(retains(q, nil), "probe failure without identity evidence retains quota")
     var userBody = body; userBody.removeValue(forKey: "accountId")
     userBody["rateLimits"] = ["limitId": "codex", "primary": window]
     let userSnapshot = try require(Q.codexRateLimits(userBody, accountID: "fixture", models: [], observedAt: now, account: account), "user-key quota")
@@ -128,9 +156,15 @@ func runProviderPlanFixtures() throws {
     try check(nilPlan.plan == nil && nilPlan.providerAccountKey == failedReadKey && retains(nilPlan, failedReadKey), "plan-nil snapshot retains typed key")
     let nilPlanRoundtrip = try JSONDecoder().decode(Q.self, from: JSONEncoder().encode(nilPlan))
     try check(nilPlanRoundtrip.plan == nil && nilPlanRoundtrip.providerAccountKey == failedReadKey, "plan-nil key persists in snapshot JSON")
-    var oldSnapshot = nilPlan; oldSnapshot.providerAccountKey = nil
+    var oldSnapshot = nilPlan; oldSnapshot.providerAccountKey = nil; oldSnapshot.providerUserKey = nil
     try check(retains(oldSnapshot, failedReadKey), "old unkeyed snapshot survives failed refresh")
     try check(!retains(q, failedReadKey, accountID: "different-home"), "cross-kind comparison preserves accountID guard")
+    let backendRoundtrip = try JSONDecoder().decode(BackendHealth.Backend.self, from: JSONEncoder().encode(refreshed))
+    try check(backendRoundtrip.providerUserKey == refreshed.providerUserKey, "backend user hash survives JSON")
+    var oldBackendJSON = try require(JSONSerialization.jsonObject(with: JSONEncoder().encode(refreshed)) as? [String: Any], "old backend JSON")
+    oldBackendJSON.removeValue(forKey: "providerUserKey")
+    let oldBackend = try JSONDecoder().decode(BackendHealth.Backend.self, from: JSONSerialization.data(withJSONObject: oldBackendJSON))
+    try check(oldBackend.providerUserKey == nil, "old backend JSON decodes without user key")
     let keyJSON = String(decoding: try JSONEncoder().encode(q), as: UTF8.self)
     try check(!keyJSON.contains("fixture-account") && !keyJSON.contains("fixture-user"), "raw provider identifiers never serialized")
     let store = ClaudeQuotaStore(accountID:"fixture",snapshot:claude)
@@ -138,12 +172,12 @@ func runProviderPlanFixtures() throws {
     try store.save(to:storeURL)
     try check(ClaudeQuotaStore.load(from:storeURL) == store, "store roundtrip with plan")
     var old = try require(JSONSerialization.jsonObject(with: JSONEncoder().encode(claude)) as? [String: Any], "old snapshot object")
-    old.removeValue(forKey:"plan");old.removeValue(forKey:"ordinaryUsageAllowed");old.removeValue(forKey:"providerAccountKey")
+    old.removeValue(forKey:"plan");old.removeValue(forKey:"ordinaryUsageAllowed");old.removeValue(forKey:"providerAccountKey");old.removeValue(forKey:"providerUserKey")
     old["windows"] = (try require(old["windows"] as? [[String: Any]], "old snapshot windows")).map { window in
         var oldWindow = window; oldWindow.removeValue(forKey: "shareOfWeekly"); return oldWindow
     }
     let oldDecoded = try JSONDecoder().decode(Q.self,from:JSONSerialization.data(withJSONObject:old))
-    try check(oldDecoded.plan == nil && oldDecoded.ordinaryUsageAllowed == nil && oldDecoded.providerAccountKey == nil, "old snapshot decodes")
+    try check(oldDecoded.plan == nil && oldDecoded.ordinaryUsageAllowed == nil && oldDecoded.providerAccountKey == nil && oldDecoded.providerUserKey == nil, "old snapshot decodes")
     let oldStore = ClaudeQuotaStore(accountID:"fixture",snapshot:oldDecoded)
     try oldStore.save(to:storeURL);try check(ClaudeQuotaStore.load(from:storeURL)?.snapshot?.plan == nil,"old store decodes")
     var bad = try require(pools["openai_codex"], "Codex pool");bad.plan = "bad";try check(!bad.valid,"bad plan rejected")

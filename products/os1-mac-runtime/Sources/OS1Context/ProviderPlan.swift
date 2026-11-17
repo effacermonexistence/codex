@@ -20,22 +20,29 @@ public struct ProviderPlan: Codable, Equatable, Sendable {
         guard let value = value as? String, !value.isEmpty, value.count <= 128 else { return nil }
         return SHA256.hash(data: Data(value.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
     }
-    /// Typed, domain-separated hash. Account and user IDs are not interchangeable.
-    public static func codexAccountKey(rateLimits: [String: Any]?, account: [String: Any]?) -> String? {
-        for (kind, raw) in [("acct", rateLimits?["accountId"]), ("user", account?["userId"])] {
-            guard let value = raw as? String, !value.isEmpty, value.count <= 128 else { continue }
+    /// Both domain-separated hashes survive a failed rate-limit refresh. Never retain raw IDs.
+    public static func codexIdentityKeys(rateLimits: [String: Any]?, account: [String: Any]?) -> (acct: String?, user: String?) {
+        func key(_ kind: String, _ raw: Any?) -> String? {
+            guard let value = raw as? String, !value.isEmpty, value.count <= 128 else { return nil }
             let hash = SHA256.hash(data: Data((kind + ":" + value).utf8)).prefix(8)
                 .map { String(format: "%02x", $0) }.joined()
             return kind + ":" + hash
         }
-        return nil
+        return (key("acct", rateLimits?["accountId"]), key("user", account?["userId"]))
     }
-    /// Untyped pre-upgrade keys provide no evidence of a provider identity switch.
-    public static func codexIdentityConflict(_ current: String?, _ prior: String?) -> Bool {
-        guard let current, let prior,
-              let kind = ["acct:", "user:"].first(where: { current.hasPrefix($0) }),
-              prior.hasPrefix(kind) else { return false }
-        return current != prior
+    /// Preserve the account-first compatibility/display key.
+    public static func codexAccountKey(rateLimits: [String: Any]?, account: [String: Any]?) -> String? {
+        let keys = codexIdentityKeys(rateLimits: rateLimits, account: account)
+        return keys.acct ?? keys.user
+    }
+    /// Any shared typed kind can prove a switch. Missing/untyped legacy keys cannot.
+    public static func codexIdentityConflict(current: (String?, String?), prior: (String?, String?)) -> Bool {
+        for kind in ["acct:", "user:"] {
+            let currentKeys = [current.0, current.1].compactMap { $0 }.filter { $0.hasPrefix(kind) }
+            let priorKeys = [prior.0, prior.1].compactMap { $0 }.filter { $0.hasPrefix(kind) }
+            if currentKeys.contains(where: { c in priorKeys.contains(where: { $0 != c }) }) { return true }
+        }
+        return false
     }
     public static func displayLabel(_ value: String?, limit: Int = 32) -> String? {
         guard let value, !value.isEmpty, value.unicodeScalars.count <= limit, !value.contains("@"),
