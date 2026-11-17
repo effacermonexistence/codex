@@ -1633,7 +1633,7 @@ enum RCCOperationalQuality {
         // metadata below: kept only while its provider still offers a row
         // with no tier, never left to explain a filtered-out pool.
         var exclusions = (catalog.exclusions ?? []).filter { exclusion in
-            !C.Exclusion.informational.contains(exclusion.reason) || catalog.modelTiers.map { tiers in
+            exclusion.reason != "unclassified_model" || catalog.modelTiers.map { tiers in
                 catalog.candidates.contains { row in
                     let provider = row.quotaPool == .anthropicShared ? "claude" : row.quotaPool == .openAICodex ? "codex" : nil
                     return provider == exclusion.provider && tiers[row.model] == nil

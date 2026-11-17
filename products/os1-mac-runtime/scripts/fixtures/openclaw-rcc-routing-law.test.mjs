@@ -1631,7 +1631,9 @@ test('Core: the law\'s route runs, its screen delivers it, and the ledger record
   // small talk record below keeps its candidate list.
   assert.equal(expected.law.candidates.length, 39);
   assert.ok(Buffer.byteLength(JSON.stringify(expected.law)) > 8192);
-  assert.deepEqual([record.law.candidates, record.law.candidates_dropped], [null, true]);
+  assert.equal(record.law.candidates, null);
+  assert.ok(record.law.candidates_digest.count > 0);
+  assert.equal(record.law.candidates_digest.side_file.status, 'stored');
   assert.equal(record.law.hypotheses.judged, null);
   assert.ok(record.law.hypotheses.judged_count > 0);
   assert.ok(Math.abs(record.law.eq - expected.law.eq) < 1e-9);
@@ -4003,7 +4005,7 @@ test('K-T11 256 candidates: bounded reason carries plan, usd, q and binding wind
   for(const token of ['law_rate_codex.promax_','law_usd_','law_q_','law_win_'])assert.ok(result.reason.includes(token),result.reason);
   assert.equal(result.reason.includes('law_kappa_provisional'),result.law.argmin_quota.provisional);
   assert.equal(c.candidates.length,256);
-  assert.equal(result.law.candidates.length,64, "stage-4 MAX_LAW_CANDIDATES remains untouched");
+  assert.equal(result.law.candidates.length,149, "stage-4 evaluates every eligible row, not a silent first-64 prefix");
 });
 test('K-T7 explicit named model remains runnable on an unpriced plan; Auto cannot bypass the unpriced gate',()=>{
   const q=question(3);

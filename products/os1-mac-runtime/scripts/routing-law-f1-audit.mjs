@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {readLawLedger} from './routing-law-audit.mjs';
 import {planWeekRate} from './routing-law-replay.mjs';
 /** OS-1 build 448, rounds 4-5 of the review (lead decision 3): small talk's
  * (law family F1) evidence through the law's own mechanism, DESIGN-8 step 2
@@ -746,7 +747,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const pools = poolsFile.pools ?? poolsFile;
     const mix = o.mix ? json(o.mix) : null;
     const args = {requestSet, pools, at, history: o.history ? json(o.history) : null,
-      ledgerText: o.ledger ? readFileSync(o.ledger, 'utf8') : '', mix, sensitivity: o.sensitivity ? json(o.sensitivity) : null,
+      ledgerText: o.ledger ? readLawLedger(o.ledger) : '', mix, sensitivity: o.sensitivity ? json(o.sensitivity) : null,
       earlier: list(o.answers).map(json)};
     const first = planF1Audit(args);
     const plan = o.spend && first.cap.window ? planF1Audit({...args, spent: {[first.cap.window]: spendInWindow(o.spend, first.cap.window).total}}) : first;

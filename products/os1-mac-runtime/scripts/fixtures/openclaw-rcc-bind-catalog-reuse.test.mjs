@@ -340,3 +340,19 @@ test('a stop and restart never dispatch on the earlier bind catalog', async t =>
   assert.equal(second.catalogCalls(), 0);
   assert.equal(second.reuse.length, 0);
 });
+
+test('reuse across 120s quota boundary keeps retained evidence without a second catalog build', async t => {
+  const realNow=Date.now;let offset=0;Date.now=()=>realNow()+offset;t.after(()=>{Date.now=realNow;});
+  const dir=await fixture(t);
+  const h=await host(t,dir,{catalogFor:value=>{
+    const c=catalog(value),at=Date.now()-119000;
+    c.candidates=c.candidates.map(r=>({...r,quota_observed_at_ms:at,quota_valid_until_ms:at+120000,
+      quota_evidence:{observed_at_ms:at,observed_remaining_fraction:.7,fresh_until_ms:at+120000,retention_until_ms:at+600000,reset_at_ms:null}}));
+    return c;
+  }});
+  const observe=h.runtime._observeAdaptivePlan.bind(h.runtime);
+  h.runtime._observeAdaptivePlan=async(...args)=>{offset+=2800;return observe(...args);};
+  const done=await h.run(task(dir,'Explain the interval rule in this workspace.'));
+  assert.equal(done.state,'returned_unverified',done.error);assert.equal(h.catalogCalls(),1);assert.equal(h.refreshCalls(),0);
+  assert.equal(h.tickets.length,1);assert.deepEqual(h.reuse.map(e=>e.value),[true]);
+});

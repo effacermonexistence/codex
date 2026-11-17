@@ -179,6 +179,8 @@ struct ActiveCodexCatalog {
     /// own or the general one) is exhausted. The RCC catalog builder still
     /// needs them: the pool's reference model is decided before quota.
     var quotaExcludedModels: [CodexModelCapability] = []
+    /// Raw native IDs for informational profile coverage, not routing admission.
+    var nativeModelIDs: [String] = []
 }
 
 /// Health of the local backends as this preflight observed them. The Claude
@@ -538,8 +540,8 @@ struct RuntimeConfig: Codable {
     /// The signed execution profiles a config may carry. Pure, so the self-test
     /// checks it in memory: the installed config is never read by a fixture.
     static func validExecutionProfiles(_ profiles: [String: RoutedExecutionProfile]) -> Bool {
-        // The route core's policy bundle allows 128 profiles.
-        !profiles.isEmpty && profiles.count <= 128 && profiles.allSatisfy { action, profile in
+        // Client capacity; server rollout is a separate deployment gate.
+        !profiles.isEmpty && profiles.count <= 256 && profiles.allSatisfy { action, profile in
             isSafeActionIdentifier(action) &&
             ["local", "codex", "claude"].contains(profile.provider) &&
             isSafeModelIdentifier(profile.model) &&
@@ -21055,6 +21057,8 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
             available: codex.models.map { .init(slug: $0.slug, supportedEfforts: $0.supportedEfforts, priority: $0.priority) },
             quotaExcluded: codex.quotaExcludedModels.map { .init(slug: $0.slug, supportedEfforts: $0.supportedEfforts, priority: $0.priority) })
         input.codexModels = shaped.models
+        let profiledCodex = Set(input.profiles.filter { $0.provider == "codex" }.map(\.model))
+        input.unprofiledNativeModels["codex"] = Array(Set(codex.nativeModelIDs).subtracting(profiledCodex))
         input.codexQuotaExhaustedModels = shaped.quotaExhausted
         input.codexQuota = codex.quotaSnapshot
     }
@@ -21066,6 +21070,13 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         // configured name (alias and resolved ID of one row share a rank).
         let native = ClaudeInventoryCache.shared.models(workspace: host.workspace, maxAge: 600)
         let ranks = native.map(ModelAvailability.nativeRowRanks) ?? [:]
+        if let native {
+            let profiledNames = Set(input.profiles.filter { $0.provider == "claude" }.map(\.model))
+            let covered = Set(native.filter { profiledNames.contains($0.model) }.compactMap { ranks[$0.model] })
+            input.unprofiledNativeModels["claude"] = Array(Set(native.filter {
+                ranks[$0.model].map { !covered.contains($0) } ?? true
+            }.map(\.invocation)))
+        }
         input.claudeModels = (native.map { ModelAvailability.inventoryOrdered(claude, native: $0.map(\.model)) } ?? claude)
             .map { .init(model: $0.model, supportedEfforts: $0.supportedEfforts, nativeRank: ranks[$0.model]) }
     }
@@ -22746,6 +22757,9 @@ func effortlessRoutingSelfTest() throws {
                          ("an unknown provider", profile("gpt", "gpt-6-luna", "low"))] {
         try check(!RuntimeConfig.validExecutionProfiles(production.merging(["x_bad": bad]) { _, n in n }), label + " is refused")
     }
+    let capacityProfiles = Dictionary(uniqueKeysWithValues: (0..<256).map { ("fixture_\($0)", profile("codex", "gpt-6-luna", "low")) })
+    try check(RuntimeConfig.validExecutionProfiles(capacityProfiles), "256 profiles load")
+    try check(!RuntimeConfig.validExecutionProfiles(capacityProfiles.merging(["fixture_over": profile("codex", "gpt-6-luna", "low")]) { _, n in n }), "257 profiles rejected")
     try check(!RuntimeConfig.validExecutionProfiles([:]), "an empty profile set is refused")
     let contract = ExecutorContract(version: "fixture", sha256: String(repeating: "0", count: 64), directives: ["fixture"])
     let config = RuntimeConfig(apiURL: "https://example.com", ticketVerifyingKeyRaw: String(repeating: "A", count: 43),

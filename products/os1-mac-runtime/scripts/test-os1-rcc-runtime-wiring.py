@@ -1380,22 +1380,28 @@ def string_set(text, start):
     return set(re.findall(r"['\"]([a-z0-9_.\-]+)['\"]", body))
 
 
+check("const MAX_LAW_CANDIDATES = 1024" in RUNTIME and "options.slice(0, MAX_LAW_CANDIDATES)" not in RUNTIME and
+      "public static let maximumCandidates = 1024" in BUILDER and "value.candidates.count <= 1024" in TICKET_CONTRACT,
+      "client catalogs and law evaluator preserve all 1024 rows")
+check("quota_evidence" in RUNTIME and "quota_evidence" in TICKET_CONTRACT and "quota_evidence" in BUILDER and
+      "input.unprofiledNativeModels[\"claude\"]" in MAIN,
+      "bind-time quota origin and coverage-only raw native inventory are wired")
 JS_REASONS = string_set(RUNTIME, "const EXCLUSION_REASONS = new Set([")
 SWIFT_REASONS = string_set(TICKET_CONTRACT, "public static let reasons: Set<String> = [")
 # Owner order 2026-11-05: probes_deferred, a host build bound without its
 # provider probes (a zero-model first reading); Core binds the full catalog
 # before it plans anything but that local answer.
 check(JS_REASONS == SWIFT_REASONS and "unclassified_model" in JS_REASONS and "probes_deferred" in JS_REASONS and
-      len(JS_REASONS) == 14,
+      len(JS_REASONS) == 16 and {"unprofiled_native_model", "quota_evidence_expired"} <= JS_REASONS,
       "JS EXCLUSION_REASONS and Swift Exclusion.reasons are the same set (K14)")
 check(string_set(RUNTIME, "const INFORMATIONAL_EXCLUSIONS = new Set([") ==
-      string_set(TICKET_CONTRACT, "public static let informational: Set<String> = [") == {"unclassified_model"},
+      string_set(TICKET_CONTRACT, "public static let informational: Set<String> = [") == {"unclassified_model", "unprofiled_native_model"},
       "the informational reason subset is the same on both sides (K14)")
 check("(catalog.exclusions === undefined || validInformationalExclusions(catalog))" in RUNTIME and
       "(catalog.exclusions ?? []).some(item => !INFORMATIONAL_EXCLUSIONS.has(item.reason))" in RUNTIME and
       "value.exclusions?.contains(where: { !Exclusion.informational.contains($0.reason) }) == true" in TICKET_CONTRACT and
-      "for exclusion in exclusions where Exclusion.informational.contains(exclusion.reason)" in TICKET_CONTRACT,
-      "an informational exclusion needs a tier-less offered row and never explains an empty catalog, on both sides (K14)")
+      'for exclusion in exclusions where exclusion.reason == "unclassified_model"' in TICKET_CONTRACT,
+      "unclassified requires offered tier-less rows; neither coverage flag explains an empty catalog")
 tier_names = set(re.findall(r'"([^"]+)"\s*:\s*\.', table))
 known_untiered = set(re.findall(r'"([^"]+)"', section(TIERS, "public static let knownUntiered: Set<String> = [", "]")))
 # Evidence 20261116 (owner order 2026-11-16): gpt-6.1-terra is signed (six

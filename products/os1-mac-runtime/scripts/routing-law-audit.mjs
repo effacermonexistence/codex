@@ -67,6 +67,14 @@ import {armsOf, headroomOf, POOL_UNIT} from './routing-law-replay.mjs';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const core = await import(pathToFileURL(join(ROOT, 'Resources/openclaw-os1-bridge/rcc-runtime.mjs')).href);
 const {routingLawTable, lawRowRate, lawKappa, lawScreenPFail, lawScreenPriorMean, lawEvidence, ROUTING_LAW_TABLE_SHA256} = core;
+export function readLawLedger(path) {
+  const stateDir = dirname(dirname(path));
+  return readFileSync(path, 'utf8').split('\n').filter(Boolean).map(line => {
+    try { const record = JSON.parse(line); return JSON.stringify({...record,
+      ...(record.law ? {law: core.readLawReceipt(record.law, stateDir)} : {})}); }
+    catch { return line; }
+  }).join('\n');
+}
 const POLICY = JSON.parse(readFileSync(join(ROOT, 'scripts/routing-law-policy.json'), 'utf8'));
 const VOI = POLICY.value_of_information;
 const sha = text => createHash('sha256').update(text).digest('hex');
@@ -835,7 +843,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const json = path => JSON.parse(readFileSync(path, 'utf8'));
   if (command === 'plan') {
     const now = o.now ? Date.parse(o.now) : Date.now();
-    const traffic = trafficRate(o.ledger ? readFileSync(o.ledger, 'utf8') : '');
+    const traffic = trafficRate(o.ledger ? readLawLedger(o.ledger) : '');
     const sensitivity = o.sensitivity ? json(o.sensitivity) : null;
     const history = o.history ? json(o.history) : null;
     const args = {catalogs: json(o.catalogs), intents: o.intents ? json(o.intents) : {}, headroom: headroomOf(o), traffic, now,

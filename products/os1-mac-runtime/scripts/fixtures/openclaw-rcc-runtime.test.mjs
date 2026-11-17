@@ -982,18 +982,18 @@ test('refreshes 120s-style catalog TTL before dependent dispatch and rejects cha
   assert.equal(held.state, 'held'); assert.equal(held.error, 'candidate_configuration_changed');
 });
 
-test('256-candidate catalog preserves latest tail ID; 257 never reaches planner or executor', async t => {
+test('1024-candidate catalog preserves latest tail ID; 1025 never reaches planner or executor', async t => {
   const dir = await fixture(t), request = task(dir, 'Use the exact latest eligible candidate');
-  const rows = Array.from({length: 256}, (_, index) => candidate(`cfg-${index}`));
+  const rows = Array.from({length: 1024}, (_, index) => candidate(`cfg-${index}`));
   let planned = 0, executed = 0;
   const runtime = await createRCCRuntime({stateDir: join(dir, 'accepted'),
     catalog: async value => catalog(value, rows),
     plan: async ({catalog: full}) => {
-      planned++; assert.equal(full.candidates.length, 256);
-      assert.equal(full.candidates[255].id, 'cfg-255');
-      return plan(request, [node('one', 'cfg-255')]);
+      planned++; assert.equal(full.candidates.length, 1024);
+      assert.equal(full.candidates[1023].id, 'cfg-1023');
+      return plan(request, [node('one', 'cfg-1023')]);
     },
-    execute: async ticket => { executed++; assert.equal(ticket.candidate_id, 'cfg-255');
+    execute: async ticket => { executed++; assert.equal(ticket.candidate_id, 'cfg-1023');
       return execution(ticket); }, verifyTask: taskVerdict});
   t.after(async () => { await runtime.close(); });
   await runtime.submit(request);
@@ -1002,7 +1002,7 @@ test('256-candidate catalog preserves latest tail ID; 257 never reaches planner 
 
   const tooMany = task(dir, 'Reject over-cap catalog without truncation');
   const rejected = await createRCCRuntime({stateDir: join(dir, 'rejected'),
-    catalog: async value => catalog(value, [...rows, candidate('cfg-256')]),
+    catalog: async value => catalog(value, [...rows, candidate('cfg-1024')]),
     plan: async () => { throw Error('must not plan truncated rows'); },
     execute: async () => { throw Error('must not execute truncated rows'); }});
   t.after(async () => { await rejected.close(); });

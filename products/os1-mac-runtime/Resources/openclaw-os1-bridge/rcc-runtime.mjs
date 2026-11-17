@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { constants } from 'node:fs';
 import { chmod, lstat, mkdir, open } from 'node:fs/promises';
 import { closeSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync,
-  realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+  realpathSync, readdirSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { tmpdir, uptime } from 'node:os';
 import { validateLocalUsageEvent, summarizeTaskResources, localModelID, isLocalModelID } from './resource-usage.mjs';
@@ -63,7 +63,7 @@ import { LOCAL_MODEL as LOCAL_WORKER_MODEL } from './resource-usage.mjs';
 const EXCLUSION_PROVIDERS = new Set(['codex', 'claude']);
 const EXCLUSION_REASONS = new Set(['signed_out', 'non_subscription', 'model_unavailable', 'quota_zero',
   'capacity_zero', 'codex_hidden', 'effort_requires_explicit_request', 'explicit_constraint_unavailable',
-  'chat_gate_refused', 'gpt_dropped', 'quota_backoff', 'reference_unavailable', 'unclassified_model',
+  'chat_gate_refused', 'gpt_dropped', 'quota_backoff', 'reference_unavailable', 'unclassified_model', 'unprofiled_native_model', 'quota_evidence_expired',
   // Owner order 2026-11-05: a host build bound without its provider probes
   // (Swift RCCNativeCatalogBuilder.defersProviderProbes): catalogProbesDeferred.
   'probes_deferred']);
@@ -80,7 +80,7 @@ export function catalogProbesDeferred(catalog) {
 // reference keeps running, so it grants or withholds no reference, never
 // explains an empty catalog, and marks each model-backed delivery
 // `reference_review_required` (publicSnapshot).
-const INFORMATIONAL_EXCLUSIONS = new Set(['unclassified_model']);
+const INFORMATIONAL_EXCLUSIONS = new Set(['unclassified_model', 'unprofiled_native_model']);
 export const REFERENCE_REVIEW_REASON = 'reference_review_required';
 // The one typed execution reason that lets a started backend process count as
 // a verified no-effect attempt: the provider's own stream proved a quota
@@ -288,7 +288,7 @@ const LAW_READING_VALUES = Object.freeze({task_type: new Set(['chat', 'explain',
   // self_test or other only.
   intent: new Set(['self_test', 'check_in', 'other'])});
 const LAW_READER = /^(?:none|local_llm:[a-z0-9][a-z0-9._:-]{0,63})$/;
-const MAX_LAW_CANDIDATES = 64;
+const MAX_LAW_CANDIDATES = 1024;
 // The request profile (catalog request_profile, Swift RequestProfile).
 const REQUEST_PROFILE_POLICY = 'host_profile_v1';
 const PROFILE_ANSWER_KINDS = new Set(['answer_only', 'work', 'unknown']);
@@ -412,7 +412,7 @@ const STAGE_DENIALS = new Set(['source_authority_missing', 'source_changed_or_un
   'staging_intent_busy', 'protected_gate_changed']);
 const GIT_HEAD = /^[a-f0-9]{40}$/;
 const MAX_TASK_BYTES = 1_000_000;
-const MAX_CATALOG_BYTES = 1_000_000;
+const MAX_CATALOG_BYTES = 8_388_608;
 const MAX_OUTPUT_BYTES = 256_000;
 const MAX_NATIVE_SUMMARY_BYTES = 512_000;
 const MAX_PUBLIC_WIRE_BYTES = 8_388_608;
@@ -746,7 +746,61 @@ function validateTask(task, {allowCoreRouting = false} = {}) {
 
 /** The one dispatch rule. Returns null when the row may be dispatched now,
  * otherwise the exact hold/failure code _candidate has always used. */
+function validQuotaEvidence(q) {
+  return keysWithin(q, ['observed_at_ms', 'observed_remaining_fraction', 'fresh_until_ms', 'retention_until_ms'], ['reset_at_ms', 'capacity_fraction', 'limiting_reset_at_ms']) &&
+    (q.capacity_fraction === undefined || Number.isFinite(q.capacity_fraction) && q.capacity_fraction >= 0 && q.capacity_fraction <= 1) &&
+    (q.limiting_reset_at_ms == null || Number.isSafeInteger(q.limiting_reset_at_ms) && q.limiting_reset_at_ms > q.observed_at_ms) &&
+    Number.isSafeInteger(q.observed_at_ms) && q.observed_at_ms > 0 &&
+    Number.isFinite(q.observed_remaining_fraction) && q.observed_remaining_fraction >= 0 && q.observed_remaining_fraction <= 1 &&
+    q.fresh_until_ms === q.observed_at_ms + 120000 && q.retention_until_ms === q.observed_at_ms + 600000 &&
+    (q.reset_at_ms == null || Number.isSafeInteger(q.reset_at_ms) && q.reset_at_ms > q.observed_at_ms);
+}
+/** Mirror QuotaSnapshot.estimate at the decision clock. Legacy rows retain
+ * their exact original expiry semantics. Never extend availability/auth. */
+export function quotaAt(candidate, now) {
+  const q = candidate.quota_evidence;
+  if (q === undefined) return {remaining: candidate.quota_remaining_fraction,
+    observed: candidate.quota_observed_at_ms, until: candidate.quota_valid_until_ms, basis: 'legacy'};
+  if (!validQuotaEvidence(q) || q.observed_at_ms > now) return {remaining: null, observed: null, until: null, basis: 'unknown'};
+  if (now > q.retention_until_ms || q.reset_at_ms != null && now >= q.reset_at_ms)
+    return {remaining: null, observed: null, until: null, basis: 'quota_evidence_expired'};
+  const fresh = now <= q.fresh_until_ms;
+  const remaining = fresh || q.observed_remaining_fraction === 0 ? q.observed_remaining_fraction :
+    q.observed_remaining_fraction - .02 * (now - q.observed_at_ms) / 60000;
+  if (!fresh && remaining !== 0 && remaining <= .05) return {remaining: null, observed: null, until: null, basis: 'unknown'};
+  return {remaining, observed: q.observed_at_ms, until: fresh ? q.fresh_until_ms : Math.min(q.retention_until_ms, q.reset_at_ms ?? Infinity),
+    basis: fresh ? 'fresh' : 'retained_estimate'};
+}
+export function quotaCandidateAt(candidate, now) {
+  if (candidate.quota_evidence === undefined) return candidate;
+  const q = quotaAt(candidate, now);
+  return {...candidate, quota_remaining_fraction: q.remaining, quota_observed_at_ms: q.observed, quota_valid_until_ms: q.until};
+}
+/** Refresh only quota-derived rank state; within-pool native order is stable.
+ * Same score formula as the host (share * remaining / max(hours,1)). */
+export function quotaCatalogAt(catalog, now) {
+  const candidates = catalog.candidates.map(c => quotaCandidateAt(c, now));
+  if (!candidates.some(c => c.quota_evidence?.capacity_fraction !== undefined)) return {...catalog, candidates};
+  const scores = {...catalog.quota_scores}, pools = new Map();
+  for (const c of candidates) {
+    const q = c.quota_evidence;
+    if (q?.capacity_fraction === undefined) continue;
+    const remaining = c.quota_remaining_fraction;
+    const hours = q.limiting_reset_at_ms == null ? 168 : Math.max(0, (q.limiting_reset_at_ms - now) / 3600000);
+    const score = remaining == null ? null : q.capacity_fraction * remaining / Math.max(hours, 1);
+    if (score === null) delete scores[c.model]; else scores[c.model] = Math.round(Math.min(score, 1) * 1e9);
+    if (!pools.has(c.quota_pool)) pools.set(c.quota_pool, score);
+  }
+  const order = [...pools].sort(([a,x],[b,y]) => (x === null) - (y === null) || (x != null && y != null ? y-x : 0) ||
+    (a === 'openai_codex' ? -1 : b === 'openai_codex' ? 1 : 0)).map(([p]) => p);
+  const rank = c => {const i=order.indexOf(c.quota_pool);return i < 0 ? order.length : i;};
+  candidates.sort((a,b) => rank(a)-rank(b));
+  return {...catalog, candidates, quota_scores: scores};
+}
 function dispatchFailure(candidate, task, now) {
+  const quota = quotaAt(candidate, now);
+  if (quota.basis === 'quota_evidence_expired') return quota.basis;
+  candidate = quotaCandidateAt(candidate, now);
   // Telemetry observed after `now` (a future-dated row) is no observation yet.
   if (!(candidate.availability === 'available' && candidate.availability_observed_at_ms <= now &&
       candidate.availability_valid_until_ms > now))
@@ -754,7 +808,8 @@ function dispatchFailure(candidate, task, now) {
   if (candidate.quality_state === 'mismatch') return 'candidate_quality_mismatch';
   if (candidate.quota_pool !== 'none' && !(candidate.quota_pool !== 'unknown' &&
       candidate.quota_remaining_fraction !== null && candidate.quota_remaining_fraction > 0 &&
-      candidate.quota_observed_at_ms <= now && candidate.quota_valid_until_ms > now))
+      candidate.quota_observed_at_ms <= now && (candidate.quota_evidence === undefined ?
+        candidate.quota_valid_until_ms > now : candidate.quota_valid_until_ms >= now)))
     return 'candidate_quota_unknown_or_exhausted';
   if ((task?.budget?.max_cost_units ?? null) !== null && candidate.estimated_cost_units === null)
     return 'candidate_cost_unknown';
@@ -4052,6 +4107,7 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
                             referenceOnly = false, preferPool = null, verifierRegistry = null,
                             descentPolicy = null, headroom = null, planNodes = 1, deepPolicy = DEEP_POLICY,
                             lawLearned = null} = {}) {
+  catalog = quotaCatalogAt(catalog, now);
   const explicitRoute = explicitRouteOf(node, task, catalog);
   if (explicitRoute?.surface === 'local') return localRouteCandidate(node, task, catalog, now, {avoidIDs});
   const intent = explicitRoute ? explicitRoute.intent : routingIntent(catalog);
@@ -4249,10 +4305,13 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
     // remaining share of the pool's dispatchable rows with the whole window
     // ahead. Every draw on a pool is priced at its rate.
     const rates = new Map();
+    const remainingCache = new Map();
     const remainingOf = pool => {
+      if (remainingCache.has(pool)) return remainingCache.get(pool);
       const shares = catalog.candidates.filter(c => c.quota_pool === pool && dispatchable(c, task, now) &&
         typeof c.quota_remaining_fraction === 'number').map(c => c.quota_remaining_fraction);
-      return shares.length ? Math.min(...shares) : null;
+      const value = shares.length ? Math.min(...shares) : null;
+      remainingCache.set(pool, value); return value;
     };
     const rateOf = candidate => {
       if (!rates.has(candidate.id)) rates.set(candidate.id, lawRowRate(catalog, table, candidate, now, remainingOf(candidate.quota_pool)));
@@ -4369,7 +4428,8 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
       return {...evidence, form: 'none', gap: false, ledger_excess: excess,
         tiers: [...evidence.tiers, ['ledger', 'fail', 'ledger:+' + Math.round(excess * 10000) / 100]]};
     };
-    const evaluated = options.slice(0, MAX_LAW_CANDIDATES).map(option => {
+    assert(options.length <= MAX_LAW_CANDIDATES, 'law_candidate_bound_exceeded');
+    const evaluated = options.map(option => {
       const candidate = option.row.candidate, key = lawKey(candidate);
       // Build 448 (DESIGN-8 step 2): the local row is admissible only by (a) a
       // deterministic family verifier or (c) a passed parity audit; otherwise
@@ -4570,6 +4630,21 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
         ...(pick && Number.isFinite(pick.evidence.expected_admission) && pick.evidence.expected_admission !== pick.evidence.expected ?
           {expected_admission: pick.evidence.expected_admission} : {}),
         ...(pick && Array.isArray(pick.evidence.top) ? {expected_top: pick.evidence.top} : {})}} : {}),
+      bind_exclusions: (() => {
+        const counts = new Map();
+        const evaluatedIDs = new Set(evaluated.map(x => x.candidate.id));
+        for (const c of catalog.candidates) {
+          if (evaluatedIDs.has(c.id)) continue;
+          const reason = dispatchFailure(c, task, now) ?? (avoidIDs.includes(c.id) ? 'avoided_candidate' :
+            c.scope !== node.scope ? 'scope_not_selected' : 'route_not_admitted');
+          const key = c.quota_pool + ':' + reason;
+          const old = counts.get(key) ?? {pool: c.quota_pool, reason, count: 0}; old.count++; counts.set(key, old);
+        }
+        return [...counts.values()];
+      })(),
+      quota_evidence: Object.fromEntries([...new Set(catalog.candidates.map(c => c.quota_pool))].map(pool =>
+        [pool, [...new Set(catalog.candidates.filter(c => c.quota_pool === pool && c.quota_evidence !== undefined)
+          .map(c => quotaAt(c, now).basis))].sort()])),
       quota_exclusions: Object.fromEntries(evaluated.filter(item => item.excluded === 'unpriced')
         .map(item => [item.key, rateOf(item.candidate).basis])),
       argmin: pick?.key ?? null, argmin_quota: argminQuota, eq: round6(pick?.eq ?? null), rates: receiptRates,
@@ -4598,7 +4673,7 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
           const longest = general.length ? Math.max(...general.map(w => w.window_minutes)) : 10080;
           const scoped = b && windows.some(w => w.applies_to?.includes(item.candidate.model) &&
             (w.bucket ?? 'model/' + w.window_minutes) === b.bucket);
-          return b && (scoped || b.minutes !== longest) ? [b.bucket] : [];
+          return b ? [b.bucket] : [];
         })()]),
       // Build 448: the REVAS check a verified start of the local row was
       // priced with (DESIGN-8 step 5), when one was.
@@ -5509,6 +5584,104 @@ export function admitLivePlannerPlan(compiled, task, catalog, capability, now = 
  * it fails closed (no evidence) on anything it cannot read safely: a torn or
  * foreign line, a missing, invalid or overflowed failure index. Synchronous:
  * callers catch every error. */
+// Candidate receipt sidecars: metadata only, content-addressed, no arbitrary
+// paths. Separate from native output receipts. Bounded to 128 files / 64 MiB /
+// 30 days; each file <= 4 MiB. Only this namespace's hash files are collected.
+const LAW_SIDE_DIRECTORY = 'law-candidates';
+const LAW_SIDE_MAX_BYTES = 4 * 1024 * 1024;
+function lawSideDirectory(stateDir, create = false) {
+  const root = lstatSync(stateDir);
+  assert(root.isDirectory() && !root.isSymbolicLink() && root.uid === process.getuid() &&
+    (root.mode & 0o077) === 0, 'law_side_root_invalid');
+  const dir = join(stateDir, LAW_SIDE_DIRECTORY);
+  if (create) { try { mkdirSync(dir, {mode: 0o700}); } catch (e) { if (e.code !== 'EEXIST') throw e; } }
+  const st = lstatSync(dir);
+  assert(st.isDirectory() && !st.isSymbolicLink() && st.uid === process.getuid() && (st.mode & 0o077) === 0, 'law_side_directory_invalid');
+  return dir;
+}
+function readLawSide(stateDir, hash) {
+  assert(HASH.test(hash), 'law_side_hash_invalid');
+  const path = join(lawSideDirectory(stateDir), hash + '.json');
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const st = fstatSync(fd);
+    assert(st.isFile() && st.uid === process.getuid() && st.nlink === 1 && (st.mode & 0o777) === 0o600 &&
+      st.size > 0 && st.size <= LAW_SIDE_MAX_BYTES, 'law_side_file_invalid');
+    const bytes = readFileSync(fd);
+    assert(bytes.length === st.size && sha(bytes) === hash, 'law_side_digest_mismatch');
+    return JSON.parse(bytes.toString('utf8'));
+  } finally { closeSync(fd); }
+}
+function writeLawSide(stateDir, law) {
+  const bytes = Buffer.from(stable(law));
+  assert(bytes.length <= LAW_SIDE_MAX_BYTES, 'law_side_oversize');
+  const hash = sha(bytes), dir = lawSideDirectory(stateDir, true), path = join(dir, hash + '.json');
+  // Reject links/hardlinks/foreign entries; never follow or remove them.
+  const files = readdirSync(dir).filter(n => /^[a-f0-9]{64}\.json$/.test(n)).map(name => {
+    const st = lstatSync(join(dir, name));
+    assert(st.isFile() && !st.isSymbolicLink() && st.nlink === 1 && st.uid === process.getuid() &&
+      (st.mode & 0o777) === 0o600, 'law_side_entry_invalid');
+    return {name, size: st.size, at: st.mtimeMs};
+  }).sort((a,b) => a.at - b.at || a.name.localeCompare(b.name));
+  let count = files.length, size = files.reduce((n,f) => n + f.size, 0);
+  const existing = files.find(f => f.name === hash + '.json');
+  for (const f of files) {
+    if (f === existing) continue;
+    if (f.at >= Date.now() - 30 * 86400000 && count + (existing ? 0 : 1) <= 128 && size + (existing ? 0 : bytes.length) <= 64 * 1024 * 1024) continue;
+    unlinkSync(join(dir, f.name)); count--; size -= f.size;
+  }
+  if (existing) readLawSide(stateDir, hash);
+  else {
+    const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    try { fchmodSync(fd, 0o600); let offset = 0;
+      while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+  }
+  return {sha256: hash, bytes: bytes.length, file: LAW_SIDE_DIRECTORY + '/' + hash + '.json'};
+}
+const lawCandidateParts = row => {
+  const key = row[0], colon = key.indexOf(':'), at = key.lastIndexOf('@');
+  const surface = key.slice(0, colon);
+  return {pool: surface === 'codex' ? 'openai_codex' : surface.startsWith('claude') ? 'anthropic_shared' : 'none',
+    model: key.slice(colon + 1, at), effort: key.slice(at + 1)};
+};
+/** Counts are complete even for adversarial model IDs. Large model-name
+ * dictionaries use first-occurrence indices in the hashed canonical list;
+ * their count vector is <= 2049 bytes for <= 1024 rows (no omitted counts). */
+export function compactLawReceipt(law, stateDir) {
+  if (!Array.isArray(law?.candidates)) return law;
+  const full = law.candidates, counts = {pool: {}, model: {}, effort: {}};
+  for (const row of full) for (const [axis, key] of Object.entries(lawCandidateParts(row))) counts[axis][key] = (counts[axis][key] ?? 0) + 1;
+  const bounded = Object.fromEntries(Object.entries(counts).map(([axis, values]) => {
+    const entries = Object.entries(values);
+    return [axis, axis === 'model' && Buffer.byteLength(stable(values)) > 1200 ?
+      {encoding: 'canonical_first_occurrence', counts: entries.map(([,n]) => n), distinct: entries.length} :
+      {encoding: 'named', counts: values, distinct: entries.length}];
+  }));
+  const boundIndex = full.findIndex(r => r[0] === law.argmin && r[4] === null && r[3] === law.eq);
+  const competitors = full.map((r,i) => ({r,i})).filter(({r,i}) => i !== boundIndex && r[4] === null && Number.isFinite(r[3]))
+    .sort((a,b) => a.r[3] - b.r[3] || a.i - b.i).slice(0,5).map(({r}) => ({...lawCandidateParts(r), eq: r[3],
+      binding_window: r[5] ?? law.rates?.[lawCandidateParts(r).pool]?.binding?.bucket ?? null}));
+  let side;
+  try { side = {...writeLawSide(stateDir, law), status: 'stored'}; }
+  catch { side = {status: 'unavailable'}; }
+  return {...law, candidates: null, candidates_digest: {schema: 1, count: full.length,
+    sha256: sha(Buffer.from(stable(full))), counts: bounded, nearest_competitors: competitors, side_file: side}};
+}
+/** Readers preserve the digest when side evidence aged out or failed integrity;
+ * they never substitute another file or silently claim complete evidence. */
+export function readLawReceipt(law, stateDir) {
+  if (Array.isArray(law?.candidates) || !law?.candidates_digest) return law;
+  const d = law.candidates_digest;
+  try {
+    const full = readLawSide(stateDir, d.side_file?.sha256);
+    assert(Array.isArray(full.candidates) && full.candidates.length === d.count &&
+      sha(Buffer.from(stable(full.candidates))) === d.sha256 && full.argmin === law.argmin, 'law_side_candidates_mismatch');
+    return {...full, candidates_digest: d, candidates_evidence: 'verified_side_file'};
+  } catch { return {...law, candidates_evidence: 'side_file_unavailable_or_invalid'}; }
+}
+
 export function openRoutingLedger(stateDir, {maxBytes = MAX_LEDGER_BYTES} = {}) {
   assert(typeof stateDir === 'string' && isAbsolute(stateDir) &&
     int(maxBytes, MAX_LEDGER_RECORD_BYTES, MAX_LEDGER_BYTES), 'routing_ledger_invalid');
@@ -5741,7 +5914,8 @@ export function openRoutingLedger(stateDir, {maxBytes = MAX_LEDGER_BYTES} = {}) 
       for (const line of list) {
         let record = null;
         try { record = line ? JSON.parse(line) : null; } catch { continue; }
-        if (plain(record) && record.schema === 1 && record.task_id === taskID) out.push(record);
+        if (plain(record) && record.schema === 1 && record.task_id === taskID)
+          out.push({...record, ...(record.law ? {law: readLawReceipt(record.law, stateDir)} : {})});
       }
     }
     return out;
@@ -5819,13 +5993,13 @@ function exactConfig(candidate) {
  * P needs a tiered catalog (model_tiers) that offers a P row whose model has no
  * tier. So it can never stand alone in an empty catalog. */
 function validInformationalExclusions(catalog) {
-  return catalog.exclusions.every(item => !INFORMATIONAL_EXCLUSIONS.has(item.reason) ||
+  return catalog.exclusions.every(item => item.reason !== 'unclassified_model' ||
     (plain(catalog.model_tiers) && catalog.candidates.some(c => plain(c) &&
       providerOfPool(c.quota_pool) === item.provider && !Object.hasOwn(catalog.model_tiers, c.model))));
 }
 /** K14: whether this catalog offers an unclassified model. */
 function referenceReviewRequired(catalog) {
-  return Array.isArray(catalog?.exclusions) && catalog.exclusions.some(item => item?.reason === 'unclassified_model');
+  return Array.isArray(catalog?.exclusions) && catalog.exclusions.some(item => INFORMATIONAL_EXCLUSIONS.has(item?.reason));
 }
 /** K14: `reason` with one `reference_review_required` segment appended
  * (idempotent), within the 1 KiB public reason bound: trailing diagnostic
@@ -5848,7 +6022,11 @@ export function referenceReviewReason(reason) {
 }
 function validExclusions(exclusions) {
   return Array.isArray(exclusions) && exclusions.length > 0 && exclusions.length <= 32 &&
-    exclusions.every(item => keys(item, ['provider', 'reason', 'count']) &&
+    exclusions.every(item => keysWithin(item, ['provider', 'reason', 'count'], ['models']) &&
+      (item.models === undefined ? item.reason !== 'unprofiled_native_model' :
+        INFORMATIONAL_EXCLUSIONS.has(item.reason) && Array.isArray(item.models) && item.models.length > 0 &&
+        item.models.length <= 32 && item.models.length <= item.count && new Set(item.models).size === item.models.length &&
+        item.models.every(m => typeof m === 'string' && /^[a-z0-9][a-z0-9._-]{0,127}(?![\s\S])/.test(m))) &&
       EXCLUSION_PROVIDERS.has(item.provider) && EXCLUSION_REASONS.has(item.reason) &&
       int(item.count, 1, 10_000)) &&
     new Set(exclusions.map(item => `${item.provider}\0${item.reason}`)).size === exclusions.length;
@@ -6172,7 +6350,7 @@ function validClassCertificates(certificates, cls) {
     typeof certificate.format_check === 'string' && FORMAT_CHECK.test(certificate.format_check) &&
     typeof certificate.measurement_sha256 === 'string' && HASH.test(certificate.measurement_sha256);
 }
-function validateCatalog(catalog, task) {
+export function validateCatalog(catalog, task) {
   const required = ['schema', 'task_id', 'request_sha256', 'candidates'];
   const optional = ['exclusions', 'routing_intent', 'routing_intent_v2', 'model_tiers', 'explicit_route_intents', 'quota_scores',
     'native_reference_efforts', 'owner_scope', 'chat_lane_eligible', 'request_class', 'task_contract',
@@ -6181,7 +6359,7 @@ function validateCatalog(catalog, task) {
     Object.keys(catalog).every(key => required.includes(key) || optional.includes(key)) &&
     catalog.schema === 1 && catalog.task_id === task.task_id &&
     catalog.request_sha256 === task.request_sha256 && Array.isArray(catalog.candidates) &&
-    catalog.candidates.length <= 256 &&
+    catalog.candidates.length <= MAX_LAW_CANDIDATES &&
     (catalog.exclusions === undefined || validExclusions(catalog.exclusions)) &&
     (catalog.routing_intent === undefined || validRoutingIntent(catalog.routing_intent)) &&
     (task.routing_intent_policy_version == null ? catalog.routing_intent_v2 === undefined :
@@ -6207,11 +6385,13 @@ function validateCatalog(catalog, task) {
       [...new Set(catalog.exclusions.map(item => item.reason))].sort().join(','));
   const ids = new Set();
   for (const c of catalog.candidates) {
-    assert(keys(c, ['id', 'surface', 'transport', 'account_id', 'model', 'effort', 'tools', 'scope',
+    assert(keysWithin(c, ['id', 'surface', 'transport', 'account_id', 'model', 'effort', 'tools', 'scope',
       'permission_profile', 'quota_pool', 'allowed_paths', 'configuration_sha256',
       'availability', 'availability_observed_at_ms', 'availability_valid_until_ms',
       'quota_remaining_fraction', 'quota_observed_at_ms', 'quota_valid_until_ms',
-      'quality_state', 'estimated_cost_units']), 'candidate_shape_invalid');
+      'quality_state', 'estimated_cost_units'], ['quota_evidence']), 'candidate_shape_invalid');
+    assert(c.quota_evidence === undefined || validQuotaEvidence(c.quota_evidence) &&
+      !['none', 'unknown'].includes(c.quota_pool), 'candidate_quota_evidence_invalid');
     assert(ID.test(c.id) && !ids.has(c.id) && SURFACES.has(c.surface) && TRANSPORTS.has(c.transport) &&
       boundedText(c.account_id, 256) && boundedText(c.model, 256) && EFFORTS.has(c.effort) &&
       Array.isArray(c.tools) && c.tools.length <= 64 && c.tools.every(x => boundedText(x, 128)) &&
@@ -9251,10 +9431,7 @@ class RCCRuntime {
       const now = boundAt;
       const runnable = route => catalog.candidates.some(candidate => candidate.surface === route.surface &&
           (route.surface !== 'local' || localWorkerRow(candidate)) &&
-          candidate.availability === 'available' && candidate.availability_valid_until_ms > now &&
-          candidate.quality_state !== 'mismatch' &&
-          (candidate.quota_pool === 'none' || (candidate.quota_pool !== 'unknown' &&
-            candidate.quota_remaining_fraction > 0 && candidate.quota_valid_until_ms > now)));
+          dispatchable(candidate, task, now));
       // Name the host's recorded exclusion reasons for that provider, so a
       // capacity, sign-in or quota exclusion is visible.
       const reasons = route => {
@@ -9496,7 +9673,7 @@ class RCCRuntime {
     assert(candidate, 'candidate_missing');
     const failure = dispatchFailure(candidate, task, Date.now());
     if (failure !== null) throw new RCCRuntimeError(failure);
-    return candidate;
+    return quotaCandidateAt(candidate, Date.now());
   }
   /** Bounded SQLite resource probe; never a model/catalog call. An uncertain
    * member reaches the authoritative reservation check so it holds, not spins. */
@@ -11076,7 +11253,15 @@ class RCCRuntime {
     // Build 447: a law receipt too large for one record keeps its decision
     // (family, argmin, E[Q]) and drops the per-candidate list.
     if (record.law && Buffer.byteLength(stable(record)) + 1 > MAX_LEDGER_RECORD_BYTES)
-      record.law = {...record.law, candidates: null, candidates_dropped: true};
+      record.law = compactLawReceipt(record.law, this.stateDir);
+    // Rare adversarial labels/hypothesis metadata: the complete law is in the
+    // same side file. Keep decision + digest + exclusions inside the wire cap.
+    if (record.law && Buffer.byteLength(stable(record)) + 1 > MAX_LEDGER_RECORD_BYTES) {
+      const law = record.law;
+      record.law = Object.fromEntries(['schema', 'policy', 'table', 'family', 'band', 'shape', 'argmin', 'eq',
+        'candidates_digest', 'bind_exclusions', 'quota_evidence'].filter(k => Object.hasOwn(law, k)).map(k => [k, law[k]]));
+      record.law.candidates = null; record.law.metadata_in_side_file = true;
+    }
     return record;
   }
   /** K9: the delivery-basis fields of a record whose route this build fixed

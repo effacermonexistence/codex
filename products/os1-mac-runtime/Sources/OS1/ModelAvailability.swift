@@ -763,6 +763,7 @@ enum ModelAvailability {
         let source = notes.isEmpty ? catalog.source : catalog.source + " · " + notes.joined(separator: "; ")
         return ActiveCodexCatalog(models: catalog.models, source: source, quotaResetsAt: quotaResetsAt,
                                   quotaWindow: quotaWindow, quotaSnapshot: quotaSnapshot, providerAccountKey: ProviderPlan.codexAccountKey(rateLimits: metadata.rateLimits, account: metadata.account),
-                                  providerUserKey: ProviderPlan.codexIdentityKeys(rateLimits: metadata.rateLimits, account: metadata.account).user, quotaExcludedModels: quotaExcluded)
+                                  providerUserKey: ProviderPlan.codexIdentityKeys(rateLimits: metadata.rateLimits, account: metadata.account).user, quotaExcludedModels: quotaExcluded,
+                                  nativeModelIDs: metadata.models.map(\.slug))
     }
 }

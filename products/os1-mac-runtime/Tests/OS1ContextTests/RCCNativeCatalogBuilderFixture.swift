@@ -61,7 +61,7 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     func tuples(_ output: B.Output) -> [String] {
         output.candidates.map { "\($0["surface"]!)/\($0["model"]!)/\($0["effort"]!)/\($0["scope"]!)" }
     }
-    func reasons(_ output: B.Output) -> [String] { output.exclusions.map { "\($0.provider):\($0.reason):\($0.count)" } }
+    func reasons(_ output: B.Output) -> [String] { output.exclusions.filter { $0.reason != "unprofiled_native_model" }.map { "\($0.provider):\($0.reason):\($0.count)" } }
 
     // Scope facts are not mutation authorization. These falsifiers protect
     // blanket bans from a broader ownerScope heuristic or a request-class fix.
@@ -594,7 +594,7 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     // remaining native rows keep the former identity and exact field bytes.
     let legacy = legacyRows(input(), chatRefused: true)
     let legacyComparable = try Set(legacy.filter { $0["surface"] as? String != "gpt-chat" }.map(rowBytes))
-    try check(try Set(base.candidates.map(rowBytes)) == legacyComparable && legacyComparable.count == base.candidates.count,
+    try check(try Set(base.candidates.map { row -> Data in var old = row; old.removeValue(forKey: "quota_evidence"); return try rowBytes(old) }) == legacyComparable && legacyComparable.count == base.candidates.count,
               "every row keeps the former id hash tuple and exact field bytes")
     try check(legacyRows(input(), chatRefused: false).contains { $0["surface"] as? String == "gpt-chat" } &&
               !base.candidates.contains { ["gpt-chat", "chatgpt"].contains($0["surface"] as? String ?? "") },
@@ -782,7 +782,7 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     // [a certified read-only descent, the uncertified reference] (R0).
     func routes(_ output: B.Output) throws -> [String] { try ["certified", "reference"].map { try route(output, $0) } }
     let referenceBase = try B.build(referenceInput())
-    try check(tuples(referenceBase).first == "claude/claude-fable-5-1/low/read_only" && referenceBase.exclusions.isEmpty &&
+    try check(tuples(referenceBase).first == "claude/claude-fable-5-1/low/read_only" && referenceBase.exclusions.filter { $0.reason != "unprofiled_native_model" }.isEmpty &&
               tuples(referenceBase).first(where: { $0.hasPrefix("codex") }) == "codex/gpt-6-astra/medium/read_only" &&
               referenceBase.modelTiers == ["claude-fable-5-1": "frontier", "claude-opus-5-5": "workhorse",
                   "claude-sonnet-5-5": "efficient", "sonnet": "efficient", "gpt-6-astra": "frontier",
@@ -1068,7 +1068,7 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         model.slug == "gpt-6-astra" ? .init(slug: model.slug, supportedEfforts: model.supportedEfforts + ["ultra"], priority: model.priority) : model
     }
     let nativeCeilingOut = try B.build(nativeCeiling)
-    try check(nativeCeilingOut.exclusions.isEmpty &&
+    try check(nativeCeilingOut.exclusions.filter { $0.reason != "unprofiled_native_model" }.isEmpty &&
               nativeCeilingOut.candidates.contains { $0["model"] as? String == "gpt-6-luna" && $0["effort"] as? String == "low" } &&
               nativeCeilingOut.candidates.contains { $0["model"] as? String == "gpt-6.1-sol" && $0["effort"] as? String == "medium" } &&
               nativeCeilingOut.candidates.contains { $0["model"] as? String == "gpt-6-astra" && $0["effort"] as? String == "ultra" },
@@ -1099,7 +1099,7 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         model.slug == "gpt-6-astra" ? .init(slug: model.slug, supportedEfforts: model.supportedEfforts + ["low"], priority: model.priority) : model
     }
     let supportedLow = try B.build(explicitLow)
-    try check(supportedLow.exclusions.isEmpty && supportedLow.candidates.allSatisfy { $0["effort"] as? String == "low" } &&
+    try check(supportedLow.exclusions.filter { $0.reason != "unprofiled_native_model" }.isEmpty && supportedLow.candidates.allSatisfy { $0["effort"] as? String == "low" } &&
               (try route(supportedLow)) == "openai_codex/gpt-6-astra/low/route_explicit",
               "native + signed explicit low remains low even with native ultra available")
 
@@ -1172,7 +1172,7 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     var missingFamilyCeiling = missingSignedCeiling
     missingFamilyCeiling.request = "astra로 돌려"
     let missingFamilyOut = try B.build(missingFamilyCeiling)
-    try check(missingFamilyOut.intent.modelFamily == "astra" && missingFamilyOut.exclusions.isEmpty &&
+    try check(missingFamilyOut.intent.modelFamily == "astra" && missingFamilyOut.exclusions.filter { $0.reason != "unprofiled_native_model" }.isEmpty &&
               missingFamilyOut.nativeReferenceEfforts["codex"]?["gpt-6-astra"] == "ultra" &&
               (try route(missingFamilyOut)) == "error:no_dispatchable_candidate:read_only:deep",
               "naming a family without an effort cannot silently lower its native ultra reference to signed max")
@@ -1203,7 +1203,7 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     mixedRoutes.claudeModels.append(.init(model: "sonnet", supportedEfforts: ["low", "max"], nativeRank: 1))
     let mixedOut = try B.build(mixedRoutes)
     let mixedData = try B.catalogData(mixedOut, taskID: "task-fixture", requestSHA256: C.digest(Data("r".utf8)))
-    try check(mixedOut.exclusions.isEmpty &&
+    try check(mixedOut.exclusions.allSatisfy { C.Exclusion.informational.contains($0.reason) } &&
               (try javascriptRoute(mixedData, now: now, explicitRoutes: ["claude", "claude"], routeIndex: 0)) ==
                 "error:no_dispatchable_candidate:read_only:deep" &&
               (try javascriptRoute(mixedData, now: now, explicitRoutes: ["claude", "claude"], routeIndex: 1)) ==
@@ -1253,7 +1253,7 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     let production = try B.build(productionClaude())
     let haikuRows = production.candidates.filter { $0["model"] as? String == "claude-haiku-4-5-20251001" }
     try check(haikuRows.count == 1 && haikuRows[0]["effort"] as? String == "none" && haikuRows[0]["scope"] as? String == "read_only" &&
-              production.exclusions.isEmpty && production.modelTiers["claude-haiku-4-5-20251001"] == "fast" &&
+              production.exclusions.filter { $0.reason != "unprofiled_native_model" }.isEmpty && production.modelTiers["claude-haiku-4-5-20251001"] == "fast" &&
               production.modelTiers["claude-opus-5-5"] == "workhorse" && production.modelTiers["claude-fable-5-1"] == "frontier",
               "the effortless haiku row is one read-only candidate at effort none, tiered fast: \(tuples(production))")
     try check(try C.decodeCatalog(B.catalogData(production, taskID: "task-fixture", requestSHA256: C.digest(Data("r".utf8))))
@@ -1368,7 +1368,7 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     // An explicit model family is its own route: no reference rule applies.
     var sonnetFamily = referenceInput("소네트로 돌려"); sonnetFamily.profiles.removeAll { $0.provider == "codex" }
     let sonnetOut = try B.build(sonnetFamily)
-    try check(B.intent(sonnetFamily) == RoutingIntent(modelFamily: "sonnet") && sonnetOut.exclusions.isEmpty &&
+    try check(B.intent(sonnetFamily) == RoutingIntent(modelFamily: "sonnet") && sonnetOut.exclusions.filter { $0.reason != "unprofiled_native_model" }.isEmpty &&
               tuples(sonnetOut) == ["claude/sonnet/medium/read_only", "claude/claude-sonnet-5-5/low/read_only"] &&
               // This native Sonnet row supports max, but its signed profiles
               // offer only low/medium. Neither medium nor an alias can stand
@@ -1675,6 +1675,68 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     let nonSub = try B.build(nonSubscription)
     try check(reasons(nonSub).contains("codex:non_subscription:5") && reasons(nonSub).contains("claude:signed_out:7"),
               "API-key/unknown billing and unobserved sign-in are distinct reasons: \(reasons(nonSub))")
+    // Stage 4: provider-native models without a profile are informational.
+    var missing = input()
+    missing.codexModels.append(.init(slug: "gpt-future-fixture", supportedEfforts: ["low"], priority: 99))
+    missing.claudeModels.append(.init(model: "claude-future-fixture", supportedEfforts: ["low"]))
+    let coverage = try B.build(missing)
+    try check(coverage.candidates.count == (try B.build(input())).candidates.count, "coverage flag never changes routing")
+    let notices = coverage.exclusions.filter { $0.reason == "unprofiled_native_model" }
+    try check(notices.count == 2 && notices.allSatisfy { $0.count == 1 && $0.models?.count == 1 }, "distinct native missing models per provider")
+    _ = try C.decodeCatalog(B.catalogData(coverage, taskID: missing.taskID, requestSHA256: missing.requestSHA256))
+    for age: Double in [0, 119, 120, 121.8, 599, 600, 601, 700] {
+        var aged = input()
+        aged.now = now.addingTimeInterval(age - 5)
+        let out = try B.build(aged)
+        let decoded = try C.decodeCatalog(B.catalogData(out, taskID: aged.taskID, requestSHA256: aged.requestSHA256))
+        try check(decoded.candidates.allSatisfy { $0.quotaEvidence != nil }, "quota origin survives build at age \(age)")
+        for row in decoded.candidates {
+            let q = row.quotaEvidence!
+            try check(q.freshUntilMS == q.observedAtMS + 120_000 && q.retentionUntilMS == q.observedAtMS + 600_000,
+                      "fresh and retention boundaries are not build timestamps")
+        }
+        if age > 600 { try check(out.exclusions.contains { $0.reason == "quota_evidence_expired" }, "host records expired evidence") }
+    }
+
+    // Host -> serialized contract -> actual Core helper differential. Includes
+    // both pools, model-scoped limits, reset crossing and the retained floor.
+    var quotaVectors: [[String: Any]] = []
+    var seed: UInt64 = 173
+    for index in 0..<200 {
+        seed = (seed &* 1_664_525 &+ 1_013_904_223) & 0xffff_ffff
+        let buildMS = index == 0 ? 119_000 : Int(seed % 700_001)
+        seed = (seed &* 1_664_525 &+ 1_013_904_223) & 0xffff_ffff
+        let bindMS = index == 0 ? 121_800 : buildMS + Int(seed % UInt64(700_001 - buildMS))
+        let model = index % 2 == 0 ? "gpt-6-sol" : "fable", provider = index % 2 == 0 ? "codex" : "claude"
+        let account = "acct-" + provider
+        let q = BackendHealth.QuotaSnapshot(accountID: account, observedAt: now, source: provider == "codex" ? .codexNative : .claudeNative,
+            windows: [.init(bucket: "general", usedPercent: 0, resetsAt: now.addingTimeInterval(10000)),
+                      .init(bucket: "model", usedPercent: index % 3 == 0 ? 92 : 10,
+                            resetsAt: now.addingTimeInterval(index % 5 == 0 ? 300 : 900), model: model)])
+        var value = input(); value.now = now.addingTimeInterval(Double(buildMS) / 1000)
+        if provider == "codex" { value.codexQuota = q } else { value.claudeQuota = q }
+        let out = try B.build(value)
+        let row = out.candidates.first { $0["model"] as? String == model }!
+        let at = now.addingTimeInterval(Double(bindMS) / 1000)
+        let expected = q.estimate(accountID: account, model: model, now: at)
+        quotaVectors.append(["row": row, "at": Int64(now.timeIntervalSince1970 * 1000) + Int64(bindMS),
+                             "remaining": expected.map { $0.remainingPercent / 100 as Any } ?? NSNull(),
+                             "basis": expected?.basis.rawValue ?? "unknown"])
+    }
+    let quotaScript = #"""
+    import {readFileSync} from 'node:fs';
+    const {quotaAt}=await import(process.argv[1]);
+    const rows=JSON.parse(readFileSync(0,'utf8'));
+    for(const v of rows) {
+      const q=quotaAt(v.row,v.at);
+      if(v.remaining===null ? q.remaining!==null : Math.abs(q.remaining-v.remaining)>1e-9) throw Error('host/core quota mismatch');
+      if(v.remaining!==null && q.basis!==v.basis) throw Error('host/core basis mismatch');
+    }
+    process.stdout.write('200 host/Core quota vectors passed');
+    """#
+    try check(try javascriptModule(quotaScript, input: JSONSerialization.data(withJSONObject: quotaVectors)) == "200 host/Core quota vectors passed",
+              "same-reading bind-time equivalence across both providers and model-scoped windows")
+
     var hidden = input(preference: "codex"); hidden.showCodex = false
     try check(reasons(try B.build(hidden)) == ["codex:codex_hidden:5"], "hidden Codex is a recorded reason")
     var nothing = input(preference: "local")
@@ -1687,8 +1749,11 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     try check(try B.build(oversize).candidates.count == 2, "identical tuples collapse to one id, never duplicate")
     oversize.profiles = (0..<300).map { .init(action: "p\($0)", provider: "codex", model: "m\($0)", effort: "low") }
     oversize.codexModels = (0..<300).map { .init(slug: "m\($0)", supportedEfforts: ["low"], priority: $0) }
+    try check(try B.build(oversize).candidates.count == 600, "600 rows are preserved, not truncated")
+    oversize.profiles = (0..<513).map { .init(action: "p\($0)", provider: "codex", model: "m\($0)", effort: "low") }
+    oversize.codexModels = (0..<513).map { .init(slug: "m\($0)", supportedEfforts: ["low"], priority: $0) }
     do { _ = try B.build(oversize); try check(false, "oversize must throw") }
-    catch B.Failure.exceedsBound(let count) { try check(count == 600, "the 256 bound is explicit, never truncation") }
+    catch B.Failure.exceedsBound(let count) { try check(count == 1026, "the 1024 bound is explicit, never truncation") }
 
     // ---- Chat gating -----------------------------------------------------
     let noChat = try B.build(input(chat: false))

@@ -258,6 +258,22 @@ public enum RCCRuntimeContract {
             case allowedPaths = "allowed_paths", configurationSHA256 = "configuration_sha256"
         }
     }
+    /// Original model-applicable observation, never the discounted build-time
+    /// value. Core re-evaluates the host's exact 120/600-second policy at bind.
+    public struct QuotaEvidence: Codable, Equatable, Sendable {
+        public var observedAtMS: Int64
+        public var observedRemainingFraction: Double
+        public var freshUntilMS: Int64
+        public var retentionUntilMS: Int64
+        public var resetAtMS: Int64?
+        public var capacityFraction: Double? = nil
+        public var limitingResetAtMS: Int64? = nil
+        enum CodingKeys: String, CodingKey {
+            case observedAtMS = "observed_at_ms", observedRemainingFraction = "observed_remaining_fraction"
+            case freshUntilMS = "fresh_until_ms", retentionUntilMS = "retention_until_ms", resetAtMS = "reset_at_ms"
+            case capacityFraction = "capacity_fraction", limitingResetAtMS = "limiting_reset_at_ms"
+        }
+    }
     /// Flat descriptor mirrors the core catalog. Unknown quota/cost are null;
     /// neither unknown nor a product label implies a free execution resource.
     public struct Candidate: Codable, Equatable, Sendable {
@@ -273,6 +289,7 @@ public enum RCCRuntimeContract {
         public var quotaPool: QuotaPool
         public var quotaRemainingFraction: Double?
         public var quotaObservedAtMS: Int64?
+        public var quotaEvidence: QuotaEvidence? = nil
         public var quotaValidUntilMS: Int64?
         public var qualityState: QualityState
         public var configurationSHA256: String
@@ -302,6 +319,7 @@ public enum RCCRuntimeContract {
             case id, surface, transport, model, effort, tools, scope, availability
             case accountID = "account_id", permissionProfile = "permission_profile", quotaPool = "quota_pool"
             case quotaRemainingFraction = "quota_remaining_fraction", quotaObservedAtMS = "quota_observed_at_ms"
+            case quotaEvidence = "quota_evidence"
             case quotaValidUntilMS = "quota_valid_until_ms", qualityState = "quality_state"
             case configurationSHA256 = "configuration_sha256", allowedPaths = "allowed_paths", estimatedCostUnits = "estimated_cost_units"
             case availabilityObservedAtMS = "availability_observed_at_ms", availabilityValidUntilMS = "availability_valid_until_ms"
@@ -315,18 +333,19 @@ public enum RCCRuntimeContract {
     public struct Exclusion: Codable, Equatable, Sendable {
         public static let reasons: Set<String> = ["signed_out", "non_subscription", "model_unavailable", "quota_zero",
             "capacity_zero", "codex_hidden", "effort_requires_explicit_request", "explicit_constraint_unavailable",
-            "chat_gate_refused", "gpt_dropped", "quota_backoff", "reference_unavailable", "unclassified_model",
+            "chat_gate_refused", "gpt_dropped", "quota_backoff", "reference_unavailable", "unclassified_model", "unprofiled_native_model", "quota_evidence_expired",
             // Owner order 2026-11-05: a build that bound without its provider
             // probes (RCCNativeCatalogBuilder.defersProviderProbes); Core binds
             // a full catalog before planning anything but a local answer.
             "probes_deferred"]
-        public static let informational: Set<String> = ["unclassified_model"]
+        public static let informational: Set<String> = ["unclassified_model", "unprofiled_native_model"]
         public static let providers: Set<String> = ["codex", "claude"]
         public var provider: String
         public var reason: String
         public var count: Int
-        public init(provider: String, reason: String, count: Int) {
-            self.provider = provider; self.reason = reason; self.count = count
+        public var models: [String]? = nil
+        public init(provider: String, reason: String, count: Int, models: [String]? = nil) {
+            self.provider = provider; self.reason = reason; self.count = count; self.models = models
         }
     }
     /// The owner's explicit routing constraint (`RoutingIntent`) the native
@@ -1716,19 +1735,36 @@ public enum RCCRuntimeContract {
               timestamps(value.availabilityObservedAtMS, value.availabilityValidUntilMS),
               value.quotaRemainingFraction.map({ $0.isFinite && (0...1).contains($0) }) ?? true,
               value.estimatedCostUnits.map({ $0.isFinite && $0 >= 0 }) ?? true else { throw Rejection.invalidObservation }
+        if let q = value.quotaEvidence {
+            guard q.observedAtMS > 0, q.observedRemainingFraction.isFinite,
+                  (0...1).contains(q.observedRemainingFraction),
+                  q.freshUntilMS == q.observedAtMS + 120_000,
+                  q.retentionUntilMS == q.observedAtMS + 600_000,
+                  q.resetAtMS.map({ $0 > q.observedAtMS }) ?? true,
+                  q.capacityFraction.map({ $0.isFinite && (0...1).contains($0) }) ?? true,
+                  q.limitingResetAtMS.map({ $0 > q.observedAtMS }) ?? true,
+                  value.quotaPool != .none && value.quotaPool != .unknown else { throw Rejection.invalidObservation }
+        }
         if value.quotaRemainingFraction != nil && value.quotaObservedAtMS == nil { throw Rejection.invalidObservation }
         if value.availability != .unknown && value.availabilityObservedAtMS == nil { throw Rejection.invalidObservation }
     }
+    private static func validExclusionModels(_ e: Exclusion) -> Bool {
+        guard let models = e.models else { return e.reason != "unprofiled_native_model" }
+        return Exclusion.informational.contains(e.reason) && !models.isEmpty && models.count <= 32 &&
+            models.count <= e.count && Set(models).count == models.count && models.allSatisfy {
+                $0.range(of: #"^[a-z0-9][a-z0-9._-]{0,127}\z"#, options: .regularExpression) != nil
+            }
+    }
     public static func validate(_ value: Catalog, request: Request? = nil) throws {
         guard value.schema == schema else { throw Rejection.invalidSchema }
-        guard id(value.taskID), isHash(value.requestSHA256), value.candidates.count <= 256,
+        guard id(value.taskID), isHash(value.requestSHA256), value.candidates.count <= 1024,
               Set(value.candidates.map(\.id)).count == value.candidates.count else { throw Rejection.invalidIdentity }
         if let request { guard value.taskID == request.taskID && value.requestSHA256 == request.requestSHA256 else { throw Rejection.invalidIdentity } }
         if let exclusions = value.exclusions {
             guard !exclusions.isEmpty, exclusions.count <= 32,
                   Set(exclusions.map { $0.provider + "\0" + $0.reason }).count == exclusions.count,
                   exclusions.allSatisfy({ Exclusion.providers.contains($0.provider) && Exclusion.reasons.contains($0.reason) &&
-                      (1...10_000).contains($0.count) }) else { throw Rejection.invalidObservation }
+                      (1...10_000).contains($0.count) && validExclusionModels($0) }) else { throw Rejection.invalidObservation }
         }
         func validIntent(_ intent: RoutingIntentConstraint) -> Bool {
             (intent.effort != nil || intent.modelFamily != nil) &&
@@ -1763,7 +1799,7 @@ public enum RCCRuntimeContract {
         // K14: an informational exclusion names a provider whose offered rows
         // include a model with no provider-stated tier on a tiered catalog.
         if let exclusions = value.exclusions {
-            for exclusion in exclusions where Exclusion.informational.contains(exclusion.reason) {
+            for exclusion in exclusions where exclusion.reason == "unclassified_model" {
                 guard let tiers = value.modelTiers, value.candidates.contains(where: {
                     provider($0) == exclusion.provider && tiers[$0.model] == nil
                 }) else { throw Rejection.invalidObservation }
@@ -2322,8 +2358,8 @@ public enum RCCRuntimeContract {
             delivered(child) && child.selectedConfig.map({ $0.transport != .local }) == true &&
                 child.routingDecision?.reason.split(separator: ";").contains(Substring(referenceReviewToken)) == true
         }) else { return nil }
-        return os1Tr("분류되지 않은 새 모델이 있어 레퍼런스는 기존 분류 모델로 유지됩니다 · 레퍼런스 검토 필요(ModelTiers 갱신 시 해소)",
-                     "An unclassified new model is offered; the reference stays the existing classified model · reference review required (cleared by updating ModelTiers)")
+        return os1Tr("분류 또는 실행 프로필이 없는 네이티브 모델이 있어 기존 레퍼런스를 유지합니다 · 레퍼런스 검토 필요",
+                     "A native model is unclassified or unprofiled; the reference stays the existing classified model · reference review required (update model tiers / execution profiles)")
     }
     /// K12b negotiation: a typed partial answers only a request that asked for
     /// result contract v2. A host that did not treats one as a contract breach.
@@ -2396,7 +2432,7 @@ public enum RCCRuntimeContract {
     }
     private static let configKeys = ["surface", "transport", "account_id", "model", "effort", "tools", "scope", "permission_profile", "quota_pool", "allowed_paths", "configuration_sha256"]
     private static let configShape = Shape.object(configKeys)
-    private static let candidateShape = Shape.object(["id"] + configKeys + ["quota_remaining_fraction", "quota_observed_at_ms", "quota_valid_until_ms", "quality_state", "estimated_cost_units", "availability", "availability_observed_at_ms", "availability_valid_until_ms"])
+    private static let candidateShape = Shape.object(["id"] + configKeys + ["quota_remaining_fraction", "quota_observed_at_ms", "quota_valid_until_ms", "quota_evidence", "quality_state", "estimated_cost_units", "availability", "availability_observed_at_ms", "availability_valid_until_ms"], ["quota_evidence": .object(["observed_at_ms", "observed_remaining_fraction", "fresh_until_ms", "retention_until_ms", "reset_at_ms", "capacity_fraction", "limiting_reset_at_ms"])])
     private static let budgetShape = Shape.object(["max_attempts", "max_parallel", "max_cost_units", "max_duration_ms", "max_native_dispatches", "forbid_model_generation"])
     private static let policyShape = Shape.object(["source_sha256", "projection_sha256", "text"])
     private static let ownerPolicyShape = Shape.object(["schema", "sourceSHA256", "sourceFile", "projectionSHA256", "projection", "sourceID", "sourceModified", "checkedAt", "routing"])
@@ -2405,7 +2441,7 @@ public enum RCCRuntimeContract {
     private static let hostShape = Shape.object(["workspace", "context", "provider_preference", "codex_session_id", "claude_session_id", "require_read_only", "owner_policy", "explicit_routes", "conversation_id", "submission_id", "capacity_plan", "explicit_routes_best_effort"], ["owner_policy": ownerPolicyShape, "explicit_routes": .array(explicitRouteShape), "capacity_plan": capacityPlanShape])
     private static let coreRoutingShape = Shape.object(["schema", "original_source_fingerprint", "original_mode", "original_provider_preference", "original_require_read_only", "resolution_sha256", "model_answer"])
     private static let requestShape = Shape.object(["schema", "task_id", "request", "request_sha256", "objective", "policy_sha256", "source_fingerprint", "mode", "material_refs", "budget", "context", "workspace", "native_sessions", "provider_preference", "policy", "host_context", "core_routing", "routing_intent_policy_version", "result_contract_version"], ["budget": budgetShape, "policy": policyShape, "host_context": hostShape, "core_routing": coreRoutingShape])
-    private static let exclusionShape = Shape.object(["provider", "reason", "count"])
+    private static let exclusionShape = Shape.object(["provider", "reason", "count", "models"])
     private static let routingIntentV2Shape = Shape.object(["version", "allowed_surfaces", "exact_model", "model_family", "effort", "require_native_ceiling", "quality_target", "state"])
     private static let routingIntentShape = Shape.object(["effort", "model_family"])
     private static let collectionObligationShape = Shape.object(["id", "instruction", "request_utf8_start", "request_utf8_end", "source_paths", "source_sha256s", "contract_sha256", "verifier_sha256", "required_check_ids", "valid_until_ms"])

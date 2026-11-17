@@ -108,6 +108,7 @@ node "$script_dir/test-memory-paging-recovery.mjs"
 python3 "$script_dir/test-backend-window-focus.py"
 python3 "$script_dir/test-os1-source-confinement-wiring.py"
 python3 "$script_dir/test-harness-profile-wiring.py"
+python3 "$script_dir/test-profile-cap.py"
 python3 "$script_dir/test-owner-policy-sync.py"
 # Build 449 review (2026-11-06): the last-certified cache, the targeted
 # production path and the lock wait are gated too (fake osascript only).
@@ -129,6 +130,8 @@ node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-read-pool.t
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-cross-parent-pool.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-ready-wave.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-bind-catalog-reuse.test.mjs"
+node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-bind-time-quota.test.mjs"
+node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-capacity-receipts.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-partial-failure.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-partial-contract.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-native-budget.test.mjs"

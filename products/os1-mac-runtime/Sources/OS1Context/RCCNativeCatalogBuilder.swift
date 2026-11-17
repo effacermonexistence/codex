@@ -77,7 +77,7 @@ import Foundation
 ///   "terra"), and with none it is dropped (the request routes as Auto, an
 ///   effort word kept; an explicit route keeps its surface).
 public enum RCCNativeCatalogBuilder {
-    public static let maximumCandidates = 256
+    public static let maximumCandidates = 1024
     public static let effortOrder = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "ultracode"]
     /// The local model OpenClaw runs (`LocalRouterBridge.model`, the planner's
     /// model) and the one local execution row's fixed identity. Build 446:
@@ -148,6 +148,8 @@ public enum RCCNativeCatalogBuilder {
         public var routingIntentPolicyVersion: String? = nil
         public var codexModels: [CodexModel] = []
         public var claudeModels: [ClaudeModel] = []
+        /// Coverage-only inventory after native alias resolution; never used for routing.
+        public var unprofiledNativeModels: [String: [String]] = [:]
         /// nil = not observed (treated as signed out).
         public var auth: [String: Auth] = [:]
         public var codexQuota: BackendHealth.QuotaSnapshot? = nil
@@ -717,6 +719,21 @@ public enum RCCNativeCatalogBuilder {
             // time without a validity window, which the contract rejects).
             let estimate = quota?.estimate(accountID: account, model: profile.model, now: input.now)
             let remaining = estimate?.remainingPercent
+            // Preserve the original (not discounted) model-applicable share.
+            // The host invalidates on ANY observed reset, including scoped
+            // windows; carry that same boundary rather than extending evidence.
+            var evidence: [String: Any]? = nil
+            if let quota, let original = quota.observedRemaining(accountID: account, model: profile.model, now: quota.observedAt) {
+                let at = Int64(quota.observedAt.timeIntervalSince1970 * 1000)
+                let reset = quota.windows.compactMap(\.resetsAt).min()
+                evidence = ["observed_at_ms": at, "observed_remaining_fraction": original / 100,
+                            "fresh_until_ms": at + 120_000, "retention_until_ms": at + 600_000,
+                            "capacity_fraction": Double(capacity(profile.provider, input.capacityPlan)) / 100,
+                            "limiting_reset_at_ms": quota.observedLimitingReset(accountID: account, model: profile.model, now: quota.observedAt).map { Int64($0.timeIntervalSince1970 * 1000) as Any } ?? NSNull(),
+                            "reset_at_ms": reset.map { Int64($0.timeIntervalSince1970 * 1000) as Any } ?? NSNull()]
+                if input.now.timeIntervalSince(quota.observedAt) > BackendHealth.QuotaSnapshot.retainedMaximumAge ||
+                    reset.map({ $0 <= input.now }) == true { exclude(profile.provider, "quota_evidence_expired") }
+            }
             if remaining == 0 { exclude(profile.provider, "quota_zero"); continue }
             for scope in scopes {
                 let surfaces = scope == "read_only" ? providerSurfaces(profile.provider) : [profile.provider]
@@ -730,7 +747,7 @@ public enum RCCNativeCatalogBuilder {
                     let digest = RCCRuntimeContract.digest(Data(tuple.utf8))
                     let id = "cfg-" + String(digest.prefix(32))
                     guard seen.insert(id).inserted else { continue }
-                    let fields: [String: Any] = ["id": id, "surface": surface,
+                    var fields: [String: Any] = ["id": id, "surface": surface,
                         "transport": profile.provider == "codex" ? "codex_app_server" : "claude_cli",
                         "account_id": account, "model": profile.model, "effort": profile.effort, "tools": tools,
                         "scope": scope, "permission_profile": scope,
@@ -742,6 +759,7 @@ public enum RCCNativeCatalogBuilder {
                         "quota_observed_at_ms": estimate.map { Int64($0.observedAt.timeIntervalSince1970 * 1000) as Any } ?? NSNull(),
                         "quota_valid_until_ms": estimate.map { Int64($0.validUntil.timeIntervalSince1970 * 1000) as Any } ?? NSNull(),
                         "quality_state": "policy_admitted", "estimated_cost_units": estimatedCost(input, model: profile.model)]
+                    if let evidence { fields["quota_evidence"] = evidence }
                     rows.append(Row(fields: fields, provider: profile.provider, model: profile.model, surface: surface,
                                     effort: profile.effort, scope: scope, id: id, remaining: remaining.map { $0 / 100 },
                                     action: profile.action))
@@ -914,10 +932,27 @@ public enum RCCNativeCatalogBuilder {
                 excluded[provider, default: [:]]["explicit_constraint_unavailable", default: 0] += count
             }
         }
+        // Native inventory coverage is informational, never a dispatch hold.
+        // Alias names belonging to a profiled native Claude row are covered.
+        var missingModels: [String: [String]] = [:]
+        for provider in ["codex", "claude"] {
+            let profiled = Set(input.profiles.filter { $0.provider == provider }.map(\.model))
+            let coveredRanks = Set(input.claudeModels.filter { profiled.contains($0.model) }.compactMap(\.nativeRank))
+            let native = provider == "codex" ? input.codexModels.map(\.slug) :
+                input.claudeModels.filter { $0.nativeRank.map { !coveredRanks.contains($0) } ?? true }.map(\.model)
+            let missing = Set(input.unprofiledNativeModels[provider] ?? Array(Set(native).subtracting(profiled))).filter {
+                $0.range(of: #"^[a-z0-9][a-z0-9._-]{0,127}\z"#, options: .regularExpression) != nil
+            }.sorted()
+            if !missing.isEmpty {
+                excluded[provider, default: [:]]["unprofiled_native_model"] = missing.count
+                missingModels[provider] = Array(missing.prefix(32))
+            }
+        }
         var exclusions: [RCCRuntimeContract.Exclusion] = []
         for provider in excluded.keys.sorted() {
             for (reason, count) in excluded[provider, default: [:]].sorted(by: { $0.key < $1.key }) {
-                exclusions.append(.init(provider: provider, reason: reason, count: min(count, 10_000)))
+                exclusions.append(.init(provider: provider, reason: reason, count: min(count, 10_000),
+                    models: reason == "unprofiled_native_model" ? missingModels[provider] : nil))
             }
         }
         let local = localRow(input)
@@ -1027,7 +1062,7 @@ public enum RCCNativeCatalogBuilder {
         var object: [String: Any] = ["schema": 1, "task_id": taskID, "request_sha256": requestSHA256,
                                      "candidates": output.candidates]
         if !output.exclusions.isEmpty {
-            object["exclusions"] = output.exclusions.map { ["provider": $0.provider, "reason": $0.reason, "count": $0.count] }
+            object["exclusions"] = try output.exclusions.map { try JSONSerialization.jsonObject(with: RCCRuntimeContract.encode($0)) }
         }
         if let v2 = output.intentV2 {
             object["routing_intent_v2"] = try JSONSerialization.jsonObject(with: RCCRuntimeContract.encode(v2))

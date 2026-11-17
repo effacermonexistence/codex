@@ -319,3 +319,23 @@ test('U9: the token is bounded, idempotent and survives truncation; a local dete
   assert.equal(byID.a.selected_config.model, 'gpt-6-astra');
   assert.equal(tokens(byID.a.routing_decision.reason), 1, byID.a.routing_decision.reason);
 });
+
+test('unprofiled native models: validated bounded IDs, no route/hold change, same K14 diagnostics', async t => {
+  const dir=await fixture(t), request=task(dir,'Explain the workspace boundary.');
+  const c=tierCatalog(request), marked={...c,exclusions:[{provider:'claude',reason:'unprofiled_native_model',count:1,models:['claude-future-fixture']}]};
+  const runtime=await createRCCRuntime({stateDir:join(dir,'coverage'),hostAutoPlan:true,catalog:async()=>marked,
+    execute:async ticket=>({schema:1,task_id:ticket.task_id,node_id:ticket.node_id,attempt_id:ticket.attempt_id,candidate_id:ticket.candidate_id,
+      configuration_sha256:ticket.configuration_sha256, selected_config:ticket.selected_config,acknowledged_config:ticket.selected_config,observed_config:null,
+      status:'succeeded',dispatch_stage:'dispatched',side_effects:'none',output:'Fixture answer.',execution_verified:true,task_verified:false,
+      task_quality:'execution_only',parity_state:'unverified',native_receipt:'/private/fixture/receipt',usage:null,native_summary:null}),
+    verifyTask:async()=>({schema:1,task_id:request.task_id,task_verified:false,output:null,parity_state:'unverified',reason:'fixture'})});
+  t.after(()=>runtime.close()); await runtime.submit(request); const done=await runtime.wait({schema:1,task_id:request.task_id},{timeoutMs:10000});
+  assert.equal(done.state,'returned_unverified',done.error);
+  assert.match(done.children[0].routing_decision.reason,/reference_review_required/);
+  for(const models of [['../escape'],Array.from({length:33},(_,i)=>'model-'+i),['x','x'],['x\n']]) {
+    const bad={...marked,exclusions:[{provider:'claude',reason:'unprofiled_native_model',count:100,models}]};
+    const {validateCatalog}=await import('../../Resources/openclaw-os1-bridge/rcc-runtime.mjs');
+    assert.equal(typeof validateCatalog, 'function');
+    assert.throws(()=>validateCatalog(bad,request), /catalog_binding_invalid/);
+  }
+});
