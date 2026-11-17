@@ -12,6 +12,12 @@
  *  - tolerance tau per (tier, unit) from the first-party effort-adjacent score
  *    drops (the tier's own drops when it has >= 3, else the pooled drops of
  *    that unit; Elo from the publication discrepancies), never chosen;
+ *  - rule E2 (lead decision 2026-11-17): per benchmark and pool, a tolerance
+ *    floor from the per-score uncertainty its own source publishes (95%
+ *    confidence intervals; standard errors as 1.96 SE): max(unit tau, the
+ *    median combined half-width of reference - cell), with its basis
+ *    (noiseFloor); a benchmark whose source publishes none keeps its unit's
+ *    tau;
  *  - per tier and pool, each (model, effort)'s confirmed scores against the
  *    pool reference's best confirmed score at any effort, and whether every
  *    one is within tau (the law's evidence form (b));
@@ -66,7 +72,10 @@ const {lawJudgedOutcome, lawScreenOutcome, LAW_DETERMINISTIC_VERIFIERS, LAW_DET_
   revasRepairInstruction, lawSmallTalkText, lawSmallTalkLaterTurn, lawAnchorOutcome, lawOwnerJudgedOutcome,
   LAW_READ_SKILLS} = await import(pathToFileURL(join(ROOT, 'Resources/openclaw-os1-bridge/rcc-runtime.mjs')).href);
 export const INPUTS = Object.freeze({
-  evidence: 'scripts/routing-law-evidence-20261029.json',
+  // Owner order 2026-11-16: public benchmarks for the Codex models (and the
+  // same rules for Claude): capability-evidence-20261116.json (R1-R4) through
+  // price-performance/tiers-20261116 (R5: tau from first-party rows only).
+  evidence: 'scripts/routing-law-evidence-20261116.json',
   quota: 'scripts/routing-law-quota-20261030.json',
   // Round 3 of the 448 review: schema 4 (the structural screen counts beside
   // the judged outcomes, Core lawScreenOutcome).
@@ -147,7 +156,11 @@ const number = value => value === '' || value === undefined ? null : Number(valu
 
 export function snapshotEvidence(tiersBytes) {
   const tiers = JSON.parse(tiersBytes.toString('utf8'));
-  const out = {schema: 1, source: {file: 'price-performance/tiers/tiers.json', sha256: sha(tiersBytes), built_on: tiers.built_on},
+  // 2026-11-16: the source file is the tiers.json next to the builder that
+  // wrote it (its method names the builder's directory); the 2026-10-29
+  // tiers keep the label they always had.
+  const builderDir = /^(price-performance\/[^/\s]+)\/build_tiers\.py /.exec(tiers.method ?? '')?.[1] ?? 'price-performance/tiers';
+  const out = {schema: 1, source: {file: `${builderDir}/tiers.json`, sha256: sha(tiersBytes), built_on: tiers.built_on},
     tiers: {}, inversions: [], replicates: [], elo_discrepancies: [], first_party_ratios: [], families: []};
   for (const [id, tier] of Object.entries(tiers.tiers)) {
     const pools = {};
@@ -156,13 +169,21 @@ export function snapshotEvidence(tiersBytes) {
       const aliases = new Set(shared.map(b => b.alias));
       const cells = [];
       for (const cell of pool.cells ?? []) {
-        const scores = {};
+        const scores = {}, halfWidths = {};
         for (const s of cell.scores ?? [])
-          if (s.status === 'confirmed' && aliases.has(s.alias) && Number.isFinite(s.score)) scores[s.alias] = s.score;
-        if (Object.keys(scores).length) cells.push({model: cell.model, effort: cell.effort, scores});
+          if (s.status === 'confirmed' && aliases.has(s.alias) && Number.isFinite(s.score)) {
+            scores[s.alias] = s.score;
+            // Rule E2 (lead decision 2026-11-17): the 95% half-width the
+            // score's own source publishes (the tiers' half_width_95, from the
+            // corpus row's "uncertainty"); none published, none carried.
+            if (Number.isFinite(s.half_width_95)) halfWidths[s.alias] = s.half_width_95;
+          }
+        if (Object.keys(scores).length)
+          cells.push({model: cell.model, effort: cell.effort, scores, ...(Object.keys(halfWidths).length ? {half_width_95: halfWidths} : {})});
       }
       pools[provider] = {reference: pool.reference ?? null,
-        benchmarks: shared.map(b => ({alias: b.alias, unit_kind: b.unit_kind, lower_better: b.lower_better === true})),
+        benchmarks: shared.map(b => ({alias: b.alias, unit_kind: b.unit_kind, lower_better: b.lower_better === true,
+          ...(typeof b.uncertainty_basis === 'string' ? {uncertainty: b.uncertainty_basis} : {})})),
         cells};
     }
     out.tiers[id] = {skill: tier.skill, difficulty: tier.difficulty, name: tier.name, pools};
@@ -438,9 +459,17 @@ function referenceRule(policy) {
  * tests. Returns the benchmarks a dispatchable cell is scored
  * on (DESIGN-7 section 1.2: the tier's published benchmarks), restricted to
  * the units with a tau. */
-function referenceBenchmarks(pool, reference, tau, rule, order = [], referenceEfforts = []) {
+function referenceBenchmarks(pool, reference, tau, rule, order = [], referenceEfforts = [], sources = null) {
   const best = {};
   const pick = (b, values) => b.lower_better ? Math.min(...values) : Math.max(...values);
+  // Rule E2 (lead decision 2026-11-17): `sources` (a Map, optional) receives
+  // per alias the evidence cell the bar is read from (measured, or the cell
+  // section 4.3.1 steps from), whose published half-width is the reference's
+  // h in the noise floor (noiseFloor). It changes no bar.
+  const sourceOf = (b, values, from) => {
+    const at = values.indexOf(best[b.alias]);
+    if (sources !== null && at >= 0) sources.set(b.alias, from[at]);
+  };
   for (const b of pool.benchmarks) {
     const cells = pool.cells.filter(c => c.model === reference && Number.isFinite(c.scores[b.alias]));
     if (!cells.length) continue;
@@ -448,6 +477,7 @@ function referenceBenchmarks(pool, reference, tau, rule, order = [], referenceEf
     const ordered = cells.filter(c => order.includes(c.effort));
     if (rule === 'step_up_where_unmeasured') {
       best[b.alias] = pick(b, cells.map(c => c.scores[b.alias]));
+      sourceOf(b, cells.map(c => c.scores[b.alias]), cells);
       if (step === null || cells.some(c => referenceEfforts.includes(c.effort))) continue;
       for (const effort of referenceEfforts) {
         const at = order.indexOf(effort);
@@ -460,24 +490,29 @@ function referenceBenchmarks(pool, reference, tau, rule, order = [], referenceEf
       }
       continue;
     }
-    if (!ordered.length) { best[b.alias] = pick(b, cells.map(c => c.scores[b.alias])); continue; }
-    const own = [];
+    if (!ordered.length) {
+      best[b.alias] = pick(b, cells.map(c => c.scores[b.alias]));
+      sourceOf(b, cells.map(c => c.scores[b.alias]), cells);
+      continue;
+    }
+    const own = [], from = [];
     for (const effort of referenceEfforts) {
       const at = order.indexOf(effort);
       const measured = cells.find(c => c.effort === effort);
-      if (measured) { own.push(measured.scores[b.alias]); continue; }
+      if (measured) { own.push(measured.scores[b.alias]); from.push(measured); continue; }
       if (at < 0) continue;
       const above = ordered.filter(c => order.indexOf(c.effort) > at).sort((x, y) => order.indexOf(x.effort) - order.indexOf(y.effort))[0];
       if (above && step !== null) {
         const steps = order.indexOf(above.effort) - at;
         const raw = b.lower_better ? above.scores[b.alias] + step * steps : above.scores[b.alias] - step * steps;
-        own.push(round(b.unit_kind === 'elo' ? raw : Math.min(100, Math.max(0, raw)), 4));
+        own.push(round(b.unit_kind === 'elo' ? raw : Math.min(100, Math.max(0, raw)), 4)); from.push(above);
         continue;
       }
       const below = ordered.filter(c => order.indexOf(c.effort) < at).sort((x, y) => order.indexOf(y.effort) - order.indexOf(x.effort))[0];
-      if (below) own.push(below.scores[b.alias]);
+      if (below) { own.push(below.scores[b.alias]); from.push(below); }
     }
     best[b.alias] = pick(b, own.length ? own : cells.map(c => c.scores[b.alias]));
+    if (own.length) sourceOf(b, own, from); else sourceOf(b, cells.map(c => c.scores[b.alias]), cells);
   }
   const dispatchable = pool.cells.filter(c => DISPATCHABLE.has(c.effort));
   return pool.benchmarks.filter(b => Object.hasOwn(best, b.alias) && tauOfUnit(tau, b.unit_kind) !== null &&
@@ -489,14 +524,53 @@ function referenceBenchmarks(pool, reference, tau, rule, order = [], referenceEf
 export function measuredDeficit(benchmark, score) {
   return benchmark.lower_better ? score - benchmark.ref : benchmark.ref - score;
 }
+/** Rule E2 (lead decision 2026-11-17; DESIGN-9 section 2 sets tau from
+ * measured noise, the vendors' adjacent-effort drops cross-checked with
+ * run-to-run noise): where a benchmark's own source publishes per-score
+ * uncertainty (a 95% confidence interval, or a standard error SE, h = 1.96
+ * SE; the evidence's half_width_95, from the corpus row's "uncertainty"), that
+ * source's noise sets the benchmark's floor in its pool:
+ *   tolerance = max(unit tau, median over the pool's scored candidate cells
+ *               of sqrt(h_ref^2 + h_cell^2)),
+ * the combined 95% half-width of (reference - cell). h_ref is the half-width
+ * of the evidence cell the reference's bar is read from (referenceBenchmarks'
+ * source); the candidate cells are `tuples` (the profiles' dispatchable
+ * model@effort the tier and pool measure), the reference execution (the
+ * reference model at a reference effort) excluded, each with a measured
+ * score and a published half-width. A benchmark whose source publishes none
+ * (every first-party row, ARC Prize, Cognition, Artificial Analysis'
+ * percentage evaluations), or whose bar cell carries none, has no floor: its
+ * unit's tau (null here). Lead decision D-A (2026-11-17): the floor decides
+ * admission only (Core lawDeficit's `floor`; compileAdmission's pass); every
+ * price stays in the unit's tau. Returns {tolerance, basis} or null. Pure. */
+export function noiseFloor(pool, benchmark, unitTau, source, tuples, reference, referenceEfforts = []) {
+  const declared = pool.benchmarks.find(b => b.alias === benchmark.alias)?.uncertainty;
+  const halfOf = cell => cell?.half_width_95?.[benchmark.alias];
+  if (typeof declared !== 'string' || !Number.isFinite(unitTau) || !Number.isFinite(halfOf(source))) return null;
+  const hRef = halfOf(source), combined = [];
+  for (const cell of pool.cells) {
+    const key = cell.model + '@' + cell.effort;
+    if (!DISPATCHABLE.has(cell.effort) || !tuples.has(key) || !Number.isFinite(cell.scores[benchmark.alias])) continue;
+    if (cell.model === reference && referenceEfforts.includes(cell.effort)) continue;
+    if (Number.isFinite(halfOf(cell))) combined.push(Math.sqrt(hRef ** 2 + halfOf(cell) ** 2));
+  }
+  if (!combined.length) return null;
+  const noise = median(combined);
+  return {tolerance: round(Math.max(unitTau, noise), 4), basis: {rule: 'published_uncertainty_noise_floor', source: declared,
+    unit_tau: unitTau, median_combined_half_width_95: round(noise, 4), n: combined.length,
+    reference_cell: source.model + '@' + source.effort, reference_half_width_95: round(hRef, 4),
+    binding: noise > unitTau ? 'published_noise' : 'unit_tau'}};
+}
 /** The matched-tier record of evidence form (b) at MEASURED deficits (the
  * standard and deep bands, DESIGN-9 section 4.5), per tier and pool, for the
  * cells the evidence measures: each benchmark's [alias, score, reference best,
  * deficit, within tau], the coverage [scored, min(2, published)] and pass.
  * A report and the reference scripts' input (DESIGN-9 section 5); Core judges
  * every band itself from `capability` (inferred values and the light band's
- * saturation included). */
-export function compileAdmission(evidence, tau, policy, efforts = {}) {
+ * saturation included). Rule E2 (2026-11-17): `capability` (compileCapability's)
+ * gives a benchmark its noise-floor tolerance where its source publishes
+ * per-score uncertainty ('tolerances', per pool); else its unit's tau. */
+export function compileAdmission(evidence, tau, policy, efforts = {}, capability = null) {
   const out = {};
   for (const [id, tier] of Object.entries(evidence.tiers)) {
     out[id] = {};
@@ -506,6 +580,9 @@ export function compileAdmission(evidence, tau, policy, efforts = {}) {
       const benchmarks = referenceBenchmarks(pool, reference, tau, referenceRule(policy), efforts[poolName] ?? [],
         policy.reference_efforts?.[poolName] ?? []);
       if (!benchmarks.length) continue;
+      const tolerances = {};
+      for (const b of capability?.tiers?.[id]?.[poolName]?.benchmarks ?? [])
+        if (Number.isFinite(b.tolerance)) tolerances[b.alias] = b.tolerance;
       const cells = {};
       for (const cell of pool.cells) {
         if (!DISPATCHABLE.has(cell.effort)) continue;
@@ -513,18 +590,31 @@ export function compileAdmission(evidence, tau, policy, efforts = {}) {
         for (const b of benchmarks) {
           if (!Number.isFinite(cell.scores[b.alias])) continue;
           const deficit = measuredDeficit(b, cell.scores[b.alias]);
-          rows.push([b.alias, cell.scores[b.alias], b.ref, round(deficit, 4), deficit <= tauOfUnit(tau, b.unit) + 1e-9]);
+          rows.push([b.alias, cell.scores[b.alias], b.ref, round(deficit, 4), deficit <= (tolerances[b.alias] ?? tauOfUnit(tau, b.unit)) + 1e-9]);
         }
         if (!rows.length) continue;
         const coverage = [rows.length, Math.min(2, benchmarks.length)];
         cells[cell.model + '@' + cell.effort] = {pass: rows.every(row => row[4]) && coverage[0] >= coverage[1], coverage, benchmarks: rows};
       }
-      out[id][poolName] = {reference, published: benchmarks.map(b => b.alias), cells};
+      out[id][poolName] = {reference, published: benchmarks.map(b => b.alias), cells,
+        ...(Object.keys(tolerances).length ? {tolerances} : {})};
     }
   }
   return out;
 }
 
+/** Review of 2026-11-17 (evidence 20261116): the range of a score in its
+ * unit. A percentage and an error rate lie in 0..100 points; an Elo is
+ * unbounded (null). Section 4.3's fills are clamped to it, as the reference's
+ * own inferred bar already is (referenceBenchmarks), and compileCapability
+ * rejects a cell outside it. */
+export function unitRange(unit) {
+  return unit === 'elo' ? null : [0, 100];
+}
+const clampToUnit = (unit, value) => {
+  const range = unitRange(unit);
+  return range === null ? value : Math.min(range[1], Math.max(range[0], value));
+};
 /** DESIGN-9 section 4.3 (capability inference, within the same skill only):
  * per tier and pool, every dispatchable cell's score on each published
  * benchmark, measured or inferred, each marked:
@@ -538,6 +628,10 @@ export function compileAdmission(evidence, tau, policy, efforts = {}) {
  *    cells scored on both, n >= 5; the relation with the most cells, then the
  *    alias, of the benchmarks the cell has a measured or 'e' score on),
  *    [score, 'x', from_alias, n].
+ * Both fills are clamped to the unit's range (unitRange: 0..100 points for a
+ * percentage or an error rate; review of 2026-11-17: Terra's and Luna's
+ * Harvey LAB, bar 7.08, were stepped to -3.13 at low), and a cell outside the
+ * range (a measured score included) is an error, never a table.
  * A missing tier (section 4.3.3) is the skills' `substitutes` (Core reads it).
  * The cells are the profiles' dispatchable model@effort tuples whose model the
  * tier and pool measure at all; the effort order is the pool's profiles' own. */
@@ -554,7 +648,9 @@ export function compileCapability(evidence, tau, policy, profiles) {
       const poolName = poolOf(policy, provider), reference = policy.references[poolName];
       if (!poolName || pool.reference !== reference) continue;
       const order = efforts[poolName];
-      const benchmarks = referenceBenchmarks(pool, reference, tau, referenceRule(policy), order, policy.reference_efforts?.[poolName] ?? []);
+      const sources = new Map();
+      const benchmarks = referenceBenchmarks(pool, reference, tau, referenceRule(policy), order, policy.reference_efforts?.[poolName] ?? [],
+        sources);
       if (!benchmarks.length) continue;
       const measured = new Map(); // model@effort -> {alias: score}
       for (const cell of pool.cells) {
@@ -588,7 +684,7 @@ export function compileCapability(evidence, tau, policy, profiles) {
         const step = tauOfUnit(tau, b.unit);
         if (above) {
           const steps = above[1] - i;
-          return [round(b.lower_better ? above[2] + step * steps : above[2] - step * steps, 4), 'e', above[0], steps];
+          return [round(clampToUnit(b.unit, b.lower_better ? above[2] + step * steps : above[2] - step * steps), 4), 'e', above[0], steps];
         }
         const below = got.sort((x, y) => y[1] - x[1])[0];
         return [below[2], 'e', below[0], 0];
@@ -596,6 +692,15 @@ export function compileCapability(evidence, tau, policy, profiles) {
       const models = new Set([...measured.keys()].map(key => key.slice(0, key.lastIndexOf('@'))));
       const tuples = MODEL_EFFORTS(profiles, provider === 'anthropic' ? 'claude' : 'codex')
         .filter(tuple => models.has(tuple.slice(0, tuple.lastIndexOf('@'))) && order.includes(tuple.slice(tuple.lastIndexOf('@') + 1)));
+      // Rule E2 (lead decision 2026-11-17): a benchmark whose source publishes
+      // per-score uncertainty carries its noise-floor tolerance and the basis
+      // (noiseFloor); Core admits a deficit within it (lawDeficit's floor) and
+      // prices every deficit in the unit's tau (lead decision D-A).
+      for (const b of benchmarks) {
+        const floor = noiseFloor(pool, b, tauOfUnit(tau, b.unit), sources.get(b.alias) ?? null, new Set(tuples), reference,
+          policy.reference_efforts?.[poolName] ?? []);
+        if (floor !== null) { b.tolerance = floor.tolerance; b.tolerance_basis = floor.basis; }
+      }
       const cells = {};
       for (const tuple of [...new Set(tuples)].sort()) {
         const at = tuple.lastIndexOf('@'), model = tuple.slice(0, at), effort = tuple.slice(at + 1);
@@ -611,7 +716,12 @@ export function compileCapability(evidence, tau, policy, profiles) {
             .sort((x, y) => (y.n - x.n) || (x.source < y.source ? -1 : 1));
           if (!fills.length) continue;
           const r = fills[0];
-          scores[b.alias] = [round(r.intercept + r.slope * scores[r.source][0], 4), 'x', r.source, r.n];
+          scores[b.alias] = [round(clampToUnit(b.unit, r.intercept + r.slope * scores[r.source][0]), 4), 'x', r.source, r.n];
+        }
+        for (const b of benchmarks) {
+          const value = scores[b.alias], range = unitRange(b.unit);
+          if (value && (!Number.isFinite(value[0]) || (range !== null && (value[0] < range[0] || value[0] > range[1]))))
+            throw new Error(`capability ${id} ${poolName} ${tuple} ${b.alias}: ${value[0]} (${value[1]}) outside the ${b.unit} range`);
         }
         if (Object.keys(scores).length) cells[tuple] = scores;
       }
@@ -1553,7 +1663,7 @@ export function compileTable(bytes) {
     deterministic_verifiers: compileDeterministicVerifiers(policy, detValidation,
       compilePFail(ledger, policy, detOutcomes, heldoutSetsOf(detValidation), requestsOf(detValidation)).cells),
     deterministic_verifiers_rule: policy.deterministic_verifiers_rule,
-    tau, admission: compileAdmission(evidence, tau, policy, capability.efforts), capability: {efforts: capability.efforts, tiers: capability.tiers,
+    tau, admission: compileAdmission(evidence, tau, policy, capability.efforts, capability), capability: {efforts: capability.efforts, tiers: capability.tiers,
       relations: capability.relations},
     skills: compileSkills(policy, evidence, capability), anchors: compileAnchors(ledger, policy),
     owner_judged: compileOwnerJudged(ledger, policy), reader: compileReader(json('reader'), policy),

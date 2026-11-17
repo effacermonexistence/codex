@@ -301,15 +301,18 @@ test('replay headroom: an exhausted pool\'s rows leave every arm; the pools\' wi
   const routed = routeOf(q.request, law);
   assert.deepEqual([routed.law.rates.anthropic_shared.basis, routed.law.rates.anthropic_shared.rate], ['observed_window', 8]);
   // Round 3 of the 448 review (decision 2): the reference is priced at Q
-  // alone (the top of the frontier); opus@xhigh (form b: DESIGN-9, the same
+  // alone (the top of the frontier); opus@max (form b: DESIGN-9, the same
   // result on T1 + T1F + T2P at every material band) escalates only on the runtime's
   // structural screen, priced Q + p_screen x Q(fable) with p_screen from the
   // ledger's screened attempts: cheaper than fable@max at any rate.
   // Ship review 3 of 449 (blocker 1): a medicine reading's 'none' may need
   // current facts past tau (the reader's measured confusion), so the
-  // tool-capable surface answers it.
+  // tool-capable surface answers it. Evidence 20261116 (owner order
+  // 2026-11-16): Artificial Analysis's HealthBench run (T2P) measures Opus
+  // 5.5 at max only, 0.23 points short of Fable; one effort step down, Opus
+  // at xhigh (the route until then) is inferred 1.43 points short, past tau.
   assert.equal(routed.route, routed.law.argmin);
-  assert.equal(routed.route, 'claude:claude-opus-5-5@xhigh');
+  assert.equal(routed.route, 'claude:claude-opus-5-5@max');
   assert.ok(!atHeadroom(q.catalog, {kind: 'remaining', remaining: {openai_codex: 0}}).candidates.some(row => row.quota_pool === 'openai_codex'));
 });
 

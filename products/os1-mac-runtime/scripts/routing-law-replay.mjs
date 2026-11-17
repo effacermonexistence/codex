@@ -483,9 +483,13 @@ export function constraintOf(result, labeled, table = routingLawTable()) {
   const pool = judged.surface === 'codex' ? 'openai_codex' : 'anthropic_shared';
   const evidence = lawEvidence(table, tiers, pool, judged.model, judged.effort, null, {band: label.band});
   // Review 1 of round 5 (D4): the label's scored deficit after section 4.3's
-  // fill; only a residual gap is the total.
-  const deficit = evidence.form === 'b' ? Math.max(0, evidence.worst) : evidence.residual === true || !Number.isFinite(evidence.worst) ?
-    total(pool) : Math.min(total(pool), Math.max(0, evidence.worst));
+  // fill; only a residual gap is the total. Lead decision D-A (2026-11-17):
+  // a pass/fail report, so the admission size (a deficit within its
+  // benchmark's published noise floor as its share of the floor, one beyond
+  // it in unit tau), as Core admits.
+  const worst = Number.isFinite(evidence.admission_worst) ? evidence.admission_worst : evidence.worst;
+  const deficit = evidence.form === 'b' ? Math.max(0, worst) : evidence.residual === true || !Number.isFinite(worst) ?
+    total(pool) : Math.min(total(pool), Math.max(0, worst));
   return {ok: evidence.form === 'b', why: (row.surface === 'local' ? 'judge ' : '') + label.band + ' ' + tiers.join('+') + ' ' +
     evidence.tiers.map(([tier, state, detail]) => tier + '=' + state + (detail ? '[' + detail + ']' : '')).join(','),
     deficit: Math.round(deficit * 1e4) / 1e4};

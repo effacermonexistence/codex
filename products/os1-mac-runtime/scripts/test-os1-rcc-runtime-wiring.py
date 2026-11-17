@@ -1398,11 +1398,25 @@ check("(catalog.exclusions === undefined || validInformationalExclusions(catalog
       "an informational exclusion needs a tier-less offered row and never explains an empty catalog, on both sides (K14)")
 tier_names = set(re.findall(r'"([^"]+)"\s*:\s*\.', table))
 known_untiered = set(re.findall(r'"([^"]+)"', section(TIERS, "public static let knownUntiered: Set<String> = [", "]")))
-check(len(known_untiered) == 9 and not (known_untiered & tier_names) and "gpt-6-sol" in known_untiered,
+# Evidence 20261116 (owner order 2026-11-16): gpt-6.1-terra is signed (six
+# cx_61terra_* profiles) but known-untiered until the route core is deployed
+# with those actions (TERRA-DEPLOY-PLAN), so the law never binds it.
+check(len(known_untiered) == 10 and not (known_untiered & tier_names) and "gpt-6-sol" in known_untiered and
+      "gpt-6.1-terra" in known_untiered,
       "the known untiered set is explicit data, disjoint from the tier table (K14)")
 PRODUCTION = json.loads((ROOT / "Config/production.json").read_text())
 signed = {profile["model"].split("[", 1)[0] for profile in PRODUCTION["execution_profiles"].values()
           if profile.get("provider") in ("codex", "claude")}
+# Lead decision D-C (2026-11-17): a signed model the deployed route core does
+# not authorize yet (gpt-6.1-terra) is offered in no catalog, Auto, named or an
+# explicit route test, and an owner request naming it falls back instead of
+# holding; enabling it is removing it from the set (and tiering it).
+pending_route_core = set(re.findall(r'"([^"]+)"', section(TIERS, "public static let pendingRouteCore: Set<String> = [", "]")))
+check(pending_route_core == {"gpt-6.1-terra"} and pending_route_core <= signed and pending_route_core <= known_untiered and
+      "if ModelTiers.isPendingRouteCore(profile.model) { return .skip }" in BUILDER and
+      "let constrained = try build(input, intent: intent, v2: v2, namedPending: named)" in BUILDER and
+      'excluded[provider, default: [:]]["model_unavailable", default: 0] += count' in BUILDER,
+      "a signed model pending route-core deployment is in no catalog and never holds a request that names it (D-C)")
 check(signed and signed <= tier_names | known_untiered,
       "every model the bundled config signs is classified, so no production catalog emits unclassified_model: " +
       ", ".join(sorted(signed - tier_names - known_untiered)))

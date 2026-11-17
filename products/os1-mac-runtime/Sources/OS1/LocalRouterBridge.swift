@@ -115,11 +115,11 @@ enum LocalRouterBridge {
                 "OS1_RCC_NATIVE_SHA256": nativeHash, "OS1_RCC_NATIVE_HOME": FileManager.default.homeDirectoryForCurrentUser.path,
                 "OS1_RCC_PUBLIC_POLICY": publicPolicy])
     }
-    static let rccRuntimeModuleSHA256 = "419fc3ff2e1c4c50bb099026eb5fddf787b9f2e4a6dadd5caa319629c3062d12"
+    static let rccRuntimeModuleSHA256 = "19648d1e2b72d9ace2872cc4567d91c4992292f2c42c5d285051c8c5f1cb7ae8"
     static let rccRuntimePluginSHA256 = "0ff340b6254716f2acccbef97f5dc4f8fa91ae3e93bde1e94571c2f8fab2e281"
     static let rccResourceUsageSHA256 = "d8c34361d9b0a7453e88691ab7166e9bbc165909d1c14345083f84c38813435f"
     // Exact reviewed companion bytes; any resource change requires a new source pin.
-    static let rccAdaptivePlanHostSHA256 = "88c1ac38f03cb54109b8f65a57370581238445bc9a6859d264e5b27eb8c101a8"
+    static let rccAdaptivePlanHostSHA256 = "505efa83b161119da5bf2446288cad7a0dcba6b9bd4834ce11b4dc7bae1f29c8"
     static let rccAdaptiveRoutingPolicySHA256 = "6325511ddeae2cff899d07688e178fff026551e54a28cab8edc26fe2751c3efa"
     static let rccJointRouteSelectorSHA256 = "a1b3b58f73169b41b4722cebfb35b392de92433acd08afa12ba35767d52011ce"
     static let rccLocalPlanPlannerSHA256 = "7f9203eddab2d3eb3b450ee8c87b0087add3cd83d21c94e81dda621641c759f6"
@@ -130,7 +130,7 @@ enum LocalRouterBridge {
     static let rccFrozenRoutePredictorSHA256 = "3269bcc3ba23786cf3f4da01a80a41d063a238c30d5043099b4f7208fce14827"
     static let rccOfflineRouteCalibrationSHA256 = "daea7cbd2614c6b892eccba850c90ca5924252e1d907930bf2b7606d730b1659"
     static let rccFrozenRouteEvidenceSHA256 = "5ea8d8607be472c96a3768d53007a3ca4a9cc8c9bb1519c01f6cd2d19c99d199"
-    static let rccCalibratedRouteEvidenceSHA256 = "e4915212a2a91ee122f9edb77fd389345c4d10218f104cbe70d0d4f5bd08ec64"
+    static let rccCalibratedRouteEvidenceSHA256 = "cb901e89a5aefdb367c9706162997dce89533e61cb33e8ad4d87825ecd0b51c5"
     static let rccCalibratedRoutePredictorSHA256 = "70ee6c773ac55306f2d650ce6576a8ae7e7b8432381c853711f9e6b17b2adeb2"
     static let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".os1/local-router")
     static let version = "2026.9.9"

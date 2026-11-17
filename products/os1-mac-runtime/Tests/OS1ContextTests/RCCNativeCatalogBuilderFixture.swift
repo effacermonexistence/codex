@@ -618,12 +618,15 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         ("claude-haiku-4-5-20251001", .fast)]
     try check(observedTiers.allSatisfy { ModelTiers.tier(of: $0.0) == $0.1 } && ModelTiers.table.count == observedTiers.count,
               "every observed alias and resolved ID has its provider-stated tier, and nothing else is listed")
+    // Owner order 2026-11-16: gpt-6.1-terra (efficient by OpenAI's wording) is held untiered until the
+    // route core authorizes its cx_61terra_* tuples (TERRA-DEPLOY-PLAN.md): never tier-routed before that.
     try check(["gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.5", "gpt-5.4-mini", "gpt-5.3-codex-spark",
-               "gpt-daybreak-blue-latest", "gpt-6-astra-mini", "claude-opus-5", "fable-6", "", "[1m]"]
+               "gpt-daybreak-blue-latest", "gpt-6.1-terra", "gpt-6-astra-mini", "claude-opus-5", "fable-6", "", "[1m]"]
                 .allSatisfy { ModelTiers.tier(of: $0) == nil } &&
               ModelTiers.tier(of: "claude-fable-5-1[1m]") == .frontier && ModelTiers.rank("fable") == 0 &&
               ModelTiers.rank("gpt-6.1-sol") == 1 && ModelTiers.rank("sonnet") == 2 && ModelTiers.rank("gpt-6-luna") == 3 &&
-              ModelTiers.rank("gpt-6-sol") == 4,
+              ModelTiers.rank("gpt-6-sol") == 4 && ModelTiers.rank("gpt-6.1-terra") == 4 &&
+              ModelTiers.classification(of: "gpt-6.1-terra") == .knownUntiered,
               "older, specialized and unknown models have no tier; a native context suffix keeps its model's tier")
     var withoutTiers = decoded; withoutTiers.modelTiers = nil
     try check(!String(decoding: try C.encode(withoutTiers), as: UTF8.self).contains("model_tiers") &&
@@ -808,8 +811,9 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         try check(ModelTiers.classification(of: model) == .unclassified && ModelTiers.tier(of: model) == nil,
                   "a model in neither table is unclassified: \(model)")
     }
-    try check(ModelTiers.knownUntiered.isDisjoint(with: ModelTiers.table.keys) && ModelTiers.knownUntiered.count == 9 &&
-              ModelTiers.table.count == 11, "the known untiered set and the tier table are disjoint and unchanged in size")
+    try check(ModelTiers.knownUntiered.isDisjoint(with: ModelTiers.table.keys) && ModelTiers.knownUntiered.count == 10 &&
+              ModelTiers.table.count == 11,
+              "the known untiered set and the tier table are disjoint; the table is unchanged in size (2026-11-16: gpt-6.1-terra known untiered pending route-core deployment)")
     func offering(_ base: B.Input, _ provider: String, _ model: String, _ efforts: [String], rank: Int) -> B.Input {
         var value = base
         for effort in efforts {
@@ -899,6 +903,95 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     let emptyExplained = C.Catalog(taskID: "task-fixture", requestSHA256: C.digest(Data("r".utf8)), candidates: [],
         exclusions: [.init(provider: "codex", reason: "quota_zero", count: 1)])
     try check((try C.decodeCatalog(C.encode(emptyExplained))) == emptyExplained, "a real reason still explains an empty catalog")
+
+    // ---- Lead decision D-C (2026-11-17): a model pending route core --------
+    // gpt-6.1-terra ships its cx_61terra_* profiles, but the installed gateway
+    // does not authorize those tuples until the route core is deployed
+    // (TERRA-DEPLOY-PLAN.md), so a bound Terra row could only end as a held
+    // task. No catalog offers it (Auto, named, an explicit route test), and
+    // an owner request naming it resolves: another offered model it names
+    // (gpt-5.6-terra for "terra"), else the Auto catalog, never an explained
+    // empty hold. The named profiles are recorded as model_unavailable.
+    try check(ModelTiers.pendingRouteCore == ["gpt-6.1-terra"] && ModelTiers.isPendingRouteCore("gpt-6.1-terra") &&
+              ModelTiers.isPendingRouteCore("gpt-6.1-terra[1m]") && !ModelTiers.isPendingRouteCore("gpt-5.6-terra") &&
+              !ModelTiers.isPendingRouteCore("gpt-6.1-sol") && ModelTiers.classification(of: "gpt-6.1-terra") == .knownUntiered &&
+              ModelTiers.tier(of: "gpt-6.1-terra") == nil,
+              "D-C: gpt-6.1-terra is the one model pending route core, still known untiered")
+    let terraEfforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
+    func withTerra(_ base: B.Input, olderNative: Bool = true) -> B.Input {
+        var value = offering(base, "codex", "gpt-6.1-terra", terraEfforts, rank: 2)
+        if olderNative { return offering(value, "codex", "gpt-5.6-terra", terraEfforts, rank: 8) }
+        value.profiles += terraEfforts.map { B.Profile(action: "k14_gpt-5.6-terra_\($0)", provider: "codex", model: "gpt-5.6-terra", effort: $0) }
+        return value
+    }
+    func offersTerra61(_ output: B.Output) -> Bool { output.candidates.contains { $0["model"] as? String == "gpt-6.1-terra" } }
+    // Absent from every catalog: Auto gives the same bytes as without its
+    // profiles (as before they shipped); an explicit route test has no row.
+    let autoTerra = try B.build(withTerra(referenceInput()))
+    let autoNoTerra = try B.build(offering(referenceInput(), "codex", "gpt-5.6-terra", terraEfforts, rank: 8))
+    try check(!offersTerra61(autoTerra) &&
+              (try B.catalogData(autoTerra, taskID: "task-fixture", requestSHA256: C.digest(Data("r".utf8)))) ==
+                (try B.catalogData(autoNoTerra, taskID: "task-fixture", requestSHA256: C.digest(Data("r".utf8)))) &&
+              (try routes(autoTerra)) == (try routes(autoNoTerra)),
+              "D-C: an Auto catalog offers no gpt-6.1-terra row and equals the catalog without its profiles: \(reasons(autoTerra))")
+    var routeTestTerra = withTerra(referenceInput()); routeTestTerra.explicitRouteSurfaces = ["codex", "claude"]
+    let routeTestOut = try B.build(routeTestTerra)
+    try check(!offersTerra61(routeTestOut) && !routeTestOut.candidates.isEmpty,
+              "D-C: an explicit route test offers no gpt-6.1-terra row")
+    // The owner names Terra: the family keeps its offered model, gpt-5.6-terra.
+    for request in ["테라로 돌려", "terra 모델로 설명해줘", "use terra for this"] {
+        let named = try B.build(withTerra(referenceInput(request)))
+        let models = Set(named.candidates.map { $0["model"] as? String ?? "" })
+        let bound = try route(named)
+        try check(B.intent(withTerra(referenceInput(request))).modelFamily == "terra" && named.intent.modelFamily == "terra" &&
+                  models == ["gpt-5.6-terra"] && reasons(named).contains("codex:model_unavailable:6") &&
+                  !reasons(named).contains { $0.contains("explicit_constraint_unavailable") } &&
+                  bound.hasPrefix("openai_codex/gpt-5.6-terra/"),
+                  "D-C: \"\(request)\" binds the offered Terra model, never gpt-6.1-terra, never a hold: \(reasons(named)) \(bound)")
+    }
+    // No other offered model of the family: the request routes as Auto (the
+    // family word dropped), with the named profiles recorded, not held.
+    let onlyNew = withTerra(referenceInput("테라로 돌려"), olderNative: false)
+    let fallback = try B.build(onlyNew)
+    let fallbackData = try B.catalogData(fallback, taskID: "task-fixture", requestSHA256: C.digest(Data("r".utf8)))
+    let fallbackBound = try route(fallback)
+    try check(fallback.intent.isEmpty && !fallback.candidates.isEmpty &&
+              !fallback.candidates.contains { ($0["model"] as? String ?? "").contains("terra") } &&
+              reasons(fallback).contains("codex:model_unavailable:12") &&
+              !reasons(fallback).contains { $0.contains("explicit_constraint_unavailable") } &&
+              !String(decoding: fallbackData, as: UTF8.self).contains("routing_intent") &&
+              !fallbackBound.hasPrefix("error:") && !fallbackBound.contains("terra"),
+              "D-C: \"테라로 돌려\" with no runnable Terra model resolves as Auto, never a hold: \(reasons(fallback)) \(fallbackBound)")
+    try check(B.providersToProbe(onlyNew) == ["codex", "claude"],
+              "D-C: a request naming a pending model probes what its Auto fallback needs: \(B.providersToProbe(onlyNew))")
+    // Only a pending name widens the probe: a family constraint on an offered
+    // model still probes its own provider, Terra's profiles notwithstanding.
+    try check(B.providersToProbe(withTerra(referenceInput("opus로 돌려"))) == ["claude"],
+              "D-C: a constraint naming an offered family probes only its provider: \(B.providersToProbe(withTerra(referenceInput("opus로 돌려"))))")
+    // The exact model (intent v2): dropped, an effort word kept.
+    var exactTerra = withTerra(referenceInput("use gpt-6.1-terra reasoning:max"))
+    exactTerra.routingIntentPolicyVersion = C.RoutingIntentV2.version; exactTerra.enableRoutingIntentV2 = true
+    let exactTerraOut = try B.build(exactTerra)
+    let exactTerraBound = try route(exactTerraOut)
+    try check(RoutingIntent.parseV2("use gpt-6.1-terra reasoning:max", knownModelIDs: Set(exactTerra.profiles.map(\.model))).exactModel ==
+                "gpt-6.1-terra" && exactTerraOut.intentV2?.exactModel == nil &&
+              exactTerraOut.intentV2?.modelFamily == nil && exactTerraOut.intentV2?.effort == "max" &&
+              !exactTerraOut.candidates.isEmpty && exactTerraOut.candidates.allSatisfy { $0["effort"] as? String == "max" } &&
+              !offersTerra61(exactTerraOut) && reasons(exactTerraOut).contains("codex:model_unavailable:6") &&
+              !exactTerraBound.hasPrefix("error:") && !exactTerraBound.contains("terra"),
+              "D-C: an exact gpt-6.1-terra pin resolves on the other max rows, never a hold: \(reasons(exactTerraOut)) \(exactTerraBound)")
+    // An explicit route's own Terra word: kept while gpt-5.6-terra is
+    // offered, dropped (the route keeps its surface) when nothing else is.
+    var routeWord = withTerra(referenceInput(), olderNative: false)
+    routeWord.explicitRouteSurfaces = ["codex"]; routeWord.explicitRouteIntents = [RoutingIntent(effort: nil, modelFamily: "terra")]
+    var routeWordOlder = withTerra(referenceInput())
+    routeWordOlder.explicitRouteSurfaces = ["codex"]; routeWordOlder.explicitRouteIntents = [RoutingIntent(effort: nil, modelFamily: "terra")]
+    let routeWordOut = try B.build(routeWord), routeWordOlderOut = try B.build(routeWordOlder)
+    try check(routeWordOut.explicitRouteIntents == [RoutingIntent()] && reasons(routeWordOut).contains("codex:model_unavailable:12") &&
+              !offersTerra61(routeWordOut) &&
+              routeWordOlderOut.explicitRouteIntents == [RoutingIntent(effort: nil, modelFamily: "terra")] &&
+              reasons(routeWordOlderOut).contains("codex:model_unavailable:6") && !offersTerra61(routeWordOlderOut),
+              "D-C: an explicit route's Terra word keeps an offered Terra model, else its surface")
 
     // ---- Build 407-g: the per-kind table end to end -----------------------
     // The host facts this builder emits (owner_scope, chat_lane_eligible,

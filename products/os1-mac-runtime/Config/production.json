@@ -69,6 +69,36 @@
       "model": "gpt-6.1-sol",
       "effort": "ultra"
     },
+    "cx_61terra_low": {
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": "low"
+    },
+    "cx_61terra_medium": {
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": "medium"
+    },
+    "cx_61terra_high": {
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": "high"
+    },
+    "cx_61terra_xhigh": {
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": "xhigh"
+    },
+    "cx_61terra_max": {
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": "max"
+    },
+    "cx_61terra_ultra": {
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": "ultra"
+    },
     "cx_6astra_low": {
       "provider": "codex",
       "model": "gpt-6-astra",

@@ -24,6 +24,13 @@ func runContextBudgetFixtures() throws {
           "input/cache/output multipliers remain separate")
     check(rule.verifiedAt == "2026-10-04" && !rule.sourceURLs.isEmpty && rule.chargingScope == .request,
           "source and pricing verification date carried with rule")
+    // Owner order 2026-11-16 (R7): gpt-6.1-terra carries Sol's rule, read on its own model page.
+    let terra = ContextPricingRegistry.rule(provider: .openAI, model: "gpt-6.1-terra")
+    check(terra?.maximumInputTokens == 922_000 && terra?.pricingThresholdTokens == 272_000 && terra?.inputMultiplier == 2 &&
+          terra?.cachedInputMultiplier == 2 && terra?.cacheWriteMultiplier == 2 && terra?.outputMultiplier == 1.5 &&
+          terra?.chargingScope == .request && terra?.verifiedAt == "2026-11-16" &&
+          terra?.sourceURLs.first == "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
+          "gpt-6.1-terra has its own verified long-context rule")
     check(ContextPricingRegistry.rule(provider: .openAI, model: "gpt-5.4-2026-03-05")?.chargingScope == .sessionDocumentation,
           "known dated snapshot preserves older source wording")
     check(ContextPricingRegistry.rule(provider: .openAI, model: "gpt-5.4-2099-01-01") == nil,

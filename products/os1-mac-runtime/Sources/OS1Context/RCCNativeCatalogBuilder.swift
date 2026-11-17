@@ -68,6 +68,14 @@ import Foundation
 ///   target, and stays usable only through the owner's words. It never
 ///   explains an empty catalog or a hold; the core marks every model-backed
 ///   delivery `reference_review_required` instead.
+/// - Lead decision D-C (2026-11-17): a model pending route-core deployment
+///   (`ModelTiers.pendingRouteCore`, gpt-6.1-terra) has no row in any
+///   catalog, Auto, named or an explicit route test: the deployed gateway
+///   does not authorize its tuples. An owner request naming it is never an
+///   explained empty hold: its profiles are recorded as `model_unavailable`,
+///   the constraint keeps another offered model it names (gpt-5.6-terra for
+///   "terra"), and with none it is dropped (the request routes as Auto, an
+///   effort word kept; an explicit route keeps its surface).
 public enum RCCNativeCatalogBuilder {
     public static let maximumCandidates = 256
     public static let effortOrder = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "ultracode"]
@@ -376,6 +384,10 @@ public enum RCCNativeCatalogBuilder {
     static func staticAdmission(_ profile: Profile, _ input: Input, _ intent: RoutingIntent,
                                 reference: Bool = false, v2: RCCRuntimeContract.RoutingIntentV2? = nil) -> Admission {
         guard ["codex", "claude"].contains(profile.provider) else { return .skip }
+        // Lead decision D-C (2026-11-17): a model pending route-core
+        // deployment is offered in no catalog, Auto or named, exactly as if it
+        // had no profile (`namedPending` records the ones the owner named).
+        if ModelTiers.isPendingRouteCore(profile.model) { return .skip }
         guard providerSurfaces(profile.provider).contains(where: { admits(preference: input.providerPreference, surface: $0) }) else { return .skip }
         if profile.provider == "codex", !input.showCodex { return .excluded("codex_hidden") }
         if capacity(profile.provider, input.capacityPlan) == 0,
@@ -555,11 +567,54 @@ public enum RCCNativeCatalogBuilder {
     /// visibility, intent and chat gate.
     public static func providersToProbe(_ input: Input) -> Set<String> {
         let intent = intent(input), v2 = intentV2(input)
-        return Set(input.profiles.filter { staticAdmission($0, input, intent, v2: v2) == .admitted }.map(\.provider))
+        var probe = Set(input.profiles.filter { staticAdmission($0, input, intent, v2: v2) == .admitted }.map(\.provider))
+        // D-C: a constraint naming a model pending route core may fall back
+        // to the Auto catalog (`build`), whose providers must be probed too.
+        if !namedPending(input, intent, v2).isEmpty {
+            let (relaxed, relaxedV2) = withoutModel(intent, v2)
+            probe.formUnion(input.profiles.filter { staticAdmission($0, input, relaxed, v2: relaxedV2) == .admitted }.map(\.provider))
+        }
+        return probe
+    }
+
+    /// Lead decision D-C (2026-11-17): the profiles of a model pending
+    /// route-core deployment (`ModelTiers.pendingRouteCore`) that the owner's
+    /// model constraint names (a family word, or the v2 exact model or family),
+    /// per provider. None of them is ever offered (`staticAdmission`).
+    static func namedPending(_ input: Input, _ intent: RoutingIntent,
+                             _ v2: RCCRuntimeContract.RoutingIntentV2?) -> [String: Int] {
+        var named: [String: Int] = [:]
+        for profile in input.profiles where ["codex", "claude"].contains(profile.provider) &&
+            ModelTiers.isPendingRouteCore(profile.model) {
+            if intent.modelFamily.map({ RoutingIntent.model(profile.model, belongsTo: $0) }) == true ||
+                v2?.exactModel == profile.model ||
+                v2?.modelFamily.map({ RoutingIntent.model(profile.model, belongsTo: $0) }) == true {
+                named[profile.provider, default: 0] += 1
+            }
+        }
+        return named
+    }
+
+    /// The owner's constraint without its model part (the family word or the
+    /// exact model); an effort word, a surface and a ceiling request stay.
+    static func withoutModel(_ intent: RoutingIntent, _ v2: RCCRuntimeContract.RoutingIntentV2?)
+        -> (RoutingIntent, RCCRuntimeContract.RoutingIntentV2?) {
+        var relaxed = v2
+        relaxed?.exactModel = nil
+        relaxed?.modelFamily = nil
+        return (RoutingIntent(effort: intent.effort, modelFamily: nil), relaxed)
     }
 
     // MARK: Build
 
+    /// Lead decision D-C (2026-11-17): an owner request that names a model
+    /// pending route-core deployment never leaves an explained empty hold.
+    /// The named profiles are not offered and are recorded as
+    /// `model_unavailable`; the constraint keeps any other offered model it
+    /// names (another model of the family), and when it names nothing else
+    /// that can run, the catalog is built without the model part of the
+    /// constraint (the request routes as Auto, an effort word kept). The
+    /// answer's route line names the model that ran.
     public static func build(_ input: Input) throws -> Output {
         let v2 = intentV2(input)
         if input.routingIntentPolicyVersion != nil {
@@ -567,6 +622,17 @@ public enum RCCNativeCatalogBuilder {
             guard v2.state == "resolved" else { throw Failure.intentUnresolved }
         }
         let intent = intent(input)
+        let named = namedPending(input, intent, v2)
+        let constrained = try build(input, intent: intent, v2: v2, namedPending: named)
+        guard !named.isEmpty, !constrained.candidates.contains(where: { ($0["surface"] as? String) != "local" }) else {
+            return constrained
+        }
+        let (relaxed, relaxedV2) = withoutModel(intent, v2)
+        return try build(input, intent: relaxed, v2: relaxedV2, namedPending: named)
+    }
+
+    private static func build(_ input: Input, intent: RoutingIntent, v2: RCCRuntimeContract.RoutingIntentV2?,
+                              namedPending: [String: Int]) throws -> Output {
         var excluded: [String: [String: Int]] = [:]
         var intentFiltered: [String: Int] = [:]
         func exclude(_ provider: String, _ reason: String) { excluded[provider, default: [:]][reason, default: 0] += 1 }
@@ -819,6 +885,27 @@ public enum RCCNativeCatalogBuilder {
         }
 
         if ["gpt-chat", "chatgpt"].contains(input.providerPreference) { exclude("codex", "gpt_dropped") }
+        // D-C: the owner named these profiles of a model pending route core;
+        // none is offered.
+        for (provider, count) in namedPending where count > 0 {
+            excluded[provider, default: [:]]["model_unavailable", default: 0] += count
+        }
+        // D-C, an explicit route test: a route's own family word that names a
+        // model pending route core, with no offered row of that family, loses
+        // its family word (its effort word stays), so the route binds its
+        // surface's rows instead of holding the test; the named profiles are
+        // recorded as model_unavailable.
+        let routeIntents = input.explicitRouteSurfaces == nil ? nil : input.explicitRouteIntents.map { intents in
+            intents.map { routeIntent -> RoutingIntent in
+                guard let family = routeIntent.modelFamily else { return routeIntent }
+                let pending = input.profiles.filter { ["codex", "claude"].contains($0.provider) &&
+                    ModelTiers.isPendingRouteCore($0.model) && RoutingIntent.model($0.model, belongsTo: family) }
+                guard !pending.isEmpty else { return routeIntent }
+                for profile in pending { excluded[profile.provider, default: [:]]["model_unavailable", default: 0] += 1 }
+                return rows.contains { RoutingIntent.model($0.model, belongsTo: family) } ? routeIntent :
+                    RoutingIntent(effort: routeIntent.effort, modelFamily: nil)
+            }
+        }
         if rows.isEmpty, !intent.isEmpty || v2 != nil {
             for (provider, count) in intentFiltered where count > 0 && excluded[provider]?["explicit_constraint_unavailable"] == nil {
                 excluded[provider, default: [:]]["explicit_constraint_unavailable", default: 0] += count
@@ -843,7 +930,7 @@ public enum RCCNativeCatalogBuilder {
         }
         return Output(candidates: rows.map(\.fields) + local, exclusions: exclusions, pools: rankings, intent: intent, intentV2: v2,
                       modelTiers: tiers, quotaScores: quotaScores, nativeReferenceEfforts: nativeReferenceEfforts,
-                      explicitRouteIntents: input.explicitRouteSurfaces == nil ? nil : input.explicitRouteIntents,
+                      explicitRouteIntents: routeIntents,
                       admission: admissionFacts(input, references: references))
     }
 

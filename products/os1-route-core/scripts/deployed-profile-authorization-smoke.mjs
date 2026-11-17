@@ -7,39 +7,50 @@
 // each check asks for one read-only ticket and never dispatches it, so no
 // backend turn, tool action or model inference runs. The ticket expires
 // unused, as one whose source custody fails before dispatch does.
+// Owner order 2026-11-16 (gpt-6.1-terra, 85 -> 91 profiles): the six
+// cx_61terra_* tuples are new Codex tuples, so the check also asks for a
+// read-only Codex ticket per Terra effort. Release order as for build 383:
+// the private core, then the gateway (its ACTIONS are this file's execution
+// profiles, compiled at deploy time), then the policy-bundle rollover and
+// re-pin, then this smoke, then the client. Optional second argument: a
+// comma-separated action list (default: every tuple below).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 
-const [outputPath] = process.argv.slice(2);
+const [outputPath, actionList] = process.argv.slice(2);
 const config = JSON.parse(fs.readFileSync(new URL('../../os1-mac-runtime/Config/production.json', import.meta.url)));
 const auth = spawnSync('gh', ['auth', 'token', '--hostname', 'github.com'], { encoding: 'utf8' });
 assert.equal(auth.status, 0, 'existing authenticated GitHub CLI required');
 const headers = { authorization: `Bearer ${auth.stdout.trim()}`, 'content-type': 'application/json',
   'x-os1-device-id': `profile-authorization:${randomUUID()}` };
 // One profile of each new shape: a Claude effort below the reference and a
-// Claude model with no effort control.
-const actions = ['cl_opus55_medium', 'cl_haiku45_none'];
+// Claude model with no effort control (build 383), and every effort of the
+// newest Codex model (owner order 2026-11-16).
+const actions = actionList ? actionList.split(',').filter(Boolean) : ['cl_opus55_medium', 'cl_haiku45_none',
+  ...['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map(effort => `cx_61terra_${effort}`)];
 const task = 'Reply with exactly PROFILE_AUTHORIZATION_OK. Do not use tools or modify any files.';
 const results = [];
 for (const action of actions) {
   const profile = config.execution_profiles[action];
-  assert(profile && profile.provider === 'claude', `${action} is not a signed Claude profile in this checkout`);
-  const selected = { provider: 'claude', model: profile.model, effort: profile.effort, permission_profile: 'read_only' };
+  assert(profile && ['claude', 'codex'].includes(profile.provider), `${action} is not a signed Claude or Codex profile in this checkout`);
+  const codex = profile.provider === 'codex';
+  const selected = { provider: profile.provider, model: profile.model, effort: profile.effort, permission_profile: 'read_only' };
   const started = performance.now();
   const response = await fetch(config.api_url + '/v1/execution-authorizations', { method: 'POST', headers,
     signal: AbortSignal.timeout(45_000), body: JSON.stringify({ schema: 1, selected, request: { task,
-      provider_preference: 'claude', capacity_plan: { codex: 0, claude: 100 },
+      provider_preference: profile.provider, capacity_plan: codex ? { codex: 100, claude: 0 } : { codex: 0, claude: 100 },
       executor_contract_version: config.executor_contract.version, executor_contract_sha256: config.executor_contract.sha256,
-      available_codex_models: [], required_startup_contract: 1,
+      available_codex_models: codex ? [{ slug: profile.model, default_effort: profile.effort,
+        supported_efforts: [profile.effort], priority: 0 }] : [], required_startup_contract: 1,
       execution_context: { input_utf8_bytes: Buffer.byteLength(task), source_utf8_bytes: 0, history_utf8_bytes: 0,
         execution_permission_profile: 'read_only',
-        available_claude_models: [{ model: profile.model, supported_efforts: [profile.effort] }],
+        available_claude_models: codex ? [] : [{ model: profile.model, supported_efforts: [profile.effort] }],
         completion_feedback: { schema: 1, objective_sha256: createHash('sha256').update(task).digest('hex'),
           observations: [] } } } }) });
   const reply = await response.json().catch(() => null);
-  const pass = response.status === 200 && reply?.action === action && reply?.provider === 'claude' &&
+  const pass = response.status === 200 && reply?.action === action && reply?.provider === profile.provider &&
     reply?.startup_contract?.model === profile.model && reply?.startup_contract?.effort === profile.effort;
   results.push({ action, status: pass ? 'PASS' : 'FAIL', httpStatus: response.status,
     milliseconds: Math.round(performance.now() - started) });

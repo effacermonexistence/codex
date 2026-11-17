@@ -106,6 +106,19 @@ public enum ContextPricingRegistry {
                              "https://developers.openai.com/api/docs/pricing"],
                 note: "API only. The input threshold includes cached input. The premium applies to the full priced request, not just excess tokens. Older full-session wording is preserved without assuming sticky billing."))
         }
+        // Owner order 2026-11-16 (R7): gpt-6.1-terra mirrors Sol's rule, read on its
+        // own API model page that day: a 1,050,000-token context window with
+        // 128,000 max output tokens (922,000 maximum input, as for Sol); above 272K
+        // input tokens the full request is priced at 2x input and cache rates and
+        // 1.5x output. Prices: Resources/model-price-table.json ($1 / $5 per 1M,
+        // the API pricing page's Standard row).
+        rules.append(ContextPricingRule(provider: .openAI, model: "gpt-6.1-terra",
+            maximumInputTokens: 922_000, pricingThresholdTokens: 272_000, inputMultiplier: 2, cachedInputMultiplier: 2,
+            cacheWriteMultiplier: 2, outputMultiplier: 1.5, chargingScope: .request,
+            verifiedAt: "2026-11-16",
+            sourceURLs: ["https://developers.openai.com/api/docs/models/gpt-6.1-terra",
+                         "https://developers.openai.com/api/docs/pricing"],
+            note: "API only. Model page, 2026-11-16: \"Prompts with more than 272K input tokens are priced at 2x input and cache rates and 1.5x output for the full request.\""))
         rules.append(ContextPricingRule(provider: .openAI, model: "gpt-5.3-codex",
             maximumInputTokens: 272_000, verifiedAt: verifiedAt,
             sourceURLs: ["https://developers.openai.com/api/docs/models/gpt-5.3-codex"],

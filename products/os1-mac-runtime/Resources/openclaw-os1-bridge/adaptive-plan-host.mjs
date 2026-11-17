@@ -97,9 +97,13 @@ function readLivePlanCapability({stateDir, policy, registration, now_ms = Date.n
     need(readdirSync(root).length === 1 && readdirSync(root)[0] === 'manifest.json', 'live_manifest_closed_inventory');
     const here = fileURLToPath(new URL('.', import.meta.url));
     // Build 442 (DESIGN-4): the runtime outgrew 512 KiB (531 KB); the read
-    // bound is a size sanity limit, 1 MiB keeps it bounded.
+    // bound is a size sanity limit, 1 MiB keeps it bounded. Evidence
+    // 20261116 (owner order 2026-11-16): the embedded routing-law table
+    // grew the runtime past 1 MiB (about 1.06 MB); as in build 442 the
+    // bound doubles, 2 MiB keeps it bounded (calibrated-route-evidence.mjs
+    // reads the same file under the same bound).
     need(hash(privateRead(join(here, 'adaptive-plan-host.mjs'), 131072, false)) === registration.loader_sha256 &&
-      hash(privateRead(join(here, 'rcc-runtime.mjs'), 1048576, false)) === registration.runtime_sha256,
+      hash(privateRead(join(here, 'rcc-runtime.mjs'), 2097152, false)) === registration.runtime_sha256,
     'live_runtime_code_mismatch');
     const bytes = privateRead(join(root, 'manifest.json'), LIVE_BYTES, true);
     need(bytes.length === registration.manifest_bytes && hash(bytes) === registration.manifest_sha256,
