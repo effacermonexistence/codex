@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** OS-1 build 447 (DESIGN-8): replay a recorded corpus under the routing law
  * and compare it with build 446 and with all-reference, in real quota (pool
- * units: Cw = % of the Claude weekly pool, Px = % of one Codex Pro weekly
+ * units: claude_week = % of the Claude weekly pool, codex_week = % of one Codex Pro weekly
  * pool). Zero quota: no provider, model or network; Core's own route
  * computation only.
  *
@@ -92,7 +92,7 @@ import {dirname, join} from 'node:path';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const core = await import(pathToFileURL(join(ROOT, 'Resources/openclaw-os1-bridge/rcc-runtime.mjs')).href);
 const {hostPlan, resolveRoutePlan, deliveryBasisOf, hostContextFingerprint, zeroModelArithmetic, configureLocalModel,
-  routingLawTable, lawFamily, lawQuota, lawPFail, lawScreenPFail, lawAskBack, lawCheckIn, lawPoolPrice, dispatchable,
+  routingLawTable, lawFamily, lawQuota, lawPFail, lawScreenPFail, lawAskBack, lawCheckIn, lawPoolPrice, lawRowRate, lawKappa, dispatchable,
   lawDeterministicCheck, lawDeterministicVerifier, lawSkills, lawEvidence, lawReferenceSuccess, ROUTING_LAW_TABLE_SHA256} = core;
 configureLocalModel(process.env.LOCAL_MODEL ?? 'qwen3.5:9b');
 const sha = text => createHash('sha256').update(text).digest('hex');
@@ -105,7 +105,7 @@ function options(argv) {
   for (let i = 0; i < argv.length; i += 2) out[argv[i].replace(/^--/, '')] = argv[i + 1];
   return out;
 }
-export const POOL_UNIT = Object.freeze({anthropic_shared: 'Cw', openai_codex: 'Px', none: 'local'});
+export const POOL_UNIT = Object.freeze({anthropic_shared: 'claude_week', openai_codex: 'codex_week', none: 'local'});
 const POOLS = ['anthropic_shared', 'openai_codex'];
 const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 
@@ -208,12 +208,11 @@ export function atHeadroom(catalog, headroom = null) {
     const shift = clockOf(catalog) - headroom.generated_at_ms;
     pools = Object.fromEntries(POOLS.map(pool => {
       const state = headroom.pools[pool] ?? null;
-      return [pool, state === null ? null : {observed_at_ms: state.observed_at_ms + shift, valid_until_ms: state.valid_until_ms + shift,
-        windows: state.windows.map(w => ({used_percent: w.used_percent, resets_at_ms: w.resets_at_ms + shift,
-          window_minutes: w.window_minutes}))}];
+      return [pool, state === null ? null : {...state, observed_at_ms: state.observed_at_ms + shift, valid_until_ms: state.valid_until_ms + shift,
+        windows: state.windows.map(w => ({...w, resets_at_ms: w.resets_at_ms + shift}))}];
     }));
     remaining = Object.fromEntries(Object.entries(pools).filter(([, state]) => state !== null)
-      .map(([pool, state]) => [pool, Math.min(...state.windows.map(w => Math.max(0, 1 - w.used_percent / 100)))]));
+      .map(([pool, state]) => [pool, Math.min(...state.windows.filter(w => !w.applies_to).map(w => Math.max(0, 1 - w.used_percent / 100)))]));
   }
   const out = {...catalog, candidates: catalog.candidates
     .filter(row => !(Object.hasOwn(remaining, row.quota_pool) && remaining[row.quota_pool] <= 0))
@@ -228,13 +227,28 @@ export function atRemaining(catalog, remaining = null) {
 
 /** Each pool's derived exchange on a (law) catalog at its clock, as Core
  * prices it (lawPoolPrice over the pool's dispatchable rows). */
-export function ratesOf(catalog) {
-  const at = clockOf(catalog);
-  return Object.fromEntries(POOLS.map(pool => {
+/** A row's weekly-share accounting and price path. Rates remain per-row even
+ * inside one pool (Fable and Plus can bind different windows). */
+export function planWeekRate(catalog, table, candidate, at, remaining = null) {
+  const row = lawRowRate(catalog, table, candidate, at, remaining);
+  const k = lawKappa(table, row.plan, row.group, 'all/10080')?.k ?? null;
+  const state = catalog?.routing_law?.pools?.[candidate.quota_pool];
+  const paceCatalog = {routing_law: {pools: state ? {[candidate.quota_pool]: {...state, observed_at_ms: at, valid_until_ms: at + 1,
+    windows: state.windows.map(w => ({...w, used_percent: 50, resets_at_ms: at + w.window_minutes * 30000}))}} : {}}};
+  const pace = lawRowRate(paceCatalog, table, candidate, at, null);
+  return {...row, week_kappa: k, week_rate: k && Number.isFinite(row.rate) ? row.rate / k : null,
+    pace_week_rate: k && Number.isFinite(pace.rate) ? pace.rate / k : null};
+}
+export function ratesOf(catalog, table = routingLawTable()) {
+  const at = clockOf(catalog), remaining = {};
+  const out = Object.fromEntries(POOLS.map(pool => {
     const shares = catalog.candidates.filter(c => c.quota_pool === pool && dispatchable(c, null, at) &&
       typeof c.quota_remaining_fraction === 'number').map(c => c.quota_remaining_fraction);
-    return [pool, lawPoolPrice(catalog, pool, at, shares.length ? Math.min(...shares) : null)];
+    remaining[pool] = shares.length ? Math.min(...shares) : null;
+    return [pool, lawPoolPrice(catalog, pool, at, remaining[pool])];
   }));
+  out.rows = Object.fromEntries(catalog.candidates.map(c => [c.id, planWeekRate(catalog, table, c, at, remaining[c.quota_pool])]));
+  return out;
 }
 
 /** The repair step a route's failures would take (correction 1's law model):
@@ -285,100 +299,88 @@ export function pFailOf(result, catalog, table) {
  * by Core's actual verdict on that draft (pass: no escalation; fail: the step
  * its failure class takes), never by its prior p_fail. */
 export function priceRoute(result, catalog, shape, table = routingLawTable(), family = null, reading = null, realized = null) {
-  const zero = () => ({Cw: 0, Px: 0});
+  const zero = () => ({claude_week: 0, codex_week: 0, priced: 0, components: [], priced_by_pool: {anthropic_shared: 0, openai_codex: 0}});
   const out = {pool: 'none', q: 0, start: zero(), draw: zero(), law_model: zero(), unpriced: false, p_fail: 0};
   if (!result.candidate) return out;
-  const c = result.candidate;
-  const q = lawQuota(table, c, shape)?.q ?? null;
-  out.pool = c.quota_pool;
-  if (q === null) return {...out, q: null, unpriced: true};
-  out.q = q;
-  const unit = POOL_UNIT[c.quota_pool];
-  if (unit !== 'local') { out.start[unit] += q; out.draw[unit] += q; out.law_model[unit] += q; }
-  // Build 448 (DESIGN-8 step 5): a REVAS verified start of the local row
-  // always draws its check at the judge (start, draw and law model alike) and,
-  // with p_fail, the repair at the same row (DESIGN-6 O5: the cached prefix).
+  const c = result.candidate, rates = ratesOf(catalog, table);
+  const usdOf = (row, sh) => lawQuota(table, row, sh)?.usd ?? null;
+  const rateOf = row => rates.rows[row.id];
+  const weekOf = row => {
+    const rate = rateOf(row);
+    return lawKappa(table, rate.plan, rate.group, 'all/10080')?.k ?? null;
+  };
+  const add = (bases, row, usd) => {
+    if (row.quota_pool === 'none' || usd === 0) return;
+    const rate = rateOf(row), week = weekOf(row);
+    if (usd === null || !Number.isFinite(rate?.rate)) { out.unpriced = true; return; }
+    for (const basis of bases) {
+      // A plan with no weekly conversion cannot report an invented week share.
+      const unit = POOL_UNIT[row.quota_pool];
+      if (week === null) out[basis][unit] = null;
+      else if (out[basis][unit] !== null) out[basis][unit] += usd * week;
+      out[basis].components.push({q: week === null ? null : usd * week,
+        rate: {rate: rate.week_rate, pace_rate: rate.pace_week_rate, basis: rate.basis, ttr: rate.binding?.ttr, window_minutes: rate.binding?.minutes}});
+      out[basis].priced += usd * rate.rate;
+      out[basis].priced_by_pool[row.quota_pool] += usd * rate.rate;
+    }
+  };
+  const usd = usdOf(c, shape);
+  out.pool = c.quota_pool; out.usd = usd;
+  if (usd === null) return {...out, q: null, unpriced: true};
+  out.q = c.quota_pool === 'none' ? 0 : weekOf(c) === null ? null : usd * weekOf(c);
+  add(['start', 'draw', 'law_model'], c, usd);
   const check = result.ladder?.verifier;
-  // Round 3 of the 448 review (lead decisions 2 and 3): a row admitted by its
-  // family's deterministic verifier draws no check (Core's own code); a
-  // failure takes ONE step within the family, at the reference fixed at
-  // bind: repair mode (Q_det_repair) when a draft exists, else the full
-  // answer (Q_answer); modeled per class, realized by Core's verdict.
   if (check?.kind === 'deterministic') {
-    const step = check.escalation ?? null;
-    let draws = null, verdict = null;
+    const recordedStep = check.escalation ?? null;
+    const stepRow = recordedStep ? catalog.candidates.find(r => r.id === recordedStep.candidate_id || `${r.surface}:${r.model}@${r.effort}` === recordedStep.key) : null;
+    const step = recordedStep && stepRow ? {...recordedStep, q_answer: usdOf(stepRow, shape), q_repair: usdOf(stepRow, 'det_repair')} : recordedStep;
+    let draws = 0, verdict = null;
     if (realized && c.surface === 'local' && typeof realized.draft === 'string') {
       verdict = lawDeterministicCheck(check.id, realized.request, realized.draft,
         Number.isSafeInteger(realized.output_tokens) ? {output_tokens: realized.output_tokens} : null, check.draft_max_tokens ?? 512);
-      const full = !verdict.passed && verdict.failures.includes('empty');
-      // Review of round 3: a draft's step is the one fixed at bind, repair
-      // mode or (priced cheaper there) the full answer.
-      draws = verdict.passed ? 0 : step ? (full || step.mode === 'answer' ? step.q_answer : step.q_repair) : 0;
+      draws = verdict.passed || !step ? 0 : verdict.failures.includes('empty') || step.mode === 'answer' ? step.q_answer : step.q_repair;
       out.p_fail = verdict.passed ? 0 : 1;
     } else {
       out.p_fail = check.p_fail;
-      draws = step ? (check.classes?.repair ?? 0) * (step.mode === 'answer' ? step.q_answer : step.q_repair) +
-        (check.classes?.full ?? 0) * step.q_answer : 0;
+      draws = step ? (check.classes?.repair ?? 0) * (step.mode === 'answer' ? step.q_answer : step.q_repair) + (check.classes?.full ?? 0) * step.q_answer : 0;
     }
     out.det = {verifier: check.id, via: step ? (verdict && !verdict.passed && verdict.failures.includes('empty') ? 'full_answer' :
-      step.mode === 'answer' ? 'answer_within_family' : 'repair_within_family') : 'hold_draft_withheld',
-      key: step?.key ?? null, q: step ? draws : 0,
-      basis: verdict ? 'realized' : 'modeled', ...(verdict ? {passed: verdict.passed, failures: verdict.failures} : {})};
-    if (!Number.isFinite(draws)) return {...out, unpriced: true};
-    const stepUnit = step ? POOL_UNIT[step.pool] : null;
-    if (stepUnit && stepUnit !== 'local') { out.draw[stepUnit] += draws; out.law_model[stepUnit] += draws; }
+      step.mode === 'answer' ? 'answer_within_family' : 'repair_within_family') : 'hold_draft_withheld', key: step?.key ?? null,
+      q: draws, basis: verdict ? 'realized' : 'modeled', ...(verdict ? {passed: verdict.passed, failures: verdict.failures} : {})};
+    if (step) {
+      const row = catalog.candidates.find(r => r.id === step.candidate_id || `${r.surface}:${r.model}@${r.effort}` === step.key);
+      if (row) add(['draw', 'law_model'], row, draws); else out.unpriced = true;
+    }
     return out;
   }
   if (check?.kind === 'revas_check') {
-    const judge = catalog.candidates.find(row => row.id === check.candidate_id) ?? null;
-    const qv = judge ? lawQuota(table, judge, 'verify')?.q ?? null : null;
-    const qr = judge ? lawQuota(table, judge, 'repair')?.q ?? null : null;
-    if (qv === null || qr === null) return {...out, unpriced: true};
-    const judgeUnit = POOL_UNIT[judge.quota_pool];
-    const p = lawPFail(table, c, family);
-    // Review of round 3 (as Core's E[Q]): a structurally unsound local draft
-    // is never checked; Core answers it in full at the judge, at the local
-    // row's measured screen rate p_s.
-    const ps = Math.min(1, lawScreenPFail(table, c, null));
-    const qa = lawQuota(table, judge, shape)?.q ?? null;
-    if (qa === null) return {...out, unpriced: true};
+    const judge = catalog.candidates.find(row => row.id === check.candidate_id);
+    if (!judge) return {...out, unpriced: true};
+    const qv = usdOf(judge, 'verify'), qr = usdOf(judge, 'repair'), qa = usdOf(judge, shape);
+    if ([qv, qr, qa].includes(null)) return {...out, unpriced: true};
+    const p = lawPFail(table, c, family), ps = Math.min(1, lawScreenPFail(table, c, null));
     out.p_fail = p; out.check = {judge: judge.id, q_verify: qv, q_repair: qr, q_answer: qa, p_screen: ps};
-    out.start[judgeUnit] += qv;
-    const expected = (1 - ps) * (qv + p * qr) + ps * qa;
-    out.draw[judgeUnit] += expected; out.law_model[judgeUnit] += expected;
+    add(['start'], judge, qv);
+    add(['draw', 'law_model'], judge, (1 - ps) * (qv + p * qr) + ps * qa);
     return out;
   }
-  // Round 3 of the 448 review (lead decision 2), as Core's E[Q]: a laddered
-  // route (a read-only row below the reference) answers in full at its
-  // ladder's reference on a STRUCTURAL screen failure (p_screen; draw and
-  // law_model alike); a reference is the top of the frontier and nothing runs
-  // after it; a writer below the reference binds no ladder, so nothing runs
-  // after it either: its law step (its own pool's reference) is law_model
-  // only, a report.
   out.p_fail = pFailOf(result, catalog, table);
   const reference = result.kind === 'reference' || c.model === table.references[c.quota_pool];
   const laddered = Boolean(result.ladder?.reference_candidate_id);
-  const repair = laddered ? catalog.candidates.find(row => row.id === result.ladder.reference_candidate_id) ?? null :
-    reference ? null : repairOf(result, catalog, table);
-  if (!repair) return out;
-  const qr = lawQuota(table, repair, shape)?.q ?? 0;
-  const repairUnit = POOL_UNIT[repair.quota_pool];
-  if (repairUnit === 'local') return out;
-  if (laddered) out.draw[repairUnit] += out.p_fail * qr;
-  out.law_model[repairUnit] += out.p_fail * qr;
+  const repair = laddered ? catalog.candidates.find(row => row.id === result.ladder.reference_candidate_id) : reference ? null : repairOf(result, catalog, table);
+  if (repair) add(laddered ? ['draw', 'law_model'] : ['law_model'], repair, out.p_fail * (usdOf(repair, shape) ?? 0));
   return out;
 }
 
-function addTo(total, priced, rates) {
+function addTo(total, priced) {
   for (const basis of ['start', 'draw', 'law_model']) {
-    for (const unit of ['Cw', 'Px']) total[basis][unit] += priced[basis][unit];
-    total[basis].priced += POOLS.reduce((sum, pool) => {
-      const value = priced[basis][POOL_UNIT[pool]];
-      return value === 0 ? sum : sum + value * rates[pool].price;
-    }, 0);
+    for (const unit of ['claude_week', 'codex_week']) total[basis][unit] = total[basis][unit] === null || priced[basis][unit] === null ? null : total[basis][unit] + priced[basis][unit];
+    total[basis].priced += priced[basis].priced;
+    for (const pool of POOLS) total[basis].priced_by_pool[pool] += priced[basis].priced_by_pool[pool];
   }
 }
-const emptyTotals = () => Object.fromEntries(['start', 'draw', 'law_model'].map(b => [b, {Cw: 0, Px: 0, priced: 0}]));
+const emptyTotals = () => Object.fromEntries(['start', 'draw', 'law_model'].map(b => [b, {claude_week: 0, codex_week: 0, priced: 0,
+  priced_by_pool: {anthropic_shared: 0, openai_codex: 0}}]));
 const r4 = value => Number.isFinite(value) ? Math.round(value * 1e4) / 1e4 : value === Infinity ? 'infinite' : value;
 
 /** One request on the three arms at a headroom setting. */
@@ -408,9 +410,9 @@ export function armsOf(row, intent, headroom = null, table = routingLawTable()) 
   const family = mine.law?.family ?? (law.routing_law.reference_request === true ||
     law.request_profile?.signals?.includes('quality_request') === true ? 'P' : lawFamily(law.routing_law.reading, table));
   const shape = mine.law?.shape ?? table.families[family]?.shape ?? 'answer';
-  const rates = ratesOf(law);
-  const price = (result, catalog, realized = null) => result.error ? {pool: 'none', q: null, unpriced: true, start: {Cw: 0, Px: 0},
-    draw: {Cw: 0, Px: 0}, law_model: {Cw: 0, Px: 0}, p_fail: 0} : priceRoute(result, catalog, shape, table, family,
+  const rates = ratesOf(law, table);
+  const price = (result, catalog, realized = null) => result.error ? {pool: 'none', q: null, unpriced: true, start: {claude_week: 0, codex_week: 0, priced: 0, priced_by_pool: {anthropic_shared: 0, openai_codex: 0}},
+    draw: {claude_week: 0, codex_week: 0, priced: 0, priced_by_pool: {anthropic_shared: 0, openai_codex: 0}}, law_model: {claude_week: 0, codex_week: 0, priced: 0, priced_by_pool: {anthropic_shared: 0, openai_codex: 0}}, p_fail: 0} : priceRoute(result, {...catalog, routing_law: law.routing_law}, shape, table, family,
       law.routing_law.reading, realized);
   // Review of 448: a recorded local draft prices the law's det route by its
   // actual verdict (law447); the prior-expected price is kept beside it.
@@ -500,9 +502,9 @@ const ARMS = ['law447', 'build446', 'all_reference'];
 // read), reported next to the gated (realized) law447.
 const ALL_ARMS = [...ARMS, 'law447_modeled'];
 const BASES = ['draw', 'law_model'];
-/** Per pool (no exchange): a <= b in Cw and in Px, strictly lower in one. */
+/** Per pool (no exchange): a <= b in claude_week and in codex_week, strictly lower in one. */
 function paretoBelow(a, b) {
-  return a.Cw <= b.Cw + 1e-12 && a.Px <= b.Px + 1e-12 && (a.Cw < b.Cw - 1e-12 || a.Px < b.Px - 1e-12);
+  return a.claude_week <= b.claude_week + 1e-12 && a.codex_week <= b.codex_week + 1e-12 && (a.claude_week < b.claude_week - 1e-12 || a.codex_week < b.codex_week - 1e-12);
 }
 /** Whether a headroom carries a DERIVED exchange (review of 447): every pool's
  * price from a fresh observed window (an exhausted pool included: it cannot be
@@ -516,11 +518,11 @@ export function derivedExchange(rates) {
   return rates !== null && POOLS.every(pool => rates[pool]?.basis === 'observed_window' ||
     (rates[pool]?.basis === 'stale_window_whole_window_ahead' && rates[pool]?.price === Infinity));
 }
-/** The exchange x = price(Cw) / price(Px) at which law447 and the other arm
+/** The exchange x = price(claude_week) / price(codex_week) at which law447 and the other arm
  * cost the same with the routes held fixed: law447 is cheaper for x below it
  * ('below') or above it ('above'), at any x ('always') or none ('never'). */
 export function breakEven(me, other) {
-  const dC = me.Cw - other.Cw, dP = other.Px - me.Px;
+  const dC = me.claude_week - other.claude_week, dP = other.codex_week - me.codex_week;
   if (Math.abs(dC) < 1e-12) return {x: null, cheaper_when: dP > 1e-12 ? 'always' : 'never'};
   const x = dP / dC + 0; // + 0: no negative zero
   if (dC > 0) return {x: r4(x), cheaper_when: x > 0 ? 'below' : 'never'};
@@ -544,15 +546,17 @@ export function gateOf(totals, astra, rates = null) {
   // so 'less quota' has nothing to compare: NOT_APPLICABLE, never a FAIL or
   // a PASS.
   const drawable = rates === null || POOLS.some(pool => rates[pool] == null || Number.isFinite(rates[pool].price));
-  const verdict = {derived_exchange: derived, exchange_Cw_per_Px: x, drawable_pool: drawable};
+  const verdict = {derived_exchange: derived, scarcity_ratio_claude_to_codex: x, drawable_pool: drawable};
   for (const basis of ['start', ...BASES]) {
     const me = totals.law447[basis];
     verdict[basis] = Object.fromEntries(['build446', 'all_reference'].map(arm => {
       const other = totals[arm][basis];
       return [arm, {per_pool: paretoBelow(me, other) ? 'PASS' : 'FAIL',
         priced: !derived ? 'NO_DERIVED_EXCHANGE' : me.priced < other.priced - 1e-12 ? 'PASS' : 'FAIL',
-        break_even_Cw_per_Px: breakEven(me, other),
-        ratio_Cw: other.Cw ? r4(me.Cw / other.Cw) : null, ratio_Px: other.Px ? r4(me.Px / other.Px) : null,
+        break_even_row_rate_scale: breakEven(
+          {claude_week: me.priced_by_pool?.anthropic_shared ?? me.claude_week, codex_week: me.priced_by_pool?.openai_codex ?? me.codex_week},
+          {claude_week: other.priced_by_pool?.anthropic_shared ?? other.claude_week, codex_week: other.priced_by_pool?.openai_codex ?? other.codex_week}),
+        ratio_claude_week: other.claude_week ? r4(me.claude_week / other.claude_week) : null, ratio_codex_week: other.codex_week ? r4(me.codex_week / other.codex_week) : null,
         ratio_priced: other.priced ? r4(me.priced / other.priced) : null}];
     }));
   }
@@ -597,9 +601,7 @@ function extrasOf(perRow, totals, astra, rates) {
   const modeled = gateOf({law447: totals.law447_modeled, build446: totals.build446, all_reference: totals.all_reference}, astra, rates);
   const families = {};
   for (const {family, arms, rates: rowRates} of perRow) {
-    const value = arm => POOLS.reduce((sum, pool) => {
-      const v = arms[arm].priced.draw[POOL_UNIT[pool]]; return v === 0 ? sum : sum + v * rowRates[pool].price;
-    }, 0);
+    const value = arm => arms[arm].priced.draw.priced;
     families[family] ??= {n: 0, law447: 0, all_reference: 0};
     families[family].n++; families[family].law447 += value('law447'); families[family].all_reference += value('all_reference');
   }
@@ -633,9 +635,7 @@ function extrasOf(perRow, totals, astra, rates) {
  * (law_model minus draw: a writer's next step only). */
 function eqVsDraw(perRow) {
   const out = {};
-  const priced = (r, arm, basis) => POOLS.reduce((sum, pool) => {
-    const v = r.arms[arm].priced[basis][POOL_UNIT[pool]]; return v === 0 ? sum : sum + v * r.rates[pool].price;
-  }, 0);
+  const priced = (r, arm, basis) => r.arms[arm].priced[basis].priced;
   for (const [arm, modeled] of [['law447', 'law447_modeled'], ['all_reference', 'all_reference']]) {
     let max = 0, n = 0, worst = null;
     const unrun = {};
@@ -695,11 +695,11 @@ export function replay(catalogRows, routes446, intents = {}, headroom = null, dr
   }
   const astra = Object.fromEntries(ARMS.map(arm => [arm, rows.filter(r => r[arm].route.includes('gpt-6-astra')).length]));
   const rounded = Object.fromEntries(ARMS.map(arm => [arm, Object.fromEntries(Object.entries(totals[arm]).map(([basis, v]) =>
-    [basis, {Cw: r4(v.Cw), Px: r4(v.Px), priced: r4(v.priced)}]))]));
+    [basis, {claude_week: r4(v.claude_week), codex_week: r4(v.codex_week), priced: r4(v.priced)}]))]));
   return {table_sha256: ROUTING_LAW_TABLE_SHA256, rows,
     summary: {requests: rows.length, headroom: headroomLabel(headroom),
       rates: ratesView(rates),
-      priced_note: 'priced = pool units x the headroom\'s instantaneous rate: a relative index, not quota spent',
+      priced_note: 'priced = sum of row list-USD x its own plan/group binding-window rate; real units are percent of each dispatch plan week',
       routes_changed_vs_446: rows.filter(r => r.law447.route !== r.build446.route).length,
       reproduces_recorded_446: headroom ? null :
         rows.filter(r => r.build446.route === (r.route446_recorded ?? '').replace(/\/(?=[^/]*$)/, '@')).length,
@@ -737,10 +737,7 @@ function withConstraint(gate, constraint) {
  * recorded one, and every arm's priced draw on them. */
 function catalogPopulation(perRow, rows) {
   const differing = perRow.map((r, i) => [r, rows[i]]).filter(([r]) => r.catalog_differs);
-  const priced = arm => r4(differing.reduce((sum, [r]) => sum + POOLS.reduce((acc, pool) => {
-    const value = r.arms[arm].priced.draw[POOL_UNIT[pool]];
-    return value === 0 ? acc : acc + value * r.rates[pool].price;
-  }, 0), 0));
+  const priced = arm => r4(differing.reduce((sum, [r]) => sum + r.arms[arm].priced.draw.priced, 0));
   return {rows: differing.length, indices: differing.map(([, row]) => row.index),
     draw_priced: Object.fromEntries(ARMS.map(arm => [arm, priced(arm)])),
     note: 'rows whose routing facts (intent, request profile, request class, owner scope) differ between the current ' +
@@ -889,9 +886,9 @@ export function ownerTable(catalogRows, intents = {}, extras = {}, headroom = nu
   }
   const astra = Object.fromEntries(ARMS.map(arm => [arm, questions.filter(q => q[arm]?.route?.includes('gpt-6-astra')).length]));
   const rounded = Object.fromEntries(ARMS.map(arm => [arm, Object.fromEntries(Object.entries(totals[arm]).map(([basis, v]) =>
-    [basis, {Cw: r4(v.Cw), Px: r4(v.Px), priced: r4(v.priced)}]))]));
+    [basis, {claude_week: r4(v.claude_week), codex_week: r4(v.codex_week), priced: r4(v.priced)}]))]));
   return {table_sha256: ROUTING_LAW_TABLE_SHA256, headroom: headroomLabel(headroom), rates: ratesView(rates),
-    priced_note: 'priced = pool units x the headroom\'s instantaneous rate: a relative index, not quota spent',
+    priced_note: 'priced = sum of row list-USD x its own plan/group binding-window rate; real units are percent of each dispatch plan week',
     questions, astra_starts: astra, totals: rounded, gate: gateOf(totals, astra, rates), ...extrasOf(perRow, totals, astra, rates),
     eq_vs_draw: eqVsDraw(perRow)};
 }
@@ -919,8 +916,9 @@ export function regimeHeadroom(regime, real = null, at = null) {
       pools[pool] = {observed_at_ms: now, valid_until_ms: now + 600000,
         windows: [{used_percent: open.last_used_percent, resets_at_ms: Date.parse(open.resets_at), window_minutes: 10080}]};
     } else if (spec && Number.isFinite(spec.used_percent) && Number.isFinite(spec.ttr)) {
-      pools[pool] = {observed_at_ms: now, valid_until_ms: now + 600000,
-        windows: [{used_percent: spec.used_percent, resets_at_ms: now + Math.round(spec.ttr * week), window_minutes: 10080}]};
+      pools[pool] = {observed_at_ms: now, valid_until_ms: now + 600000, ...(spec.plan ? {plan: spec.plan} : {}),
+        windows: (spec.windows ?? [{used_percent: spec.used_percent, ttr: spec.ttr, window_minutes: 10080}])
+          .map(({ttr, ...w}) => ({...w, resets_at_ms: now + Math.round(ttr * w.window_minutes * 60000)}))};
     } else throw new Error('bad regime ' + regime.name + ' ' + pool);
   }
   return {kind: 'pools', name: regime.name, pools, generated_at_ms: now};

@@ -261,7 +261,16 @@ enum ModelAvailability {
               BackendAccounts.environment(provider: "claude", in: BackendAccounts.load()) == environment else {
             return (.accountChanged, nil)
         }
-        if let classified = control.result(accountID: accountID) { return classified }
+        if var classified = control.result(accountID: accountID) {
+            if classified.outcome == .ok, var snapshot = classified.snapshot,
+               let type = snapshot.plan?.key.split(separator: ":").dropFirst().first.map(String.init),
+               ProviderPlan.needsClaudeTier(subscriptionType: type, windows: snapshot.windows) {
+                let tier = ClaudePlanTier.read(configDirectory: environment["CLAUDE_CONFIG_DIR"])
+                snapshot.plan = ProviderPlan.claude(subscriptionType: type, tier: tier, windows: snapshot.windows)
+                classified.snapshot = snapshot
+            }
+            return classified
+        }
         guard let output else { return (.timeoutOrNoReply, nil) }
         return (output.0 == 0 ? .timeoutOrNoReply : .exitNonzero, nil)
     }
@@ -715,7 +724,7 @@ enum ModelAvailability {
         if let limits = metadata.rateLimits {
             if let observedAt = metadata.quotaObservedAt {
                 quotaSnapshot = BackendHealth.QuotaSnapshot.codexRateLimits(limits, accountID: accountID,
-                    models: Set(metadata.models.map(\.slug)), observedAt: observedAt)
+                    models: Set(metadata.models.map(\.slug)), observedAt: observedAt, account: metadata.account)
             }
             // The longest unreset window: what the burn policy and the health
             // card show as "N% used, resets at".
@@ -753,6 +762,6 @@ enum ModelAvailability {
         }
         let source = notes.isEmpty ? catalog.source : catalog.source + " · " + notes.joined(separator: "; ")
         return ActiveCodexCatalog(models: catalog.models, source: source, quotaResetsAt: quotaResetsAt,
-                                  quotaWindow: quotaWindow, quotaSnapshot: quotaSnapshot, quotaExcludedModels: quotaExcluded)
+                                  quotaWindow: quotaWindow, quotaSnapshot: quotaSnapshot, providerAccountKey: ProviderPlan.accountKey(metadata.rateLimits?["accountId"]) ?? ProviderPlan.accountKey(metadata.account["userId"]), quotaExcludedModels: quotaExcluded)
     }
 }

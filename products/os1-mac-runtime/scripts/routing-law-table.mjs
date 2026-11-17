@@ -76,7 +76,8 @@ export const INPUTS = Object.freeze({
   // same rules for Claude): capability-evidence-20261116.json (R1-R4) through
   // price-performance/tiers-20261116 (R5: tau from first-party rows only).
   evidence: 'scripts/routing-law-evidence-20261116.json',
-  quota: 'scripts/routing-law-quota-20261030.json',
+  quota: 'scripts/routing-law-quota-20261117.json',
+  kappa: 'scripts/routing-law-kappa-20261117.json',
   // Round 3 of the 448 review: schema 4 (the structural screen counts beside
   // the judged outcomes, Core lawScreenOutcome).
   // DESIGN-9 (build 449): schema 5, the same window (through_ms) as
@@ -218,7 +219,7 @@ export function snapshotQuota(quotaDir, pricesBytes = readFileSync(join(ROOT, IN
     const price = prices[model];
     if (!price) return null;
     const dollars = (row.uncached * price.input + row.cached * price.cached_input + (row.out ?? 0) * price.output) / 1e6;
-    return dollars > 0 ? row.pct / dollars : null;
+    return dollars > 0 ? row.cost / dollars : null;
   };
   const claudeBytes = readFileSync(join(quotaDir, 'claude_turns.csv'));
   const codexBytes = readFileSync(join(quotaDir, 'codex_turns.csv'));
@@ -240,6 +241,9 @@ export function snapshotQuota(quotaDir, pricesBytes = readFileSync(join(ROOT, IN
     const row = {pct, out: number(r.output), cost: number(r.cost_total),
       uncached: (number(r.input) ?? 0) + (number(r.cache_write) ?? 0), cached: number(r.cache_read) ?? 0};
     row.premium = premiumOf(r.model, row);
+    const price = prices[r.model];
+    const counted = price ? (row.uncached * price.input + row.cached * price.cached_input + (row.out ?? 0) * price.output) / 1e6 : 0;
+    row.legacyPremium = counted > 0 ? row.pct / counted : null;
     add(groups, JSON.stringify([source, 'anthropic', r.model, effort, shape]), row);
     add(contexts, JSON.stringify([source, 'anthropic', shape]), row);
   }
@@ -251,30 +255,34 @@ export function snapshotQuota(quotaDir, pricesBytes = readFileSync(join(ROOT, IN
     const shape = shapeOf(calls);
     const row = {pct, out: number(r.output), cost: number(r.cost), uncached: number(r.uncached) ?? 0, cached: number(r.cached) ?? 0};
     row.premium = premiumOf(r.model, row);
+    const price = prices[r.model];
+    const counted = price ? (row.uncached * price.input + row.cached * price.cached_input + (row.out ?? 0) * price.output) / 1e6 : 0;
+    row.legacyPremium = counted > 0 ? row.pct / counted : null;
     add(groups, JSON.stringify([source, 'openai', r.model, r.effort, shape]), row);
     add(contexts, JSON.stringify([source, 'openai', shape]), row);
   }
   const cells = [...groups].map(([key, rows]) => {
     const [source, provider, model, effort, shape] = JSON.parse(key);
+    const c = provider === 'anthropic' ? calibration.claude_conversion_used.weekly_all_pct_per_usd.median :
+      calibration.codex_conversion_used.pro_weekly[model === 'gpt-6-astra' ? model : /sol/.test(model) ? 'sol_family' : 'luna_terra'][0];
     return {source, provider, model, effort, shape, n: rows.length, pct_median: round(median(rows.map(r => r.pct))),
       output_median: median(rows.map(r => r.out)), cost_median: round(median(rows.map(r => r.cost))),
       // Schema 2 (review of 447): the cell's own context and its turns' median
       // premium (% per list dollar), so its measured price can be restated on
       // the common anchor (compileQuota).
       uncached_median: median(rows.map(r => r.uncached)), cached_median: median(rows.map(r => r.cached)),
-      premium_median: round(median(rows.map(r => r.premium).filter(v => v !== null)), 6)};
+      cost_premium_median: round(median(rows.map(r => r.premium).filter(v => v !== null)), 12),
+      identity_cost_premium_median: round(median(rows.map(r => r.legacyPremium).filter(v => v !== null)), 6) / c,
+      identity_cost_median: round(median(rows.map(r => r.pct))) / c};
   }).filter(cell => cell.shape !== 'mid').sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1);
   const context = [...contexts].map(([key, rows]) => {
     const [source, provider, shape] = JSON.parse(key);
     return {source, provider, shape, n: rows.length, uncached_median: median(rows.map(r => r.uncached)),
       cached_median: median(rows.map(r => r.cached))};
   }).filter(cell => cell.shape !== 'mid').sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1);
-  const codex = calibration.codex_conversion_used.pro_weekly;
-  return {schema: 2,
-    sources: {claude_turns: sha(claudeBytes), codex_turns: sha(codexBytes), calibration: sha(calibrationBytes),
-      prices: sha(pricesBytes)},
-    conversions: {anthropic_shared: {all: calibration.claude_conversion_used.weekly_all_pct_per_usd.median},
-      openai_codex: {'gpt-6-astra': codex['gpt-6-astra'][0], sol_family: codex.sol_family[0], luna_terra: codex.luna_terra[0]}},
+  return {schema: 3,
+    identity_precision: "Build 450 rounded quota inputs dequantized to dollars; usd retains the legacy 1e-6 quota grid for exact migration identity.",
+    sources: {claude_turns: sha(claudeBytes), codex_turns: sha(codexBytes), calibration: sha(calibrationBytes), prices: sha(pricesBytes)},
     cells, context};
 }
 
@@ -1062,9 +1070,12 @@ export function compileAnchors(ledger, policy) {
 
 const MODEL_EFFORTS = (profiles, provider) => [...new Set(Object.values(profiles.execution_profiles)
   .filter(p => p.provider === provider).map(p => p.model + '@' + p.effort))];
-const conversionOf = (quota, pool, model) => pool === 'anthropic_shared' ? quota.conversions.anthropic_shared.all :
-  model === 'gpt-6-astra' ? quota.conversions.openai_codex['gpt-6-astra'] :
-  /sol/.test(model) ? quota.conversions.openai_codex.sol_family : quota.conversions.openai_codex.luna_terra;
+export function groupOf(policy, pool, model) {
+  const group = Object.entries(policy.model_groups?.[pool] ?? {}).find(([, models]) => models.includes(model))?.[0];
+  if (!group) throw new Error('priced model has no quota group: ' + pool + ':' + model);
+  return group;
+}
+const legacyKappa = (policy, pool, model) => policy.legacy_plan[pool]['all/10080'][groupOf(policy, pool, model)];
 /** The effort multiplier of one step `from` -> `to` (adjacent efforts) of a
  * model: the first-party per-task cost ratio, never below 1 for a higher
  * effort; deriving the HIGHER effort (`upward`), the larger of that and the
@@ -1115,7 +1126,7 @@ function effortMultiplier(evidence, policy, pool, provider, model, from, to) {
  * No answer cell is priced on its own request mix. The agentic shape keeps
  * build 447's pricing (ANCHORED below). */
 export function compileQuota(quota, evidence, policy, prices, profiles) {
-  if (quota.schema !== 2) throw new Error('quota snapshot schema 2 (per-cell context) required');
+  if (quota.schema !== 3) throw new Error('quota snapshot schema 3 (per-cell context) required');
   const out = {};
   const providers = {anthropic: 'anthropic_shared', openai: 'openai_codex'};
   const surfacesOf = {anthropic: ['claude', 'claude-chat'], openai: ['codex']};
@@ -1144,7 +1155,7 @@ export function compileQuota(quota, evidence, policy, prices, profiles) {
   };
   // A measured cell's premium: the median over its turns of the measured %
   // per list-price dollar of the turn's own counted tokens (the snapshot's).
-  const premiumOf = cell => Number.isFinite(cell.premium_median) && cell.premium_median > 0 ? cell.premium_median : null;
+  const premiumOf = cell => Number.isFinite((cell.identity_cost_premium_median ?? cell.cost_premium_median)) && (cell.identity_cost_premium_median ?? cell.cost_premium_median) > 0 ? (cell.identity_cost_premium_median ?? cell.cost_premium_median) : null;
   function derivedOutput(provider, pool, model, effort, shape) {
     const own = measuredOutput(provider, model, effort, shape);
     if (own !== null) return {output: own, basis: 'output_measured'};
@@ -1169,10 +1180,10 @@ export function compileQuota(quota, evidence, policy, prices, profiles) {
     calibration[provider] = {};
     for (const shape of SHAPES) {
       const ratios = quota.cells.filter(c => c.source === 'os1' && c.provider === provider && c.shape === shape &&
-        c.n >= policy.measured_min_n && prices.models[c.model] && c.pct_median > 0)
-        .map(c => ANCHORED.has(shape) ? premiumOf(c) / conversionOf(quota, pool, c.model) :
-          c.pct_median / (dollars(prices.models[c.model], anchorOf(provider, shape)?.uncached_median,
-            anchorOf(provider, shape)?.cached_median, c.output_median) * conversionOf(quota, pool, c.model)))
+        c.n >= policy.measured_min_n && prices.models[c.model] && c.cost_median > 0)
+        .map(c => ANCHORED.has(shape) ? premiumOf(c) :
+          (c.identity_cost_median ?? c.cost_median) / (dollars(prices.models[c.model], anchorOf(provider, shape)?.uncached_median,
+            anchorOf(provider, shape)?.cached_median, c.output_median)))
         .filter(Number.isFinite);
       calibration[provider][shape] = ratios.length ? {factor: round(median(ratios), 4), n_cells: ratios.length, from: shape} : null;
     }
@@ -1191,32 +1202,32 @@ export function compileQuota(quota, evidence, policy, prices, profiles) {
         const anchor = anchorOf(provider, shape);
         anchors[provider + ':' + shape] = anchor ? {uncached: anchor.uncached_median, cached: anchor.cached_median,
           source: anchor.source, n: anchor.n} : null;
-        const conversion = conversionOf(quota, pool, model);
+        const group = groupOf(policy, pool, model);
         const mono = outMono(provider, model, effort, shape);
         const measured = source => quota.cells.find(c => c.source === source && c.provider === provider && c.model === model &&
           c.effort === effort && c.shape === shape && c.n >= policy.measured_min_n);
         const hit = measured('os1') ?? measured('owner');
         const premium = hit ? premiumOf(hit) : null;
-        let q, basis, n = null, output;
+        let usd, basis, n = null, output;
         if (hit && !ANCHORED.has(shape)) {
           output = hit.output_median ?? 0;
-          q = hit.pct_median; basis = 'measured_' + hit.source; n = hit.n;
+          usd = hit.identity_cost_median ?? hit.cost_median; basis = 'measured_' + hit.source; n = hit.n;
         } else if (hit && premium !== null) {
           output = Math.max(hit.output_median ?? 0, mono ?? 0);
-          q = dollars(price, anchor?.uncached_median, anchor?.cached_median, output) * premium;
+          usd = dollars(price, anchor?.uncached_median, anchor?.cached_median, output) * premium;
           basis = 'measured_' + hit.source + '_anchored'; n = hit.n;
         } else {
           const derived = derivedOutput(provider, pool, model, effort, shape);
           output = ANCHORED.has(shape) ? Math.max(derived.output, mono ?? 0) : derived.output;
-          q = dollars(price, anchor?.uncached_median, anchor?.cached_median, output) * conversion * calibration[provider][shape].factor;
+          usd = dollars(price, anchor?.uncached_median, anchor?.cached_median, output) * calibration[provider][shape].factor;
           basis = 'token_model:' + derived.basis + ':calibrated_' + calibration[provider][shape].from;
         }
         for (const surface of surfacesOf[provider]) {
           // OS-1's Claude answers (claude-chat and the Claude Code surface)
           // are measured as one OS-1 dispatch population.
           const key = surface + ':' + model + '@' + effort;
-          out[key] ??= {pool, model, effort};
-          out[key][shape] = {q, basis, n, output: Math.round(output)};
+          out[key] ??= {pool, model, effort, group};
+          out[key][shape] = {usd, basis, n, output: Math.round(output)};
         }
       }
     }
@@ -1234,17 +1245,17 @@ export function compileQuota(quota, evidence, policy, prices, profiles) {
       let floor = null;
       for (const cell of cells) {
         if (!cell[shape]) continue;
-        if (floor !== null && cell[shape].q < floor.q) {
+        if (floor !== null && cell[shape].usd < floor.usd) {
           cell[shape].basis += ':raised_to_' + floor.effort;
-          cell[shape].q = floor.q;
+          cell[shape].usd = floor.usd;
         }
-        floor = {q: cell[shape].q, effort: cell.effort};
+        floor = {usd: cell[shape].usd, effort: cell.effort};
       }
     }
   }
   // Build 448 (DESIGN-8 step 5, DESIGN-6 O5): the REVAS check and repair of a
   // local draft at an answer cell j, on j's own answer anchor and multiplier
-  // (q / list dollars of the anchor: its measured premium, or conversion x
+  // (usd / list dollars of the anchor: its measured premium, or conversion x
   // calibration), never on a request mix of its own:
   //  - verify: the anchor context plus the draft (uncached; the local worker's
   //    completion cap D, its deterministic upper bound) in, j's answer output
@@ -1268,11 +1279,11 @@ export function compileQuota(quota, evidence, policy, prices, profiles) {
     const U = anchor?.uncached_median ?? 0, C = anchor?.cached_median ?? 0, O = a.output;
     const base = dollars(price, U, C, O);
     if (!(base > 0)) continue;
-    const multiplier = a.q / base;
-    cell.verify = {q: dollars(price, U + draftTokens, C, O) * multiplier, basis: 'revas_check_bound:' + a.basis,
+    const multiplier = a.usd / base;
+    cell.verify = {usd: dollars(price, U + draftTokens, C, O) * multiplier, basis: 'revas_check_bound:' + a.basis,
       output: O, draft_tokens: draftTokens};
     const prefix = C + U + Math.max(draftTokens, O);
-    cell.repair = {q: dollars(price, O, prefix, O) * multiplier,
+    cell.repair = {usd: dollars(price, O, prefix, O) * multiplier,
       basis: 'revas_repair_same_row_bound:' + a.basis, output: O, findings_tokens: O, cached_prefix_tokens: prefix};
     // Round 3 of the 448 review (lead decision 3, DESIGN-6 O5): the repair of
     // a draft a family's deterministic verifier rejected, at the family's
@@ -1281,10 +1292,15 @@ export function compileQuota(quota, evidence, policy, prices, profiles) {
     // findings and the repair instruction (their bytes, an upper bound of
     // their tokens) uncached, j's answer output out (a repair never outputs
     // more than answering).
-    cell.det_repair = {q: dollars(price, U + draftTokens + detFindingsTokens, C, O) * multiplier,
+    cell.det_repair = {usd: dollars(price, U + draftTokens + detFindingsTokens, C, O) * multiplier,
       basis: 'det_repair_cold_bound:' + a.basis, output: O, draft_tokens: draftTokens, findings_tokens: detFindingsTokens};
   }
-  for (const cell of Object.values(out)) for (const shape of [...SHAPES, 'verify', 'repair', 'det_repair']) if (cell[shape]) cell[shape].q = round(cell[shape].q, 6);
+  for (const cell of Object.values(out)) for (const shape of [...SHAPES, 'verify', 'repair', 'det_repair']) if (cell[shape]) {
+    // Six-decimal USD rounding cannot satisfy K-T1. Preserve build 450's
+    // observed quota quantization, expressed in dollars, without a q field.
+    const k = legacyKappa(policy, cell.pool, cell.model);
+    cell[shape].usd = round(cell[shape].usd * k, 6) / k;
+  }
   return {cells: out, calibration, anchors};
 }
 
@@ -1637,6 +1653,97 @@ export function compileDeterministicVerifiers(policy, validation = null, pFailCe
   return out;
 }
 
+/** R1–R7, compile-time only. References retain their provenance; no parity
+ * chains and no allowance-ratio-on-allowance-ratio chains. */
+export function compileKappa(input, policy) {
+  const rules = policy.kappa_rules, plans = policy.plan_keys, resolved = new Map();
+  const id = (p, g, c) => JSON.stringify([p, g, c]);
+  const get = (p, g, c) => resolved.get(id(p, g, c));
+  const put = (p, g, c, k, basis, extra = {}) => {
+    if (!(Number.isFinite(k) && k > 0)) throw new Error('invalid kappa ' + id(p, g, c));
+    resolved.set(id(p, g, c), {k: round(k, 4), basis, provisional: basis !== 'measured', ...extra});
+  };
+  const groups = p => Object.keys(policy.model_groups[p.provider]);
+  const eligible = (p, c) => groups(p).filter(g => !p.gated.includes(g) && (!c.startsWith('model/') || g === 'fable'));
+  const rows = name => input[name] ?? [];
+  const find = (name, p, g, c) => rows(name).find(r => r.plan === p && r.group === g && r.window === c);
+  for (const [p, plan] of Object.entries(plans)) for (const c of plan.classes) for (const g of eligible(plan, c)) {
+    const m = find('measured', p, g, c), prior = find('earlier_regime', p, g, c);
+    const cls = rules.dispatch_class[plan.provider];
+    const checks = policy.kappa_fit_checks;
+    const checked = checks && input.sources?.[checks.source] === checks.sha256 ? checks.cells[`${p}|${g}|${c}`] : null;
+    const solo = m?.solo_check ?? checked?.solo_check ?? null;
+    const soloOK = !solo || solo.n_turns < rules.solo_check_min_turns ||
+      (solo.ratio >= rules.solo_check_band[0] && solo.ratio <= rules.solo_check_band[1]);
+    const thick = m && m.n_account_weeks >= rules.min_account_weeks[plan.provider] && m.cls?.startsWith(cls) && soloOK;
+    // Interval fits have movement accepted in the dated input; span/readings
+    // below the thin threshold never displace an earlier-regime reference.
+    const thin = m && (plan.provider === 'openai_codex' ?
+      (m.points ?? checked?.points ?? 0) >= rules.thin_min_points : m.n_readings >= rules.thin_min_readings);
+    if (m && (thick || thin)) put(p, g, c, m.k, thick ? 'measured' : 'measured_thin', {
+      n_account_weeks: m.n_account_weeks, dispatch_class: m.cls,
+      source: plan.provider === 'openai_codex' ? 'kappa_codex_per_plan.json' : 'kappa_fit.json'});
+    else if (prior) put(p, g, c, prior.k / prior.regime_ratio, 'regime_ratio:' + prior.regime_ratio, {
+      n_account_weeks: prior.n_account_weeks, from_k: prior.k, regime: prior.regime, ratio_source: prior.ratio_source});
+  }
+  // R4: references are restricted to R1–R3 or a historical measurement.
+  for (const [p, plan] of Object.entries(plans)) for (const c of plan.classes) for (const g of eligible(plan, c)) {
+    if (get(p, g, c)) continue;
+    const multiples = policy.plan_allowance[plan.provider]?.[c] ?? {}, target = multiples[p];
+    if (!target) continue;
+    const refs = Object.entries(multiples).filter(([ref]) => ref !== p).flatMap(([ref, a]) => {
+      const h = find('historical_reference', ref, g, c), r = get(ref, g, c);
+      const v = h ?? (r && ['measured', 'measured_thin', 'regime_ratio'].includes(r.basis.split(':')[0]) ? r : null);
+      return v ? [{ref, a, k: v.k, aw: v.n_account_weeks ?? 0, distance: Math.abs(Math.log(a / target))}] : [];
+    }).sort((a, b) => b.aw - a.aw || a.distance - b.distance || b.ref.localeCompare(a.ref));
+    if (refs.length) {
+      const ref = refs[0];
+      put(p, g, c, ref.k * ref.a / target, `allowance_ratio:${ref.ref} x ${ref.a}/${target}`,
+        {reference: ref.ref, reference_k: round(ref.k, 4), ratio: round(ref.a / target, 4)});
+    }
+  }
+  // R5: snapshot the sources so newly produced parity entries cannot chain.
+  for (const [p, plan] of Object.entries(plans)) for (const c of plan.classes) {
+    const parity = rules.parity_groups[plan.provider] ?? [];
+    for (const g of parity.filter(g => !plan.gated.includes(g))) {
+      if (get(p, g, c)) continue;
+      const other = parity.find(o => o !== g && get(p, o, c) && !get(p, o, c).basis.startsWith('price_parity'));
+      if (other) put(p, g, c, get(p, other, c).k, 'price_parity:' + other, {reference_group: other});
+    }
+  }
+  // R6: the ratio and source must have been resolved before this pass.
+  const beforeRatios = new Map(resolved);
+  const before = (p, g, c) => beforeRatios.get(id(p, g, c));
+  for (const [p, plan] of Object.entries(plans)) for (const c of plan.classes) for (const g of eligible(plan, c)) {
+    if (get(p, g, c)) continue;
+    for (const other of plan.classes) {
+      if (other === c || !before(p, g, other)) continue;
+      const pair = groups(plan).find(g2 => g2 !== g && before(p, g2, c) && before(p, g2, other));
+      if (!pair) continue;
+      const ratio = before(p, pair, c).k / before(p, pair, other).k;
+      put(p, g, c, before(p, g, other).k * ratio, `window_ratio:${pair} ${c}/${other}`, {ratio: round(ratio, 4)});
+      break;
+    }
+  }
+  for (const [p, plan] of Object.entries(plans)) {
+    if (plan.classes.includes('model/10080') && !plan.gated.includes('fable') && !get(p, 'fable', 'model/10080') && get(p, 'fable', 'all/10080'))
+      put(p, 'fable', 'model/10080', get(p, 'fable', 'all/10080').k / rules.fable_share, 'derived_weekly_share:' + rules.fable_share);
+  }
+  const compiled = {};
+  for (const [p, plan] of Object.entries(plans)) {
+    if (!plan.classes.length) continue;
+    const windows = {};
+    for (const [key, entry] of resolved) {
+      const [rp, g, c] = JSON.parse(key);
+      if (rp === p) (windows[c] ??= {})[g] = entry;
+    }
+    compiled[p] = {provider: plan.provider, label: plan.label, allowance: plan.allowance, gated: plan.gated, windows};
+  }
+  return {unit: input.unit, legacy: input.legacy, aliases: policy.plan_aliases, plans: compiled,
+    known_uncalibrated: policy.known_uncalibrated, no_allowance: policy.no_allowance,
+    allowance_multiples: policy.plan_allowance, allowance_sources: policy.plan_allowance_sources};
+}
+
 export function compileTable(bytes) {
   const json = name => JSON.parse(bytes[name].toString('utf8'));
   const evidence = json('evidence'), quota = json('quota'), ledger = json('ledger'), policy = json('policy');
@@ -1650,7 +1757,7 @@ export function compileTable(bytes) {
   for (const [pool, efforts] of Object.entries(policy.reference_efforts ?? {}))
     if (!Object.values(policy.pools).includes(pool) || !Array.isArray(efforts) || !efforts.length || !efforts.every(e => DISPATCHABLE.has(e)))
       throw new Error('bad reference_efforts ' + pool);
-  return {schema: 2, policy: 'routing_law_447', design: 'DESIGN-9', objective: policy.objective, constraint: policy.constraint,
+  return {schema: 3, model_groups: policy.model_groups, quota_kappa: compileKappa(json('kappa'), policy), policy: 'routing_law_447', design: 'DESIGN-9', objective: policy.objective, constraint: policy.constraint,
     inputs: Object.fromEntries(Object.entries(bytes).map(([name, value]) => [name, sha(value)])),
     references: policy.references, reference_efforts: policy.reference_efforts, pool_units: policy.pool_units, exchange: policy.exchange,
     p_fail_inheritance: policy.p_fail_inheritance, value_of_information: policy.value_of_information,

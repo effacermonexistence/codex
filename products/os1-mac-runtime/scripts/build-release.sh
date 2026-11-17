@@ -172,7 +172,7 @@ node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-routing-law
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-routing-law-audit.test.mjs"
 # DESIGN-8's release gate (reviews of 447 and 448): zero quota, the committed
 # owner fixture at every fixed headroom regime of
-# scripts/routing-law-gate-regimes.json; per regime the law must cost less
+# scripts/routing-law-gate-regimes-20261117.json; per regime the law must cost less
 # than 446 and than all-reference priced at that regime's DERIVED exchange on
 # the draw (what the runtime runs; round 3 of the 448 review: E[Q] prices the
 # runtime's escalation event for every row, so the draw is the law's E[Q];
@@ -189,10 +189,10 @@ node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-routing-law
 # state from scripts/routing-law-pools.mjs) is applied by the lead:
 #   node scripts/routing-law-replay.mjs --catalogs <sw446c.json> --routes446 <r446c.json> \
 #     --law-catalogs <current host catalogs> \
-#     --intents <intents.json> --extras <owner-extras.json> --regimes scripts/routing-law-gate-regimes.json \
+#     --intents <intents.json> --extras <owner-extras.json> --regimes scripts/routing-law-gate-regimes-20261117.json \
 #     --pools <pools.json> --drafts <drafts.json> --out <sweep.json> --fail-on-gate yes
 node "$script_dir/routing-law-replay.mjs" --owner-gate "$script_dir/fixtures/routing-law-owner-questions.json" \
-  --regimes "$script_dir/routing-law-gate-regimes.json"
+  --regimes "$script_dir/routing-law-gate-regimes-20261117.json"
 # K14: an unclassified offered model is isolated (informational exclusion, no
 # hold) and every model-backed delivery names reference_review_required.
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-unclassified-model.test.mjs"

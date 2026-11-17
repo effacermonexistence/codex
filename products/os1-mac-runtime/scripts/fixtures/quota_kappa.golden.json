@@ -1,0 +1,430 @@
+{
+ "aliases": {
+  "claude:max:no_session": "claude:max:default_claude_max_20x"
+ },
+ "allowance_multiples": {
+  "anthropic_shared": {
+   "all/10080": {
+    "claude:max:default_claude_max_20x": 10,
+    "claude:max:default_claude_max_5x": 5,
+    "claude:pro:*": 1
+   },
+   "all/300": {
+    "claude:max20x-era": 20,
+    "claude:max:default_claude_max_5x": 5,
+    "claude:pro:*": 1,
+    "claude:team:default_claude_max_5x": 6.25
+   },
+   "model/10080": {
+    "claude:max:default_claude_max_20x": 10,
+    "claude:max:default_claude_max_5x": 5
+   }
+  },
+  "openai_codex": {
+   "all/10080": {
+    "codex:plus": 1,
+    "codex:pro": 20,
+    "codex:prolite": 10,
+    "codex:promax": 50
+   }
+  }
+ },
+ "allowance_sources": {
+  "anthropic_shared": "support.claude.com 11049741 (Max = 5x Pro per 5 h and per week), 17728952 (Ultra = 10x Pro per week), x.com/mboverell/status/2116221457252659275 (Max 20x: 20x Pro per 5 h, 10x per week), Team per-session 1.25x / 6.25x (plan section 7)",
+  "openai_codex": "x.com/thsottiaux/status/2119296267545419987 (2026-11-07: Pro 100 = 10X, Pro 200 = 20X, Pro 500 = 50X Plus); consistent with x.com/OpenAI/status/2104993967985381673 (Pro 500 = 25x Plus, 2026-09-29) doubled 2026-10-29"
+ },
+ "known_uncalibrated": [
+  "codex:go",
+  "codex:team",
+  "codex:self_serve_business_prolite",
+  "codex:business",
+  "codex:ent26",
+  "codex:enterprise_cbp_automation",
+  "codex:enterprise",
+  "codex:edu",
+  "codex:edu_plus",
+  "codex:edu_pro",
+  "codex:sci",
+  "codex:sci_plus",
+  "claude:team:*",
+  "claude:enterprise:*"
+ ],
+ "legacy": {
+  "anthropic_shared": {
+   "all/10080": {
+    "fable": 0.0362,
+    "standard": 0.0362
+   },
+   "key": "legacy:claude:max20x@20261030",
+   "label": "legacy Claude week (Cw)"
+  },
+  "openai_codex": {
+   "all/10080": {
+    "astra": 0.1218,
+    "luna": 0.364,
+    "sol": 0.2839,
+    "terra": 0.364
+   },
+   "key": "legacy:codex:pro@20261029",
+   "label": "legacy Pro 200 week (Px)"
+  }
+ },
+ "no_allowance": [
+  "codex:self_serve_business_usage_based",
+  "codex:enterprise_cbp_usage_based",
+  "claude:enterprise:enterprise_usage_based"
+ ],
+ "plans": {
+  "claude:max:default_claude_max_20x": {
+   "allowance": "included",
+   "gated": [],
+   "label": "Ultra",
+   "provider": "anthropic_shared",
+   "windows": {
+    "all/10080": {
+     "fable": {
+      "basis": "regime_ratio:1",
+      "from_k": 0.08621,
+      "k": 0.0862,
+      "n_account_weeks": 2,
+      "provisional": true,
+      "ratio_source": "Max 20x renamed Ultra ~2026-10-30, weekly limits unchanged (x.com/claudeai/status/2116220869479428500)",
+      "regime": "Max 20x, 2026-10-19..10-31"
+     },
+     "standard": {
+      "basis": "measured_thin",
+      "dispatch_class": "full_mix_90pct_subagent_usd",
+      "k": 0.0459,
+      "n_account_weeks": 1,
+      "provisional": true,
+      "source": "kappa_fit.json"
+     }
+    },
+    "model/10080": {
+     "fable": {
+      "basis": "regime_ratio:1",
+      "from_k": 0.1813,
+      "k": 0.1813,
+      "n_account_weeks": 2,
+      "provisional": true,
+      "ratio_source": "as above; Fable allowance 50% of weekly (support.claude.com 15424964)",
+      "regime": "Max 20x, 2026-10-25..10-31"
+     }
+    }
+   }
+  },
+  "claude:max:default_claude_max_5x": {
+   "allowance": "included",
+   "gated": [],
+   "label": "Max 5x",
+   "provider": "anthropic_shared",
+   "windows": {
+    "all/10080": {
+     "fable": {
+      "basis": "allowance_ratio:claude:max:default_claude_max_20x x 10/5",
+      "k": 0.1724,
+      "provisional": true,
+      "ratio": 2.0,
+      "reference": "claude:max:default_claude_max_20x",
+      "reference_k": 0.0862
+     },
+     "standard": {
+      "basis": "allowance_ratio:claude:max:default_claude_max_20x x 10/5",
+      "k": 0.0918,
+      "provisional": true,
+      "ratio": 2.0,
+      "reference": "claude:max:default_claude_max_20x",
+      "reference_k": 0.0459
+     }
+    },
+    "all/300": {
+     "fable": {
+      "basis": "window_ratio:standard all/300/all/10080",
+      "k": 1.4975,
+      "provisional": true,
+      "ratio": 8.6863
+     },
+     "standard": {
+      "basis": "allowance_ratio:claude:max20x-era x 20/5",
+      "k": 0.7974,
+      "provisional": true,
+      "ratio": 4.0,
+      "reference": "claude:max20x-era",
+      "reference_k": 0.1993
+     }
+    },
+    "model/10080": {
+     "fable": {
+      "basis": "allowance_ratio:claude:max:default_claude_max_20x x 10/5",
+      "k": 0.3626,
+      "provisional": true,
+      "ratio": 2.0,
+      "reference": "claude:max:default_claude_max_20x",
+      "reference_k": 0.1813
+     }
+    }
+   }
+  },
+  "claude:pro:*": {
+   "allowance": "included",
+   "gated": [
+    "fable"
+   ],
+   "label": "Pro",
+   "provider": "anthropic_shared",
+   "windows": {
+    "all/10080": {
+     "standard": {
+      "basis": "allowance_ratio:claude:max:default_claude_max_20x x 10/1",
+      "k": 0.459,
+      "provisional": true,
+      "ratio": 10.0,
+      "reference": "claude:max:default_claude_max_20x",
+      "reference_k": 0.0459
+     }
+    },
+    "all/300": {
+     "standard": {
+      "basis": "allowance_ratio:claude:max20x-era x 20/1",
+      "k": 3.9868,
+      "provisional": true,
+      "ratio": 20.0,
+      "reference": "claude:max20x-era",
+      "reference_k": 0.1993
+     }
+    }
+   }
+  },
+  "claude:team:default_claude_max_5x": {
+   "allowance": "included",
+   "gated": [],
+   "label": "Team Premium",
+   "provider": "anthropic_shared",
+   "windows": {
+    "all/300": {
+     "standard": {
+      "basis": "allowance_ratio:claude:max20x-era x 20/6.25",
+      "k": 0.6379,
+      "provisional": true,
+      "ratio": 3.2,
+      "reference": "claude:max20x-era",
+      "reference_k": 0.1993
+     }
+    }
+   }
+  },
+  "codex:free": {
+   "allowance": "included",
+   "gated": [],
+   "label": "Free",
+   "provider": "openai_codex",
+   "windows": {
+    "all/43200": {
+     "luna": {
+      "basis": "measured_thin",
+      "dispatch_class": "unsplit",
+      "k": 116.3771,
+      "n_account_weeks": 1,
+      "provisional": true,
+      "source": "kappa_codex_per_plan.json"
+     },
+     "sol": {
+      "basis": "price_parity:luna",
+      "k": 116.3771,
+      "provisional": true,
+      "reference_group": "luna"
+     },
+     "terra": {
+      "basis": "price_parity:luna",
+      "k": 116.3771,
+      "provisional": true,
+      "reference_group": "luna"
+     }
+    }
+   }
+  },
+  "codex:plus": {
+   "allowance": "included",
+   "gated": [],
+   "label": "Plus",
+   "provider": "openai_codex",
+   "windows": {
+    "all/10080": {
+     "astra": {
+      "basis": "allowance_ratio:codex:pro x 20/1",
+      "k": 2.2,
+      "provisional": true,
+      "ratio": 20.0,
+      "reference": "codex:pro",
+      "reference_k": 0.11
+     },
+     "luna": {
+      "basis": "price_parity:sol",
+      "k": 3.6866,
+      "provisional": true,
+      "reference_group": "sol"
+     },
+     "sol": {
+      "basis": "measured_thin",
+      "dispatch_class": "mixed_55pct_main_usd",
+      "k": 3.6866,
+      "n_account_weeks": 1,
+      "provisional": true,
+      "source": "kappa_codex_per_plan.json"
+     },
+     "terra": {
+      "basis": "price_parity:sol",
+      "k": 3.6866,
+      "provisional": true,
+      "reference_group": "sol"
+     }
+    },
+    "all/300": {
+     "astra": {
+      "basis": "window_ratio:sol all/300/all/10080",
+      "k": 13.5044,
+      "provisional": true,
+      "ratio": 6.1384
+     },
+     "luna": {
+      "basis": "price_parity:sol",
+      "k": 22.6297,
+      "provisional": true,
+      "reference_group": "sol"
+     },
+     "sol": {
+      "basis": "measured_thin",
+      "dispatch_class": "mixed_55pct_main_usd",
+      "k": 22.6297,
+      "n_account_weeks": 1,
+      "provisional": true,
+      "source": "kappa_codex_per_plan.json"
+     },
+     "terra": {
+      "basis": "price_parity:sol",
+      "k": 22.6297,
+      "provisional": true,
+      "reference_group": "sol"
+     }
+    }
+   }
+  },
+  "codex:pro": {
+   "allowance": "included",
+   "gated": [],
+   "label": "Pro 200",
+   "provider": "openai_codex",
+   "windows": {
+    "all/10080": {
+     "astra": {
+      "basis": "regime_ratio:1",
+      "from_k": 0.11,
+      "k": 0.11,
+      "n_account_weeks": 29,
+      "provisional": true,
+      "ratio_source": "Pro 200 reduction canceled 2026-10-29 (help.openai.com 6825453); this login's week spanning 10-29 shows no drop",
+      "regime": "before 2026-10-29T14:52:53Z"
+     },
+     "luna": {
+      "basis": "price_parity:sol",
+      "k": 0.8792,
+      "provisional": true,
+      "reference_group": "sol"
+     },
+     "sol": {
+      "basis": "measured_thin",
+      "dispatch_class": "main_session",
+      "k": 0.8792,
+      "n_account_weeks": 2,
+      "provisional": true,
+      "source": "kappa_codex_per_plan.json"
+     },
+     "terra": {
+      "basis": "price_parity:sol",
+      "k": 0.8792,
+      "provisional": true,
+      "reference_group": "sol"
+     }
+    }
+   }
+  },
+  "codex:prolite": {
+   "allowance": "included",
+   "gated": [],
+   "label": "Pro 100",
+   "provider": "openai_codex",
+   "windows": {
+    "all/10080": {
+     "astra": {
+      "basis": "regime_ratio:2",
+      "from_k": 0.3036,
+      "k": 0.1518,
+      "n_account_weeks": 7,
+      "provisional": true,
+      "ratio_source": "Pro 100 allowance doubled 2026-10-29 (help.openai.com 9793128; observed 100% -> 50% between 14:52:53Z and 21:57:54Z)",
+      "regime": "before 2026-10-29T14:52:53Z"
+     },
+     "luna": {
+      "basis": "price_parity:sol",
+      "k": 1.4603,
+      "provisional": true,
+      "reference_group": "sol"
+     },
+     "sol": {
+      "basis": "measured",
+      "dispatch_class": "main_session",
+      "k": 1.4603,
+      "n_account_weeks": 6,
+      "provisional": false,
+      "source": "kappa_codex_per_plan.json"
+     },
+     "terra": {
+      "basis": "price_parity:sol",
+      "k": 1.4603,
+      "provisional": true,
+      "reference_group": "sol"
+     }
+    }
+   }
+  },
+  "codex:promax": {
+   "allowance": "included",
+   "gated": [],
+   "label": "Pro 500",
+   "provider": "openai_codex",
+   "windows": {
+    "all/10080": {
+     "astra": {
+      "basis": "allowance_ratio:codex:pro x 20/50",
+      "k": 0.044,
+      "provisional": true,
+      "ratio": 0.4,
+      "reference": "codex:pro",
+      "reference_k": 0.11
+     },
+     "luna": {
+      "basis": "price_parity:sol",
+      "k": 0.3411,
+      "provisional": true,
+      "reference_group": "sol"
+     },
+     "sol": {
+      "basis": "measured",
+      "dispatch_class": "main_session",
+      "k": 0.3411,
+      "n_account_weeks": 6,
+      "provisional": false,
+      "source": "kappa_codex_per_plan.json"
+     },
+     "terra": {
+      "basis": "price_parity:sol",
+      "k": 0.3411,
+      "provisional": true,
+      "reference_group": "sol"
+     }
+    }
+   }
+  }
+ },
+ "unit": "% of the dispatch account's own plan window per API-list dollar"
+}

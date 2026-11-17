@@ -66,7 +66,7 @@ import {armsOf, headroomOf, POOL_UNIT} from './routing-law-replay.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const core = await import(pathToFileURL(join(ROOT, 'Resources/openclaw-os1-bridge/rcc-runtime.mjs')).href);
-const {routingLawTable, lawScreenPFail, lawScreenPriorMean, lawEvidence, ROUTING_LAW_TABLE_SHA256} = core;
+const {routingLawTable, lawRowRate, lawKappa, lawReaderHypotheses, lawReadJudged, lawReadEvidence, lawScreenPFail, lawScreenPriorMean, lawEvidence, ROUTING_LAW_TABLE_SHA256} = core;
 const POLICY = JSON.parse(readFileSync(join(ROOT, 'scripts/routing-law-policy.json'), 'utf8'));
 const VOI = POLICY.value_of_information;
 const sha = text => createHash('sha256').update(text).digest('hex');
@@ -195,9 +195,9 @@ export function weeklyTraffic(ledgerText, now, days = 7) {
 }
 
 /** The law's E[Q] of a candidate as Core prices it (lawExpectedQuota). */
-function priced(entryQ, pool, rates) {
+function priced(entryQ, pool, rates, key = null) {
   if (pool === 'none') return 0; // the local model draws no pool
-  const rate = rates[pool]?.rate;
+  const rate = key && rates.rows ? rates.rows[key]?.rate : rates[pool]?.rate;
   return typeof rate === 'number' ? entryQ * rate : Infinity;
 }
 /** One law receipt's admissible references (form 'reference', not excluded). */
@@ -208,7 +208,7 @@ function admissibleReferences(receipt) {
 /** A row's repair target: its own pool's admissible reference, else the
  * cheapest admissible reference (Core targetOf; same q across surfaces). */
 function repairTarget(receipt, pool) {
-  const refs = admissibleReferences(receipt).map(ref => ({...ref, cost: priced(ref.q, ref.pool, receipt.rates)}))
+  const refs = admissibleReferences(receipt).map(ref => ({...ref, cost: priced(ref.q, ref.pool, receipt.rates, ref.key)}))
     .filter(ref => Number.isFinite(ref.cost)).sort((a, b) => a.cost - b.cost);
   return refs.find(ref => ref.pool === pool) ?? refs[0] ?? null;
 }
@@ -231,15 +231,22 @@ function eqIfAdmitted(table, receipt, family, entry, writer = false) {
   const [key, , q] = entry;
   const c = parseKey(key);
   const target = repairTarget(receipt, c.pool);
-  if (q === null || !target || !Number.isFinite(priced(q, c.pool, receipt.rates))) return null;
+  if (q === null || !target || !Number.isFinite(priced(q, c.pool, receipt.rates, key))) return null;
   const inherits = ownReference(receipt, c.pool) ?? target;
   const expected = /(?:^|[:,])E=(?:pass|fail)\[([0-9.]+)tau/.exec(entry[1] ?? '');
-  const judged = receipt.hypotheses?.judged ?? null;
-  const priorMean = expected && Array.isArray(judged) ? lawScreenPriorMean(table, judged, c.pool, Number(expected[1])) : null;
+  const judged = receipt.exact_judged ?? receipt.hypotheses?.judged ?? null;
+  const exact = receipt.exact_judged ? lawReadEvidence(table, receipt.exact_judged, c.pool, c.model, c.effort, family,
+    null, {toolless: c.surface === 'local' || c.surface.endsWith('-chat')}).expected : null;
+  const deficit = Number.isFinite(exact) ? exact : expected ? Number(expected[1]) : null;
+  const priorMean = deficit !== null && Array.isArray(judged) ? lawScreenPriorMean(table, judged, c.pool, deficit) : null;
   const pFail = writer ? 0 : lawScreenPFail(table, c, {model: inherits.model, effort: inherits.effort}, null, priorMean);
-  const units = {Cw: 0, Px: 0};
+  const units = {claude_week: 0, codex_week: 0};
   units[POOL_UNIT[c.pool]] += q; units[POOL_UNIT[target.pool]] += pFail * target.q;
-  return {eq: priced(q, c.pool, receipt.rates) + pFail * priced(target.q, target.pool, receipt.rates), q, target, pFail, units};
+  return {eq: priced(q, c.pool, receipt.rates, key) + pFail * priced(target.q, target.pool, receipt.rates, target.key), q, target, pFail, units,
+    components: [{q, rate: receipt.rates.rows?.[key] ?? receipt.rates[c.pool]},
+                 {q: pFail * target.q, rate: receipt.rates.rows?.[target.key] ?? receipt.rates[target.pool]}],
+    audit_components: [{q, rate: receipt.rates.rows?.[key] ?? receipt.rates[c.pool]},
+                      {q: target.q, rate: receipt.rates.rows?.[target.key] ?? receipt.rates[target.pool]}]};
 }
 const gapOf = form => form.startsWith('x:') && !/=fail(?:,|$)/.test(form);
 /** Build 448 (lead order): the local model's (c) audit per family. A local
@@ -257,15 +264,17 @@ function eqIfAdmittedLocal(table, receipt, family, entry) {
   // Audited (form c), a local start escalates only on its structural screen
   // (round 3, decision 2), from its target's screen rate.
   const pFail = lawScreenPFail(table, c, {model: target.model, effort: target.effort});
-  const units = {Cw: 0, Px: 0};
+  const units = {claude_week: 0, codex_week: 0};
   units[POOL_UNIT[target.pool]] += pFail * target.q;
-  return {eq: pFail * priced(target.q, target.pool, receipt.rates), q: 0, target, pFail, units};
+  return {eq: pFail * priced(target.q, target.pool, receipt.rates, target.key), q: 0, target, pFail, units,
+    components: [{q: pFail * target.q, rate: receipt.rates.rows?.[target.key] ?? receipt.rates[target.pool]}],
+    audit_components: [{q: target.q, rate: receipt.rates.rows?.[target.key] ?? receipt.rates[target.pool]}]};
 }
 const WEEK_MS = 10080 * 60000;
 /** When a pool's unit window resets, from a receipt rate (ms from now), or
  * null when the rate carries no observed window (no reset is known). */
 function resetIn(rate) {
-  return rate?.basis === 'observed_window' && Number.isFinite(rate.ttr) ? rate.ttr * WEEK_MS : null;
+  return rate?.basis === 'observed_window' && Number.isFinite(rate.ttr) ? rate.ttr * (rate.window_minutes ?? 10080) * 60000 : null;
 }
 /** The price path over the horizon (review of 447): the spot rate until the
  * pool's reset, then a fresh window on pace (1), time-weighted; the spot rate
@@ -275,7 +284,7 @@ export function pathPrice(rate, horizonMS) {
   const reset = resetIn(rate);
   if (reset === null) return rate.rate;
   const before = Math.min(horizonMS, reset);
-  return (before * rate.rate + Math.max(0, horizonMS - reset) * 1) / horizonMS;
+  return (before * rate.rate + Math.max(0, horizonMS - reset) * (rate.pace_rate ?? 1)) / horizonMS;
 }
 /** P(pass) prior from the cell's own tier evidence (review of 447): a Laplace
  * estimate over its matched tiers in its pool, a tier scored within tau (pass,
@@ -343,8 +352,25 @@ export function planAudits({catalogs, intents, headroom = null, traffic, spent =
     if (!row.catalog) continue;
     const r = armsOf(row, intents[row.index] ?? null, headroom, table);
     familyCounts[r.family] = (familyCounts[r.family] ?? 0) + 1;
-    const receipt = r.arms.law447.result.law;
+    const rawReceipt = r.arms.law447.result.law;
+    const rowRates = Object.fromEntries(r.law.candidates.map(c => {
+      const rate = r.rates.rows[c.id], k = lawKappa(table, rate.plan, rate.group, 'all/10080')?.k ?? null;
+      return [`${c.surface}:${c.model}@${c.effort}`, {rate: k && Number.isFinite(rate.rate) ? rate.rate / k : null,
+        k, basis: rate.basis, ttr: rate.binding?.ttr, window_minutes: rate.binding?.minutes, pace_rate: rate.pace_week_rate}];
+    }));
+    const receipt = rawReceipt ? {...rawReceipt, rates: {...rawReceipt.rates, rows: rowRates}, candidates: rawReceipt.candidates.map(entry => {
+      const e = [...entry], usd = table.quota[e[0]]?.[r.shape]?.usd ?? e[2];
+      e[2] = e[0].startsWith('local:') ? 0 : usd !== null && rowRates[e[0]]?.k ? usd * rowRates[e[0]].k : null; return e;
+    })} : null;
     if (!receipt?.candidates || !receipt.rates) continue;
+    // Display-rounded probabilities/deficits are not a numeric pricing source.
+    // Recompute the same pure Core expectation from the preserved reading.
+    const writer = r.arms.law447.result.scope === 'workspace_write';
+    const hypotheses = r.family === 'P' || Array.isArray(table.families[r.family]?.tiers) ? null :
+      lawReaderHypotheses(table, receipt.reader, r.reading, {subjective: receipt.owner_judged === true});
+    const effective = hypotheses && r.reading && !r.reading.skills?.length ? {...r.reading, skills: hypotheses.skills} : r.reading;
+    receipt.exact_judged = lawReadJudged(table, r.family, effective, hypotheses, variant => writer &&
+      (['design', 'action'].includes(variant.task_type) || ['workspace', 'execution'].includes(variant.needs_tools)));
     // The verifier of this derivation: every admissible row below the
     // reference with no tier gap, re-priced here, must equal Core's own E[Q].
     for (const entry of receipt.candidates) {
@@ -361,7 +387,7 @@ export function planAudits({catalogs, intents, headroom = null, traffic, spent =
     const current = receipt.eq ?? (bound.pool === 'none' ? 0 : priced(bound.q, bound.pool, receipt.rates));
     rows.push({index: row.index, request: row.request, family: r.family, shape: r.shape, receipt, current,
       writer: r.arms.law447.result.scope === 'workspace_write',
-      difficulty: r.reading?.difficulty ?? null, units: {Cw: bound.law_model.Cw, Px: bound.law_model.Px}});
+      difficulty: r.reading?.difficulty ?? null, components: bound.law_model.components ?? [], units: {claude_week: bound.law_model.claude_week, codex_week: bound.law_model.codex_week}});
   }
   const corpus = rows.length ? Object.values(familyCounts).reduce((a, b) => a + b, 0) : 0;
   // Round 4 of the 448 review (lead decision 3): the measured traffic is a
@@ -413,7 +439,7 @@ export function planAudits({catalogs, intents, headroom = null, traffic, spent =
   const nParityOf = tau => tau ? Math.ceil(Math.log(1 - VOI.confidence) / Math.log(1 - (grader ?? 1) * tau)) : null;
   const cap = {anthropic_shared: VOI.cap_pct_of_weekly_allowance_per_week - (spent.anthropic_shared ?? 0),
     openai_codex: VOI.cap_pct_of_weekly_allowance_per_week - (spent.openai_codex ?? 0)};
-  const incumbent = new Map(rows.map(row => [row.index, {eq: row.current, units: row.units}]));
+  const incumbent = new Map(rows.map(row => [row.index, {eq: row.current, units: row.units, components: row.components}]));
   const lifetimes = new Map();
   const lifetimeOf = cell => {
     if (!lifetimes.has(cell.id)) lifetimes.set(cell.id, evidenceLifetime(history, {candidate: cell.model, pool: cell.pool,
@@ -427,47 +453,52 @@ export function planAudits({catalogs, intents, headroom = null, traffic, spent =
     const life = lifetimeOf(cell);
     const horizon = life.lifetime_ms;
     const scale = corpus && perDay !== null && horizon !== null ? perDay * (horizon / 86_400_000) / corpus : 0;
-    let units = {Cw: 0, Px: 0}, spot = 0;
+    let units = {claude_week: 0, codex_week: 0}, spot = 0;
     const helped = [];
     for (const [index, d] of cell.rows) {
       const now_ = against.get(index);
       if (!(now_.eq - d.eq > 0)) continue;
       spot += now_.eq - d.eq; helped.push(index);
-      for (const unit of ['Cw', 'Px']) units[unit] += now_.units[unit] - d.units[unit];
+      for (const unit of ['claude_week', 'codex_week']) units[unit] += now_.units[unit] - d.units[unit];
     }
     const rates = helped.length ? ratesAt(helped[0]) : ratesAt([...cell.rows.keys()][0]);
-    const poolOfUnit = {Cw: 'anthropic_shared', Px: 'openai_codex'};
-    const along = Object.fromEntries(['Cw', 'Px'].map(unit => [unit, horizon ? pathPrice(rates[poolOfUnit[unit]], horizon) : 1]));
-    const priceUnits = (u, price) => ['Cw', 'Px'].reduce((s, unit) => u[unit] === 0 ? s : s + u[unit] * price[unit], 0);
-    const savingPath = priceUnits(units, along) * scale;
+    const poolOfUnit = {claude_week: 'anthropic_shared', codex_week: 'openai_codex'};
+    const along = Object.fromEntries(['claude_week', 'codex_week'].map(unit => [unit, horizon ? pathPrice(rates[poolOfUnit[unit]], horizon) : 1]));
+    const priceUnits = (u, price) => ['claude_week', 'codex_week'].reduce((s, unit) => u[unit] === 0 ? s : s + u[unit] * price[unit], 0);
+    const componentPrice = (items, mode) => items.reduce((sum, c) => c.q === 0 ? sum : sum + c.q *
+      (mode === 'now' ? c.rate?.rate ?? Infinity : mode === 'pace' ? c.rate?.pace_rate ?? 1 : horizon ? pathPrice(c.rate, horizon) : c.rate?.rate ?? Infinity), 0);
+    const savingPath = helped.reduce((sum, index) => sum + componentPrice(against.get(index).components, 'path') -
+      componentPrice(cell.rows.get(index).components, 'path'), 0) * scale;
     const pass = passPrior([...cell.evidence][0] ?? 'x:');
     const tau = tauOf(cell.family), nParity = nParityOf(tau);
     const offered = [...cell.rows.keys()].map(index => ({index, difficulty: byIndex.get(index).difficulty}));
     const questions = nParity === null ? null : stratifiedSample(offered, nParity, cell.id + '|' + isoWeek(now));
     // The audit's draw: each question's cell answer and its reference answer.
-    const unitsOf = d => { const u = {Cw: 0, Px: 0}; u[POOL_UNIT[cell.pool]] += d.q; u[POOL_UNIT[d.target.pool]] += d.target.q; return u; };
-    const costUnits = {Cw: 0, Px: 0};
-    if (questions) for (const index of questions) { const u = unitsOf(cell.rows.get(index)); costUnits.Cw += u.Cw; costUnits.Px += u.Px; }
+    const unitsOf = d => { const u = {claude_week: 0, codex_week: 0}; u[POOL_UNIT[cell.pool]] += d.q; u[POOL_UNIT[d.target.pool]] += d.target.q; return u; };
+    const costUnits = {claude_week: 0, codex_week: 0};
+    if (questions) for (const index of questions) { const u = unitsOf(cell.rows.get(index)); costUnits.claude_week += u.claude_week; costUnits.codex_week += u.codex_week; }
     else if (nParity !== null) {
       // Too few corpus rows to sample: the mean question's draw times n.
       const all = [...cell.rows.values()].map(unitsOf);
-      for (const u of all) { costUnits.Cw += u.Cw * nParity / all.length; costUnits.Px += u.Px * nParity / all.length; }
+      for (const u of all) { costUnits.claude_week += u.claude_week * nParity / all.length; costUnits.codex_week += u.codex_week * nParity / all.length; }
     }
-    const spotPrice = Object.fromEntries(['Cw', 'Px'].map(unit => [unit, rates[poolOfUnit[unit]]?.rate]));
+    const spotPrice = Object.fromEntries(['claude_week', 'codex_week'].map(unit => [unit, rates[poolOfUnit[unit]]?.rate]));
     const finite = price => Object.fromEntries(Object.entries(price).map(([k, v]) => [k, typeof v === 'number' ? v : Infinity]));
-    const costNow = priceUnits(costUnits, finite(spotPrice));
+    const auditComponents = (questions ?? [...cell.rows.keys()]).flatMap(index => cell.rows.get(index).audit_components);
+    const auditScale = questions ? 1 : nParity / Math.max(1, cell.rows.size);
+    const costNow = componentPrice(auditComponents, 'now') * auditScale;
     // Deferral: run the audit just after the later reset of the pools it draws
     // on (fresh windows, price 1), the saving then accruing only afterwards.
-    const drawn = ['Cw', 'Px'].filter(unit => costUnits[unit] > 0);
-    const resets = drawn.map(unit => resetIn(rates[poolOfUnit[unit]]));
+    const drawn = ['claude_week', 'codex_week'].filter(unit => costUnits[unit] > 0);
+    const resets = auditComponents.filter(c => c.q > 0).map(c => resetIn(c.rate));
     const deferAt = resets.length && resets.every(r => r !== null) ? Math.max(...resets) : null;
-    const costDefer = deferAt === null ? null : costUnits.Cw + costUnits.Px;
+    const costDefer = deferAt === null ? null : componentPrice(auditComponents, 'pace') * auditScale;
     const savingDefer = deferAt === null || !horizon ? null : Math.max(0, horizon - deferAt) / horizon *
-      priceUnits(units, {Cw: 1, Px: 1}) * scale;
+      helped.reduce((sum, index) => sum + componentPrice(against.get(index).components, 'pace') - componentPrice(cell.rows.get(index).components, 'pace'), 0) * scale;
     const voiNow = pass * savingPath - costNow;
     const voiDefer = deferAt === null ? -Infinity : pass * savingDefer - costDefer;
     return {lifetime: life, scale, spot_saving: spot * scale, saving_units: units, saving_path: savingPath, p_pass: pass, tau, n: nParity,
-      questions, cost: {Cw: costUnits.Cw, Px: costUnits.Px, priced_now: costNow, priced_after_reset: costDefer},
+      questions, cost: {claude_week: costUnits.claude_week, codex_week: costUnits.codex_week, priced_now: costNow, priced_after_reset: costDefer},
       rows_saving: helped.length, voi_now: voiNow, voi_defer: voiDefer, defer_after_ms: deferAt,
       voi: Math.max(voiNow, voiDefer), when: voiDefer > voiNow ? 'after_reset' : 'now', rates};
   };
@@ -492,12 +523,12 @@ export function planAudits({catalogs, intents, headroom = null, traffic, spent =
       ...(best.n === null ? ['no_parity_bound'] : []),
       ...(best.n !== null && !(best.voi > 0) ? ['voi_below_cost'] : []),
       ...(best.n !== null && best.questions === null ? ['insufficient_questions'] : []),
-      ...(best.cost.Cw > cap.anthropic_shared + 1e-12 || best.cost.Px > cap.openai_codex + 1e-12 ? ['over_weekly_cap'] : []),
+      ...(best.cost.claude_week > cap.anthropic_shared + 1e-12 || best.cost.codex_week > cap.openai_codex + 1e-12 ? ['over_weekly_cap'] : []),
       ...(grader === null ? ['grader_sensitivity_unmeasured'] : [])];
     const decision = blockers[0] ?? (best.when === 'now' ? 'scheduled' : 'scheduled_after_reset');
     if (decision.startsWith('scheduled')) {
-      cap.anthropic_shared -= best.cost.Cw; cap.openai_codex -= best.cost.Px;
-      for (const [index, d] of best.cell.rows) if (d.eq < incumbent.get(index).eq) incumbent.set(index, {eq: d.eq, units: d.units});
+      cap.anthropic_shared -= best.cost.claude_week; cap.openai_codex -= best.cost.codex_week;
+      for (const [index, d] of best.cell.rows) if (d.eq < incumbent.get(index).eq) incumbent.set(index, {eq: d.eq, units: d.units, components: d.components});
     }
     const surfaces = [...best.cell.rows.values()].map(d => d.surface);
     const surface = surfaces.sort((a, b) => surfaces.filter(x => x === b).length - surfaces.filter(x => x === a).length)[0] ?? null;
@@ -507,12 +538,12 @@ export function planAudits({catalogs, intents, headroom = null, traffic, spent =
       lifetime_days: best.lifetime.lifetime_ms === null ? null : r6(best.lifetime.lifetime_ms / 86_400_000),
       lifetime_basis: best.lifetime.basis, lifetime_changes: best.lifetime.changes?.length ?? 0,
       p_pass: r6(best.p_pass), saving_spot: r6(best.spot_saving), saving_path: r6(best.saving_path),
-      saving_units: {Cw: r6(best.saving_units.Cw * best.scale), Px: r6(best.saving_units.Px * best.scale)},
+      saving_units: {claude_week: r6(best.saving_units.claude_week * best.scale), codex_week: r6(best.saving_units.codex_week * best.scale)},
       tau_excess_rate: r6(best.tau), grader_sensitivity: grader, n: best.n, questions: best.questions ?? [],
       question_references: Object.fromEntries((best.questions ?? []).map(index => [index, best.cell.rows.get(index).target.key])),
       offered_rows: Object.fromEntries([...best.cell.rows].map(([index, d]) => [index, d.target.key])),
       shapes, audit_references: references,
-      cost: {Cw: r6(best.cost.Cw), Px: r6(best.cost.Px), priced_now: r6(best.cost.priced_now),
+      cost: {claude_week: r6(best.cost.claude_week), codex_week: r6(best.cost.codex_week), priced_now: r6(best.cost.priced_now),
         priced_after_reset: r6(best.cost.priced_after_reset)},
       voi_now: r6(best.voi_now), voi_after_reset: Number.isFinite(best.voi_defer) ? r6(best.voi_defer) : null,
       voi: r6(best.voi), when: best.when, decision, blockers,
@@ -543,13 +574,13 @@ export function planAudits({catalogs, intents, headroom = null, traffic, spent =
     rates, traffic, corpus: {requests: corpus, families: familyCounts},
     spend_windows: rates ? Object.fromEntries(['anthropic_shared', 'openai_codex'].map(pool => [pool, spendWindow(pool, rates[pool], now)])) : null,
     spent, grader_sensitivity: sensitivity,
-    cap_left_after_plan: {Cw: r6(cap.anthropic_shared), Px: r6(cap.openai_codex)},
+    cap_left_after_plan: {claude_week: r6(cap.anthropic_shared), codex_week: r6(cap.openai_codex)},
     derivation_check: {admissible_rows_repriced: rows.reduce((n, row) => n + row.receipt.candidates.filter(([, form, , , ex]) =>
       ex === null && form.startsWith('b:')).length, 0), mismatches},
     pass_rule: VOI.pass_rule, audits: out, scheduled: scheduled.map(a => a.id),
     totals: {candidates: out.length, scheduled: scheduled.length,
       saving_path_scheduled: r6(scheduled.reduce((s, a) => s + a.saving_path, 0)),
-      cost_scheduled: {Cw: r6(scheduled.reduce((s, a) => s + a.cost.Cw, 0)), Px: r6(scheduled.reduce((s, a) => s + a.cost.Px, 0))},
+      cost_scheduled: {claude_week: r6(scheduled.reduce((s, a) => s + a.cost.claude_week, 0)), codex_week: r6(scheduled.reduce((s, a) => s + a.cost.codex_week, 0))},
       by_decision: out.reduce((acc, a) => ({...acc, [a.decision]: (acc[a.decision] ?? 0) + 1}), {})}};
 }
 
@@ -655,16 +686,20 @@ export async function runAudit({plan, planBytes, checklistFile, catalogs, auditI
   const cap = VOI.cap_pct_of_weekly_allowance_per_week;
   const spent = () => spendInWindows(spendPath, windows);
   // The planned draw of one arm of one question, in pool units.
-  const planned = target => {
+  const planned = (target, index) => {
     if (target.pool === 'none') return {pool: 'none', units: 0}; // the local model (build 448's local audits)
-    const q = routingLawTable().quota[`${target.surface}:${target.model}@${target.effort}`]?.answer?.q ?? null;
+    const table = routingLawTable(), catalog = catalogs.find(r => r.index === index)?.catalog;
+    const rate = lawRowRate(catalog, table, {quota_pool: target.pool, model: target.model}, now);
+    const usd = table.quota[`${target.surface}:${target.model}@${target.effort}`]?.answer?.usd ?? null;
+    const k = lawKappa(table, rate.plan, rate.group, 'all/10080')?.k ?? null;
+    const q = usd !== null && k !== null ? usd * k : null;
     return {pool: target.pool, units: q ?? (audit.cost[POOL_UNIT[target.pool]] / Math.max(1, audit.n))};
   };
   const remainingPlan = fromQuestion => {
     const out = {anthropic_shared: 0, openai_codex: 0};
     for (const index of audit.questions.slice(fromQuestion)) {
       const cell = parseKey(audit.surface + ':' + audit.cell), reference = parseKey(audit.question_references?.[index] ?? audit.audit_references[0]);
-      for (const target of [cell, reference]) { const p = planned(target); if (p.pool !== 'none') out[p.pool] += p.units; }
+      for (const target of [cell, reference]) { const p = planned(target, index); if (p.pool !== 'none') out[p.pool] += p.units; }
     }
     return out;
   };
@@ -686,7 +721,7 @@ export async function runAudit({plan, planBytes, checklistFile, catalogs, auditI
       pair[arm] = {route: `${target.surface}:${target.model}@${target.effort}`, output, output_sha256: sha(output)};
       if (target.pool === 'none') continue; // a local answer spends no pool quota
       const reported = result.draw && Number.isFinite(result.draw.units) && result.draw.units >= 0 && result.draw.pool === target.pool;
-      const draw = reported ? result.draw : {...planned(target), charged: 'planned_no_reported_draw'};
+      const draw = reported ? result.draw : {...planned(target, index), charged: 'planned_no_reported_draw'};
       appendFileSync(spendPath, JSON.stringify({window: windows[draw.pool], week: isoWeek(now), at: new Date().toISOString(),
         audit: audit.id, pool: draw.pool, units: draw.units, ...(draw.charged ? {charged: draw.charged} : {}),
         paid: dispatcher.paid !== false}) + '\n');

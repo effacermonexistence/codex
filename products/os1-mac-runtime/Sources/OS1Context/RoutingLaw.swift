@@ -26,7 +26,7 @@ import Foundation
 /// catalog then carries no `routing_law` and Core keeps build 446's routes.
 public enum RoutingLaw {
     /// SHA-256 of `Resources/routing-law-table.json` (the compiled table).
-    public static let tableSHA256 = "cfe146cb3a2295986c43af368ea6b4f7c77e2448ab1c40c8b2ac29e874f57ec2"
+    public static let tableSHA256 = "119e998d37133ce9a599f1acc01e6d8823531e790de6d4cb0bb938ffa5a3b697"
 
     public enum Policy: String, Codable, Sendable, CaseIterable {
         case law446 = "law_446", law447 = "law_447"
@@ -64,40 +64,41 @@ public enum RoutingLaw {
         return Selection(policy: value, source: "file")
     }
 
-    /// Lead correction 2 (DESIGN-8, 2026-10-29): each quota pool's rate-limit
-    /// state for Core's derived exchange (lawPoolPrice: the pool's weekly
-    /// window's share still to run over its share left). From the host's own
-    /// quota observations of the dispatching account, valid (fresh) until ten
-    /// minutes after observation or the first reset. Review of 447: the last
-    /// observation of that account travels even after it is no longer
-    /// retainable (a failed probe), with its windows that have not reset yet:
-    /// past valid_until Core prices each such window at its last share left with
-    /// the whole window ahead (never pace 1 for a pool last seen scarce), and a
-    /// window that has reset since is dropped (replenished). Only the general
-    /// windows (no model or surface scope) whose length is known: the
-    /// provider's reported length (Codex), else the provider's named window
-    /// (Claude `session` = 5 hours, `weekly_*` = 7 days). A pool with no such
-    /// window is absent: Core then prices it conservatively from its rows'
-    /// remaining share with the whole window ahead.
+    /// Account-bound general and model-scoped observations. General windows first,
+    /// longest first, then scoped windows; surfaces are never priced. Core uses the
+    /// binding plan-window rate. Stale observations retain their conservative bound.
     public static func poolStates(codex: BackendHealth.QuotaSnapshot?, claude: BackendHealth.QuotaSnapshot?,
-                                  accountIDs: [String: String], now: Date) -> [String: RCCRuntimeContract.RoutingLaw.PoolState]? {
+                                  accountIDs: [String: String], models: [String: [String]] = [:],
+                                  accountLabels: [String: String] = [:], now: Date) -> [String: RCCRuntimeContract.RoutingLaw.PoolState]? {
         var out: [String: RCCRuntimeContract.RoutingLaw.PoolState] = [:]
         for (pool, provider, snapshot) in [("openai_codex", "codex", codex), ("anthropic_shared", "claude", claude)] {
             guard let snapshot, let account = accountIDs[provider], !account.isEmpty, snapshot.accountID == account,
                   snapshot.observedAt <= now, !snapshot.windows.isEmpty, snapshot.windows.count <= 64,
-                  snapshot.windows.allSatisfy({ $0.usedPercent.isFinite && (0...100).contains($0.usedPercent) })
-            else { continue }
+                  snapshot.windows.allSatisfy({ $0.usedPercent.isFinite && (0...100).contains($0.usedPercent) }) else { continue }
             let windows = snapshot.windows.compactMap { window -> RCCRuntimeContract.RoutingLaw.PoolWindow? in
-                guard window.model == nil, window.surface == nil, let reset = window.resetsAt, reset > now,
+                guard window.surface == nil, let reset = window.resetsAt, reset > now,
                       let minutes = window.windowMinutes ?? claudeWindowMinutes(window.bucket, source: snapshot.source) else { return nil }
-                return .init(usedPercent: window.usedPercent, resetsAtMS: Int64(reset.timeIntervalSince1970 * 1000), windowMinutes: minutes)
-            }.prefix(8)
+                var applies: [String]? = nil
+                if window.model != nil {
+                    applies = Array(Set((models[provider] ?? []).filter { snapshot.applies(window, model: $0, surface: nil) })).sorted()
+                    guard let ids = applies, !ids.isEmpty, ids.count <= 32 else { return nil }
+                }
+                let row = RCCRuntimeContract.RoutingLaw.PoolWindow(usedPercent: window.usedPercent,
+                    resetsAtMS: Int64(reset.timeIntervalSince1970 * 1000), windowMinutes: minutes,
+                    bucket: window.bucket, appliesTo: applies, scopeLabel: ProviderPlan.displayLabel(window.model), shareOfWeekly: window.shareOfWeekly)
+                return row.valid ? row : nil
+            }.sorted {
+                if ($0.appliesTo == nil) != ($1.appliesTo == nil) { return $0.appliesTo == nil }
+                if $0.windowMinutes != $1.windowMinutes { return $0.windowMinutes > $1.windowMinutes }
+                return ($0.bucket ?? "") < ($1.bucket ?? "")
+            }.prefix(16)
             guard !windows.isEmpty else { continue }
             let observed = Int64(snapshot.observedAt.timeIntervalSince1970 * 1000)
-            let retained = Int64(snapshot.observedAt.addingTimeInterval(BackendHealth.QuotaSnapshot.retainedMaximumAge)
-                .timeIntervalSince1970 * 1000)
+            let retained = Int64(snapshot.observedAt.addingTimeInterval(BackendHealth.QuotaSnapshot.retainedMaximumAge).timeIntervalSince1970 * 1000)
             let state = RCCRuntimeContract.RoutingLaw.PoolState(observedAtMS: observed,
-                validUntilMS: ([retained] + windows.map(\.resetsAtMS)).min()!, windows: Array(windows))
+                validUntilMS: ([retained] + windows.map(\.resetsAtMS)).min()!, windows: Array(windows),
+                plan: snapshot.plan?.key, planSource: snapshot.plan?.source, planLabel: ProviderPlan.displayLabel(snapshot.plan?.label, limit: 48),
+                accountLabel: ProviderPlan.displayLabel(accountLabels[provider], limit: 48), ordinaryUsageAllowed: snapshot.ordinaryUsageAllowed)
             if state.valid { out[pool] = state }
         }
         return out.isEmpty ? nil : out

@@ -1488,15 +1488,15 @@ check(f'public static let tableSHA256 = "{law_sha}"' in law_swift and
       json.loads(law_literal.rstrip().rstrip(";")) == law_resource.decode().rstrip("\n") and
       (ROOT / "scripts/routing-law-table.mjs").is_file() and (ROOT / "scripts/routing-law-policy.json").is_file() and
       all((ROOT / f"scripts/routing-law-{name}-20261029.json").is_file() for name in ("evidence", "ledger", "audits")) and
-      (ROOT / "scripts/routing-law-quota-20261030.json").is_file() and
+      (ROOT / "scripts/routing-law-quota-20261117.json").is_file() and (ROOT / "scripts/routing-law-kappa-20261117.json").is_file() and
       'node "$script_dir/routing-law-table.mjs" check' in RELEASE,
       "447: the routing-law table is the compiler's bytes from committed inputs, pinned in Resources, Core and Swift; release-checked")
 check("export const ROUTING_POLICIES = Object.freeze(['law_446', 'law_447']);" in RUNTIME and
       "function lawAdmission(node, task, catalog) {" in RUNTIME and
       "export function lawExpectedQuota({q, price = 1, pFail = 0, escalationQ = 0, escalationPrice = 1}) {" in RUNTIME and
       "export function lawPoolPrice(catalog, pool, now, rowRemaining = null) {" in RUNTIME and
-      "rates.set(pool, lawPoolPrice(catalog, pool, now, shares.length ? Math.min(...shares) : null));" in RUNTIME and
-      "return Number.isFinite(price) ? q * price : null;" in RUNTIME and
+      "rates.set(candidate.id, lawRowRate(catalog, table, candidate, now, remainingOf(candidate.quota_pool)))" in RUNTIME and
+      "return price !== null && Number.isFinite(price) ? q * price : null;" in RUNTIME and
       # Build 449 (DESIGN-9 section 4.1): the tiers are the reading's skills at its band (a long agentic build is C3).
       "export function lawTiers(table, family, reading = null, agentic = false, subjective = false) {" in RUNTIME and
       "export function lawPFail(table, candidate, family, reference = null, learned = null) {" in RUNTIME and
@@ -1635,7 +1635,7 @@ check("export function lawDetPFail(table, candidate, family, learned = null) {" 
       "on_fail: !step ? 'hold_draft_withheld' : step.mode === 'repair' ? 'repair_at_reference' : 'answer_at_reference'};" in RUNTIME and
       "const mode = qr < qa ? 'repair' : 'answer';" in RUNTIME and
       "if (lawLocalDetStartRunnable(task, catalog, now, learned)) return null;" in RUNTIME and
-      "let escalationQ = laddered && target ? quotaOf(target.candidate)?.q ?? null : laddered ? null : 0;" in RUNTIME and
+      "let escalationQ = laddered && target ? quotaOf(target.candidate)?.usd ?? null : laddered ? null : 0;" in RUNTIME and
       "check_outcome: draftEntry.check_outcome === 'det_fail' ? 'det_fail' : 'revas_no_verdict'," in RUNTIME and
       "if (Number.isSafeInteger(draftMaxTokens) && ((Number.isSafeInteger(usage?.output_tokens) &&" in RUNTIME and
       "function eqVsDraw(perRow) {" in (ROOT / "scripts/routing-law-replay.mjs").read_text() and
@@ -1772,7 +1772,13 @@ check("public static func poolStates(codex: BackendHealth.QuotaSnapshot?, claude
       "law.pools = RoutingLaw.poolStates(codex: input.codexQuota, claude: input.claudeQuota," in BUILDER and
       '"pools": .map(routingLawPoolShape)' in (ROOT / "Sources/OS1Context/RCCRuntimeContract.swift").read_text() and
       'let length = ["windowDurationMins", "windowMinutes"]' in (ROOT / "Sources/OS1Context/BackendHealth.swift").read_text() and
-      "function validLawPools(value) {" in RUNTIME,
+      "export function validLawPools(value) {" in RUNTIME and
+      'models: [String: [String]]' in law_swift and 'accountLabels: [String: String]' in law_swift and
+      all('"' + key + '"' in (ROOT / "Sources/OS1Context/RCCRuntimeContract.swift").read_text() for key in
+          ["applies_to", "share_of_weekly", "plan_source", "plan_label", "account_label", "ordinary_usage_allowed"]) and
+      "ProviderPlan.codex(rateLimits: body, account: account)" in (ROOT / "Sources/OS1Context/BackendHealth.swift").read_text() and
+      "let account = try collected.verifiedAccount()" in MAIN and
+      "ClaudePlanTier.read(configDirectory:" in (ROOT / "Sources/OS1/ModelAvailability.swift").read_text(),
       "447 lead correction 2: the host carries each pool's rate-limit windows (routing_law.pools); Core validates and prices them")
 check((ROOT / "scripts/routing-law-audit.mjs").is_file() and (ROOT / "scripts/routing-law-pools.mjs").is_file() and
       (ROOT / "scripts/routing-law-audit-dispatch.mjs").is_file() and

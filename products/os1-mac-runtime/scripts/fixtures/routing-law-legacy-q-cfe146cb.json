@@ -1,0 +1,2262 @@
+{
+  "table_sha256": "cfe146cb3a2295986c43af368ea6b4f7c77e2448ab1c40c8b2ac29e874f57ec2",
+  "quota": {
+    "claude-chat:claude-fable-5-1@high": {
+      "agentic": {
+        "basis": "token_model:output_measured:calibrated_agentic",
+        "n": null,
+        "output": 8468,
+        "q": 0.272604
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_answer:raised_to_medium",
+        "n": null,
+        "output": 959,
+        "q": 0.025017
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_xhigh:calibrated_answer:raised_to_medium",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 959,
+        "q": 0.026239
+      },
+      "effort": "high",
+      "model": "claude-fable-5-1",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_xhigh:calibrated_answer:raised_to_medium",
+        "cached_prefix_tokens": 41211,
+        "findings_tokens": 959,
+        "output": 959,
+        "q": 0.004707
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_xhigh:calibrated_answer:raised_to_medium",
+        "draft_tokens": 512,
+        "output": 959,
+        "q": 0.025372
+      }
+    },
+    "claude-chat:claude-fable-5-1@low": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_high:calibrated_agentic",
+        "n": null,
+        "output": 4385,
+        "q": 0.260882
+      },
+      "answer": {
+        "basis": "measured_os1_anchored",
+        "n": 23,
+        "output": 727,
+        "q": 0.024888
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:measured_os1_anchored",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 727,
+        "q": 0.026145
+      },
+      "effort": "low",
+      "model": "claude-fable-5-1",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:measured_os1_anchored",
+        "cached_prefix_tokens": 40979,
+        "findings_tokens": 727,
+        "output": 727,
+        "q": 0.003842
+      },
+      "verify": {
+        "basis": "revas_check_bound:measured_os1_anchored",
+        "draft_tokens": 512,
+        "output": 727,
+        "q": 0.025253
+      }
+    },
+    "claude-chat:claude-fable-5-1@max": {
+      "agentic": {
+        "basis": "measured_os1",
+        "n": 12,
+        "output": 60733,
+        "q": 0.464835
+      },
+      "answer": {
+        "basis": "measured_os1_anchored:raised_to_xhigh",
+        "n": 41,
+        "output": 1528,
+        "q": 0.026937
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:measured_os1_anchored:raised_to_xhigh",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 1528,
+        "q": 0.028158
+      },
+      "effort": "max",
+      "model": "claude-fable-5-1",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:measured_os1_anchored:raised_to_xhigh",
+        "cached_prefix_tokens": 41780,
+        "findings_tokens": 1528,
+        "output": 1528,
+        "q": 0.007072
+      },
+      "verify": {
+        "basis": "revas_check_bound:measured_os1_anchored:raised_to_xhigh",
+        "draft_tokens": 512,
+        "output": 1528,
+        "q": 0.027292
+      }
+    },
+    "claude-chat:claude-fable-5-1@medium": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_high:calibrated_agentic",
+        "n": null,
+        "output": 5868,
+        "q": 0.265139
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_low:calibrated_answer",
+        "n": null,
+        "output": 973,
+        "q": 0.025017
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_low:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 973,
+        "q": 0.026237
+      },
+      "effort": "medium",
+      "model": "claude-fable-5-1",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_low:calibrated_answer",
+        "cached_prefix_tokens": 41225,
+        "findings_tokens": 973,
+        "output": 973,
+        "q": 0.004756
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_low:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 973,
+        "q": 0.025371
+      }
+    },
+    "claude-chat:claude-fable-5-1@xhigh": {
+      "agentic": {
+        "basis": "measured_owner",
+        "n": 18,
+        "output": 17305,
+        "q": 0.719354
+      },
+      "answer": {
+        "basis": "token_model:output_measured:calibrated_answer",
+        "n": null,
+        "output": 1528,
+        "q": 0.026937
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_measured:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 1528,
+        "q": 0.028158
+      },
+      "effort": "xhigh",
+      "model": "claude-fable-5-1",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_measured:calibrated_answer",
+        "cached_prefix_tokens": 41780,
+        "findings_tokens": 1528,
+        "output": 1528,
+        "q": 0.007072
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_measured:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 1528,
+        "q": 0.027292
+      }
+    },
+    "claude-chat:claude-haiku-4-5-20251001@none": {
+      "agentic": {
+        "basis": "token_model:output_pooled_scaled_from_high:calibrated_agentic",
+        "n": null,
+        "output": 67550,
+        "q": 0.078134
+      },
+      "answer": {
+        "basis": "measured_os1_anchored",
+        "n": 16,
+        "output": 227,
+        "q": 0.002171
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:measured_os1_anchored",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 227,
+        "q": 0.002287
+      },
+      "effort": "none",
+      "model": "claude-haiku-4-5-20251001",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:measured_os1_anchored",
+        "cached_prefix_tokens": 40764,
+        "findings_tokens": 227,
+        "output": 227,
+        "q": 0.000357
+      },
+      "verify": {
+        "basis": "revas_check_bound:measured_os1_anchored",
+        "draft_tokens": 512,
+        "output": 227,
+        "q": 0.002205
+      }
+    },
+    "claude-chat:claude-opus-5-5@high": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_agentic",
+        "n": null,
+        "output": 3367,
+        "q": 0.148399
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_medium:calibrated_answer",
+        "n": null,
+        "output": 1190,
+        "q": 0.010371
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_medium:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 1190,
+        "q": 0.010859
+      },
+      "effort": "high",
+      "model": "claude-opus-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_medium:calibrated_answer",
+        "cached_prefix_tokens": 41442,
+        "findings_tokens": 1190,
+        "output": 1190,
+        "q": 0.002552
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_medium:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 1190,
+        "q": 0.010513
+      }
+    },
+    "claude-chat:claude-opus-5-5@low": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_agentic",
+        "n": null,
+        "output": 912,
+        "q": 0.145579
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_medium:calibrated_answer",
+        "n": null,
+        "output": 322,
+        "q": 0.00917
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_medium:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 322,
+        "q": 0.009658
+      },
+      "effort": "low",
+      "model": "claude-opus-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_medium:calibrated_answer",
+        "cached_prefix_tokens": 40764,
+        "findings_tokens": 322,
+        "output": 322,
+        "q": 0.0011
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_medium:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 322,
+        "q": 0.009311
+      }
+    },
+    "claude-chat:claude-opus-5-5@max": {
+      "agentic": {
+        "basis": "measured_os1",
+        "n": 76,
+        "output": 74367,
+        "q": 0.206985
+      },
+      "answer": {
+        "basis": "measured_os1_anchored",
+        "n": 34,
+        "output": 5844,
+        "q": 0.015334
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:measured_os1_anchored",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 5844,
+        "q": 0.015779
+      },
+      "effort": "max",
+      "model": "claude-opus-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:measured_os1_anchored",
+        "cached_prefix_tokens": 46096,
+        "findings_tokens": 5844,
+        "output": 5844,
+        "q": 0.009438
+      },
+      "verify": {
+        "basis": "revas_check_bound:measured_os1_anchored",
+        "draft_tokens": 512,
+        "output": 5844,
+        "q": 0.015463
+      }
+    },
+    "claude-chat:claude-opus-5-5@medium": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_agentic",
+        "n": null,
+        "output": 2824,
+        "q": 0.147775
+      },
+      "answer": {
+        "basis": "token_model:output_measured:calibrated_answer",
+        "n": null,
+        "output": 998,
+        "q": 0.010105
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_measured:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 998,
+        "q": 0.010594
+      },
+      "effort": "medium",
+      "model": "claude-opus-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_measured:calibrated_answer",
+        "cached_prefix_tokens": 41250,
+        "findings_tokens": 998,
+        "output": 998,
+        "q": 0.00223
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_measured:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 998,
+        "q": 0.010247
+      }
+    },
+    "claude-chat:claude-opus-5-5@xhigh": {
+      "agentic": {
+        "basis": "measured_owner",
+        "n": 171,
+        "output": 7316,
+        "q": 0.749188
+      },
+      "answer": {
+        "basis": "measured_owner_anchored:raised_to_high",
+        "n": 44,
+        "output": 5844,
+        "q": 0.010371
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:measured_owner_anchored:raised_to_high",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 5844,
+        "q": 0.010672
+      },
+      "effort": "xhigh",
+      "model": "claude-opus-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:measured_owner_anchored:raised_to_high",
+        "cached_prefix_tokens": 46096,
+        "findings_tokens": 5844,
+        "output": 5844,
+        "q": 0.006384
+      },
+      "verify": {
+        "basis": "revas_check_bound:measured_owner_anchored:raised_to_high",
+        "draft_tokens": 512,
+        "output": 5844,
+        "q": 0.010459
+      }
+    },
+    "claude-chat:claude-sonnet-5-5@high": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_max:calibrated_agentic",
+        "n": null,
+        "output": 10870,
+        "q": 0.078508
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_low:calibrated_answer:raised_to_medium",
+        "n": null,
+        "output": 22,
+        "q": 0.00456
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_low:calibrated_answer:raised_to_medium",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 22,
+        "q": 0.004814
+      },
+      "effort": "high",
+      "model": "claude-sonnet-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_low:calibrated_answer:raised_to_medium",
+        "cached_prefix_tokens": 40764,
+        "findings_tokens": 22,
+        "output": 22,
+        "q": 0.000313
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_low:calibrated_answer:raised_to_medium",
+        "draft_tokens": 512,
+        "output": 22,
+        "q": 0.004634
+      }
+    },
+    "claude-chat:claude-sonnet-5-5@low": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_max:calibrated_agentic",
+        "n": null,
+        "output": 3493,
+        "q": 0.074272
+      },
+      "answer": {
+        "basis": "measured_os1_anchored",
+        "n": 10,
+        "output": 7,
+        "q": 0.00456
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:measured_os1_anchored",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 7,
+        "q": 0.004815
+      },
+      "effort": "low",
+      "model": "claude-sonnet-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:measured_os1_anchored",
+        "cached_prefix_tokens": 40764,
+        "findings_tokens": 7,
+        "output": 7,
+        "q": 0.000301
+      },
+      "verify": {
+        "basis": "revas_check_bound:measured_os1_anchored",
+        "draft_tokens": 512,
+        "output": 7,
+        "q": 0.004634
+      }
+    },
+    "claude-chat:claude-sonnet-5-5@max": {
+      "agentic": {
+        "basis": "token_model:output_measured:calibrated_agentic",
+        "n": null,
+        "output": 81092,
+        "q": 0.118829
+      },
+      "answer": {
+        "basis": "measured_os1_anchored:raised_to_xhigh",
+        "n": 15,
+        "output": 35,
+        "q": 0.00456
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:measured_os1_anchored:raised_to_xhigh",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 35,
+        "q": 0.004814
+      },
+      "effort": "max",
+      "model": "claude-sonnet-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:measured_os1_anchored:raised_to_xhigh",
+        "cached_prefix_tokens": 40764,
+        "findings_tokens": 35,
+        "output": 35,
+        "q": 0.000324
+      },
+      "verify": {
+        "basis": "revas_check_bound:measured_os1_anchored:raised_to_xhigh",
+        "draft_tokens": 512,
+        "output": 35,
+        "q": 0.004634
+      }
+    },
+    "claude-chat:claude-sonnet-5-5@medium": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_max:calibrated_agentic",
+        "n": null,
+        "output": 3803,
+        "q": 0.07445
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_low:calibrated_answer:raised_to_low",
+        "n": null,
+        "output": 8,
+        "q": 0.00456
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_low:calibrated_answer:raised_to_low",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 8,
+        "q": 0.004815
+      },
+      "effort": "medium",
+      "model": "claude-sonnet-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_low:calibrated_answer:raised_to_low",
+        "cached_prefix_tokens": 40764,
+        "findings_tokens": 8,
+        "output": 8,
+        "q": 0.000302
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_low:calibrated_answer:raised_to_low",
+        "draft_tokens": 512,
+        "output": 8,
+        "q": 0.004634
+      }
+    },
+    "claude-chat:claude-sonnet-5-5@xhigh": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_max:calibrated_agentic",
+        "n": null,
+        "output": 30276,
+        "q": 0.089651
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_max:calibrated_answer:raised_to_high",
+        "n": null,
+        "output": 13,
+        "q": 0.00456
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_max:calibrated_answer:raised_to_high",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 13,
+        "q": 0.004815
+      },
+      "effort": "xhigh",
+      "model": "claude-sonnet-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_max:calibrated_answer:raised_to_high",
+        "cached_prefix_tokens": 40764,
+        "findings_tokens": 13,
+        "output": 13,
+        "q": 0.000306
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_max:calibrated_answer:raised_to_high",
+        "draft_tokens": 512,
+        "output": 13,
+        "q": 0.004634
+      }
+    },
+    "claude:claude-fable-5-1@high": {
+      "agentic": {
+        "basis": "token_model:output_measured:calibrated_agentic",
+        "n": null,
+        "output": 8468,
+        "q": 0.272604
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_answer:raised_to_medium",
+        "n": null,
+        "output": 959,
+        "q": 0.025017
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_xhigh:calibrated_answer:raised_to_medium",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 959,
+        "q": 0.026239
+      },
+      "effort": "high",
+      "model": "claude-fable-5-1",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_xhigh:calibrated_answer:raised_to_medium",
+        "cached_prefix_tokens": 41211,
+        "findings_tokens": 959,
+        "output": 959,
+        "q": 0.004707
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_xhigh:calibrated_answer:raised_to_medium",
+        "draft_tokens": 512,
+        "output": 959,
+        "q": 0.025372
+      }
+    },
+    "claude:claude-fable-5-1@low": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_high:calibrated_agentic",
+        "n": null,
+        "output": 4385,
+        "q": 0.260882
+      },
+      "answer": {
+        "basis": "measured_os1_anchored",
+        "n": 23,
+        "output": 727,
+        "q": 0.024888
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:measured_os1_anchored",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 727,
+        "q": 0.026145
+      },
+      "effort": "low",
+      "model": "claude-fable-5-1",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:measured_os1_anchored",
+        "cached_prefix_tokens": 40979,
+        "findings_tokens": 727,
+        "output": 727,
+        "q": 0.003842
+      },
+      "verify": {
+        "basis": "revas_check_bound:measured_os1_anchored",
+        "draft_tokens": 512,
+        "output": 727,
+        "q": 0.025253
+      }
+    },
+    "claude:claude-fable-5-1@max": {
+      "agentic": {
+        "basis": "measured_os1",
+        "n": 12,
+        "output": 60733,
+        "q": 0.464835
+      },
+      "answer": {
+        "basis": "measured_os1_anchored:raised_to_xhigh",
+        "n": 41,
+        "output": 1528,
+        "q": 0.026937
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:measured_os1_anchored:raised_to_xhigh",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 1528,
+        "q": 0.028158
+      },
+      "effort": "max",
+      "model": "claude-fable-5-1",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:measured_os1_anchored:raised_to_xhigh",
+        "cached_prefix_tokens": 41780,
+        "findings_tokens": 1528,
+        "output": 1528,
+        "q": 0.007072
+      },
+      "verify": {
+        "basis": "revas_check_bound:measured_os1_anchored:raised_to_xhigh",
+        "draft_tokens": 512,
+        "output": 1528,
+        "q": 0.027292
+      }
+    },
+    "claude:claude-fable-5-1@medium": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_high:calibrated_agentic",
+        "n": null,
+        "output": 5868,
+        "q": 0.265139
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_low:calibrated_answer",
+        "n": null,
+        "output": 973,
+        "q": 0.025017
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_low:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 973,
+        "q": 0.026237
+      },
+      "effort": "medium",
+      "model": "claude-fable-5-1",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_low:calibrated_answer",
+        "cached_prefix_tokens": 41225,
+        "findings_tokens": 973,
+        "output": 973,
+        "q": 0.004756
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_low:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 973,
+        "q": 0.025371
+      }
+    },
+    "claude:claude-fable-5-1@xhigh": {
+      "agentic": {
+        "basis": "measured_owner",
+        "n": 18,
+        "output": 17305,
+        "q": 0.719354
+      },
+      "answer": {
+        "basis": "token_model:output_measured:calibrated_answer",
+        "n": null,
+        "output": 1528,
+        "q": 0.026937
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_measured:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 1528,
+        "q": 0.028158
+      },
+      "effort": "xhigh",
+      "model": "claude-fable-5-1",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_measured:calibrated_answer",
+        "cached_prefix_tokens": 41780,
+        "findings_tokens": 1528,
+        "output": 1528,
+        "q": 0.007072
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_measured:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 1528,
+        "q": 0.027292
+      }
+    },
+    "claude:claude-haiku-4-5-20251001@none": {
+      "agentic": {
+        "basis": "token_model:output_pooled_scaled_from_high:calibrated_agentic",
+        "n": null,
+        "output": 67550,
+        "q": 0.078134
+      },
+      "answer": {
+        "basis": "measured_os1_anchored",
+        "n": 16,
+        "output": 227,
+        "q": 0.002171
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:measured_os1_anchored",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 227,
+        "q": 0.002287
+      },
+      "effort": "none",
+      "model": "claude-haiku-4-5-20251001",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:measured_os1_anchored",
+        "cached_prefix_tokens": 40764,
+        "findings_tokens": 227,
+        "output": 227,
+        "q": 0.000357
+      },
+      "verify": {
+        "basis": "revas_check_bound:measured_os1_anchored",
+        "draft_tokens": 512,
+        "output": 227,
+        "q": 0.002205
+      }
+    },
+    "claude:claude-opus-5-5@high": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_agentic",
+        "n": null,
+        "output": 3367,
+        "q": 0.148399
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_medium:calibrated_answer",
+        "n": null,
+        "output": 1190,
+        "q": 0.010371
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_medium:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 1190,
+        "q": 0.010859
+      },
+      "effort": "high",
+      "model": "claude-opus-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_medium:calibrated_answer",
+        "cached_prefix_tokens": 41442,
+        "findings_tokens": 1190,
+        "output": 1190,
+        "q": 0.002552
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_medium:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 1190,
+        "q": 0.010513
+      }
+    },
+    "claude:claude-opus-5-5@low": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_agentic",
+        "n": null,
+        "output": 912,
+        "q": 0.145579
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_medium:calibrated_answer",
+        "n": null,
+        "output": 322,
+        "q": 0.00917
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_medium:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 322,
+        "q": 0.009658
+      },
+      "effort": "low",
+      "model": "claude-opus-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_medium:calibrated_answer",
+        "cached_prefix_tokens": 40764,
+        "findings_tokens": 322,
+        "output": 322,
+        "q": 0.0011
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_medium:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 322,
+        "q": 0.009311
+      }
+    },
+    "claude:claude-opus-5-5@max": {
+      "agentic": {
+        "basis": "measured_os1",
+        "n": 76,
+        "output": 74367,
+        "q": 0.206985
+      },
+      "answer": {
+        "basis": "measured_os1_anchored",
+        "n": 34,
+        "output": 5844,
+        "q": 0.015334
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:measured_os1_anchored",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 5844,
+        "q": 0.015779
+      },
+      "effort": "max",
+      "model": "claude-opus-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:measured_os1_anchored",
+        "cached_prefix_tokens": 46096,
+        "findings_tokens": 5844,
+        "output": 5844,
+        "q": 0.009438
+      },
+      "verify": {
+        "basis": "revas_check_bound:measured_os1_anchored",
+        "draft_tokens": 512,
+        "output": 5844,
+        "q": 0.015463
+      }
+    },
+    "claude:claude-opus-5-5@medium": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_agentic",
+        "n": null,
+        "output": 2824,
+        "q": 0.147775
+      },
+      "answer": {
+        "basis": "token_model:output_measured:calibrated_answer",
+        "n": null,
+        "output": 998,
+        "q": 0.010105
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_measured:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 998,
+        "q": 0.010594
+      },
+      "effort": "medium",
+      "model": "claude-opus-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_measured:calibrated_answer",
+        "cached_prefix_tokens": 41250,
+        "findings_tokens": 998,
+        "output": 998,
+        "q": 0.00223
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_measured:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 998,
+        "q": 0.010247
+      }
+    },
+    "claude:claude-opus-5-5@xhigh": {
+      "agentic": {
+        "basis": "measured_owner",
+        "n": 171,
+        "output": 7316,
+        "q": 0.749188
+      },
+      "answer": {
+        "basis": "measured_owner_anchored:raised_to_high",
+        "n": 44,
+        "output": 5844,
+        "q": 0.010371
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:measured_owner_anchored:raised_to_high",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 5844,
+        "q": 0.010672
+      },
+      "effort": "xhigh",
+      "model": "claude-opus-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:measured_owner_anchored:raised_to_high",
+        "cached_prefix_tokens": 46096,
+        "findings_tokens": 5844,
+        "output": 5844,
+        "q": 0.006384
+      },
+      "verify": {
+        "basis": "revas_check_bound:measured_owner_anchored:raised_to_high",
+        "draft_tokens": 512,
+        "output": 5844,
+        "q": 0.010459
+      }
+    },
+    "claude:claude-sonnet-5-5@high": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_max:calibrated_agentic",
+        "n": null,
+        "output": 10870,
+        "q": 0.078508
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_low:calibrated_answer:raised_to_medium",
+        "n": null,
+        "output": 22,
+        "q": 0.00456
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_low:calibrated_answer:raised_to_medium",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 22,
+        "q": 0.004814
+      },
+      "effort": "high",
+      "model": "claude-sonnet-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_low:calibrated_answer:raised_to_medium",
+        "cached_prefix_tokens": 40764,
+        "findings_tokens": 22,
+        "output": 22,
+        "q": 0.000313
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_low:calibrated_answer:raised_to_medium",
+        "draft_tokens": 512,
+        "output": 22,
+        "q": 0.004634
+      }
+    },
+    "claude:claude-sonnet-5-5@low": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_max:calibrated_agentic",
+        "n": null,
+        "output": 3493,
+        "q": 0.074272
+      },
+      "answer": {
+        "basis": "measured_os1_anchored",
+        "n": 10,
+        "output": 7,
+        "q": 0.00456
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:measured_os1_anchored",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 7,
+        "q": 0.004815
+      },
+      "effort": "low",
+      "model": "claude-sonnet-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:measured_os1_anchored",
+        "cached_prefix_tokens": 40764,
+        "findings_tokens": 7,
+        "output": 7,
+        "q": 0.000301
+      },
+      "verify": {
+        "basis": "revas_check_bound:measured_os1_anchored",
+        "draft_tokens": 512,
+        "output": 7,
+        "q": 0.004634
+      }
+    },
+    "claude:claude-sonnet-5-5@max": {
+      "agentic": {
+        "basis": "token_model:output_measured:calibrated_agentic",
+        "n": null,
+        "output": 81092,
+        "q": 0.118829
+      },
+      "answer": {
+        "basis": "measured_os1_anchored:raised_to_xhigh",
+        "n": 15,
+        "output": 35,
+        "q": 0.00456
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:measured_os1_anchored:raised_to_xhigh",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 35,
+        "q": 0.004814
+      },
+      "effort": "max",
+      "model": "claude-sonnet-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:measured_os1_anchored:raised_to_xhigh",
+        "cached_prefix_tokens": 40764,
+        "findings_tokens": 35,
+        "output": 35,
+        "q": 0.000324
+      },
+      "verify": {
+        "basis": "revas_check_bound:measured_os1_anchored:raised_to_xhigh",
+        "draft_tokens": 512,
+        "output": 35,
+        "q": 0.004634
+      }
+    },
+    "claude:claude-sonnet-5-5@medium": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_max:calibrated_agentic",
+        "n": null,
+        "output": 3803,
+        "q": 0.07445
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_low:calibrated_answer:raised_to_low",
+        "n": null,
+        "output": 8,
+        "q": 0.00456
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_low:calibrated_answer:raised_to_low",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 8,
+        "q": 0.004815
+      },
+      "effort": "medium",
+      "model": "claude-sonnet-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_low:calibrated_answer:raised_to_low",
+        "cached_prefix_tokens": 40764,
+        "findings_tokens": 8,
+        "output": 8,
+        "q": 0.000302
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_low:calibrated_answer:raised_to_low",
+        "draft_tokens": 512,
+        "output": 8,
+        "q": 0.004634
+      }
+    },
+    "claude:claude-sonnet-5-5@xhigh": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_max:calibrated_agentic",
+        "n": null,
+        "output": 30276,
+        "q": 0.089651
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_max:calibrated_answer:raised_to_high",
+        "n": null,
+        "output": 13,
+        "q": 0.00456
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_max:calibrated_answer:raised_to_high",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 13,
+        "q": 0.004815
+      },
+      "effort": "xhigh",
+      "model": "claude-sonnet-5-5",
+      "pool": "anthropic_shared",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_max:calibrated_answer:raised_to_high",
+        "cached_prefix_tokens": 40764,
+        "findings_tokens": 13,
+        "output": 13,
+        "q": 0.000306
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_max:calibrated_answer:raised_to_high",
+        "draft_tokens": 512,
+        "output": 13,
+        "q": 0.004634
+      }
+    },
+    "codex:gpt-6-astra@high": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_medium:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 82129,
+        "q": 2.391808
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_medium:calibrated_answer",
+        "n": null,
+        "output": 2099,
+        "q": 0.034755
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_medium:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 2099,
+        "q": 0.036902
+      },
+      "effort": "high",
+      "model": "gpt-6-astra",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_medium:calibrated_answer",
+        "cached_prefix_tokens": 28316,
+        "findings_tokens": 2099,
+        "output": 2099,
+        "q": 0.01879
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_medium:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 2099,
+        "q": 0.035379
+      }
+    },
+    "codex:gpt-6-astra@low": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_medium:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 47792,
+        "q": 2.182697
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_medium:calibrated_answer",
+        "n": null,
+        "output": 1222,
+        "q": 0.02941
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_medium:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 1222,
+        "q": 0.031556
+      },
+      "effort": "low",
+      "model": "gpt-6-astra",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_medium:calibrated_answer",
+        "cached_prefix_tokens": 27439,
+        "findings_tokens": 1222,
+        "output": 1222,
+        "q": 0.012272
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_medium:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 1222,
+        "q": 0.030034
+      }
+    },
+    "codex:gpt-6-astra@max": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 54657,
+        "q": 2.224503
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_answer:raised_to_xhigh",
+        "n": null,
+        "output": 1659,
+        "q": 0.034755
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_xhigh:calibrated_answer:raised_to_xhigh",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 1659,
+        "q": 0.037081
+      },
+      "effort": "max",
+      "model": "gpt-6-astra",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_xhigh:calibrated_answer:raised_to_xhigh",
+        "cached_prefix_tokens": 27876,
+        "findings_tokens": 1659,
+        "output": 1659,
+        "q": 0.016817
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_xhigh:calibrated_answer:raised_to_xhigh",
+        "draft_tokens": 512,
+        "output": 1659,
+        "q": 0.035431
+      }
+    },
+    "codex:gpt-6-astra@medium": {
+      "agentic": {
+        "basis": "token_model:output_measured:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 64900,
+        "q": 2.286883
+      },
+      "answer": {
+        "basis": "token_model:output_measured:calibrated_answer",
+        "n": null,
+        "output": 1659,
+        "q": 0.032073
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_measured:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 1659,
+        "q": 0.034219
+      },
+      "effort": "medium",
+      "model": "gpt-6-astra",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_measured:calibrated_answer",
+        "cached_prefix_tokens": 27876,
+        "findings_tokens": 1659,
+        "output": 1659,
+        "q": 0.015519
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_measured:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 1659,
+        "q": 0.032697
+      }
+    },
+    "codex:gpt-6-astra@ultra": {
+      "agentic": {
+        "basis": "token_model:output_measured:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 47164,
+        "q": 2.178871
+      },
+      "answer": {
+        "basis": "measured_os1_anchored:raised_to_max",
+        "n": 15,
+        "output": 1659,
+        "q": 0.034755
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:measured_os1_anchored:raised_to_max",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 1659,
+        "q": 0.037081
+      },
+      "effort": "ultra",
+      "model": "gpt-6-astra",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:measured_os1_anchored:raised_to_max",
+        "cached_prefix_tokens": 27876,
+        "findings_tokens": 1659,
+        "output": 1659,
+        "q": 0.016817
+      },
+      "verify": {
+        "basis": "revas_check_bound:measured_os1_anchored:raised_to_max",
+        "draft_tokens": 512,
+        "output": 1659,
+        "q": 0.035431
+      }
+    },
+    "codex:gpt-6-astra@xhigh": {
+      "agentic": {
+        "basis": "measured_owner",
+        "n": 59,
+        "output": 54657,
+        "q": 2.209207
+      },
+      "answer": {
+        "basis": "measured_owner_anchored:raised_to_high",
+        "n": 36,
+        "output": 1659,
+        "q": 0.034755
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:measured_owner_anchored:raised_to_high",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 1659,
+        "q": 0.037081
+      },
+      "effort": "xhigh",
+      "model": "gpt-6-astra",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:measured_owner_anchored:raised_to_high",
+        "cached_prefix_tokens": 27876,
+        "findings_tokens": 1659,
+        "output": 1659,
+        "q": 0.016817
+      },
+      "verify": {
+        "basis": "revas_check_bound:measured_owner_anchored:raised_to_high",
+        "draft_tokens": 512,
+        "output": 1659,
+        "q": 0.035431
+      }
+    },
+    "codex:gpt-6-luna@high": {
+      "agentic": {
+        "basis": "token_model:output_pooled_scaled_from_high:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 0,
+        "q": 0.056532
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_low:calibrated_answer",
+        "n": null,
+        "output": 244,
+        "q": 0.000701
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_low:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 244,
+        "q": 0.000765
+      },
+      "effort": "high",
+      "model": "gpt-6-luna",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_low:calibrated_answer",
+        "cached_prefix_tokens": 26729,
+        "findings_tokens": 244,
+        "output": 244,
+        "q": 0.000151
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_low:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 244,
+        "q": 0.00072
+      }
+    },
+    "codex:gpt-6-luna@low": {
+      "agentic": {
+        "basis": "token_model:output_pooled_scaled_from_high:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 0,
+        "q": 0.056532
+      },
+      "answer": {
+        "basis": "token_model:output_measured:calibrated_answer",
+        "n": null,
+        "output": 63,
+        "q": 0.000668
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_measured:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 63,
+        "q": 0.000732
+      },
+      "effort": "low",
+      "model": "gpt-6-luna",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_measured:calibrated_answer",
+        "cached_prefix_tokens": 26729,
+        "findings_tokens": 63,
+        "output": 63,
+        "q": 0.000111
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_measured:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 63,
+        "q": 0.000687
+      }
+    },
+    "codex:gpt-6-luna@max": {
+      "agentic": {
+        "basis": "token_model:output_pooled_scaled_from_high:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 0,
+        "q": 0.056532
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_low:calibrated_answer",
+        "n": null,
+        "output": 476,
+        "q": 0.000743
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_low:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 476,
+        "q": 0.000807
+      },
+      "effort": "max",
+      "model": "gpt-6-luna",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_low:calibrated_answer",
+        "cached_prefix_tokens": 26729,
+        "findings_tokens": 476,
+        "output": 476,
+        "q": 0.000201
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_low:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 476,
+        "q": 0.000762
+      }
+    },
+    "codex:gpt-6-luna@medium": {
+      "agentic": {
+        "basis": "token_model:output_pooled_scaled_from_high:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 0,
+        "q": 0.056532
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_low:calibrated_answer",
+        "n": null,
+        "output": 191,
+        "q": 0.000691
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_low:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 191,
+        "q": 0.000755
+      },
+      "effort": "medium",
+      "model": "gpt-6-luna",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_low:calibrated_answer",
+        "cached_prefix_tokens": 26729,
+        "findings_tokens": 191,
+        "output": 191,
+        "q": 0.000139
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_low:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 191,
+        "q": 0.00071
+      }
+    },
+    "codex:gpt-6-luna@xhigh": {
+      "agentic": {
+        "basis": "token_model:output_pooled_scaled_from_high:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 0,
+        "q": 0.056532
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_low:calibrated_answer",
+        "n": null,
+        "output": 297,
+        "q": 0.000711
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_low:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 297,
+        "q": 0.000775
+      },
+      "effort": "xhigh",
+      "model": "gpt-6-luna",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_low:calibrated_answer",
+        "cached_prefix_tokens": 26729,
+        "findings_tokens": 297,
+        "output": 297,
+        "q": 0.000162
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_low:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 297,
+        "q": 0.000729
+      }
+    },
+    "codex:gpt-6-sol@high": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 18090,
+        "q": 0.933192
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_answer",
+        "n": null,
+        "output": 419,
+        "q": 0.01143
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 419,
+        "q": 0.012431
+      },
+      "effort": "high",
+      "model": "gpt-6-sol",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "cached_prefix_tokens": 26729,
+        "findings_tokens": 419,
+        "output": 419,
+        "q": 0.002945
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 419,
+        "q": 0.011721
+      }
+    },
+    "codex:gpt-6-sol@low": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 11109,
+        "q": 0.913371
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_answer",
+        "n": null,
+        "output": 257,
+        "q": 0.010972
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 257,
+        "q": 0.011972
+      },
+      "effort": "low",
+      "model": "gpt-6-sol",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "cached_prefix_tokens": 26729,
+        "findings_tokens": 257,
+        "output": 257,
+        "q": 0.002393
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 257,
+        "q": 0.011262
+      }
+    },
+    "codex:gpt-6-sol@max": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 37390,
+        "q": 0.987986
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_answer",
+        "n": null,
+        "output": 865,
+        "q": 0.012698
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 865,
+        "q": 0.013699
+      },
+      "effort": "max",
+      "model": "gpt-6-sol",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "cached_prefix_tokens": 27082,
+        "findings_tokens": 865,
+        "output": 865,
+        "q": 0.004485
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 865,
+        "q": 0.012989
+      }
+    },
+    "codex:gpt-6-sol@medium": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 16032,
+        "q": 0.927349
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_answer",
+        "n": null,
+        "output": 371,
+        "q": 0.011295
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 371,
+        "q": 0.012296
+      },
+      "effort": "medium",
+      "model": "gpt-6-sol",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "cached_prefix_tokens": 26729,
+        "findings_tokens": 371,
+        "output": 371,
+        "q": 0.002782
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 371,
+        "q": 0.011586
+      }
+    },
+    "codex:gpt-6-sol@ultra": {
+      "agentic": {
+        "basis": "measured_owner",
+        "n": 19,
+        "output": 20089,
+        "q": 1.169877
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_answer",
+        "n": null,
+        "output": 865,
+        "q": 0.012698
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 865,
+        "q": 0.013699
+      },
+      "effort": "ultra",
+      "model": "gpt-6-sol",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "cached_prefix_tokens": 27082,
+        "findings_tokens": 865,
+        "output": 865,
+        "q": 0.004485
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 865,
+        "q": 0.012989
+      }
+    },
+    "codex:gpt-6-sol@xhigh": {
+      "agentic": {
+        "basis": "measured_owner",
+        "n": 31,
+        "output": 21131,
+        "q": 1.458289
+      },
+      "answer": {
+        "basis": "token_model:output_measured:calibrated_answer",
+        "n": null,
+        "output": 489,
+        "q": 0.01163
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_measured:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 489,
+        "q": 0.012631
+      },
+      "effort": "xhigh",
+      "model": "gpt-6-sol",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_measured:calibrated_answer",
+        "cached_prefix_tokens": 26729,
+        "findings_tokens": 489,
+        "output": 489,
+        "q": 0.003184
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_measured:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 489,
+        "q": 0.011921
+      }
+    },
+    "codex:gpt-6.1-sol@high": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 37793,
+        "q": 0.587784
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_answer",
+        "n": null,
+        "output": 1147,
+        "q": 0.013239
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 1147,
+        "q": 0.014239
+      },
+      "effort": "high",
+      "model": "gpt-6.1-sol",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "cached_prefix_tokens": 27364,
+        "findings_tokens": 1147,
+        "output": 1147,
+        "q": 0.004684
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 1147,
+        "q": 0.01353
+      }
+    },
+    "codex:gpt-6.1-sol@low": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 23206,
+        "q": 0.546372
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_answer",
+        "n": null,
+        "output": 704,
+        "q": 0.011983
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 704,
+        "q": 0.012983
+      },
+      "effort": "low",
+      "model": "gpt-6.1-sol",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "cached_prefix_tokens": 26921,
+        "findings_tokens": 704,
+        "output": 704,
+        "q": 0.003163
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 704,
+        "q": 0.012273
+      }
+    },
+    "codex:gpt-6.1-sol@max": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 60463,
+        "q": 0.652143
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_answer",
+        "n": null,
+        "output": 1834,
+        "q": 0.015192
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 1834,
+        "q": 0.016192
+      },
+      "effort": "max",
+      "model": "gpt-6.1-sol",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "cached_prefix_tokens": 28051,
+        "findings_tokens": 1834,
+        "output": 1834,
+        "q": 0.007045
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 1834,
+        "q": 0.015482
+      }
+    },
+    "codex:gpt-6.1-sol@medium": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 28921,
+        "q": 0.562597
+      },
+      "answer": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_answer",
+        "n": null,
+        "output": 877,
+        "q": 0.012475
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 877,
+        "q": 0.013475
+      },
+      "effort": "medium",
+      "model": "gpt-6.1-sol",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "cached_prefix_tokens": 27094,
+        "findings_tokens": 877,
+        "output": 877,
+        "q": 0.003757
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_scaled_from_xhigh:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 877,
+        "q": 0.012766
+      }
+    },
+    "codex:gpt-6.1-sol@ultra": {
+      "agentic": {
+        "basis": "measured_owner",
+        "n": 317,
+        "output": 26617,
+        "q": 0.587518
+      },
+      "answer": {
+        "basis": "measured_owner_anchored:raised_to_max",
+        "n": 21,
+        "output": 1217,
+        "q": 0.015192
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:measured_owner_anchored:raised_to_max",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 1217,
+        "q": 0.016322
+      },
+      "effort": "ultra",
+      "model": "gpt-6.1-sol",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:measured_owner_anchored:raised_to_max",
+        "cached_prefix_tokens": 27434,
+        "findings_tokens": 1217,
+        "output": 1217,
+        "q": 0.005567
+      },
+      "verify": {
+        "basis": "revas_check_bound:measured_owner_anchored:raised_to_max",
+        "draft_tokens": 512,
+        "output": 1217,
+        "q": 0.01552
+      }
+    },
+    "codex:gpt-6.1-sol@xhigh": {
+      "agentic": {
+        "basis": "measured_owner",
+        "n": 113,
+        "output": 40098,
+        "q": 0.75418
+      },
+      "answer": {
+        "basis": "measured_owner_anchored",
+        "n": 40,
+        "output": 1217,
+        "q": 0.013437
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:measured_owner_anchored",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 1217,
+        "q": 0.014438
+      },
+      "effort": "xhigh",
+      "model": "gpt-6.1-sol",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:measured_owner_anchored",
+        "cached_prefix_tokens": 27434,
+        "findings_tokens": 1217,
+        "output": 1217,
+        "q": 0.004924
+      },
+      "verify": {
+        "basis": "revas_check_bound:measured_owner_anchored",
+        "draft_tokens": 512,
+        "output": 1217,
+        "q": 0.013728
+      }
+    },
+    "codex:gpt-6.1-terra@high": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 29996,
+        "q": 0.362621
+      },
+      "answer": {
+        "basis": "token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "n": null,
+        "output": 140,
+        "q": 0.006655
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 140,
+        "q": 0.007297
+      },
+      "effort": "high",
+      "model": "gpt-6.1-terra",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "cached_prefix_tokens": 26729,
+        "findings_tokens": 140,
+        "output": 140,
+        "q": 0.000792
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 140,
+        "q": 0.006842
+      }
+    },
+    "codex:gpt-6.1-terra@low": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 15280,
+        "q": 0.335838
+      },
+      "answer": {
+        "basis": "token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "n": null,
+        "output": 71,
+        "q": 0.00653
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 71,
+        "q": 0.007172
+      },
+      "effort": "low",
+      "model": "gpt-6.1-terra",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "cached_prefix_tokens": 26729,
+        "findings_tokens": 71,
+        "output": 71,
+        "q": 0.000642
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 71,
+        "q": 0.006717
+      }
+    },
+    "codex:gpt-6.1-terra@max": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 90348,
+        "q": 0.472461
+      },
+      "answer": {
+        "basis": "token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "n": null,
+        "output": 422,
+        "q": 0.007168
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 422,
+        "q": 0.007809
+      },
+      "effort": "max",
+      "model": "gpt-6.1-terra",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "cached_prefix_tokens": 26729,
+        "findings_tokens": 422,
+        "output": 422,
+        "q": 0.001408
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 422,
+        "q": 0.007354
+      }
+    },
+    "codex:gpt-6.1-terra@medium": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 22664,
+        "q": 0.349276
+      },
+      "answer": {
+        "basis": "token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "n": null,
+        "output": 106,
+        "q": 0.006593
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 106,
+        "q": 0.007234
+      },
+      "effort": "medium",
+      "model": "gpt-6.1-terra",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "cached_prefix_tokens": 26729,
+        "findings_tokens": 106,
+        "output": 106,
+        "q": 0.000718
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 106,
+        "q": 0.006779
+      }
+    },
+    "codex:gpt-6.1-terra@ultra": {
+      "agentic": {
+        "basis": "token_model:output_scaled_from_xhigh:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 90348,
+        "q": 0.472461
+      },
+      "answer": {
+        "basis": "token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "n": null,
+        "output": 422,
+        "q": 0.007168
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 422,
+        "q": 0.007809
+      },
+      "effort": "ultra",
+      "model": "gpt-6.1-terra",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "cached_prefix_tokens": 26729,
+        "findings_tokens": 422,
+        "output": 422,
+        "q": 0.001408
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 422,
+        "q": 0.007354
+      }
+    },
+    "codex:gpt-6.1-terra@xhigh": {
+      "agentic": {
+        "basis": "token_model:output_measured:calibrated_provider_other_shapes",
+        "n": null,
+        "output": 41175,
+        "q": 0.382966
+      },
+      "answer": {
+        "basis": "token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "n": null,
+        "output": 192,
+        "q": 0.00675
+      },
+      "det_repair": {
+        "basis": "det_repair_cold_bound:token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "draft_tokens": 512,
+        "findings_tokens": 1250,
+        "output": 192,
+        "q": 0.007392
+      },
+      "effort": "xhigh",
+      "model": "gpt-6.1-terra",
+      "pool": "openai_codex",
+      "repair": {
+        "basis": "revas_repair_same_row_bound:token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "cached_prefix_tokens": 26729,
+        "findings_tokens": 192,
+        "output": 192,
+        "q": 0.000906
+      },
+      "verify": {
+        "basis": "revas_check_bound:token_model:output_pooled_scaled_from_high:calibrated_answer",
+        "draft_tokens": 512,
+        "output": 192,
+        "q": 0.006936
+      }
+    }
+  }
+}

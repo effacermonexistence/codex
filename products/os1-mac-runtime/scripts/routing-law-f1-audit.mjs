@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {planWeekRate} from './routing-law-replay.mjs';
 /** OS-1 build 448, rounds 4-5 of the review (lead decision 3): small talk's
  * (law family F1) evidence through the law's own mechanism, DESIGN-8 step 2
  * form (c): a REVAS paired audit graded by the local model against a
@@ -78,7 +79,7 @@ const {catalogHistoryFromSnapshots, evidenceLifetime, exhaustedShare, trafficRat
   await import(pathToFileURL(join(ROOT, 'scripts/routing-law-audit.mjs')).href);
 const {harnessPin} = await import(pathToFileURL(join(ROOT, 'scripts/routing-law-table.mjs')).href);
 export {evidenceLifetime, exhaustedShare, trafficRate, harnessPin};
-const {routingLawTable, lawSmallTalkText, lawSmallTalkScope, lawPoolPrice, lawScreenPFail, lawDeterministicCheck,
+const {routingLawTable, lawSmallTalkText, lawSmallTalkScope, lawPoolPrice, lawRowRate, lawKappa, lawScreenPFail, lawDeterministicCheck,
   ROUTING_LAW_TABLE_SHA256} = core;
 const POLICY = JSON.parse(readFileSync(join(ROOT, 'scripts/routing-law-policy.json'), 'utf8'));
 const VOI = POLICY.value_of_information;
@@ -98,7 +99,7 @@ export const canonical = value => {
 };
 const r6 = value => Number.isFinite(value) ? Math.round(value * 1e6) / 1e6 : value;
 const DAY = 86_400_000, WEEK = 7 * DAY;
-const UNIT = {anthropic_shared: 'Cw', openai_codex: 'Px'};
+const UNIT = {anthropic_shared: 'claude_week', openai_codex: 'codex_week'};
 const POOL_OF_SURFACE = {codex: 'openai_codex', claude: 'anthropic_shared', 'claude-chat': 'anthropic_shared', local: 'none'};
 export const parseKey = key => {
   const at = key.lastIndexOf('@'), colon = key.indexOf(':');
@@ -377,8 +378,12 @@ export function referenceCeilings(table) {
 export function auditReference(table, pools, at) {
   const catalog = {routing_law: {pools}};
   return referenceCeilings(table).map(ref => {
-    const rate = lawPoolPrice(catalog, ref.pool, at);
-    return {key: ref.key, pool: ref.pool, q: table.quota[ref.key].answer?.q ?? null, price: rate.price, rate};
+    const rate = planWeekRate(catalog, table, {quota_pool: ref.pool, model: ref.model}, at);
+    const usd = table.quota[ref.key].answer?.usd ?? null;
+    const k = lawKappa(table, rate.plan, rate.group, 'all/10080')?.k ?? null;
+    const price = k && Number.isFinite(rate.rate) ? rate.rate / k : null;
+    return {key: ref.key, pool: ref.pool, usd, q: usd !== null && k ? usd * k : null, price,
+      rate: {...rate, price, ttr: rate.binding?.ttr, window_minutes: rate.binding?.minutes}};
   }).filter(o => o.q !== null && Number.isFinite(o.price))
     .map(o => ({...o, priced: o.q * o.price}))
     .sort((a, b) => a.priced - b.priced || a.key.localeCompare(b.key))[0] ?? null;
@@ -386,7 +391,7 @@ export function auditReference(table, pools, at) {
 /** A pool rate in the shape the price path reads (routing-law-audit.mjs
  * pathPrice, spendWindow): Core's price, its basis and the share of the unit
  * window still to run. */
-const pathRate = rate => ({rate: rate.price, basis: rate.basis, ttr: rate.ttr});
+const pathRate = rate => ({rate: rate.price, basis: rate.basis, ttr: rate.ttr, window_minutes: rate.window_minutes, pace_rate: rate.pace_week_rate});
 /** Locked answers files of earlier windows of the same audit lineage. */
 export function priorAnswers(files, lineage) {
   const ids = new Set();
@@ -438,7 +443,7 @@ export function planF1Audit({requestSet, table = routingLawTable(), pools, at, h
     priced_at_plan: r6(n * perQuestion * reference.price), price: r6(reference.price),
     whole_audit_left: needed === null ? null : {questions: needed, [UNIT[reference.pool]]: r6(needed * perQuestion),
       // This window at its spot price, every later window fresh (price 1, at pace).
-      priced: r6(n * perQuestion * reference.price + (needed - n) * perQuestion)}} : null;
+      priced: r6(n * perQuestion * reference.price + (needed - n) * perQuestion * (reference.rate.pace_week_rate ?? 1))}} : null;
   // Step 6 from data.
   const lifetime = evidenceLifetime(history, {candidate: parseKey(cell).model, pool: 'none', references: reference ? [reference.pool] : []});
   const traffic = trafficRate(ledgerText);

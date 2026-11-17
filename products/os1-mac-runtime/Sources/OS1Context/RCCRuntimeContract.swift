@@ -484,29 +484,56 @@ public enum RCCRuntimeContract {
             public var usedPercent: Double
             public var resetsAtMS: Int64
             public var windowMinutes: Double
-            public init(usedPercent: Double, resetsAtMS: Int64, windowMinutes: Double) {
+            public var bucket: String? = nil
+            public var appliesTo: [String]? = nil
+            public var scopeLabel: String? = nil
+            public var shareOfWeekly: Double? = nil
+            public init(usedPercent: Double, resetsAtMS: Int64, windowMinutes: Double,
+                        bucket: String? = nil, appliesTo: [String]? = nil, scopeLabel: String? = nil, shareOfWeekly: Double? = nil) {
                 self.usedPercent = usedPercent; self.resetsAtMS = resetsAtMS; self.windowMinutes = windowMinutes
+                self.bucket = bucket; self.appliesTo = appliesTo; self.scopeLabel = scopeLabel; self.shareOfWeekly = shareOfWeekly
             }
             enum CodingKeys: String, CodingKey {
                 case usedPercent = "used_percent", resetsAtMS = "resets_at_ms", windowMinutes = "window_minutes"
+                case bucket, appliesTo = "applies_to", scopeLabel = "scope_label", shareOfWeekly = "share_of_weekly"
             }
             public var valid: Bool {
                 usedPercent.isFinite && (0...100).contains(usedPercent) && resetsAtMS > 0 &&
-                    windowMinutes.isFinite && windowMinutes > 0 && windowMinutes <= 44_640
+                    windowMinutes.isFinite && windowMinutes > 0 && windowMinutes <= 44_640 &&
+                    (bucket.map { $0.range(of: "^[A-Za-z0-9_.:-]{1,64}\\z", options: .regularExpression) != nil } ?? true) &&
+                    (appliesTo.map { ids in (1...32).contains(ids.count) && Set(ids).count == ids.count && ids.allSatisfy {
+                        $0.range(of: "^[a-z0-9][a-z0-9._-]{0,127}\\z", options: .regularExpression) != nil
+                    } } ?? true) &&
+                    (scopeLabel.map { ProviderPlan.displayLabel($0) != nil } ?? true) &&
+                    (shareOfWeekly.map { $0.isFinite && $0 > 0 && $0 <= 1 } ?? true)
             }
         }
         public struct PoolState: Codable, Equatable, Sendable {
             public var observedAtMS: Int64
             public var validUntilMS: Int64
             public var windows: [PoolWindow]
-            public init(observedAtMS: Int64, validUntilMS: Int64, windows: [PoolWindow]) {
+            public var plan: String? = nil
+            public var planSource: String? = nil
+            public var planLabel: String? = nil
+            public var accountLabel: String? = nil
+            public var ordinaryUsageAllowed: Bool? = nil
+            public init(observedAtMS: Int64, validUntilMS: Int64, windows: [PoolWindow], plan: String? = nil,
+                        planSource: String? = nil, planLabel: String? = nil, accountLabel: String? = nil, ordinaryUsageAllowed: Bool? = nil) {
                 self.observedAtMS = observedAtMS; self.validUntilMS = validUntilMS; self.windows = windows
+                self.plan = plan; self.planSource = planSource; self.planLabel = planLabel
+                self.accountLabel = accountLabel; self.ordinaryUsageAllowed = ordinaryUsageAllowed
             }
             enum CodingKeys: String, CodingKey {
                 case windows, observedAtMS = "observed_at_ms", validUntilMS = "valid_until_ms"
+                case plan, planSource = "plan_source", planLabel = "plan_label", accountLabel = "account_label"
+                case ordinaryUsageAllowed = "ordinary_usage_allowed"
             }
             public var valid: Bool {
-                observedAtMS > 0 && validUntilMS >= observedAtMS && (1...8).contains(windows.count) && windows.allSatisfy(\.valid)
+                observedAtMS > 0 && validUntilMS >= observedAtMS && (1...16).contains(windows.count) && windows.allSatisfy(\.valid) &&
+                    (plan.map { $0.range(of: "^(?:codex:[a-z][a-z0-9_]{0,47}|claude:(?:pro|max|team|enterprise):(?:[a-z0-9_]{1,64}|\\*))\\z", options: .regularExpression) != nil } ?? true) &&
+                    (planSource.map { ["rate_limit_snapshot", "account_read", "get_usage", "claude_config_tier", "window_shape"].contains($0) } ?? true) &&
+                    (planLabel.map { ProviderPlan.displayLabel($0, limit: 48) != nil } ?? true) &&
+                    (accountLabel.map { ProviderPlan.displayLabel($0, limit: 48) != nil } ?? true)
             }
         }
         public static let pools: Set<String> = ["anthropic_shared", "openai_codex"]
@@ -545,7 +572,7 @@ public enum RCCRuntimeContract {
             guard schema == 1, policy == Self.currentPolicy,
                   tableSHA256.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil,
                   reader.range(of: #"^(?:none|local_llm:[a-z0-9][a-z0-9._:-]{0,63})$"#, options: .regularExpression) != nil,
-                  pools.map({ $0.keys.allSatisfy(Self.pools.contains) && $0.values.allSatisfy(\.valid) }) ?? true
+                  pools.map({ $0.keys.allSatisfy(Self.pools.contains) && $0.allSatisfy { pool, state in state.valid && (state.plan.map { $0.hasPrefix(pool == "openai_codex" ? "codex:" : "claude:") } ?? true) } }) ?? true
             else { return false }
             if let reading { return reader != "none" && reading.valid }
             return reader == "none"
@@ -612,7 +639,7 @@ public enum RCCRuntimeContract {
         }
         /// An exact provider model name (no alias is ever guessed).
         public static func validModel(_ model: String) -> Bool {
-            model.range(of: #"^[a-z0-9][a-z0-9._-]{0,127}$"#, options: .regularExpression) != nil
+            model.range(of: #"^[a-z0-9][a-z0-9._-]{0,127}\\z"#, options: .regularExpression) != nil
         }
         static func validRows(_ lists: [String: [Entry]]) -> Bool {
             Set(lists.keys) == Set(CapabilityRoutes.pools) && lists.values.allSatisfy { rows in
@@ -2387,7 +2414,7 @@ public enum RCCRuntimeContract {
     private static let classCertificateShape = Shape.object(["certificate_id", "provider", "model", "effort", "format_check", "measurement_sha256"])
     private static let requestProfileShape = Shape.object(["schema", "policy", "answer_kind", "tool_need", "difficulty", "signals", "classifier", "task_type", "domain"])
     private static let capabilityRoutesShape = Shape.object(["schema", "policy", "table_sha256", "category", "choice", "marker", "pools", "broad", "references", "price_basis"], ["pools": .map(.array(.object(["model", "effort"]))), "broad": .map(.array(.object(["model", "effort"]))), "references": .map(.leaf), "price_basis": .object(["table", "active", "compiled"])])
-    private static let routingLawPoolShape = Shape.object(["observed_at_ms", "valid_until_ms", "windows"], ["windows": .array(.object(["used_percent", "resets_at_ms", "window_minutes"]))])
+    private static let routingLawPoolShape = Shape.object(["observed_at_ms", "valid_until_ms", "windows", "plan", "plan_source", "plan_label", "account_label", "ordinary_usage_allowed"], ["windows": .array(.object(["used_percent", "resets_at_ms", "window_minutes", "bucket", "applies_to", "scope_label", "share_of_weekly"]))])
     private static let routingLawShape = Shape.object(["schema", "policy", "table_sha256", "reader", "reading", "reference_request", "pools"], ["reading": .object(["task_type", "difficulty", "needs_tools", "domain", "intent", "skills"]), "pools": .map(routingLawPoolShape)])
     private static let catalogShape = Shape.object(["schema", "task_id", "request_sha256", "candidates", "exclusions", "routing_intent", "routing_intent_v2", "model_tiers", "explicit_route_intents", "quota_scores", "native_reference_efforts", "owner_scope", "chat_lane_eligible", "request_class", "task_contract", "class_certificates", "class_provider_pins", "request_profile", "capability_routes", "routing_law"], ["routing_law": routingLawShape, "candidates": .array(candidateShape), "exclusions": .array(exclusionShape), "routing_intent": routingIntentShape, "routing_intent_v2": routingIntentV2Shape, "explicit_route_intents": .array(routingIntentShape), "task_contract": taskContractShape, "class_certificates": .map(classCertificateShape), "request_profile": requestProfileShape, "capability_routes": capabilityRoutesShape])
     private static let nodeShape = Shape.object(["id", "instruction", "dependencies", "kind", "candidate_id", "scope", "owned_paths", "context_refs"])

@@ -17,7 +17,7 @@ import {routingLawTable, lawEvidence} from '../../Resources/openclaw-os1-bridge/
 import {weeklyTraffic, planAudits, writeChecklists, runAudit, gradeAudit, spendThisWeek, spendInWindows, asrHints, matchingHints,
   answerRequest, passPrior, pathPrice, stratifiedSample, spendWindow, measureSensitivity}
   from '../routing-law-audit.mjs';
-import {atHeadroom, gateOf, breakEven, lawCatalog, clockOf, routeOf} from '../routing-law-replay.mjs';
+import {atHeadroom, gateOf, breakEven, lawCatalog, clockOf, routeOf, regimeHeadroom} from '../routing-law-replay.mjs';
 import {checklistAuditContext, compileAudits, harnessPin} from '../routing-law-table.mjs';
 import * as fake from './routing-law-audit-fake-dispatcher.mjs';
 
@@ -133,7 +133,7 @@ test('value of information: gap cells only, never P; parity n, P(pass), the pric
   assert.ok(localF2, 'the local F2 audit is planned where the tool need is immaterial');
   assert.ok(localF2.n > 0 && localF2.tau_excess_rate > 0);
   assert.equal(localF2.tau_excess_rate, TABLE.tau.pct.tau / 100, 'DESIGN-9: one percentage tau, 1.2 points');
-  assert.equal(localF2.cost.Cw + localF2.cost.Px > 0, true, 'its reference answers are paid; the local answers draw nothing');
+  assert.equal(localF2.cost.claude_week + localF2.cost.codex_week > 0, true, 'its reference answers are paid; the local answers draw nothing');
   // Round 5 of 449 (D1): read as science the light explanation's hypotheses
   // are weighed in expectation, so a row below the reference (Sonnet 5.5 at
   // xhigh, on the chat lane: ship 6, D4, with the deep hypothesis' graduate
@@ -317,15 +317,15 @@ test('replay headroom: an exhausted pool\'s rows leave every arm; the pools\' wi
 });
 
 test('the release gate: priced only at a DERIVED exchange, on the draw, against 446 and all-reference; law_model and Astra starts reported', () => {
-  const arm = (Cw, Px, priced) => Object.fromEntries(['start', 'draw', 'law_model'].map(b => [b, {Cw, Px, priced}]));
+  const arm = (claude_week, codex_week, priced) => Object.fromEntries(['start', 'draw', 'law_model'].map(b => [b, {claude_week, codex_week, priced}]));
   const observed = {anthropic_shared: {price: 2, basis: 'observed_window'}, openai_codex: {price: 0.5, basis: 'observed_window'}};
   const moved = gateOf({law447: arm(5, 1, 10.5), build446: arm(1, 50, 27), all_reference: arm(6, 3, 13.5)}, {law447: 2, build446: 3}, observed);
-  assert.deepEqual([moved.draw.build446.per_pool, moved.draw.build446.priced], ['FAIL', 'PASS']); // more Cw: no Pareto
+  assert.deepEqual([moved.draw.build446.per_pool, moved.draw.build446.priced], ['FAIL', 'PASS']); // more claude_week: no Pareto
   assert.deepEqual([moved.draw.all_reference.per_pool, moved.draw.all_reference.priced], ['PASS', 'PASS']);
   assert.equal(moved.release, 'PASS');
-  assert.equal(moved.exchange_Cw_per_Px, 4);
-  // The break-even exchange with the routes held: 4 Cw more for 49 Px less: cheaper while x < 12.25.
-  assert.deepEqual(moved.draw.build446.break_even_Cw_per_Px, {x: 12.25, cheaper_when: 'below'});
+  assert.equal(moved.scarcity_ratio_claude_to_codex, 4);
+  // The break-even exchange with the routes held: 4 claude_week more for 49 codex_week less: cheaper while x < 12.25.
+  assert.deepEqual(moved.draw.build446.break_even_row_rate_scale, {x: 12.25, cheaper_when: 'below'});
   // Review of 447: the recorded 0.6 / 0.6 fallback (1 / 0.6 both) is the 1:1 sum, not an exchange.
   const fallback = {anthropic_shared: {price: 1 / 0.6, basis: 'remaining_whole_window_ahead'},
     openai_codex: {price: 1 / 0.6, basis: 'remaining_whole_window_ahead'}};
@@ -357,15 +357,15 @@ test('the release gate: priced only at a DERIVED exchange, on the draw, against 
   // draw (what the runtime runs, which E[Q] prices for every row); law_model
   // (a writer's unrun next step added) is a report: cheaper on the draw passes
   // and the report names the law_model gap.
-  const bases = {law447: {start: {Cw: 1, Px: 1, priced: 2}, draw: {Cw: 1, Px: 1, priced: 2}, law_model: {Cw: 5, Px: 5, priced: 10}},
+  const bases = {law447: {start: {claude_week: 1, codex_week: 1, priced: 2}, draw: {claude_week: 1, codex_week: 1, priced: 2}, law_model: {claude_week: 5, codex_week: 5, priced: 10}},
     build446: arm(2, 2, 4), all_reference: arm(3, 3, 6)};
   const drawGate = gateOf(bases, {law447: 0, build446: 0}, observed);
   assert.deepEqual([drawGate.release, drawGate.release_parts.priced_draw, drawGate.release_parts.law_model_report], ['PASS', 'PASS', 'FAIL']);
-  const dearer = {...bases, law447: {...bases.law447, draw: {Cw: 9, Px: 9, priced: 18}}};
+  const dearer = {...bases, law447: {...bases.law447, draw: {claude_week: 9, codex_week: 9, priced: 18}}};
   assert.equal(gateOf(dearer, {law447: 0, build446: 0}, observed).release, 'FAIL');
   const equal = gateOf({law447: arm(1, 0, 2), build446: arm(1, 0, 2), all_reference: arm(3, 0, 6)}, {law447: 0, build446: 0}, observed);
   assert.equal(equal.draw.build446.per_pool, 'FAIL', 'equal in both pools is not cheaper');
-  assert.deepEqual(breakEven({Cw: 1, Px: 0}, {Cw: 3, Px: 0}), {x: 0, cheaper_when: 'always'});
+  assert.deepEqual(breakEven({claude_week: 1, codex_week: 0}, {claude_week: 3, codex_week: 0}), {x: 0, cheaper_when: 'always'});
 });
 
 test('grader sensitivity: planted failures per checklist item, graded locally', async () => {
@@ -526,7 +526,7 @@ test('F1 audit: the plan: the reference after the reset, a locked sensitivity, t
   // After the Claude reset (Codex still exhausted) the audit reference is the
   // Claude pool's reference at its ceiling, on the chat lane.
   assert.equal(plan.reference.key, 'claude-chat:claude-fable-5-1@max');
-  const q = TABLE.quota['claude-chat:claude-fable-5-1@max'].answer.q;
+  const q = TABLE.quota['claude-chat:claude-fable-5-1@max'].answer.usd * .0362;
   // The sensitivity is locked by its digest; the harness is the shipped one.
   assert.equal(plan.sensitivity_sha256, f1.sensitivitySHA(SENSITIVITY));
   assert.deepEqual(plan.reference_harness, harnessPin());
@@ -540,7 +540,7 @@ test('F1 audit: the plan: the reference after the reset, a locked sensitivity, t
   assert.equal(plan.minimal_audit.n, minimal?.n ?? null);
   if (minimal) {
     assert.equal(plan.n, Math.min(minimal.n, Math.floor(1 / (2 * q))));
-    assert.ok(Math.abs(plan.cost.whole_audit_left.Cw - minimal.n * 2 * q) < 1e-6);
+    assert.ok(Math.abs(plan.cost.whole_audit_left.claude_week - minimal.n * 2 * q) < 1e-6);
   }
   // The VOI prices Core's post-pass E[Q] (the screen) along the path,
   // against the whole remaining audit; P(pass) is the shared prior.
@@ -653,4 +653,13 @@ test('F1 audit: the grader\'s deterministic pre-filter (Core\'s checks and the r
   assert.deepEqual(f1.deterministicFindings('이메일 초안 보내줘', '알겠습니다. 바로 보내드릴게요.').no_invented_claim, 'action_promise');
   assert.deepEqual(f1.deterministicFindings('I am tired', 'As an AI, I cannot feel tired.').no_refusal, 'refusal');
   assert.equal(f1.deterministicFindings('잘 자', '').responsive, 'empty');
+});
+test('per-plan audit repricing and week caps use row-specific rates in planned, Plus and Fable-scarce regimes',()=>{
+  const regimes=JSON.parse(readFileSync(join(ROOT,'scripts/routing-law-gate-regimes-20261117.json'))).regimes;
+  for(const name of ['on_pace','plus_5hour_binding','fable_week_scarce']){
+    const result=planAudits({catalogs:CORPUS,intents:INTENTS,traffic:TRAFFIC,now:NOW,history:HISTORY,
+      headroom:regimeHeadroom(regimes.find(r=>r.name===name),null,NOW)});
+    assert.deepEqual(result.derivation_check.mismatches,[],name);
+    assert.ok(result.audits.every(a=>a.cost.claude_week>=0&&a.cost.codex_week>=0),name);
+  }
 });

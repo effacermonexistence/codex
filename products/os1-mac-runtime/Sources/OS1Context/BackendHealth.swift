@@ -25,19 +25,23 @@ public struct BackendHealth: Codable, Equatable, Sendable {
             /// the provider reports it (Codex `windowDurationMins`), nil when
             /// not reported; optional on the record, so older caches decode.
             public var windowMinutes: Double? = nil
+            public var shareOfWeekly: Double? = nil
             public init(bucket: String, usedPercent: Double, resetsAt: Date?, model: String? = nil,
-                        surface: String? = nil, severity: String? = nil, isActive: Bool? = nil, windowMinutes: Double? = nil) {
+                        surface: String? = nil, severity: String? = nil, isActive: Bool? = nil, windowMinutes: Double? = nil, shareOfWeekly: Double? = nil) {
                 self.bucket = bucket; self.usedPercent = usedPercent; self.resetsAt = resetsAt
                 self.model = model; self.surface = surface; self.severity = severity; self.isActive = isActive
-                self.windowMinutes = windowMinutes
+                self.windowMinutes = windowMinutes; self.shareOfWeekly = shareOfWeekly
             }
         }
         public let accountID: String
         public let observedAt: Date
         public let source: Source
         public let windows: [Window]
-        public init(accountID: String, observedAt: Date, source: Source, windows: [Window]) {
+        public var plan: ProviderPlan? = nil
+        public var ordinaryUsageAllowed: Bool? = nil
+        public init(accountID: String, observedAt: Date, source: Source, windows: [Window], plan: ProviderPlan? = nil, ordinaryUsageAllowed: Bool? = nil) {
             self.accountID = accountID; self.observedAt = observedAt; self.source = source; self.windows = windows
+            self.plan = plan; self.ordinaryUsageAllowed = ordinaryUsageAllowed
         }
         public static let maximumAge: TimeInterval = 120
         /// An observation kept after a failed refresh (2026-10-19: Anthropic's
@@ -115,7 +119,7 @@ public struct BackendHealth: Codable, Equatable, Sendable {
             return Estimate(basis: .retainedEstimate, remainingPercent: discounted, observedAt: observedAt,
                             validUntil: validUntil, limitingReset: reset)
         }
-        private func applies(_ window: Window, model: String?, surface: String?) -> Bool {
+        func applies(_ window: Window, model: String?, surface: String?) -> Bool {
             if let scopedSurface = window.surface {
                 guard let surface, scopedSurface.caseInsensitiveCompare(surface) == .orderedSame else { return false }
             }
@@ -226,13 +230,22 @@ public struct BackendHealth: Codable, Equatable, Sendable {
                 windows.append(Window(bucket: bucket, usedPercent: percent.doubleValue, resetsAt: reset,
                                       model: model, surface: surface, severity: severity, isActive: active.boolValue))
             }
-            return Self(accountID: accountID, observedAt: observedAt, source: .claudeNative, windows: windows)
+            for share in limits["weekly_scoped_shares"] as? [[String: Any]] ?? [] {
+                guard let i = share["limit_index"] as? NSNumber, CFGetTypeID(i) != CFBooleanGetTypeID(),
+                      i.doubleValue == Double(i.intValue), windows.indices.contains(i.intValue),
+                      windows[i.intValue].bucket == "weekly_scoped", windows[i.intValue].model != nil,
+                      let n = share["allowance_percent_of_weekly"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                      n.doubleValue.isFinite, n.doubleValue > 0, n.doubleValue <= 100 else { continue }
+                windows[i.intValue].shareOfWeekly = n.doubleValue / 100
+            }
+            return Self(accountID: accountID, observedAt: observedAt, source: .claudeNative, windows: windows,
+                        plan: ProviderPlan.claude(subscriptionType: body["subscription_type"] as? String, windows: windows))
         }
         /// Reuse the existing unpaid Codex probe. Every still-active general
         /// primary/secondary window applies; a label scopes a model only when
         /// it exactly names a slug in that same native model inventory.
         public static func codexRateLimits(_ body: [String: Any], accountID: String, models: Set<String>,
-                                           observedAt: Date) -> Self? {
+                                           observedAt: Date, account: [String: Any]? = nil) -> Self? {
             var buckets: [(key: String, value: [String: Any], model: String?)] = []
             if let multi = body["rateLimitsByLimitId"] as? [String: [String: Any]] {
                 if let general = multi["codex"] { buckets.append(("codex", general, nil)) }
@@ -270,7 +283,10 @@ public struct BackendHealth: Codable, Equatable, Sendable {
                 }
             }
             guard !windows.isEmpty, windows.count <= 64 else { return nil }
-            return Self(accountID: accountID, observedAt: observedAt, source: .codexNative, windows: windows)
+            let allowed = body["ordinaryUsageAllowed"] as? NSNumber
+            return Self(accountID: accountID, observedAt: observedAt, source: .codexNative, windows: windows,
+                plan: ProviderPlan.codex(rateLimits: body, account: account),
+                ordinaryUsageAllowed: allowed.flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? $0.boolValue : nil })
         }
     }
     /// The latest native quota metadata attempt: what happened, when, and
@@ -325,6 +341,7 @@ public struct BackendHealth: Codable, Equatable, Sendable {
         public var windowResetsAt: Date? = nil
         public var quota: QuotaSnapshot? = nil
         public var quotaProbe: QuotaProbe? = nil
+        public var providerAccountKey: String? = nil
         public init(state: State, detail: String? = nil, recoversAt: Date? = nil) {
             self.state = state
             self.detail = detail.map { String($0.prefix(600)) }
@@ -403,6 +420,7 @@ public struct BackendHealth: Codable, Equatable, Sendable {
                                supersededAt: [String: Date] = [:], now: Date = Date()) -> BackendHealth {
         func retain(_ current: Backend, _ prior: Backend?, provider: String, markExhausted: Bool) -> Backend {
             guard current.quota == nil, let account = accountIDs[provider], let quota = prior?.quota,
+                  provider != "codex" || current.providerAccountKey == nil || current.providerAccountKey == quota.plan?.providerAccountKey,
                   supersededAt[provider].map({ quota.observedAt > $0 }) ?? true,
                   ![.loggedOut, .missing, .disabled].contains(current.state),
                   let remaining = quota.observedRemaining(accountID: account, now: now) else { return current }

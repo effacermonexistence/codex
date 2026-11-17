@@ -58,7 +58,10 @@ public enum BackendAccounts {
 
     /// Files a provider CLI keeps its credential in. A new account home is
     /// seeded with configuration only; these are never copied, and the seed
-    /// refuses to run if one would be.
+    /// refuses to run if one would be. These files are never read or copied by
+    /// account seeding. The sole plan-metadata carve-out is ClaudePlanTier.read:
+    /// seven non-secret oauthAccount keys in .claude.json, O_NOFOLLOW and <=4 MiB;
+    /// never .credentials.json or Keychain access.
     public static let credentialFileNames: Set<String> = [
         "auth.json", ".credentials.json", "credentials.json", ".claude.json", "auth.jsonc",
     ]

@@ -101,7 +101,7 @@ export function codexPool(sessionsDir, days, now) {
   const weeks = accountWeeks(observations);
   const latest = observations[observations.length - 1];
   const active = weeks.find(w => w.last === latest);
-  const pool = {observed_at_ms: latest.at,
+  const pool = {plan: "codex:" + latest.plan, plan_source: "rate_limit_snapshot", observed_at_ms: latest.at,
     valid_until_ms: Math.min(latest.at + RETAINED_MS, ...latest.windows.map(w => w.resets_at_ms)),
     windows: latest.windows};
   return {pool, observations: observations.length, active: {limit_id: active.limit_id, plan: active.plan},
@@ -123,17 +123,23 @@ export function codexDispatchPool(healthFile, weeks) {
   try { quota = JSON.parse(readFileSync(healthFile, 'utf8'))?.codex?.quota ?? null; } catch { return null; }
   const observed = Date.parse(quota?.observedAt ?? '');
   if (!Array.isArray(quota?.windows) || !Number.isFinite(observed)) return null;
-  const windows = quota.windows.filter(w => Number.isFinite(w.usedPercent) && w.resetsAt && !w.model && !w.surface).map(w => {
+  const windows = quota.windows.filter(w => Number.isFinite(w.usedPercent) && w.resetsAt && !w.surface).map(w => {
     const reset = Date.parse(w.resetsAt);
     const match = weeks.find(week => Math.abs(Date.parse(week.resets_at) - reset) <= 120_000);
-    return match && Number.isFinite(reset) ? {used_percent: Math.min(100, Math.max(0, w.usedPercent)), resets_at_ms: reset,
-      window_minutes: match.window_minutes} : null;
-  }).filter(Boolean);
+    return (w.windowMinutes ?? match?.window_minutes) && Number.isFinite(reset) ? {used_percent: Math.min(100, Math.max(0, w.usedPercent)), resets_at_ms: reset,
+      window_minutes: w.windowMinutes ?? match.window_minutes, bucket: w.bucket, ...(w.model ? {applies_to: [w.model], scope_label: w.model} : {})} : null;
+  }).filter(Boolean).sort((a, b) => Number(!!a.applies_to) - Number(!!b.applies_to) || b.window_minutes - a.window_minutes);
   if (!windows.length) return null;
-  return {observed_at_ms: observed, valid_until_ms: Math.min(observed + RETAINED_MS, ...windows.map(w => w.resets_at_ms)), windows};
+  return {...planFields(quota), observed_at_ms: observed, valid_until_ms: Math.min(observed + RETAINED_MS, ...windows.map(w => w.resets_at_ms)), windows: windows.slice(0, 16)};
 }
 
-export function claudePool(quotaFile, healthFile) {
+function planFields(snapshot) {
+  return {...(snapshot.plan?.key ? {plan: snapshot.plan.key, plan_source: snapshot.plan.source,
+    ...(snapshot.plan.label ? {plan_label: snapshot.plan.label} : {})} : {}),
+    ...(typeof snapshot.ordinaryUsageAllowed === 'boolean' ? {ordinary_usage_allowed: snapshot.ordinaryUsageAllowed} : {})};
+}
+export function claudePool(quotaFile, healthFile, models = ['claude-fable-5-1', 'claude-fable-5-2', 'claude-fable-5',
+  'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-4-5-20251001', 'claude-haiku-5-5']) {
   let snapshot = null, source = null;
   try { snapshot = JSON.parse(readFileSync(quotaFile, 'utf8'))?.snapshot ?? null; source = 'claude-quota.json snapshot'; } catch { /* absent */ }
   if (!snapshot?.windows) {
@@ -141,14 +147,19 @@ export function claudePool(quotaFile, healthFile) {
   }
   if (!snapshot?.windows || !snapshot.observedAt) return {pool: null, source: null};
   const observed = Date.parse(snapshot.observedAt);
-  const windows = snapshot.windows.filter(w => !w.model && !w.surface && Object.hasOwn(CLAUDE_WINDOW_MINUTES, w.bucket) &&
-    Number.isFinite(w.usedPercent) && w.resetsAt).map(w => ({used_percent: Math.min(100, Math.max(0, w.usedPercent)),
-    resets_at_ms: Date.parse(w.resetsAt), window_minutes: CLAUDE_WINDOW_MINUTES[w.bucket], bucket: w.bucket}));
+  const windows = snapshot.windows.filter(w => !w.surface && (w.bucket === 'session' || w.bucket.startsWith('weekly')) &&
+    Number.isFinite(w.usedPercent) && w.resetsAt).flatMap(w => {
+      const family = value => /(?:fable|opus|sonnet|haiku)/i.exec(value ?? '')?.[0].toLowerCase() ?? null;
+      const applies = w.model ? models.filter(m => family(w.model) !== null && family(m) === family(w.model)) : null;
+      if (applies && !applies.length) return [];
+      return [{used_percent: Math.min(100, Math.max(0, w.usedPercent)), resets_at_ms: Date.parse(w.resetsAt),
+        window_minutes: w.bucket === 'session' ? 300 : 10080, bucket: w.bucket,
+        ...(applies ? {applies_to: applies, scope_label: w.model} : {}),
+        ...(Number.isFinite(w.shareOfWeekly) && w.shareOfWeekly > 0 && w.shareOfWeekly <= 1 ? {share_of_weekly: w.shareOfWeekly} : {})}];
+    }).sort((a, b) => Number(!!a.applies_to) - Number(!!b.applies_to) || b.window_minutes - a.window_minutes).slice(0, 16);
   if (!Number.isFinite(observed) || !windows.length) return {pool: null, source};
-  return {source, scoped_skipped: snapshot.windows.filter(w => w.model || w.surface).map(w => ({bucket: w.bucket, model: w.model ?? null,
-      used_percent: w.usedPercent, resets_at: w.resetsAt})),
-    pool: {observed_at_ms: observed, valid_until_ms: Math.min(observed + RETAINED_MS, ...windows.map(w => w.resets_at_ms)),
-      windows: windows.map(({bucket, ...w}) => w)}, buckets: windows.map(w => w.bucket)};
+  return {source, scoped_skipped: [], pool: {...planFields(snapshot), observed_at_ms: observed,
+      valid_until_ms: Math.min(observed + RETAINED_MS, ...windows.map(w => w.resets_at_ms)), windows}, buckets: windows.map(w => w.bucket)};
 }
 
 export async function readPools({codexSessions = join(homedir(), '.codex/sessions'),

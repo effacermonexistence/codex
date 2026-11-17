@@ -1,0 +1,209 @@
+{
+ "dispatch_class": "OS-1 dispatch = main session (Codex: owner manual + OS-1 + other non-subagent); Claude cannot be split (full mix)",
+ "earlier_regime": [
+  {
+   "ci90": [
+    0.0873,
+    0.162
+   ],
+   "cls": "main_session_89pct",
+   "group": "astra",
+   "k": 0.11,
+   "n_account_weeks": 29,
+   "plan": "codex:pro",
+   "ratio_source": "Pro 200 reduction canceled 2026-10-29 (help.openai.com 6825453); this login's week spanning 10-29 shows no drop",
+   "regime": "before 2026-10-29T14:52:53Z",
+   "regime_ratio": 1.0,
+   "window": "all/10080"
+  },
+  {
+   "ci90": [
+    0.1278,
+    0.3061
+   ],
+   "cls": "main_session_100pct",
+   "group": "astra",
+   "k": 0.3036,
+   "n_account_weeks": 7,
+   "plan": "codex:prolite",
+   "ratio_source": "Pro 100 allowance doubled 2026-10-29 (help.openai.com 9793128; observed 100% -> 50% between 14:52:53Z and 21:57:54Z)",
+   "regime": "before 2026-10-29T14:52:53Z",
+   "regime_ratio": 2.0,
+   "window": "all/10080"
+  },
+  {
+   "cls": "full_mix",
+   "group": "fable",
+   "k": 0.08621,
+   "n_account_weeks": 2,
+   "n_readings": 5,
+   "plan": "claude:max:default_claude_max_20x",
+   "ratio_source": "Max 20x renamed Ultra ~2026-10-30, weekly limits unchanged (x.com/claudeai/status/2116220869479428500)",
+   "regime": "Max 20x, 2026-10-19..10-31",
+   "regime_ratio": 1.0,
+   "window": "all/10080"
+  },
+  {
+   "cls": "full_mix",
+   "group": "fable",
+   "k": 0.1813,
+   "n_account_weeks": 2,
+   "n_readings": 6,
+   "plan": "claude:max:default_claude_max_20x",
+   "range": [
+    0.15899,
+    0.19354
+   ],
+   "ratio_source": "as above; Fable allowance 50% of weekly (support.claude.com 15424964)",
+   "regime": "Max 20x, 2026-10-25..10-31",
+   "regime_ratio": 1.0,
+   "window": "model/10080"
+  }
+ ],
+ "generated": "2026-11-17",
+ "historical_reference": [
+  {
+   "cls": "full_mix",
+   "group": "standard",
+   "k": 0.19934,
+   "n_account_weeks": 4,
+   "n_readings": 9,
+   "note": "thin and noisy",
+   "plan": "claude:max20x-era",
+   "range": [
+    0.1445,
+    0.46579
+   ],
+   "window": "all/300"
+  },
+  {
+   "cls": "full_mix",
+   "group": "standard",
+   "k": 0.03274,
+   "n_account_weeks": 2,
+   "n_readings": 5,
+   "note": "alternative for Ultra standard (regime ratio 1.0)",
+   "plan": "claude:max20x-era",
+   "window": "all/10080"
+  }
+ ],
+ "kind": "os1_quota_kappa_input",
+ "legacy": {
+  "anthropic_shared": {
+   "all/10080": {
+    "fable": 0.0362,
+    "standard": 0.0362
+   },
+   "key": "legacy:claude:max20x@20261030",
+   "label": "legacy Claude week (Cw)"
+  },
+  "openai_codex": {
+   "all/10080": {
+    "astra": 0.1218,
+    "luna": 0.364,
+    "sol": 0.2839,
+    "terra": 0.364
+   },
+   "key": "legacy:codex:pro@20261029",
+   "label": "legacy Pro 200 week (Px)"
+  }
+ },
+ "measured": [
+  {
+   "ci90": [
+    0.1966,
+    0.585
+   ],
+   "cls": "main_session",
+   "group": "sol",
+   "k": 0.3411,
+   "method": "OLS through origin, session-class split (main-session $), post 2026-10-29T21:57:54Z",
+   "n_account_weeks": 6,
+   "n_intervals": 121,
+   "plan": "codex:promax",
+   "window": "all/10080"
+  },
+  {
+   "ci90": [
+    0.5799,
+    1.3814
+   ],
+   "cls": "main_session",
+   "group": "sol",
+   "k": 0.8792,
+   "method": "OLS through origin, session-class split (main-session $), post 2026-10-29T21:57:54Z",
+   "n_account_weeks": 2,
+   "n_intervals": 26,
+   "plan": "codex:pro",
+   "window": "all/10080"
+  },
+  {
+   "ci90": [
+    0.6179,
+    1.8615
+   ],
+   "cls": "main_session",
+   "group": "sol",
+   "k": 1.4603,
+   "method": "OLS through origin, session-class split (main-session $), post 2026-10-29T21:57:54Z",
+   "n_account_weeks": 6,
+   "n_intervals": 44,
+   "plan": "codex:prolite",
+   "window": "all/10080"
+  },
+  {
+   "cls": "mixed_55pct_main_usd",
+   "group": "sol",
+   "k": 3.6866,
+   "method": "whole unsaturated span of one window 2026-11-16T04:34:12Z..04:38:29Z",
+   "n_account_weeks": 1,
+   "plan": "codex:plus",
+   "points": 15.0,
+   "usd": 4.07,
+   "window": "all/10080"
+  },
+  {
+   "cls": "mixed_55pct_main_usd",
+   "group": "sol",
+   "k": 22.6297,
+   "method": "whole unsaturated span of one window 2026-11-16T04:34:12Z..04:36:30Z",
+   "n_account_weeks": 1,
+   "plan": "codex:plus",
+   "points": 91.0,
+   "usd": 4.02,
+   "window": "all/300"
+  },
+  {
+   "cls": "unsplit",
+   "group": "luna",
+   "k": 116.3771,
+   "method": "whole unsaturated span of one window 2026-11-02T21:04:41Z..22:03:49Z",
+   "n_account_weeks": 1,
+   "plan": "codex:free",
+   "points": 92.0,
+   "usd": 0.79,
+   "window": "all/43200"
+  },
+  {
+   "cls": "full_mix_90pct_subagent_usd",
+   "group": "standard",
+   "k": 0.04594,
+   "method": "utilization / local Claude Code list-$ since window start, median of primary readings 2026-11-16T05:57Z..11-17T12:03Z",
+   "n_account_weeks": 1,
+   "n_readings": 18,
+   "plan": "claude:max:default_claude_max_20x",
+   "range": [
+    0.04234,
+    0.04635
+   ],
+   "window": "all/10080"
+  }
+ ],
+ "price_basis": "Resources/model-price-table.json (retrieved 2026-10-27; sha256 bb1dfcb7...); Claude 1-hour cache writes at 2x input, as calibration v1",
+ "schema": 1,
+ "sources": {
+  "claude-kappa/kappa_fit.json": "1a3f981450e76d367db403a609fc30022527697ce3f13f776dcf537bee49bfdc",
+  "codex-kappa-plan/kappa_codex_per_plan.json": "04d27eab34482d9cb9232902cd0e6b71c51af245b8c0e5711003cab275053ecb"
+ },
+ "unit": "% of the dispatch account's own plan window per API-list dollar"
+}

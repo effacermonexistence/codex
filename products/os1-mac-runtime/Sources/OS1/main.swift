@@ -173,6 +173,7 @@ struct ActiveCodexCatalog {
     /// the health card. Nil when the account probe did not report one.
     var quotaWindow: CodexQuotaWindow? = nil
     var quotaSnapshot: BackendHealth.QuotaSnapshot? = nil
+    var providerAccountKey: String? = nil
     /// Models removed from `models` only because their quota bucket (their
     /// own or the general one) is exhausted. The RCC catalog builder still
     /// needs them: the pool's reference model is decided before quota.
@@ -232,6 +233,7 @@ func observedBackendHealth(claudeCatalog: [ClaudeModelCapability], codexCatalog:
     var codex = BackendHealth.codexBackend(modelCount: codexCatalog.models.count, source: codexCatalog.source,
         resetsAt: codexCatalog.quotaResetsAt, executablePresent: (try? findExecutable("codex")) != nil,
         window: codexCatalog.quotaWindow)
+    codex.providerAccountKey = codexCatalog.providerAccountKey
     if let quota = codexCatalog.quotaSnapshot, let remaining = quota.effectiveRemaining(accountID: quota.accountID, now: now) {
         codex.quota = quota; codex.windowUsedPercent = 100 - remaining
         codex.windowResetsAt = quota.limitingReset(accountID: quota.accountID, now: now)
@@ -418,7 +420,7 @@ func executableCodexCatalog(_ catalog: ActiveCodexCatalog, config: RuntimeConfig
     // Keep the account's quota facts: dropping them here hid the reset time
     // from health and would hide the window from the burn policy.
     return ActiveCodexCatalog(models: models, source: catalog.source, quotaResetsAt: catalog.quotaResetsAt,
-                              quotaWindow: catalog.quotaWindow, quotaSnapshot: catalog.quotaSnapshot)
+                              quotaWindow: catalog.quotaWindow, quotaSnapshot: catalog.quotaSnapshot, providerAccountKey: catalog.providerAccountKey)
 }
 
 /// Why the Claude Code rail cannot run, with the owner's fix when there is
@@ -7450,7 +7452,7 @@ final class CodexAppServerClient: @unchecked Sendable {
     /// Unpaid account/model/quota metadata only. One writer sends this fixed
     /// whitelist, and one reader retains every reply ID despite reordering.
     /// No thread, turn, approval grant, or inference is started by this batch.
-    func catalogMetadata(deadline: Date) throws -> (models: [CodexModelCapability], rateLimits: [String: Any]?, quotaObservedAt: Date?) {
+    func catalogMetadata(deadline: Date) throws -> (models: [CodexModelCapability], rateLimits: [String: Any]?, quotaObservedAt: Date?, account: [String: Any]) {
         var collected = CodexMetadataReplies(firstID: nextRequestID)
         nextRequestID += CodexMetadataReplies.methods.count
         for id in collected.expected.keys.sorted() {
@@ -7478,7 +7480,7 @@ final class CodexAppServerClient: @unchecked Sendable {
             if message["method"] != nil { deferredNotifications.append(message) }
             else if message["id"] != nil { throw OS1Error.message("Unexpected native metadata response ID") }
         }
-        _ = try collected.verifiedAccount()
+        let account = try collected.verifiedAccount()
         var rows: [[String: Any]] = [], cursor: String?, seen = Set<String>()
         var page = try collected.required("model/list")
         while true {
@@ -7491,7 +7493,8 @@ final class CodexAppServerClient: @unchecked Sendable {
             guard seen.insert(cursor).inserted else { throw OS1Error.message("Repeated model-list cursor") }
             page = try request("model/list", params: ["limit": 100, "includeHidden": false, "cursor": cursor], deadline: deadline)
         }
-        return (ModelAvailability.codexRows(rows), collected.optionalRateLimits, collected.rateLimitsObservedAt)
+        return (ModelAvailability.codexRows(rows), collected.optionalRateLimits, collected.rateLimitsObservedAt, ["account": ["type": account["type"] ?? NSNull(), "planType": account["planType"] ?? NSNull()],
+            "userId": (try collected.required("account/read"))["userId"] ?? NSNull()])
     }
 
     func surfaceAuthenticationMetadata(deadline: Date) throws -> (account: [String: Any], configuration: [String: Any]) {
@@ -13970,7 +13973,7 @@ func runTaskWithOwnerPolicy(
                 defaultEffort: efforts.contains(row.defaultEffort) ? row.defaultEffort : efforts[0],
                 supportedEfforts: efforts, priority: row.priority)
         }, source: codexCatalog.source, quotaResetsAt: codexCatalog.quotaResetsAt,
-            quotaWindow: codexCatalog.quotaWindow, quotaSnapshot: codexCatalog.quotaSnapshot)
+            quotaWindow: codexCatalog.quotaWindow, quotaSnapshot: codexCatalog.quotaSnapshot, providerAccountKey: codexCatalog.providerAccountKey)
         observedClaudeCatalog = observedClaudeCatalog.compactMap { row in
             guard selected.contains(row.model) else { return nil }
             let efforts = workflowStage.preferredEfforts(row.supportedEfforts)
@@ -14114,7 +14117,7 @@ the actual completed work and remaining limits. Do not repeat the prior answer's
     if nativeSurfaceSelection.receiptPath != nil {
         codexCatalog = ActiveCodexCatalog(models: codexCatalog.models.filter { nativeSurfaceSelection.allowedCodexModels.contains($0.slug) },
             source: codexCatalog.source, quotaResetsAt: codexCatalog.quotaResetsAt,
-            quotaWindow: codexCatalog.quotaWindow, quotaSnapshot: codexCatalog.quotaSnapshot)
+            quotaWindow: codexCatalog.quotaWindow, quotaSnapshot: codexCatalog.quotaSnapshot, providerAccountKey: codexCatalog.providerAccountKey)
         claudeCatalog = claudeCatalog.filter { nativeSurfaceSelection.allowedClaudeModels.contains($0.model) }
         hasClaudeExecutable = !claudeCatalog.isEmpty
         inputContext.availableClaudeModels = claudeCatalog

@@ -57,6 +57,7 @@ final class SourceContextTests {
         if CommandLine.arguments.contains("--request-profile-only") { try runRequestProfileFixtures(); return }
         if CommandLine.arguments.contains("--local-request-classifier-only") { try runLocalRequestClassifierFixtures(); return }
         if CommandLine.arguments.contains("--local-clearance-only") { try runLocalClearanceFixtures(); return }
+        if CommandLine.arguments.contains("--provider-plan-only") { try runProviderPlanFixtures(); return }
         if CommandLine.arguments.contains("--routing-law-only") { try runRoutingLawFixtures(); return }
         if let flag = CommandLine.arguments.firstIndex(of: "--routing-law-live-reading"), flag + 2 < CommandLine.arguments.count,
            let endpoint = URL(string: CommandLine.arguments[flag + 1]) {
@@ -263,6 +264,7 @@ final class SourceContextTests {
         try runTakeoverFixtures()
         try runCodexSessionIndexFixtures()
         try runBackendHealthFixtures()
+        try runProviderPlanFixtures()
         try runClaudeQuotaStoreFixtures()
         try runRuntimeResourcePresentationFixtures()
         try runBackendAccountsFixtures()

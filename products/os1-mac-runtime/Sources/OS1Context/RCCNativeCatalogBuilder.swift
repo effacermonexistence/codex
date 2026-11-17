@@ -537,7 +537,10 @@ public enum RCCNativeCatalogBuilder {
                              // Lead correction 2: the pools' rate-limit state for
                              // Core's derived exchange.
                              law.pools = RoutingLaw.poolStates(codex: input.codexQuota, claude: input.claudeQuota,
-                                                               accountIDs: input.accountIDs, now: input.now)
+                                                               accountIDs: input.accountIDs,
+                                                               models: ["codex": input.codexModels.map(\.slug), "claude": input.claudeModels.map(\.model)],
+                                                               accountLabels: Dictionary(uniqueKeysWithValues: BackendAccounts.load().accounts
+                                                                .filter { input.accountIDs[$0.provider] == $0.id }.map { ($0.provider, $0.label) }), now: input.now)
                              return law
                          } : nil)
     }

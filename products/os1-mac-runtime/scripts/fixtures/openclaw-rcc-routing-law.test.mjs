@@ -19,13 +19,13 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {lawCatalog, routeOf, routeOf as routeOfShipped, clockOf, OWNER_QUESTIONS, priceRoute, atHeadroom, regimeHeadroom, constraintOf} from '../routing-law-replay.mjs';
 import {ROUTING_LAW_TABLE_SHA256, ROUTING_POLICIES, routingLawTable, lawFamily, lawEvidence, lawQuota, lawPFail,
   lawJudgedOutcome, lawLearnedPFail, revasVerdict, revasCheckInstruction, revasRepairInstruction, revasPrefix,
-  lawPoolPrice, lawExpectedQuota, lawAskBack, lawCheckIn, lawNamesFactDomain, lawKey, lawTiers, lawSkills, lawBand, lawAnchor, lawDeficit, lawOwnerPFail,
+  lawPoolPrice, lawRowRate, lawKappaPlan, lawKappa, lawQuotaReceipt, validLawPools, lawExpectedQuota, lawAskBack, lawCheckIn, lawNamesFactDomain, lawKey, lawTiers, lawSkills, lawBand, lawAnchor, lawDeficit, lawOwnerPFail,
   lawAnchorOutcome, lawOwnerJudgedOutcome, lawAnchorGap, lawSubjective, lawOwnerCorrectionDelta, LAW_READ_SKILLS, lawJudgingTiers,
   deliveryBasisOf, createRCCRuntime, hostPlan, resolveRoutePlan,
   lawLocalEvidence, lawReaderHypotheses, lawToolDeficit, lawReferenceSuccess, lawSmallTalkReading, lawReadEvidence, lawReadJudged, lawScreenPriorMean, lawIsReference, lawReferenceAnchorOutcome, openRoutingLedger, lawDeterministicCheck, lawDeterministicVerifier, lawDetPFail, lawDetClassPFail, lawScreenPFail, lawScreenOutcome, lawDeterministicFindings,
   hostContextFingerprint, lawSmallTalkScope, catalogProbesDeferred} from '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs';
 import {canonical, compileAdmission, compileCapability, compileSkills, compileFamilies, compilePFail, compileTable, compileTau, tauOfUnit,
-  readInputs, snapshotLedger,
+  readInputs, snapshotLedger, compileKappa, groupOf, snapshotQuota,
   compileDeterministicVerifiers, validateDeterministicVerifier, snapshotDetOutcomes} from '../routing-law-table.mjs';
 import {auditDeliveryPolicy} from '../route-replay.mjs';
 
@@ -514,15 +514,15 @@ test('E[Q]: real quota per cost shape, priced at the derived exchange; p_fail in
   }
   for (const [group, cells] of groups) {
     const sorted = cells.filter(c => c.answer).sort((a, b) => EFFORTS.indexOf(a.effort) - EFFORTS.indexOf(b.effort));
-    for (let i = 1; i < sorted.length; i++) assert.ok(sorted[i].answer.q >= sorted[i - 1].answer.q, group + ' ' + sorted[i].effort);
+    for (let i = 1; i < sorted.length; i++) assert.ok(sorted[i].answer.usd >= sorted[i - 1].answer.usd, group + ' ' + sorted[i].effort);
   }
-  const astraUltra = lawQuota(TABLE, row('codex', 'gpt-6-astra', 'ultra'), 'answer').q;
-  assert.ok(astraUltra >= lawQuota(TABLE, row('codex', 'gpt-6-astra', 'xhigh'), 'answer').q, 'astra@ultra never below astra@xhigh');
-  assert.ok(astraUltra > lawQuota(TABLE, row('claude-chat', 'claude-fable-5-1', 'max'), 'answer').q,
+  const astraUltra = lawQuota(TABLE, row('codex', 'gpt-6-astra', 'ultra'), 'answer').usd;
+  assert.ok(astraUltra >= lawQuota(TABLE, row('codex', 'gpt-6-astra', 'xhigh'), 'answer').usd, 'astra@ultra never below astra@xhigh');
+  assert.ok(astraUltra * 0.1218 > lawQuota(TABLE, row('claude-chat', 'claude-fable-5-1', 'max'), 'answer').usd * 0.0362,
     'on the common anchor astra@ultra answers dearer than fable@max (OS-1\'s ultra turns were 217-token checks)');
   // OS-1's fable@low turns carried 496k input tokens: on the anchor fable@low is no dearer than fable@max.
-  assert.ok(lawQuota(TABLE, row('claude-chat', 'claude-fable-5-1', 'low'), 'answer').q <=
-    lawQuota(TABLE, row('claude-chat', 'claude-fable-5-1', 'max'), 'answer').q);
+  assert.ok(lawQuota(TABLE, row('claude-chat', 'claude-fable-5-1', 'low'), 'answer').usd <=
+    lawQuota(TABLE, row('claude-chat', 'claude-fable-5-1', 'max'), 'answer').usd);
   assert.equal(TABLE.quota_anchors['openai:answer'].source, 'os1');
   // The agentic shape keeps build 447's measured median (its token columns omit sub-agent tokens).
   assert.equal(lawQuota(TABLE, row('claude', 'claude-opus-5-5', 'max'), 'agentic').basis, 'measured_os1');
@@ -532,13 +532,13 @@ test('E[Q]: real quota per cost shape, priced at the derived exchange; p_fail in
   // round 3 the cold repair of a draft a family's deterministic verifier
   // rejected (det_repair: the draft and the findings uncached, at a reference
   // that never saw them).
-  assert.deepEqual(Object.keys(TABLE.quota['claude-chat:claude-opus-5-5@max']).filter(k => !['pool', 'model', 'effort'].includes(k)).sort(),
+  assert.deepEqual(Object.keys(TABLE.quota['claude-chat:claude-opus-5-5@max']).filter(k => !['pool', 'model', 'effort', 'group'].includes(k)).sort(),
     ['agentic', 'answer', 'det_repair', 'repair', 'verify']);
   for (const cell of Object.values(TABLE.quota).filter(c => c.det_repair))
-    assert.ok(cell.det_repair.q >= cell.repair.q && cell.det_repair.output === cell.answer.output, 'cold repair >= cached repair');
-  assert.ok(lawQuota(TABLE, row('codex', 'gpt-6-astra', 'ultra'), 'agentic').q >
-    lawQuota(TABLE, row('codex', 'gpt-6-astra', 'ultra'), 'answer').q);
-  assert.deepEqual(lawQuota(TABLE, row('local', 'qwen3.5:9b', 'none'), 'answer'), {q: 0, basis: 'local'});
+    assert.ok(cell.det_repair.usd >= cell.repair.usd && cell.det_repair.output === cell.answer.output, 'cold repair >= cached repair');
+  assert.ok(lawQuota(TABLE, row('codex', 'gpt-6-astra', 'ultra'), 'agentic').usd >
+    lawQuota(TABLE, row('codex', 'gpt-6-astra', 'ultra'), 'answer').usd);
+  assert.deepEqual(lawQuota(TABLE, row('local', 'qwen3.5:9b', 'none'), 'answer'), {usd: 0, basis: 'local'});
   assert.equal(lawQuota(TABLE, row('codex', 'gpt-5.5', 'high'), 'answer'), null); // not on the price table
   // p_fail(c, family): judged runs of that model@effort in that law family; the
   // committed ledger has none attributed to a law family (every judged run
@@ -601,7 +601,7 @@ test('E[Q]: real quota per cost shape, priced at the derived exchange; p_fail in
   assert.deepEqual([lawPoolPrice({}, 'openai_codex', now).price, lawPoolPrice({}, 'openai_codex', now).basis], [1, 'no_quota_evidence_pace']);
   // The table declares the formula; it carries no 1:1 or threshold constant.
   assert.equal(TABLE.headroom_threshold, undefined);
-  assert.match(TABLE.exchange.formula, /ttr_w \/ remaining_w/);
+  assert.match(TABLE.exchange.formula, /ttr \/ remaining/);
 });
 
 test('p_fail evidence: only judged runs of a law family count; undispatched and unjudged attempts are no evidence', () => {
@@ -857,7 +857,8 @@ test('DESIGN-9 step 1: the skills the reader names map to tiers by skill and ban
 test('every fixture question (16 owner questions, 14 DESIGN-9 examples) routes to the law\'s recorded output, with a receipt for every candidate and the band, skills and tiers that chose it', () => {
   for (const q of OWNER.questions) {
     if (q.pending) continue;
-    const routed = routeOf(q.request, lawOf(q));
+    const catalog = lawOf(q);
+    const routed = routeOf(q.request, catalog);
     assert.equal(routed.route, q.expected_route, `#${q.n} ${q.request}`);
     if (routed.kind === 'calculator') continue;
     const receipt = routed.law;
@@ -883,12 +884,11 @@ test('every fixture question (16 owner questions, 14 DESIGN-9 examples) routes t
       // section 4.8, by the owner as judge of a subjective request ('o:owner').
       assert.match(form, /^(?:reference|b:.+|c:audit-[a-f0-9]{12}|a:[a-z0-9_]+|o:owner|v:(?:none|[a-z-]+:[a-z0-9.:-]+@[a-z]+)|x:.*)$/);
       // (Receipt values are rounded to 1e-6: a reference's E[Q] is exactly Q x rate.)
-      assert.ok(excluded === null ? Number.isFinite(eq) && eq >= quota * receipt.rates[key.startsWith('codex') ? 'openai_codex' :
-        'anthropic_shared']?.rate - 2e-6 || key.startsWith('local') : eq === null, `#${q.n} ${key}`);
+      assert.ok(excluded === null ? Number.isFinite(eq) && eq >= quota * lawRowRate(catalog, TABLE, catalog.candidates.find(c => lawKey(c) === key), clockOf(catalog), .6).rate - 2e-6 || key.startsWith('local') : eq === null, `#${q.n} ${key}`);
     }
     // The derived exchange of each pool is in every receipt (correction 2).
     for (const rate of Object.values(receipt.rates)) assert.ok(rate.rate === 'exhausted' || rate.rate > 0);
-    assert.match(routed.reason, /;law_rate_(?:Cw|Px)_/);
+    assert.match(routed.reason, /;law_rate_(?:claude|codex)\.legacy_/);
     assert.match(routed.reason, /;law_policy_447;law_design_9;/);
     assert.match(routed.reason, new RegExp(`;law_family_${q.expected_family};law_band_${q.expected_band ?? 'none'};`));
     assert.ok(routed.reason.length <= 1024, `#${q.n} reason ${routed.reason.length} chars`);
@@ -969,17 +969,17 @@ test('the derived exchange: a scarce pool is priced up by its own windows, never
   // T3M alone.
   const tight = routeOf(q.request, pooled(80, 40));
   assert.equal(tight.route, 'claude:claude-opus-5-5@max');
-  assert.match(tight.reason, /;law_rate_Cw_2\.0000;/);
+  assert.match(tight.reason, /;law_rate_claude.legacy_2\.0000;/);
   assert.equal(scarce.route, 'codex:gpt-6.1-sol@ultra');
   assert.equal(scarce.law.argmin, scarce.route);
   assert.match(eqOf(scarce, scarce.route)[1], /^b:.*E=pass\[[0-9.]+tau unmeasured T3M\]/);
   assert.ok(eqOf(scarce, scarce.route)[3] < eqOf(scarce, 'claude:claude-opus-5-5@max')[3]);
-  assert.match(scarce.reason, /;law_rate_Cw_8\.0000;/);
-  assert.match(scarce.reason, /;law_rate_Px_1\.1667;/); // 0.7 of the week to run, 60% left
+  assert.match(scarce.reason, /;law_rate_claude.legacy_8\.0000;/);
+  assert.match(scarce.reason, /;law_rate_codex.legacy_1\.1667;/); // 0.7 of the week to run, 60% left
   const scarcer = routeOf(q.request, pooled(99, 40));
   assert.equal(scarcer.route, 'codex:gpt-6.1-sol@ultra');
   assert.ok(eqOf(scarcer, scarcer.route)[3] < eqOf(scarcer, 'claude:claude-opus-5-5@max')[3]);
-  assert.match(scarcer.reason, /;law_rate_Cw_40\.0000;/);
+  assert.match(scarcer.reason, /;law_rate_claude.legacy_40\.0000;/);
   // An exhausted pool prices nothing: its rows are excluded, never chosen.
   const spent = routeOf(question(3).request, lawOf(question(3), c => ({...c, routing_law: {...c.routing_law, pools: {
     openai_codex: {observed_at_ms: clockOf(c) - 1000, valid_until_ms: clockOf(c) + 600_000,
@@ -1000,7 +1000,7 @@ test('one pricing (round 3 of the 448 review, decision 2): E[Q] prices the runti
   // (On the tool-need mirror: a medicine reading's expected tool deficit is within tau there, so the chat lane competes.)
   const routed = TF.routeOf(q.request, lawAs(q, ['medicine']));
   const cand = key => routed.law.candidates.find(([k]) => k === key);
-  const rate = pool => routed.law.rates[pool].rate;
+  const rate = pool => routed.law.rates[pool].rate * (pool === 'openai_codex' ? .1218 : .0362);
   const [, , qFable, eqFable] = cand('claude-chat:claude-fable-5-1@max');
   const [, , qAstra, eqAstra] = cand('codex:gpt-6-astra@ultra');
   assert.ok(Math.abs(eqFable - qFable * rate('anthropic_shared')) < 2e-6, 'a reference: Q x rate');
@@ -1100,7 +1100,7 @@ test('one pricing (round 3 of the 448 review, decision 2): E[Q] prices the runti
     const law = lawOf(question);
     const r = routeOf(question.request, law);
     const rates = Object.fromEntries(Object.entries(r.law.rates).map(([pool, v]) => [pool, v.rate === 'exhausted' ? Infinity : v.rate]));
-    const priced = basis => Object.entries({Cw: 'anthropic_shared', Px: 'openai_codex'}).reduce((sum, [unit, pool]) => {
+    const priced = basis => Object.entries({claude_week: 'anthropic_shared', codex_week: 'openai_codex'}).reduce((sum, [unit, pool]) => {
       const p = priceRoute(r, law, r.law.shape, TABLE, r.law.family, law.routing_law.reading)[basis][unit];
       return p === 0 ? sum : sum + p * rates[pool];
     }, 0);
@@ -1139,7 +1139,7 @@ test('a writer that does work is priced on the agentic shape; the same reading a
     const [surface, rest] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
     const [model, effort] = rest.split('@');
     if (surface === 'local') continue;
-    assert.equal(q, Math.round(lawQuota(TABLE, {surface, model, effort}, 'agentic').q * 1e6) / 1e6, key);
+    assert.equal(q, Math.round(lawQuota(TABLE, {surface, model, effort}, 'agentic').usd * 1e6) / 1e6, key);
   }
   // The same request answered by a read-only node (no write rows): its family's answer shape.
   const readOnly = lawAs(q, ['coding'], {}, c => ({...c, owner_scope: 'read_only', request_class: 'readonly_lookup',
@@ -1310,7 +1310,7 @@ test('review of 447: a request that names a file never takes the tool-less local
     'only rows that can read the file');
   // A route the law did not decide (an owner's explicit route) still names each pool's derived rate.
   const explicit = routeOf(question(16).request, lawOf(question(16)));
-  assert.match(explicit.reason, /law_rate_Px_[0-9.]+;law_rate_Cw_[0-9.]+|law_rate_Px_[0-9.]+.*law_rate_Cw_/);
+  assert.match(explicit.reason, /law_rate_codex.legacy_[0-9.]+;law_rate_claude.legacy_[0-9.]+|law_rate_codex.legacy_[0-9.]+.*law_rate_claude.legacy_/);
 });
 
 test('DESIGN-9: a cell within tau gives the reference\'s result on that tier (its deficit reported, never priced); an audit admits only at parity', () => {
@@ -1672,13 +1672,13 @@ test('build 448, DESIGN-9: the local row is admissible only by (o), (a) or (c); 
   const judge = law.candidates.find(row => row.id === v.candidate_id);
   assert.equal(lawKey(judge), check);
   assert.equal(routed.ladder.reference_candidate_id, judge.id, 'the repair runs at the check\'s own row (cache reuse)');
-  const qv = lawQuota(TABLE, judge, 'verify').q, qr = lawQuota(TABLE, judge, 'repair').q;
+  const qv = lawQuota(TABLE, judge, 'verify').usd, qr = lawQuota(TABLE, judge, 'repair').usd;
   // Review of round 3: an unsound draft (the local row's screen rate p_s) is
   // answered in full at the judge, never checked.
   const ps = lawScreenPFail(TABLE, {model: 'qwen3.5:9b', effort: 'none'}, null);
-  assert.ok(Math.abs(local[3] - ((1 - ps) * (qv + 0.5 * qr) + ps * lawQuota(TABLE, judge, 'answer').q) * v.rate) < 1e-5);
-  assert.ok(qv > lawQuota(TABLE, judge, 'answer').q, 'a check is priced at least as an answer while unmeasured (upper bound)');
-  assert.deepEqual(routed.law.revas, {schema: 1, judge: lawKey(judge), q_verify: qv, q_repair: qr, p_fail: 0.5,
+  assert.ok(Math.abs(local[3] - ((1 - ps) * (qv + 0.5 * qr) + ps * lawQuota(TABLE, judge, 'answer').usd) * v.rate) < 1e-5);
+  assert.ok(qv > lawQuota(TABLE, judge, 'answer').usd, 'a check is priced at least as an answer while unmeasured (upper bound)');
+  assert.deepEqual(routed.law.revas, {schema: 1, judge: lawKey(judge), q_verify: Math.round(qv * 1e6) / 1e6, q_repair: Math.round(qr * 1e6) / 1e6, p_fail: 0.5,
     repair: 'same_row_prefix_cached'});
   for (const [key, form, , eq, excluded] of routed.law.candidates) {
     if (excluded !== null || key === routed.route) continue;
@@ -2162,7 +2162,7 @@ test('round 3 (decisions 1-3), DESIGN-9 section 4.8: one prior per class on the 
   // recorded draft. A route as Core would bind it (synthetic: F1 unadmitted).
   const local = lawOf(q, referencesAndLocal).candidates.find(row => row.surface === 'local');
   const ref = law.candidates.find(row => lawKey(row) === 'claude-chat:claude-fable-5-1@max');
-  const qa = lawQuota(TABLE, ref, 'answer').q, qr = lawQuota(TABLE, ref, 'det_repair').q;
+  const qa = lawQuota(TABLE, ref, 'answer').usd, qr = lawQuota(TABLE, ref, 'det_repair').usd;
   const routeWith = mode => ({candidate: local, kind: 'law', ladder: {reference_candidate_id: ref.id, verifier: {kind: 'deterministic',
     id: V2, draft_max_tokens: TABLE.local_start.draft_max_tokens, p_fail: classes.total,
     classes: {repair: classes.repair, full: classes.full}, escalation: {candidate_id: ref.id, key: lawKey(ref),
@@ -2170,15 +2170,15 @@ test('round 3 (decisions 1-3), DESIGN-9 section 4.8: one prior per class on the 
   for (const mode of ['repair', 'answer']) {
     const step = mode === 'repair' ? qr : qa;
     const modeled = priceRoute(routeWith(mode), law, 'answer', TABLE, 'F1', law.routing_law.reading);
-    assert.ok(Math.abs(modeled.draw.Cw - (classes.repair * step + classes.full * qa)) < 1e-9, mode);
+    assert.ok(Math.abs(modeled.draw.claude_week - (classes.repair * step + classes.full * qa) * .0362) < 1e-9, mode);
     const real = priceRoute(routeWith(mode), law, 'answer', TABLE, 'F1', law.routing_law.reading,
       {request: q.request, draft: Q12_LOCAL_DRAFT, output_tokens: 39});
-    assert.deepEqual([real.det.basis, real.det.via, real.p_fail, real.draw.Cw],
-      ['realized', mode + '_within_family', 1, step]);
+    assert.deepEqual([real.det.basis, real.det.via, real.p_fail, real.draw.claude_week],
+      ['realized', mode + '_within_family', 1, step * .0362]);
     const empty = priceRoute(routeWith(mode), law, 'answer', TABLE, 'F1', law.routing_law.reading, {request: q.request, draft: '', output_tokens: 0});
-    assert.deepEqual([empty.det.via, empty.draw.Cw], ['full_answer', qa]);
+    assert.deepEqual([empty.det.via, empty.draw.claude_week], ['full_answer', qa * .0362]);
     const clean = priceRoute(routeWith(mode), law, 'answer', TABLE, 'F1', law.routing_law.reading, {request: q.request, draft: SMALL_TALK_PASS});
-    assert.deepEqual([clean.det.passed, clean.draw.Cw + clean.draw.Px], [true, 0]);
+    assert.deepEqual([clean.det.passed, clean.draw.claude_week + clean.draw.codex_week], [true, 0]);
   }
   assert.ok(qr > qa, 'small talk\'s repair (draft and findings, uncached) costs more than answering afresh at fable@max');
   // The findings a repair carries: one fixed line per failed rule, never model
@@ -2489,13 +2489,13 @@ test('review of round 3 (decision 2): a verified start prices the structural scr
   const routed = routeOf(q11.request, law);
   const judge = law.candidates.find(row => row.id === routed.ladder.verifier.candidate_id);
   const ps = lawScreenPFail(TABLE, {model: 'qwen3.5:9b', effort: 'none'}, null);
-  const qv = lawQuota(TABLE, judge, 'verify').q, qr = lawQuota(TABLE, judge, 'repair').q, qa = lawQuota(TABLE, judge, 'answer').q;
+  const qv = lawQuota(TABLE, judge, 'verify').usd, qr = lawQuota(TABLE, judge, 'repair').usd, qa = lawQuota(TABLE, judge, 'answer').usd;
   const local = routed.law.candidates.find(([key]) => key === routed.route);
   assert.ok(Math.abs(local[3] - ((1 - ps) * (qv + 0.5 * qr) + ps * qa) * routed.ladder.verifier.rate) < 1e-5);
   // The gate's draw prices the same event (start: the planned check only).
   const priced = priceRoute(routed, law, 'answer', TABLE, 'F2', law.routing_law.reading);
-  assert.ok(Math.abs(priced.draw.Cw - ((1 - ps) * (qv + 0.5 * qr) + ps * qa)) < 1e-9);
-  assert.ok(Math.abs(priced.start.Cw - qv) < 1e-12);
+  assert.ok(Math.abs(priced.draw.claude_week - ((1 - ps) * (qv + 0.5 * qr) + ps * qa) * .0362) < 1e-9);
+  assert.ok(Math.abs(priced.start.claude_week - qv * .0362) < 1e-12);
 });
 
 // ---- Round 4 of the 448 review ---------------------------------------------
@@ -2785,7 +2785,7 @@ test('round 5: a form (c) row is priced on the event the runtime escalates it on
   const priced = priceRoute({candidate: r.candidate, kind: r.kind, ladder: r.ladder, law: r.law}, r.catalog, r.law.shape, table, 'F1',
     r.law.reading);
   const rate = r.law.rates.anthropic_shared.rate;
-  assert.ok(Math.abs(priced.draw.Cw * rate + priced.draw.Px * (r.law.rates.openai_codex?.rate ?? 0) - r.law.eq) < 2e-6,
+  assert.ok(Math.abs(priced.draw.claude_week * rate + priced.draw.codex_week * (r.law.rates.openai_codex?.rate ?? 0) - r.law.eq) < 2e-6,
     `${JSON.stringify(priced.draw)} x ${rate} vs ${r.law.eq}`);
   // The audit's own checklist failure rate is the evidence's report.
   const pRef = (4 + 1) / (80 + 2);
@@ -3872,4 +3872,203 @@ test('rules E1 and E2 under D-A: DESIGN-9 section 5\'s light Codex cells hold on
   assert.match(refactor.law.candidates.find(([key]) => key === 'claude:claude-opus-5-5@medium')[1],
     /^b:C3=pass\[VibeCode\+3\.57\*\],E=pass\[2\.856tau adm 0\.899\]$/);
   assert.deepEqual([refactor.law.hypotheses.expected, refactor.law.hypotheses.expected_admission], [2.856, 0.899]);
+});
+
+// Per-plan percentage pricing, PER-PLAN-SPEC §6. Independent migration oracle.
+const LEGACY_Q = JSON.parse(readFileSync(join(ROOT, 'scripts/fixtures/routing-law-legacy-q-cfe146cb.json')));
+const GOLD_K = JSON.parse(readFileSync(join(ROOT, 'scripts/fixtures/quota_kappa.golden.json')));
+const K_INPUT = JSON.parse(readFileSync(join(ROOT, 'scripts/routing-law-kappa-20261117.json')));
+const K_POLICY = JSON.parse(readFileSync(join(ROOT, 'scripts/routing-law-policy.json')));
+const K_NOW = Date.parse('2026-11-17T12:00:00Z');
+const kWindow = (minutes, used, ttr = .5, extra = {}) => ({used_percent: used,
+  resets_at_ms: K_NOW + minutes * 60000 * ttr, window_minutes: minutes, ...extra});
+const kPool = (plan, windows, extra = {}) => ({observed_at_ms: K_NOW - 1000, valid_until_ms: K_NOW + 600000,
+  ...(plan ? {plan} : {}), windows, ...extra});
+const kCatalog = pools => ({routing_law: {pools}});
+const kCandidate = (model, pool = 'openai_codex') => ({model, quota_pool: pool});
+function legacyPi450(catalog, pool, at, remaining = null) {
+  const s = catalog.routing_law?.pools?.[pool];
+  if (s && s.observed_at_ms <= at) {
+    const open = s.windows.filter(w => !w.applies_to && w.resets_at_ms > at);
+    if (open.length) {
+      if (open.some(w => w.used_percent === 100)) return Infinity;
+      const w = open.reduce((a, b) => a.window_minutes >= b.window_minutes ? a : b);
+      return (at <= s.valid_until_ms ? Math.min(1, (w.resets_at_ms - at) / (w.window_minutes * 60000)) : 1) / (1 - w.used_percent / 100);
+    }
+  }
+  return remaining === null ? 1 : remaining <= 0 ? Infinity : 1 / remaining;
+}
+test('K-T1 every legacy cell × shape × state is build 450 identity at 1e-9 relative', () => {
+  assert.equal(Object.keys(LEGACY_Q.quota).length, 61);
+  const states = [null, kPool(null, [kWindow(10080, 50)]), kPool(null, [kWindow(10080, 95, .4)]),
+    kPool(null, [kWindow(10080, 20, .1)]), kPool(null, [kWindow(10080, 90)], {valid_until_ms: K_NOW - 1}),
+    kPool(null, [kWindow(10080, 100)]), kPool(null, [kWindow(10080, 99, -1)]),
+    kPool(null, [kWindow(10080, 50), kWindow(10080, 80, .9, {applies_to: ['claude-fable-5-1'], scope_label: 'Fable'})])];
+  for (const [key, old] of Object.entries(LEGACY_Q.quota)) for (const shape of ['answer','agentic','verify','repair','det_repair']) {
+    const cell = TABLE.quota[key], candidate = kCandidate(cell.model, cell.pool);
+    for (const state of states) for (const remaining of [null, .6, 0]) {
+      const c = kCatalog({[cell.pool]: state}), want = old[shape].q * legacyPi450(c, cell.pool, K_NOW, remaining);
+      const got = cell[shape].usd * lawRowRate(c, TABLE, candidate, K_NOW, remaining).rate;
+      if (!Number.isFinite(want)) assert.equal(got, want);
+      else assert.ok(Math.abs(got - want) <= Math.abs(want) * 1e-9, `${key}/${shape}: ${got} != ${want}`);
+    }
+  }
+});
+test('K-T2 Plus switches the binding window, and the receipt names it', () => {
+  for (const [short, week, expected] of [[90,10,300], [10,95,10080]]) {
+    const c = kCatalog({openai_codex:kPool('codex:plus',[kWindow(300,short,.8,{bucket:'five_hour'}),kWindow(10080,week,short===90?6/7:3/7,{bucket:'weekly'})])});
+    const rate = lawRowRate(c,TABLE,kCandidate('gpt-6.1-sol'),K_NOW);
+    assert.equal(rate.binding.minutes,expected);
+    assert.equal(lawQuotaReceipt(.1,rate).window,expected===300?'five_hour':'weekly');
+  }
+});
+test('K-T3 compileKappa is exactly the complete independently supplied golden', () => {
+  assert.deepEqual(compileKappa(K_INPUT,K_POLICY),GOLD_K);
+  assert.deepEqual(TABLE.quota_kappa,GOLD_K);
+});
+test('K-T4 planned setup rates; K-T12 account/plan/window receipt units', () => {
+  const c=kCatalog({openai_codex:kPool('codex:promax',[{...kWindow(10080,13),resets_at_ms:Date.parse('2026-11-24T06:38:33Z')}],{account_label:'Default Codex sign-in'}),
+    anthropic_shared:kPool('claude:max:no_session',[kWindow(10080,89,5.5/7,{bucket:'weekly_all'}),kWindow(10080,0,5.5/7,{bucket:'weekly_scoped',applies_to:['claude-fable-5-1'],scope_label:'Fable',share_of_weekly:.5})],{account_label:'Default Claude sign-in'})});
+  for(const [model,pool,want]of [['gpt-6.1-sol','openai_codex',.3796],['gpt-6-astra','openai_codex',.0490],['claude-opus-5-5','anthropic_shared',.3279],['claude-fable-5-1','anthropic_shared',.6157]]){
+    const rate=lawRowRate(c,TABLE,kCandidate(model,pool),K_NOW);
+    assert.ok(Math.abs(rate.rate-want)<.00006,model+': '+rate.rate);
+    if(model==='gpt-6.1-sol')assert.match(lawQuotaReceipt(1,rate).unit,/% of Default Codex sign-in's Pro 500 week/);
+  }
+  c.routing_law.pools.anthropic_shared.windows[0].used_percent=0;
+  const rate=lawRowRate(c,TABLE,kCandidate('claude-fable-5-1','anthropic_shared'),K_NOW);
+  assert.match(lawQuotaReceipt(1,rate).unit,/% of Default Claude sign-in's Ultra Fable week/);
+});
+test('K-T5 model-scoped blocking, exact slug and runtime R7 (never legacy)',()=>{
+  const c=kCatalog({anthropic_shared:kPool('claude:max:no_session',[kWindow(10080,10),kWindow(10080,100,.5,{applies_to:['claude-fable-5-1'],share_of_weekly:.5})])});
+  assert.equal(lawRowRate(c,TABLE,kCandidate('claude-fable-5-1','anthropic_shared'),K_NOW).rate,Infinity);
+  assert.ok(Number.isFinite(lawRowRate(c,TABLE,kCandidate('claude-opus-5-5','anthropic_shared'),K_NOW).rate));
+  const cx=kCatalog({openai_codex:kPool('codex:promax',[kWindow(10080,10),kWindow(300,100,.5,{applies_to:['gpt-6-astra']})])});
+  assert.equal(lawRowRate(cx,TABLE,kCandidate('gpt-6-astra'),K_NOW).rate,Infinity);
+  assert.ok(Number.isFinite(lawRowRate(cx,TABLE,kCandidate('gpt-6.1-sol'),K_NOW).rate));
+  assert.equal(lawKappa(TABLE,'codex:promax','sol','model/300',.5).k,.3411/.5);
+  assert.equal(lawKappa(TABLE,TABLE.quota_kappa.legacy.openai_codex.key,'sol','model/300',.5),null);
+});
+test('K-T6 provisional and K-T7 unpriced reasons; K-T8 legacy fallback; K-T9 ordinary gate',()=>{
+  const cases=[['codex:self_serve_business_usage_based','gpt-6.1-sol','no_included_allowance',10080],['codex:go','gpt-6.1-sol','plan_uncalibrated',10080],
+    ['claude:pro:*','claude-fable-5-1','plan_gated_model',10080],['codex:free','gpt-6-astra','no_priced_window',43200]];
+  for(const [plan,model,basis,minutes]of cases){const pool=plan.startsWith('codex:')?'openai_codex':'anthropic_shared';
+    const rate=lawRowRate(kCatalog({[pool]:kPool(plan,[kWindow(minutes,10)])}),TABLE,kCandidate(model,pool),K_NOW);
+    assert.equal(rate.rate,null);assert.equal(rate.basis,basis);}
+  for(const [pool,plan]of [['openai_codex',null],['openai_codex','codex:unknown'],['anthropic_shared','codex:promax'],['anthropic_shared','claude:max:unknown'],['openai_codex','codex:not_installed']])
+    assert.equal(lawKappaPlan(TABLE,pool,plan).legacy,true);
+  for(const model of ['gpt-6.1-sol','gpt-6-astra']){
+    const c=kCatalog({openai_codex:kPool('codex:promax',[kWindow(10080,10)])});
+    assert.equal(lawRowRate(c,TABLE,kCandidate(model),K_NOW).provisional,model!=='gpt-6.1-sol');
+    c.routing_law.pools.openai_codex.ordinary_usage_allowed=false;
+    assert.equal(lawRowRate(c,TABLE,kCandidate(model),K_NOW).rate,Infinity);
+  }
+});
+test('K-T10 strict new pool keys and bounded window metadata',()=>{
+  const valid={openai_codex:kPool('codex:promax',[kWindow(10080,10,{},{})])};valid.openai_codex.windows=[kWindow(10080,10,.5,{bucket:'codex.secondary',applies_to:['gpt-6.1-sol'],scope_label:'Sol',share_of_weekly:.5})];
+  Object.assign(valid.openai_codex,{plan_source:'rate_limit_snapshot',plan_label:'Pro 500',account_label:'Default',ordinary_usage_allowed:true});
+  assert.equal(validLawPools(valid),true);
+  for(const patch of [{account_id:'secret'},{plan:'invalid'},{plan:'codex:promax\n'},{plan:'claude:pro:*'},{account_label:'mail@example.com'},{plan_label:'x\ny'},{windows:Array(17).fill(kWindow(10080,10))}])
+    assert.equal(validLawPools({openai_codex:{...valid.openai_codex,...patch}}),false);
+  for(const patch of [{applies_to:[]},{applies_to:Array.from({length:33},(_,i)=>'m'+i)},{applies_to:['x','x']},{applies_to:['BAD']},{applies_to:['slug\n']},{share_of_weekly:0},{share_of_weekly:1.5},{scope_label:'bad@label'},{bucket:'bad bucket'}])
+    assert.equal(validLawPools({openai_codex:{...valid.openai_codex,windows:[{...valid.openai_codex.windows[0],...patch}]}}),false);
+});
+test('compiler R1–R7 precedence, thresholds, parity, absent and explicit model groups',()=>{
+  assert.throws(()=>groupOf(K_POLICY,'openai_codex','new-priced-model'),/no quota group/);
+  const copy=structuredClone(K_INPUT), p=structuredClone(K_POLICY), plan='codex:promax';
+  let row=copy.measured.find(m=>m.plan===plan);row.solo_check={n_turns:14,ratio:3};
+  let out=compileKappa(copy,p);assert.equal(out.plans[plan].windows['all/10080'].sol.basis,'measured_thin');
+  row.solo_check.ratio=1;out=compileKappa(copy,p);assert.equal(out.plans[plan].windows['all/10080'].sol.basis,'measured');
+  assert.equal(out.plans['claude:max:default_claude_max_20x'].windows['all/10080'].standard.k,.0459);
+  assert.equal(out.plans[plan].windows['all/10080'].astra.reference,'codex:pro');
+  assert.equal(out.plans['codex:free'].windows['all/43200'].terra.basis,'price_parity:luna');
+  assert.match(out.plans['codex:plus'].windows['all/300'].astra.basis,/window_ratio/);
+  assert.equal(out.plans['claude:pro:*'].windows['all/10080'].fable,undefined);
+  assert.equal(out.plans['codex:free'].windows['all/43200'].astra,undefined);
+  copy.earlier_regime=copy.earlier_regime.filter(r=>r.window!=='model/10080');
+  out=compileKappa(copy,p);assert.match(out.plans['claude:max:default_claude_max_20x'].windows['model/10080'].fable.basis,/derived_weekly_share/);
+  // Current-regime thin fit takes precedence over a competing earlier one.
+  copy.earlier_regime.push({plan,group:'sol',window:'all/10080',k:99,regime_ratio:1,n_account_weeks:20,regime:'old',ratio_source:'fixture'});
+  row.n_account_weeks=1;out=compileKappa(copy,p);assert.equal(out.plans[plan].windows['all/10080'].sol.k,.3411);
+});
+test('K-T11 256 candidates: bounded reason carries plan, usd, q and binding window; provisional binding token',()=>{
+  const q=question(3), c=lawOf(q), at=clockOf(c);
+  const originals=c.candidates.filter(x=>x.quota_pool!=='none');
+  c.candidates=Array.from({length:256},(_,i)=>({...originals[i%originals.length],id:'perplan'+i}));
+  c.routing_law.pools=Object.fromEntries([['openai_codex','codex:promax'],['anthropic_shared','claude:max:no_session']].map(([pool,plan])=>[pool,
+    {observed_at_ms:at,valid_until_ms:at+600000,plan,windows:[{used_percent:50,resets_at_ms:at+302400000,window_minutes:10080,bucket:'weekly_all'}]}]));
+  const result=routeOf(q.request,c);
+  assert.ok(!result.error,result.error);assert.ok(Buffer.byteLength(result.reason)<=1024);
+  for(const token of ['law_rate_codex.promax_','law_usd_','law_q_','law_win_'])assert.ok(result.reason.includes(token),result.reason);
+  assert.equal(result.reason.includes('law_kappa_provisional'),result.law.argmin_quota.provisional);
+  assert.equal(c.candidates.length,256);
+  assert.equal(result.law.candidates.length,64, "stage-4 MAX_LAW_CANDIDATES remains untouched");
+});
+test('K-T7 explicit named model remains runnable on an unpriced plan; Auto cannot bypass the unpriced gate',()=>{
+  const q=question(3);
+  for(const [plan,model,pool]of [['codex:go','gpt-6-astra','openai_codex'],['codex:self_serve_business_usage_based','gpt-6-astra','openai_codex'],
+    ['codex:free','gpt-6-astra','openai_codex'],['claude:pro:*','claude-fable-5-1','anthropic_shared']]){
+    const c=lawOf(q);c.candidates=c.candidates.filter(x=>x.model===model);const at=clockOf(c);
+    c.routing_law.pools={[pool]:{observed_at_ms:at,valid_until_ms:at+600000,plan,windows:[{used_percent:10,resets_at_ms:at+10000000,window_minutes:plan==='codex:free'?43200:10080}]}};
+    assert.throws(()=>routeOf(q.request,c),/no_dispatchable_candidate/,'unpriced plan must not enter Auto reference fallback');
+    c.routing_intent_v2={version:2,allowed_surfaces:pool==='openai_codex'?['codex']:['claude','claude-chat'],exact_model:model,model_family:null,effort:null,require_native_ceiling:false,quality_target:null,state:'resolved'};
+    const named=routeOf(q.request,c);assert.ok(!named.error,JSON.stringify({plan,error:named.error}));
+  }
+});
+test('schema-2 literal fails closed; schema-3 snapshot preserves original source hashes', async()=>{
+  const old=await mirrorCore(t=>({...t,schema:2}));
+  assert.equal(old.mirror.routingLawTable(),null);
+  const fresh=JSON.parse(readFileSync(join(ROOT,'scripts/routing-law-quota-20261117.json')));
+  const original=JSON.parse(readFileSync(join(ROOT,'scripts/routing-law-quota-20261030.json')));
+  assert.equal(fresh.schema,3);assert.equal(fresh.conversions,undefined);
+  assert.deepEqual(fresh.sources,original.sources);
+  assert.ok(fresh.cells.every(c=>Object.hasOwn(c,'cost_premium_median')));
+});
+test('K-T5 legacy scoped window blocks without pricing; K-T6 measured-sol reason is not provisional',async()=>{
+  const c=kCatalog({anthropic_shared:kPool(null,[kWindow(10080,50),kWindow(10080,100,.5,{applies_to:['claude-fable-5-1']})])});
+  assert.equal(lawRowRate(c,TABLE,kCandidate('claude-fable-5-1','anthropic_shared'),K_NOW).rate,Infinity);
+  assert.equal(lawRowRate(c,TABLE,kCandidate('claude-opus-5-5','anthropic_shared'),K_NOW).rate,.0362);
+  const m=await mirrorCore(t=>{t.references.openai_codex='gpt-6.1-sol';return t;});
+  const q=question(3),catalog=lawOf(q);catalog.candidates=catalog.candidates.filter(c=>c.model==='gpt-6.1-sol');
+  const at=clockOf(catalog);catalog.routing_law.pools={openai_codex:{observed_at_ms:at,valid_until_ms:at+600000,plan:'codex:promax',
+    windows:[{used_percent:50,resets_at_ms:at+302400000,window_minutes:10080}]}};
+  const result=m.routeOf(q.request,catalog);
+  assert.equal(result.law.argmin_quota.group,'sol');assert.equal(result.law.argmin_quota.provisional,false);
+  assert.ok(!result.reason.includes('law_kappa_provisional'));
+});
+test('tooling plan pools preserve own plan, scopes and shares without account ids',async()=>{
+  const {claudePool,codexDispatchPool,codexPool}=await import('../routing-law-pools.mjs');
+  const dir=mkdtempSync(join(tmpdir(),'os1-plan-pools-'));
+  try {
+    const quota=join(dir,'quota.json'),health=join(dir,'health.json');
+    writeFileSync(quota,JSON.stringify({snapshot:{observedAt:new Date(K_NOW).toISOString(),plan:{key:'claude:max:no_session',source:'window_shape',label:'Ultra',providerAccountKey:'0123456789abcdef'},
+      windows:[{bucket:'weekly_all',usedPercent:89,resetsAt:new Date(K_NOW+302400000).toISOString()},
+        {bucket:'weekly_scoped',usedPercent:10,resetsAt:new Date(K_NOW+302400000).toISOString(),model:'Fable 5.1',shareOfWeekly:.5}]}}));
+    const cl=claudePool(quota,health,['claude-fable-5-1','claude-opus-5-5']);
+    assert.equal(cl.pool.plan,'claude:max:no_session');assert.deepEqual(cl.pool.windows[1].applies_to,['claude-fable-5-1']);
+    assert.equal(cl.pool.windows[1].share_of_weekly,.5);assert.equal(validLawPools({anthropic_shared:cl.pool}),true);
+    writeFileSync(health,JSON.stringify({codex:{quota:{accountID:'must-not-travel',observedAt:new Date(K_NOW).toISOString(),plan:{key:'codex:plus',source:'rate_limit_snapshot'},ordinaryUsageAllowed:true,
+      windows:[{bucket:'codex.primary',usedPercent:10,resetsAt:new Date(K_NOW+600000).toISOString(),windowMinutes:300},
+        {bucket:'slug.primary',usedPercent:80,resetsAt:new Date(K_NOW+600000).toISOString(),windowMinutes:300,model:'gpt-6-astra'}]}}}));
+    const cx=codexDispatchPool(health,[]);
+    assert.equal(cx.plan,'codex:plus');assert.deepEqual(cx.windows[1].applies_to,['gpt-6-astra']);assert.equal(validLawPools({openai_codex:cx}),true);
+    assert.ok(!JSON.stringify([cl.pool,cx]).includes('must-not-travel'));
+    assert.equal(codexPool(dir,0,K_NOW).pool,null);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+test('compiler rejects sub-threshold thin movement, and R4 tie picks nearest allowance',()=>{
+  const input=structuredClone(K_INPUT),policy=structuredClone(K_POLICY);
+  const pro=input.measured.find(m=>m.plan==='codex:pro');pro.points=9;
+  let out=compileKappa(input,policy);
+  assert.notEqual(out.plans['codex:pro'].windows['all/10080'].sol.basis,'measured_thin');
+  input.earlier_regime.find(m=>m.plan==='codex:prolite'&&m.group==='astra').n_account_weeks=29;
+  out=compileKappa(input,policy);
+  assert.equal(out.plans['codex:promax'].windows['all/10080'].astra.reference,'codex:pro');
+});
+test('scoped binding receipt appends its window even without a scope label',()=>{
+  const q=question(3),c=lawOf(q);c.candidates=c.candidates.filter(c=>c.model==='claude-fable-5-1');const at=clockOf(c);
+  c.routing_law.pools={anthropic_shared:{observed_at_ms:at,valid_until_ms:at+600000,plan:'claude:max:no_session',windows:[
+    {used_percent:10,resets_at_ms:at+302400000,window_minutes:10080,bucket:'weekly_all'},
+    {used_percent:90,resets_at_ms:at+302400000,window_minutes:10080,bucket:'weekly_scoped',applies_to:['claude-fable-5-1']} ]}};
+  const result=routeOf(q.request,c);
+  assert.ok(result.law.candidates.every(row=>row.length===6&&row[5]==='weekly_scoped'));
 });

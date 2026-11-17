@@ -1,0 +1,100 @@
+import Foundation
+import CoreFoundation
+import CryptoKit
+import Darwin
+
+/// Non-secret, dispatch-account-bound plan identity. No email or raw provider id is retained.
+public struct ProviderPlan: Codable, Equatable, Sendable {
+    public var key: String
+    public var source: String
+    public var label: String?
+    public var mismatch: String?
+    public var providerAccountKey: String?
+    public init(key: String, source: String, label: String? = nil, mismatch: String? = nil, providerAccountKey: String? = nil) {
+        self.key = key; self.source = source; self.label = label; self.mismatch = mismatch; self.providerAccountKey = providerAccountKey
+    }
+    public static let codexPlanTypes: Set<String> = ["free", "go", "plus", "pro", "prolite", "promax", "team",
+        "self_serve_business_prolite", "self_serve_business_usage_based", "business", "ent26", "enterprise_cbp_automation",
+        "enterprise_cbp_usage_based", "enterprise", "edu", "edu_plus", "edu_pro", "sci", "sci_plus", "unknown"]
+    public static func accountKey(_ value: Any?) -> String? {
+        guard let value = value as? String, !value.isEmpty, value.count <= 128 else { return nil }
+        return SHA256.hash(data: Data(value.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+    public static func displayLabel(_ value: String?, limit: Int = 32) -> String? {
+        guard let value, !value.isEmpty, value.unicodeScalars.count <= limit, !value.contains("@"),
+              value.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else { return nil }
+        return value
+    }
+    public static func codex(rateLimits: [String: Any], account: [String: Any]? = nil) -> Self? {
+        func plan(_ raw: Any?) -> String? {
+            guard let value = raw as? String, value != "unknown", codexPlanTypes.contains(value) else { return nil }
+            return value
+        }
+        let multi = rateLimits["rateLimitsByLimitId"] as? [String: [String: Any]]
+        let single = rateLimits["rateLimits"] as? [String: Any]
+        let ratePlan = plan(multi?["codex"]?["planType"]) ??
+            (single?["limitId"] as? String == "codex" ? plan(single?["planType"]) : nil)
+        let body = account?["account"] as? [String: Any] ?? account
+        let accountPlan = body?["type"] as? String == "chatgpt" ? plan(body?["planType"]) : nil
+        guard let selected = ratePlan ?? accountPlan else { return nil }
+        let labels = ["promax": "Pro 500", "pro": "Pro 200", "prolite": "Pro 100", "plus": "Plus", "free": "Free"]
+        return Self(key: "codex:" + selected, source: ratePlan == nil ? "account_read" : "rate_limit_snapshot",
+            label: labels[selected], mismatch: ratePlan != nil && accountPlan != nil && ratePlan != accountPlan ? "rate_limit_account_plan_mismatch" : nil,
+            providerAccountKey: accountKey(rateLimits["accountId"]) ?? accountKey(account?["userId"]))
+    }
+    public static func needsClaudeTier(subscriptionType: String?, windows: [BackendHealth.QuotaSnapshot.Window]) -> Bool {
+        guard let type = subscriptionType, ["max", "team", "enterprise"].contains(type) else { return false }
+        return !(type == "max" && !windows.contains { $0.bucket == "session" } && windows.contains { $0.bucket.hasPrefix("weekly") })
+    }
+    public static func claude(subscriptionType: String?, tier: ClaudePlanTier? = nil,
+                              windows: [BackendHealth.QuotaSnapshot.Window]) -> Self? {
+        guard let type = subscriptionType, ["pro", "max", "team", "enterprise"].contains(type) else { return nil }
+        if type == "pro" { return Self(key: "claude:pro:*", source: "get_usage", label: "Pro") }
+        if !needsClaudeTier(subscriptionType: type, windows: windows) {
+            return Self(key: "claude:max:no_session", source: "window_shape", label: "Ultra")
+        }
+        let raw = tier?.organizationRateLimitTier ?? tier?.userRateLimitTier ?? tier?.seatTier
+        let validTier = raw.flatMap { $0.range(of: "^[a-z0-9_]{1,64}\\z", options: .regularExpression) != nil ? $0 : nil }
+        let label = tier?.planDisplayName ?? (validTier == "default_claude_max_20x" ? "Ultra" : validTier == "default_claude_max_5x" ? (type == "team" ? "Team Premium" : "Max 5x") : nil)
+        return Self(key: "claude:\(type):\(validTier ?? "unknown")", source: validTier == nil ? "get_usage" : "claude_config_tier",
+            label: displayLabel(label), mismatch: type == "max" && validTier == "default_claude_max_20x" && windows.contains { $0.bucket == "session" } ? "session_window_present" : nil)
+    }
+}
+
+/// Narrow metadata carve-out: read only these seven oauthAccount keys, never retain the parsed object.
+public struct ClaudePlanTier: Equatable, Sendable {
+    public var organizationRateLimitTier: String?
+    public var userRateLimitTier: String?
+    public var seatTier: String?
+    public var planDisplayName: String?
+    public var organizationType: String?
+    public var billingType: String?
+    public var hasExtraUsageEnabled: Bool?
+    public static let allowedKeys = ["organizationRateLimitTier", "userRateLimitTier", "seatTier", "planDisplayName",
+                                     "organizationType", "billingType", "hasExtraUsageEnabled"]
+    public static func read(configDirectory: String?) -> Self? {
+        // Claude's default config is ~/.claude.json; an isolated CLAUDE_CONFIG_DIR uses <dir>/.claude.json.
+        let url = configDirectory.map { URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent(".claude.json") }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude.json")
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var info = stat()
+        let cap = 4 * 1024 * 1024
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size > 0, info.st_size <= cap else { return nil }
+        var data = Data(), buffer = [UInt8](repeating: 0, count: 16_384)
+        while true {
+            let n = Darwin.read(fd, &buffer, buffer.count)
+            if n == 0 { break }
+            guard n > 0, data.count + n <= cap else { return nil }
+            data.append(contentsOf: buffer.prefix(n))
+        }
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let account = object["oauthAccount"] as? [String: Any] else { return nil }
+        func text(_ key: String) -> String? { ProviderPlan.displayLabel(account[key] as? String, limit: key == "planDisplayName" ? 32 : 64) }
+        let flag = account["hasExtraUsageEnabled"] as? NSNumber
+        return Self(organizationRateLimitTier: text("organizationRateLimitTier"), userRateLimitTier: text("userRateLimitTier"),
+            seatTier: text("seatTier"), planDisplayName: text("planDisplayName"), organizationType: text("organizationType"),
+            billingType: text("billingType"), hasExtraUsageEnabled: flag.flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? $0.boolValue : nil })
+    }
+}

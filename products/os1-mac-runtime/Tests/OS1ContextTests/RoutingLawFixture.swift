@@ -161,7 +161,7 @@ func runRoutingLawFixtures() throws {
     withQuota.claudeQuota = .init(accountID: "acct-claude", observedAt: now.addingTimeInterval(-60), source: .claudeNative,
         windows: [.init(bucket: "session", usedPercent: 10, resetsAt: now.addingTimeInterval(3_600)),
                   .init(bucket: "weekly_all", usedPercent: 89, resetsAt: now.addingTimeInterval(2 * 86_400)),
-                  .init(bucket: "weekly_scoped", usedPercent: 16, resetsAt: now.addingTimeInterval(2 * 86_400), model: "Fable")])
+                  .init(bucket: "weekly_scoped", usedPercent: 16, resetsAt: now.addingTimeInterval(2 * 86_400), model: "Fable", shareOfWeekly: 0.5)])
     let pooledData = try B.catalogData(try B.build(withQuota), taskID: input.taskID, requestSHA256: input.requestSHA256)
     let pooled = (try JSONSerialization.jsonObject(with: pooledData) as? [String: Any])?["routing_law"] as? [String: Any]
     let pools = pooled?["pools"] as? [String: [String: Any]]
@@ -172,9 +172,11 @@ func runRoutingLawFixtures() throws {
               (pools?["openai_codex"]?["valid_until_ms"] as? NSNumber)?.int64Value == nowMS - 30_000 + 600_000,
               "Codex: its window with the provider's length, valid ten minutes from observation")
     let claudeWindows = pools?["anthropic_shared"]?["windows"] as? [[String: Any]]
-    try check(claudeWindows?.map { $0["window_minutes"] as? Double } == [300, 10_080] &&
-              claudeWindows?.map { $0["used_percent"] as? Double } == [10, 89],
-              "Claude: the session (5 h) and weekly (7 d) windows; a model-scoped window never prices the pool")
+    try check(claudeWindows?.map { $0["window_minutes"] as? Double } == [10_080, 300, 10_080] &&
+              claudeWindows?.map { $0["used_percent"] as? Double } == [89, 10, 16],
+              "Claude general windows precede the priced model-scoped Fable window")
+    try check((claudeWindows?[2]["applies_to"] as? [String]) == ["claude-fable-5-1"] &&
+              claudeWindows?[2]["share_of_weekly"] as? Double == 0.5, "Fable scope and share travel")
     let decodedPools = try C.decodeCatalog(pooledData, request: nil).routingLaw?.pools
     try check(decodedPools?["openai_codex"]?.windows.first?.windowMinutes == 10_080 && decodedPools?.count == 2 &&
               decodedPools?.values.allSatisfy(\.valid) == true, "the contract decodes the pools")
