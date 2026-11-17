@@ -25,11 +25,18 @@ const auth = spawnSync('gh', ['auth', 'token', '--hostname', 'github.com'], { en
 assert.equal(auth.status, 0, 'existing authenticated GitHub CLI required');
 const headers = { authorization: `Bearer ${auth.stdout.trim()}`, 'content-type': 'application/json',
   'x-os1-device-id': `profile-authorization:${randomUUID()}` };
-// One profile of each new shape: a Claude effort below the reference and a
-// Claude model with no effort control (build 383), and every effort of the
-// newest Codex model (owner order 2026-11-16).
-const actions = actionList ? actionList.split(',').filter(Boolean) : ['cl_opus55_medium', 'cl_haiku45_none',
-  ...['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map(effort => `cx_61terra_${effort}`)];
+// Stage 3a (2026-11-17, 91 -> 113 profiles): every one of the 22 new tuples
+// (cx_62astra and cx_62sol low..ultra, cl_fable52 and cl_haiku55 low..max),
+// plus one existing tuple of each earlier shape: a Claude effort below the
+// reference (build 383), Terra (owner order 2026-11-16), the Codex reference
+// at its top effort and the current Claude reference (still authorized).
+const efforts = (prefix, list) => list.map(effort => `${prefix}_${effort}`);
+const actions = actionList ? actionList.split(',').filter(Boolean) : [
+  ...efforts('cx_62astra', ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']),
+  ...efforts('cx_62sol', ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']),
+  ...efforts('cl_fable52', ['low', 'medium', 'high', 'xhigh', 'max']),
+  ...efforts('cl_haiku55', ['low', 'medium', 'high', 'xhigh', 'max']),
+  'cl_opus55_medium', 'cx_61terra_max', 'cx_6astra_ultra', 'cl_fable51_max'];
 const task = 'Reply with exactly PROFILE_AUTHORIZATION_OK. Do not use tools or modify any files.';
 const results = [];
 for (const action of actions) {

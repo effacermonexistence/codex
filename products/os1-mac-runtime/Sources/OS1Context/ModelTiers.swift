@@ -14,9 +14,21 @@ import Foundation
 ///   use." (efficient), and its API model page, "A fast, efficient model for
 ///   visual reasoning, precise computer use, and clear, natural writing."
 ///   Codex ran it at low, medium, high, xhigh, max and ultra on 2026-11-16
-///   (one completed turn each; Codex CLI 0.159.0 or later is required). It is
-///   KNOWN untiered and offered in no catalog until the route core is
-///   deployed (see `knownUntiered` and `pendingRouteCore`).
+///   (one completed turn each; Codex CLI 0.159.0 or later is required). The
+///   route core authorizes its tuples since policy bundle v68 (2026-11-17); it
+///   stays KNOWN untiered (offered as an untiered row, run when named) until
+///   stage 3b decides its tier (see `knownUntiered`).
+/// - `gpt-6.2-astra` and `gpt-6.2-sol` (released 2026-11-17; Codex CLI
+///   0.169.0 lists both). OpenAI's wording, read 2026-11-17: 6.2 Astra, the
+///   Codex model list "Our most capable model for complex coding and
+///   professional work." and its API model page "Our most capable model for
+///   your hardest projects, from start to finish." (frontier); 6.2 Sol, the
+///   Codex model list "Fast, go-to model for coding and everyday work." and its
+///   API model page "Our go-to model for everyday work, from coding to powering
+///   agents at scale." (workhorse). Stage 3a ships their execution profiles and
+///   prices but holds both KNOWN untiered (named-only) until stage 3b merges
+///   their evidence and switches the Codex reference: the automatic law never
+///   picks them, and an owner request that names one binds it.
 /// - `gpt-6-luna`: "Fast and affordable model for easier tasks." (fast)
 /// - `gpt-6-sol` ("Previous generation workhorse"), every `gpt-5.x`/`gpt-5.6-*`
 ///   model (older generations) and `gpt-daybreak-blue-latest` (a specialized
@@ -69,19 +81,31 @@ public enum ModelTiers {
     /// type comment): every previous generation and the specialized cyber
     /// model. Observed in Config/production.json execution profiles on
     /// 2026-10-24. Disjoint from `table`; nothing here is tier-routed.
-    /// `gpt-6.1-terra` (efficient by OpenAI's wording) is held here pending
-    /// route-core deployment (owner order 2026-11-16): its cx_61terra_*
-    /// profiles, evidence and quota cells ship in the table, but the deployed
-    /// signed-ticket path (os1-private-route-core and the route gateway) does
-    /// not yet authorize those tuples, so the law must never pick it (and no
-    /// catalog offers it: `pendingRouteCore`). It moves to `table` as
-    /// `.efficient`, and out of `pendingRouteCore`, only after that deployment
-    /// and its authorization smoke (TERRA-DEPLOY-PLAN.md, 2026-11-17).
+    /// `gpt-6.1-terra` (efficient by OpenAI's wording): the deployed route core
+    /// authorizes its cx_61terra_* tuples (policy bundle v68, authorization
+    /// smoke 8/8, 2026-11-17), so stage 3a (2026-11-17) took it out of
+    /// `pendingRouteCore`; it stays here, never tier-routed, until stage 3b
+    /// decides its tier. `gpt-6.2-astra` and `gpt-6.2-sol` (stage 3a) are held
+    /// here likewise until stage 3b (evidence merge and reference switch), and
+    /// so are the two new signed Claude models, `claude-fable-5-2` and
+    /// `claude-haiku-5-5`: the shipped Claude CLI (2.1.290) does not list them,
+    /// so no catalog offers them today, but every signed model must be
+    /// classified (no production catalog may emit `unclassified_model`), and
+    /// named-only is the classification that cannot move an automatic route.
+    /// A known untiered row is offered in a catalog, sorts after every tiered
+    /// row, is never a reference, descent or escalation target of the law,
+    /// and binds when the owner names its model.
     public static let knownUntiered: Set<String> = [
         "gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini",
         "gpt-5.3-codex-spark", "gpt-daybreak-blue-latest",
-        // pending route-core deployment (owner order 2026-11-16): efficient once the signed path authorizes it
+        // efficient by OpenAI's wording; the route core authorizes its cx_61terra_* tuples (policy v68,
+        // 2026-11-17), so it is offered as an untiered row and runs when named; its tier waits on stage 3b
         "gpt-6.1-terra",
+        // pending stage 3b (evidence merge and reference switch): frontier / workhorse by OpenAI's wording
+        "gpt-6.2-astra", "gpt-6.2-sol",
+        // stage 3a (2026-11-17): signed (cl_fable52_*, cl_haiku55_*) but not listed by the shipped Claude CLI
+        // 2.1.290; held named-only until stage 3b (CLI switch, evidence, reference switch) tiers them
+        "claude-fable-5-2", "claude-haiku-5-5",
     ]
 
     /// Models whose execution profiles ship in Config/production.json but
@@ -97,9 +121,12 @@ public enum ModelTiers {
     /// and the catalog records the named profiles as `model_unavailable`
     /// (the answer's route line names the model that ran). Enabling the model
     /// is removing it here (and tiering it: `table`).
-    /// `gpt-6.1-terra`: the gateway deployment waits on the owner's Cloudflare
-    /// login (TERRA-DEPLOY-PLAN.md, 2026-11-17).
-    public static let pendingRouteCore: Set<String> = ["gpt-6.1-terra"]
+    /// Empty since stage 3a (2026-11-17): the route core authorizes every
+    /// signed tuple, gpt-6.1-terra's included (policy bundle v68; stage 3a's
+    /// v69 adds the 6.2 and 5.2/5.5 tuples). A model still held from tier
+    /// routing stays in `knownUntiered`, where it is offered as an untiered row
+    /// and runs only when the owner names it.
+    public static let pendingRouteCore: Set<String> = []
 
     /// Whether a model is pending route-core deployment (`pendingRouteCore`;
     /// a native context-window suffix names the same model).

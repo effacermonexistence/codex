@@ -31,6 +31,42 @@ func runContextBudgetFixtures() throws {
           terra?.chargingScope == .request && terra?.verifiedAt == "2026-11-16" &&
           terra?.sourceURLs.first == "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
           "gpt-6.1-terra has its own verified long-context rule")
+    // Stage 3a (2026-11-17): the two GPT-6.2 models carry the same rule, read on their own pages that day;
+    // 272,000 input tokens is not over the threshold, 272,001 is (input x2, cached x2, output x1.5).
+    for model in ["gpt-6.2-astra", "gpt-6.2-sol"] {
+        let rule = ContextPricingRegistry.rule(provider: .openAI, model: model)
+        check(rule?.maximumInputTokens == 922_000 && rule?.pricingThresholdTokens == 272_000 && rule?.inputMultiplier == 2 &&
+              rule?.cachedInputMultiplier == 2 && rule?.cacheWriteMultiplier == 2 && rule?.outputMultiplier == 1.5 &&
+              rule?.chargingScope == .request && rule?.verifiedAt == "2026-11-17" &&
+              rule?.sourceURLs.first == "https://developers.openai.com/api/docs/models/\(model)",
+              "\(model) has its own verified long-context rule")
+        func at(_ count: Int) -> ContextPremiumStatus {
+            ContextBudgetPolicy.evaluate(provider: .openAI, model: model, billingScope: .api,
+                measured: measured(count, model: model), resumable: false, configuration: ample).premiumStatus
+        }
+        check(at(272_000) == .belowOrAtThreshold && at(272_001) == .crossedMeasured, "\(model): 272,000 standard, 272,001 premium")
+    }
+    // Stage 3a: Claude Fable 5.2 has no long-context premium; Claude Haiku 5.5 is priced by prompt length,
+    // x5 on every component above 100,000 prompt tokens (100,000 standard, 100,001 premium).
+    let fable52 = ContextPricingRegistry.rule(provider: .anthropic, model: "claude-fable-5-2")
+    check(fable52?.pricingThresholdTokens == nil && fable52?.verifiedAt == "2026-11-17", "Claude Fable 5.2 has no long-context premium")
+    let haiku55 = ContextPricingRegistry.rule(provider: .anthropic, model: "claude-haiku-5-5")
+    check(haiku55?.pricingThresholdTokens == 100_000 && haiku55?.comparison == .greaterThan && haiku55?.inputMultiplier == 5 &&
+          haiku55?.cachedInputMultiplier == 5 && haiku55?.cacheWriteMultiplier == 5 && haiku55?.outputMultiplier == 5 &&
+          haiku55?.chargingScope == .request && haiku55?.verifiedAt == "2026-11-17",
+          "Claude Haiku 5.5 is x5 on every component above 100,000 prompt tokens")
+    func haikuAt(_ count: Int) -> ContextPremiumStatus {
+        ContextBudgetPolicy.evaluate(provider: .anthropic, model: "claude-haiku-5-5", billingScope: .api,
+            measured: ContextInputUsage(provider: .anthropic, model: "claude-haiku-5-5", inputTokens: count, source: "fixture"),
+            resumable: false, configuration: ample).premiumStatus
+    }
+    check(haikuAt(100_000) == .belowOrAtThreshold && haikuAt(100_001) == .crossedMeasured,
+          "Claude Haiku 5.5: 100,000 standard, 100,001 premium")
+    if let haiku = ModelPriceTable.compiled.models["claude-haiku-5-5"], let rule = haiku55 {
+        check(abs(haiku.input * rule.inputMultiplier - 0.5) < 1e-12 && abs(haiku.cachedInput * rule.cachedInputMultiplier - 0.05) < 1e-12 &&
+              abs(haiku.cacheWrite * rule.cacheWriteMultiplier - 0.625) < 1e-12 && abs(haiku.output * rule.outputMultiplier - 2.5) < 1e-12,
+              "Claude Haiku 5.5 over 100K: $0.50 / $0.05 / $0.625 / $2.50 per 1M, the pricing page's second row")
+    } else { check(false, "Claude Haiku 5.5 is priced") }
     check(ContextPricingRegistry.rule(provider: .openAI, model: "gpt-5.4-2026-03-05")?.chargingScope == .sessionDocumentation,
           "known dated snapshot preserves older source wording")
     check(ContextPricingRegistry.rule(provider: .openAI, model: "gpt-5.4-2099-01-01") == nil,

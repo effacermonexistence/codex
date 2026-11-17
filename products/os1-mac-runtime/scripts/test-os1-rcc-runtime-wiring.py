@@ -1405,20 +1405,25 @@ check("(catalog.exclusions === undefined || validInformationalExclusions(catalog
 tier_names = set(re.findall(r'"([^"]+)"\s*:\s*\.', table))
 known_untiered = set(re.findall(r'"([^"]+)"', section(TIERS, "public static let knownUntiered: Set<String> = [", "]")))
 # Evidence 20261116 (owner order 2026-11-16): gpt-6.1-terra is signed (six
-# cx_61terra_* profiles) but known-untiered until the route core is deployed
-# with those actions (TERRA-DEPLOY-PLAN), so the law never binds it.
-check(len(known_untiered) == 10 and not (known_untiered & tier_names) and "gpt-6-sol" in known_untiered and
-      "gpt-6.1-terra" in known_untiered,
+# cx_61terra_* profiles) and known-untiered, so the law never binds it.
+# Stage 3a (2026-11-17): the route core authorizes Terra's tuples (policy v68),
+# so it is no longer pending; it stays known-untiered (named-only) until stage
+# 3b, as do the new signed models gpt-6.2-astra, gpt-6.2-sol, claude-fable-5-2
+# and claude-haiku-5-5.
+check(len(known_untiered) == 14 and not (known_untiered & tier_names) and "gpt-6-sol" in known_untiered and
+      {"gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "claude-fable-5-2", "claude-haiku-5-5"} <= known_untiered,
       "the known untiered set is explicit data, disjoint from the tier table (K14)")
 PRODUCTION = json.loads((ROOT / "Config/production.json").read_text())
 signed = {profile["model"].split("[", 1)[0] for profile in PRODUCTION["execution_profiles"].values()
           if profile.get("provider") in ("codex", "claude")}
 # Lead decision D-C (2026-11-17): a signed model the deployed route core does
-# not authorize yet (gpt-6.1-terra) is offered in no catalog, Auto, named or an
-# explicit route test, and an owner request naming it falls back instead of
-# holding; enabling it is removing it from the set (and tiering it).
+# not authorize yet is offered in no catalog, Auto, named or an explicit route
+# test, and an owner request naming it falls back instead of holding; enabling
+# it is removing it from the set. Stage 3a (2026-11-17): the route core
+# authorizes every signed tuple (gpt-6.1-terra since v68, the 22 stage-3a
+# tuples with v69), so the set is empty; the mechanism stays for the next model.
 pending_route_core = set(re.findall(r'"([^"]+)"', section(TIERS, "public static let pendingRouteCore: Set<String> = [", "]")))
-check(pending_route_core == {"gpt-6.1-terra"} and pending_route_core <= signed and pending_route_core <= known_untiered and
+check(pending_route_core == set() and
       "if ModelTiers.isPendingRouteCore(profile.model) { return .skip }" in BUILDER and
       "let constrained = try build(input, intent: intent, v2: v2, namedPending: named)" in BUILDER and
       'excluded[provider, default: [:]]["model_unavailable", default: 0] += count' in BUILDER,

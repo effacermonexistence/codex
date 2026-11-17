@@ -119,6 +119,21 @@ public enum ContextPricingRegistry {
             sourceURLs: ["https://developers.openai.com/api/docs/models/gpt-6.1-terra",
                          "https://developers.openai.com/api/docs/pricing"],
             note: "API only. Model page, 2026-11-16: \"Prompts with more than 272K input tokens are priced at 2x input and cache rates and 1.5x output for the full request.\""))
+        // Stage 3a (2026-11-17): gpt-6.2-astra and gpt-6.2-sol, read on their own API
+        // model pages and the pricing page that day: 1,050,000-token context window,
+        // 922,000 maximum input, 128,000 max output; above 272K input tokens the full
+        // request is priced at 2x input and cache rates and 1.5x output (pricing
+        // page "Long context" columns: 6.2 Astra $16 / $0.80 / $60, 6.2 Sol $4 /
+        // $0.20 / $15 per 1M). Prices: Resources/model-price-table.json.
+        for model in ["gpt-6.2-astra", "gpt-6.2-sol"] {
+            rules.append(ContextPricingRule(provider: .openAI, model: model,
+                maximumInputTokens: 922_000, pricingThresholdTokens: 272_000, inputMultiplier: 2, cachedInputMultiplier: 2,
+                cacheWriteMultiplier: 2, outputMultiplier: 1.5, chargingScope: .request,
+                verifiedAt: "2026-11-17",
+                sourceURLs: ["https://developers.openai.com/api/docs/models/\(model)",
+                             "https://developers.openai.com/api/docs/pricing"],
+                note: "API only. The input threshold includes cached input. The premium applies to the full priced request (pricing page, 2026-11-17: \"Over 272K\" applies to the full request)."))
+        }
         rules.append(ContextPricingRule(provider: .openAI, model: "gpt-5.3-codex",
             maximumInputTokens: 272_000, verifiedAt: verifiedAt,
             sourceURLs: ["https://developers.openai.com/api/docs/models/gpt-5.3-codex"],
@@ -132,6 +147,26 @@ public enum ContextPricingRegistry {
                              "https://platform.claude.com/docs/en/models/overview"],
                 note: "No long-context premium on the first-party API. Actual input capacity depends on the reserved output and execution surface; use runtime limits."))
         }
+        // Stage 3a (2026-11-17): Claude Fable 5.2 has no long-context premium (pricing
+        // page, long context pricing, read 2026-11-17: "Claude 4.6 and later models
+        // (except Claude Haiku 5.5) ... include the full 1M token context window at
+        // standard pricing").
+        rules.append(ContextPricingRule(provider: .anthropic, model: "claude-fable-5-2",
+            verifiedAt: "2026-11-17",
+            sourceURLs: ["https://platform.claude.com/docs/en/about-claude/pricing#long-context-pricing",
+                         "https://platform.claude.com/docs/en/models/overview"],
+            note: "No long-context premium on the first-party API. Actual input capacity depends on the reserved output and execution surface; use runtime limits."))
+        // Stage 3a (2026-11-17): Claude Haiku 5.5 is priced by prompt length, read on the
+        // pricing page that day: a prompt over 100,000 tokens pays $0.50 / $0.625 /
+        // $0.05 / $2.50 per 1M (input, 5m cache write, cache hit, output) instead of
+        // $0.10 / $0.125 / $0.01 / $0.50, exactly 5x on every component.
+        rules.append(ContextPricingRule(provider: .anthropic, model: "claude-haiku-5-5",
+            pricingThresholdTokens: 100_000, inputMultiplier: 5, cachedInputMultiplier: 5,
+            cacheWriteMultiplier: 5, outputMultiplier: 5, chargingScope: .request,
+            verifiedAt: "2026-11-17",
+            sourceURLs: ["https://platform.claude.com/docs/en/about-claude/pricing#long-context-pricing",
+                         "https://platform.claude.com/docs/en/about-claude/pricing#model-pricing"],
+            note: "Prompt length counts all input tokens including cache reads and writes; each request is priced on its own (pricing page, 2026-11-17)."))
         rules.append(ContextPricingRule(provider: .anthropic, model: "claude-haiku-4-5-20251001",
             aliases: ["claude-haiku-4-5"], verifiedAt: verifiedAt,
             sourceURLs: ["https://platform.claude.com/docs/en/models/haiku-4-5/overview"],

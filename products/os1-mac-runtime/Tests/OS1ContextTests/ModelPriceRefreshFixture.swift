@@ -76,8 +76,10 @@ private func modelPriceRefreshChecks() async throws -> Int {
         fixtures[name] = data
     }
     try check(fixtures.count == 4, "four excerpts are recorded")
-    let openAIPage = fixtures["openai-pricing.excerpt.html"]!, openAIMarkdown = fixtures["openai-pricing.excerpt.md"]!
-    let claudePage = fixtures["claude-pricing.excerpt.html"]!, claudeMarkdown = fixtures["claude-pricing.excerpt.md"]!
+    // Stage 3a (2026-11-17): excerpts re-cut from the pages read that day (the compiled table gained
+    // gpt-6.2-astra, gpt-6.2-sol and claude-fable-5-2); SOURCES.json keeps the 2026-10-27 record.
+    let openAIPage = fixtures["openai-pricing.20261117.excerpt.html"]!, openAIMarkdown = fixtures["openai-pricing.20261117.excerpt.md"]!
+    let claudePage = fixtures["claude-pricing.20261117.excerpt.html"]!, claudeMarkdown = fixtures["claude-pricing.20261117.excerpt.md"]!
 
     let compiled = ModelPriceTable.compiled
     func expected(_ id: String) -> ModelPriceRefresh.Prices {
@@ -85,17 +87,24 @@ private func modelPriceRefreshChecks() async throws -> Int {
         return .init(input: price.input, cachedInput: price.cachedInput, cacheWrite: price.cacheWrite, output: price.output)
     }
     let openAIModels = compiled.models.filter { $0.value.provider == "openai" }.keys.sorted()
-    let claudeNames = ["claude-fable-5-1": "Claude Fable 5.1", "claude-opus-5-5": "Claude Opus 5.5",
+    let claudeNames = ["claude-fable-5-2": "Claude Fable 5.2", "claude-fable-5-1": "Claude Fable 5.1", "claude-opus-5-5": "Claude Opus 5.5",
                        "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5",
                        "claude-haiku-4-5-20251001": "Claude Haiku 4.5"]
-    try check(openAIModels.count == 5 && claudeNames.count == 5 && compiled.models.count == 10, "ten compiled models")
+    try check(openAIModels.count == 7 && claudeNames.count == 6 && compiled.models.count == 13, "thirteen compiled models")
 
     // Parsers, each read on its own.
     let fromOpenAIPage = ModelPriceRefresh.parseOpenAIPage(openAIPage)
     try check(fromOpenAIPage.recognized, "OpenAI page: standard-tier island found")
     for id in openAIModels { try check(fromOpenAIPage.rows[id] == expected(id), "OpenAI page row \(id)") }
     try check(fromOpenAIPage.rows["gpt-6-astra"]?.input == 10, "OpenAI page: the standard tier, never batch ($5)")
-    try check(fromOpenAIPage.rows["gpt-5.6-sol"]?.output == 20 && fromOpenAIPage.ambiguous.isEmpty,
+    try check(fromOpenAIPage.rows["gpt-6.2-astra"]?.input == 8 && fromOpenAIPage.rows["gpt-6.2-astra"]?.cachedInput == 0.4,
+              "OpenAI page: the GPT-6.2 Astra standard row ($8, cached $0.40), never batch ($4)")
+    // The 2026-11-17 page has one standard-tier island (model groups moved to another table); a
+    // second standard island repeating a row at equal prices still reads as one row.
+    let standardIsland = String(decoding: openAIPage, as: UTF8.self).components(separatedBy: "\n").first ?? ""
+    let twoIslands = ModelPriceRefresh.parseOpenAIPage(Data((standardIsland + "\n" + String(decoding: openAIPage, as: UTF8.self)).utf8))
+    try check(standardIsland.contains("&quot;standard&quot;") && twoIslands.rows["gpt-5.6-sol"]?.output == 20 &&
+              twoIslands.ambiguous.isEmpty && fromOpenAIPage.ambiguous.isEmpty,
               "OpenAI page: a model in two standard islands with equal prices is one row")
     try check(fromOpenAIPage.incomplete.contains("gpt-5.5-pro"), "OpenAI page: a row with '-' prices is incomplete, not zero")
     let fromOpenAIMarkdown = ModelPriceRefresh.parseOpenAIMarkdown(openAIMarkdown)
@@ -108,6 +117,8 @@ private func modelPriceRefreshChecks() async throws -> Int {
     try check(fromClaudePage.rows["Claude Opus 5"]?.input == 5, "Anthropic page: Claude Opus 5 is not Claude Opus 5.5")
     try check(fromClaudePage.rows["Claude Haiku 5.5"]?.output == 0.5, "Anthropic page: Haiku 5.5 uses the prompts-up-to-100k row")
     try check(fromClaudePage.rows["Claude Fable 5.1"]?.output == 50, "Anthropic page: the base table, never batch ($25)")
+    try check(fromClaudePage.rows["Claude Fable 5.2"]?.output == 40 && fromClaudePage.rows["Claude Fable 5.2"]?.cachedInput == 0.2,
+              "Anthropic page: Claude Fable 5.2 base row ($40 output, $0.20 hits), never batch ($20)")
     let fromClaudeMarkdown = ModelPriceRefresh.parseAnthropicMarkdown(claudeMarkdown)
     try check(fromClaudeMarkdown.recognized, "Anthropic markdown: model table found")
     for (id, name) in claudeNames { try check(fromClaudeMarkdown.rows[name] == expected(id), "Anthropic markdown row \(name)") }

@@ -488,6 +488,116 @@
       "provider": "claude",
       "model": "claude-haiku-4-5-20251001",
       "effort": "none"
+    },
+    "cx_62astra_low": {
+      "provider": "codex",
+      "model": "gpt-6.2-astra",
+      "effort": "low"
+    },
+    "cx_62astra_medium": {
+      "provider": "codex",
+      "model": "gpt-6.2-astra",
+      "effort": "medium"
+    },
+    "cx_62astra_high": {
+      "provider": "codex",
+      "model": "gpt-6.2-astra",
+      "effort": "high"
+    },
+    "cx_62astra_xhigh": {
+      "provider": "codex",
+      "model": "gpt-6.2-astra",
+      "effort": "xhigh"
+    },
+    "cx_62astra_max": {
+      "provider": "codex",
+      "model": "gpt-6.2-astra",
+      "effort": "max"
+    },
+    "cx_62astra_ultra": {
+      "provider": "codex",
+      "model": "gpt-6.2-astra",
+      "effort": "ultra"
+    },
+    "cx_62sol_low": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "low"
+    },
+    "cx_62sol_medium": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "medium"
+    },
+    "cx_62sol_high": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "high"
+    },
+    "cx_62sol_xhigh": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "xhigh"
+    },
+    "cx_62sol_max": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "max"
+    },
+    "cx_62sol_ultra": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "ultra"
+    },
+    "cl_fable52_low": {
+      "provider": "claude",
+      "model": "claude-fable-5-2",
+      "effort": "low"
+    },
+    "cl_fable52_medium": {
+      "provider": "claude",
+      "model": "claude-fable-5-2",
+      "effort": "medium"
+    },
+    "cl_fable52_high": {
+      "provider": "claude",
+      "model": "claude-fable-5-2",
+      "effort": "high"
+    },
+    "cl_fable52_xhigh": {
+      "provider": "claude",
+      "model": "claude-fable-5-2",
+      "effort": "xhigh"
+    },
+    "cl_fable52_max": {
+      "provider": "claude",
+      "model": "claude-fable-5-2",
+      "effort": "max"
+    },
+    "cl_haiku55_low": {
+      "provider": "claude",
+      "model": "claude-haiku-5-5",
+      "effort": "low"
+    },
+    "cl_haiku55_medium": {
+      "provider": "claude",
+      "model": "claude-haiku-5-5",
+      "effort": "medium"
+    },
+    "cl_haiku55_high": {
+      "provider": "claude",
+      "model": "claude-haiku-5-5",
+      "effort": "high"
+    },
+    "cl_haiku55_xhigh": {
+      "provider": "claude",
+      "model": "claude-haiku-5-5",
+      "effort": "xhigh"
+    },
+    "cl_haiku55_max": {
+      "provider": "claude",
+      "model": "claude-haiku-5-5",
+      "effort": "max"
     }
   },
   "executor_contract": {
