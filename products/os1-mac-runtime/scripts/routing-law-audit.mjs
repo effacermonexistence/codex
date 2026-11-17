@@ -66,7 +66,7 @@ import {armsOf, headroomOf, POOL_UNIT} from './routing-law-replay.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const core = await import(pathToFileURL(join(ROOT, 'Resources/openclaw-os1-bridge/rcc-runtime.mjs')).href);
-const {routingLawTable, lawRowRate, lawKappa, lawReaderHypotheses, lawReadJudged, lawReadEvidence, lawScreenPFail, lawScreenPriorMean, lawEvidence, ROUTING_LAW_TABLE_SHA256} = core;
+const {routingLawTable, lawRowRate, lawKappa, lawScreenPFail, lawScreenPriorMean, lawEvidence, ROUTING_LAW_TABLE_SHA256} = core;
 const POLICY = JSON.parse(readFileSync(join(ROOT, 'scripts/routing-law-policy.json'), 'utf8'));
 const VOI = POLICY.value_of_information;
 const sha = text => createHash('sha256').update(text).digest('hex');
@@ -227,22 +227,31 @@ function ownReference(receipt, pool) {
  * hypotheses and the row's expected deficit, 'E=...tau' in its form), else
  * its own pool reference's screen rate; a writer binds no ladder, Q alone.
  * With its draws per pool unit. */
-function eqIfAdmitted(table, receipt, family, entry, writer = false) {
+export function eqIfAdmitted(table, receipt, family, entry, writer = false) {
   const [key, , q] = entry;
   const c = parseKey(key);
   const target = repairTarget(receipt, c.pool);
   if (q === null || !target || !Number.isFinite(priced(q, c.pool, receipt.rates, key))) return null;
   const inherits = ownReference(receipt, c.pool) ?? target;
   const expected = /(?:^|[:,])E=(?:pass|fail)\[([0-9.]+)tau/.exec(entry[1] ?? '');
-  const judged = receipt.exact_judged ?? receipt.hypotheses?.judged ?? null;
-  const exact = receipt.exact_judged ? lawReadEvidence(table, receipt.exact_judged, c.pool, c.model, c.effort, family,
-    null, {toolless: c.surface === 'local' || c.surface.endsWith('-chat')}).expected : null;
-  const deficit = Number.isFinite(exact) ? exact : expected ? Number(expected[1]) : null;
+  // Receipt evidence only: do not ask Core to reconstruct its own deficit.
+  const judged = receipt.hypotheses?.judged ?? null;
+  const deficit = expected ? Number(expected[1]) : null;
   const priorMean = deficit !== null && Array.isArray(judged) ? lawScreenPriorMean(table, judged, c.pool, deficit) : null;
   const pFail = writer ? 0 : lawScreenPFail(table, c, {model: inherits.model, effort: inherits.effort}, null, priorMean);
   const units = {claude_week: 0, codex_week: 0};
   units[POOL_UNIT[c.pool]] += q; units[POOL_UNIT[target.pool]] += pFail * target.q;
-  return {eq: priced(q, c.pool, receipt.rates, key) + pFail * priced(target.q, target.pool, receipt.rates, target.key), q, target, pFail, units,
+  // E in the form is rounded to .001 tau; judged probabilities and USD
+  // cells are rounded to 1e-6. Propagate those display bounds, not a Core
+  // re-evaluation. This bound scales with the actual per-row USD rate.
+  const targetCost = priced(target.q, target.pool, receipt.rates, target.key);
+  const rates = [receipt.rates.rows?.[key]?.rate, receipt.rates.rows?.[target.key]?.rate];
+  const probabilityMass = (judged ?? []).filter(h => ['read', 'band', undefined].includes(h.kind));
+  const mass = probabilityMass.reduce((sum, h) => sum + (h.p ?? 0), 0);
+  const probabilityError = mass > 0 ? probabilityMass.length * 1e-6 / mass : 0;
+  const roundingBound = Math.abs(targetCost) * ((table.tau?.pct?.tau ?? 0) * 0.0005 / 100 + probabilityError) +
+    rates.filter(Number.isFinite).reduce((sum, rate) => sum + Math.abs(rate) * 0.0000005, 0);
+  return {eq: priced(q, c.pool, receipt.rates, key) + pFail * targetCost, roundingBound, q, target, pFail, units,
     components: [{q, rate: receipt.rates.rows?.[key] ?? receipt.rates[c.pool]},
                  {q: pFail * target.q, rate: receipt.rates.rows?.[target.key] ?? receipt.rates[target.pool]}],
     audit_components: [{q, rate: receipt.rates.rows?.[key] ?? receipt.rates[c.pool]},
@@ -363,22 +372,15 @@ export function planAudits({catalogs, intents, headroom = null, traffic, spent =
       e[2] = e[0].startsWith('local:') ? 0 : usd !== null && rowRates[e[0]]?.k ? usd * rowRates[e[0]].k : null; return e;
     })} : null;
     if (!receipt?.candidates || !receipt.rates) continue;
-    // Display-rounded probabilities/deficits are not a numeric pricing source.
-    // Recompute the same pure Core expectation from the preserved reading.
-    const writer = r.arms.law447.result.scope === 'workspace_write';
-    const hypotheses = r.family === 'P' || Array.isArray(table.families[r.family]?.tiers) ? null :
-      lawReaderHypotheses(table, receipt.reader, r.reading, {subjective: receipt.owner_judged === true});
-    const effective = hypotheses && r.reading && !r.reading.skills?.length ? {...r.reading, skills: hypotheses.skills} : r.reading;
-    receipt.exact_judged = lawReadJudged(table, r.family, effective, hypotheses, variant => writer &&
-      (['design', 'action'].includes(variant.task_type) || ['workspace', 'execution'].includes(variant.needs_tools)));
     // The verifier of this derivation: every admissible row below the
     // reference with no tier gap, re-priced here, must equal Core's own E[Q].
-    for (const entry of receipt.candidates) {
+    const usdReceipt = {...rawReceipt, rates: {...rawReceipt.rates, rows: Object.fromEntries(r.law.candidates.map(c =>
+      [`${c.surface}:${c.model}@${c.effort}`, {rate: r.rates.rows[c.id]?.rate ?? null}]))}};
+    for (const entry of rawReceipt.candidates) {
       const [key, form, , eq, excluded] = entry;
       if (excluded !== null || !form.startsWith('b:')) continue;
-      const c = parseKey(key);
-      const again = eqIfAdmitted(table, receipt, r.family, entry, r.arms.law447.result.scope === 'workspace_write');
-      if (!again || Math.abs(again.eq - eq) > 2e-6) mismatches.push({index: row.index, key, core: eq, derived: r6(again?.eq ?? null)});
+      const again = eqIfAdmitted(table, usdReceipt, r.family, entry, r.arms.law447.result.scope === 'workspace_write');
+      if (!again || Math.abs(again.eq - eq) > again.roundingBound + 2e-6 * Math.max(1, Math.abs(eq))) mismatches.push({index: row.index, key, core: eq, derived: r6(again?.eq ?? null)});
     }
     // The incumbent: the law's argmin, else its fallback reference priced at its
     // Q alone (round 2 of the 448 review, C: the top of the frontier, no

@@ -15,7 +15,7 @@ import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {routingLawTable, lawEvidence} from '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs';
 import {weeklyTraffic, planAudits, writeChecklists, runAudit, gradeAudit, spendThisWeek, spendInWindows, asrHints, matchingHints,
-  answerRequest, passPrior, pathPrice, stratifiedSample, spendWindow, measureSensitivity}
+  answerRequest, passPrior, pathPrice, stratifiedSample, spendWindow, measureSensitivity, eqIfAdmitted}
   from '../routing-law-audit.mjs';
 import {atHeadroom, gateOf, breakEven, lawCatalog, clockOf, routeOf, regimeHeadroom} from '../routing-law-replay.mjs';
 import {checklistAuditContext, compileAudits, harnessPin} from '../routing-law-table.mjs';
@@ -661,5 +661,39 @@ test('per-plan audit repricing and week caps use row-specific rates in planned, 
       headroom:regimeHeadroom(regimes.find(r=>r.name===name),null,NOW)});
     assert.deepEqual(result.derivation_check.mismatches,[],name);
     assert.ok(result.audits.every(a=>a.cost.claude_week>=0&&a.cost.codex_week>=0),name);
+  }
+});
+
+
+test('fix1 independent receipt repricing responds to receipt deficit and USD rate mutations', () => {
+  const q = OWNER.questions.find(q => q.n === 10), catalog = lawCatalog(q, q.intent);
+  const routed = routeOf(q.request, catalog);
+  const receipt = structuredClone(routed.law);
+  // Synthetic unequal per-row rates make a pool-wide multiplier detectably wrong.
+  receipt.rates.rows = Object.fromEntries(receipt.candidates.map(([key], i) => [key, {rate: .25 + i / 20}]));
+  const entry = receipt.candidates.find(([, form, usd, , excluded]) => form.startsWith('b:') && excluded === null && usd > 0);
+  assert.ok(entry);
+  const before = eqIfAdmitted(TABLE, receipt, receipt.family, entry);
+  assert.ok(before);
+  const changed = [...entry];
+  changed[1] = changed[1].replace(/E=pass\[[0-9.]+tau/, 'E=pass[9tau');
+  assert.notEqual(changed[1], entry[1]);
+  // A private exact_judged field must not override the public receipt evidence.
+  receipt.exact_judged = [{band: 'deep', tiers: [], p: 1}];
+  assert.equal(eqIfAdmitted(TABLE, receipt, receipt.family, entry).eq, before.eq);
+  const after = eqIfAdmitted(TABLE, receipt, receipt.family, changed);
+  assert.ok(after.eq > before.eq + after.roundingBound);
+  receipt.rates.rows[entry[0]].rate += 1;
+  const repriced = eqIfAdmitted(TABLE, receipt, receipt.family, entry);
+  assert.ok(Math.abs(repriced.eq - before.eq - entry[2]) < 1e-10);
+});
+
+test('fix1 independent E[Q] derivation covers all per-plan gate regimes', () => {
+  const regimes = JSON.parse(readFileSync(join(ROOT, 'scripts/routing-law-gate-regimes-20261117.json')));
+  for (const regime of (regimes.regimes ?? regimes).filter(r => !Object.values(r).some(v => v?.from))) {
+    const result = planAudits({catalogs: CORPUS, intents: INTENTS, traffic: TRAFFIC,
+      headroom: regimeHeadroom(regime), now: NOW, history: HISTORY});
+    assert.deepEqual(result.derivation_check.mismatches, [], regime.name);
+    assert.ok(result.derivation_check.admissible_rows_repriced > 0, regime.name);
   }
 });

@@ -76,7 +76,7 @@ export const INPUTS = Object.freeze({
   // same rules for Claude): capability-evidence-20261116.json (R1-R4) through
   // price-performance/tiers-20261116 (R5: tau from first-party rows only).
   evidence: 'scripts/routing-law-evidence-20261116.json',
-  quota: 'scripts/routing-law-quota-20261117.json',
+  quota: 'scripts/routing-law-quota-20261117-fix1.json',
   kappa: 'scripts/routing-law-kappa-20261117.json',
   // Round 3 of the 448 review: schema 4 (the structural screen counts beside
   // the judged outcomes, Core lawScreenOutcome).
@@ -208,7 +208,8 @@ export function snapshotEvidence(tiersBytes) {
   return out;
 }
 
-export function snapshotQuota(quotaDir, pricesBytes = readFileSync(join(ROOT, INPUTS.prices))) {
+export function snapshotQuota(quotaDir, pricesBytes = readFileSync(join(ROOT, INPUTS.prices)),
+                              policy = JSON.parse(readFileSync(join(ROOT, INPUTS.policy), 'utf8'))) {
   const prices = JSON.parse(pricesBytes.toString('utf8')).models;
   // Schema 2 (review of 447): each turn's measured pool % per list-price
   // dollar of its own counted tokens (its premium: conversion, reasoning or
@@ -224,7 +225,6 @@ export function snapshotQuota(quotaDir, pricesBytes = readFileSync(join(ROOT, IN
   const claudeBytes = readFileSync(join(quotaDir, 'claude_turns.csv'));
   const codexBytes = readFileSync(join(quotaDir, 'codex_turns.csv'));
   const calibrationBytes = readFileSync(join(quotaDir, 'calibration.json'));
-  const calibration = JSON.parse(calibrationBytes.toString('utf8'));
   // DESIGN-7 §2b: an answer-shaped turn has two calls or fewer, a
   // build-sized turn more than 15. A route is priced BEFORE it runs, so the
   // answer shape is every <= 2-call turn of the cell, whatever its realized
@@ -263,17 +263,26 @@ export function snapshotQuota(quotaDir, pricesBytes = readFileSync(join(ROOT, IN
   }
   const cells = [...groups].map(([key, rows]) => {
     const [source, provider, model, effort, shape] = JSON.parse(key);
-    const c = provider === 'anthropic' ? calibration.claude_conversion_used.weekly_all_pct_per_usd.median :
-      calibration.codex_conversion_used.pro_weekly[model === 'gpt-6-astra' ? model : /sol/.test(model) ? 'sol_family' : 'luna_terra'][0];
+    const pool = provider === 'anthropic' ? 'anthropic_shared' : 'openai_codex';
+    // Historical unpriced models stay in the evidence snapshot, but no group
+    // means no identity conversion. Never invent a group from a name regex.
+    const grouped = Object.values(policy.model_groups?.[pool] ?? {}).some(models => models.includes(model));
+    const c = grouped || prices[model] ? legacyKappa(policy, pool, model) : null;
+    const premium = median(rows.map(r => r.legacyPremium).filter(v => v !== null));
+    const cost = round(median(rows.map(r => r.cost)));
+    const costPremium = round(median(rows.map(r => r.premium).filter(v => v !== null)), 12);
     return {source, provider, model, effort, shape, n: rows.length, pct_median: round(median(rows.map(r => r.pct))),
-      output_median: median(rows.map(r => r.out)), cost_median: round(median(rows.map(r => r.cost))),
+      output_median: median(rows.map(r => r.out)), cost_median: cost,
       // Schema 2 (review of 447): the cell's own context and its turns' median
       // premium (% per list dollar), so its measured price can be restated on
       // the common anchor (compileQuota).
       uncached_median: median(rows.map(r => r.uncached)), cached_median: median(rows.map(r => r.cached)),
-      cost_premium_median: round(median(rows.map(r => r.premium).filter(v => v !== null)), 12),
-      identity_cost_premium_median: round(median(rows.map(r => r.legacyPremium).filter(v => v !== null)), 6) / c,
-      identity_cost_median: round(median(rows.map(r => r.pct))) / c};
+      cost_premium_median: costPremium,
+      // Compatibility aliases now mean actual measured dollars. The compiler
+      // reads cost_* directly; q/k is diagnostic only and cannot set a USD cell.
+      identity_cost_premium_median: costPremium, identity_cost_median: cost,
+      legacy_projection_cost_premium_median: c !== null && premium !== null ? round(premium, 6) / c : null,
+      legacy_projection_cost_median: c !== null ? round(median(rows.map(r => r.pct))) / c : null};
   }).filter(cell => cell.shape !== 'mid').sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1);
   const context = [...contexts].map(([key, rows]) => {
     const [source, provider, shape] = JSON.parse(key);
@@ -281,9 +290,25 @@ export function snapshotQuota(quotaDir, pricesBytes = readFileSync(join(ROOT, IN
       cached_median: median(rows.map(r => r.cached))};
   }).filter(cell => cell.shape !== 'mid').sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1);
   return {schema: 3,
-    identity_precision: "Build 450 rounded quota inputs dequantized to dollars; usd retains the legacy 1e-6 quota grid for exact migration identity.",
+    identity_precision: "cost_* and identity_cost_* are measured list dollars; legacy_projection_cost_* records the independent rounded quota/k diagnostic only. Final USD cells retain the legacy 1e-6 quota grid.",
     sources: {claude_turns: sha(claudeBytes), codex_turns: sha(codexBytes), calibration: sha(calibrationBytes), prices: sha(pricesBytes)},
     cells, context};
+}
+
+/** Strict dollar-basis audit, separate from the frozen migration identity.
+ * Never relabel rounded q/k as measured USD to make this check pass. */
+export function validateIdentityCostBasis(snapshot) {
+  for (const cell of snapshot.cells) {
+    for (const suffix of ['median', 'premium_median']) {
+      const cost = cell['cost_' + suffix], identity = cell['identity_cost_' + suffix];
+      if (cost === null && identity === null) continue;
+      if (!Number.isFinite(cost) || !Number.isFinite(identity) ||
+          Math.abs(identity - cost) > 1e-9 * Math.abs(cost))
+        throw new Error('identity_cost_' + suffix + ' differs from measured cost basis: ' +
+          [cell.source, cell.provider, cell.model, cell.effort, cell.shape].join('|'));
+    }
+  }
+  return true;
 }
 
 /** p_fail evidence (DESIGN-8 step 3: p_fail(c, family); step 5: every
@@ -1155,7 +1180,7 @@ export function compileQuota(quota, evidence, policy, prices, profiles) {
   };
   // A measured cell's premium: the median over its turns of the measured %
   // per list-price dollar of the turn's own counted tokens (the snapshot's).
-  const premiumOf = cell => Number.isFinite((cell.identity_cost_premium_median ?? cell.cost_premium_median)) && (cell.identity_cost_premium_median ?? cell.cost_premium_median) > 0 ? (cell.identity_cost_premium_median ?? cell.cost_premium_median) : null;
+  const premiumOf = cell => Number.isFinite(cell.cost_premium_median) && cell.cost_premium_median > 0 ? cell.cost_premium_median : null;
   function derivedOutput(provider, pool, model, effort, shape) {
     const own = measuredOutput(provider, model, effort, shape);
     if (own !== null) return {output: own, basis: 'output_measured'};
@@ -1182,7 +1207,7 @@ export function compileQuota(quota, evidence, policy, prices, profiles) {
       const ratios = quota.cells.filter(c => c.source === 'os1' && c.provider === provider && c.shape === shape &&
         c.n >= policy.measured_min_n && prices.models[c.model] && c.cost_median > 0)
         .map(c => ANCHORED.has(shape) ? premiumOf(c) :
-          (c.identity_cost_median ?? c.cost_median) / (dollars(prices.models[c.model], anchorOf(provider, shape)?.uncached_median,
+          c.cost_median / (dollars(prices.models[c.model], anchorOf(provider, shape)?.uncached_median,
             anchorOf(provider, shape)?.cached_median, c.output_median)))
         .filter(Number.isFinite);
       calibration[provider][shape] = ratios.length ? {factor: round(median(ratios), 4), n_cells: ratios.length, from: shape} : null;
@@ -1211,7 +1236,7 @@ export function compileQuota(quota, evidence, policy, prices, profiles) {
         let usd, basis, n = null, output;
         if (hit && !ANCHORED.has(shape)) {
           output = hit.output_median ?? 0;
-          usd = hit.identity_cost_median ?? hit.cost_median; basis = 'measured_' + hit.source; n = hit.n;
+          usd = hit.cost_median; basis = 'measured_' + hit.source; n = hit.n;
         } else if (hit && premium !== null) {
           output = Math.max(hit.output_median ?? 0, mono ?? 0);
           usd = dollars(price, anchor?.uncached_median, anchor?.cached_median, output) * premium;
@@ -1672,7 +1697,18 @@ export function compileKappa(input, policy) {
     const cls = rules.dispatch_class[plan.provider];
     const checks = policy.kappa_fit_checks;
     const checked = checks && input.sources?.[checks.source] === checks.sha256 ? checks.cells[`${p}|${g}|${c}`] : null;
-    const solo = m?.solo_check ?? checked?.solo_check ?? null;
+    // Refreshed fits must carry their own evidence. An unmatched historical
+    // policy receipt must not silently bypass D2 or demote R2 to a ratio.
+    if (m && plan.provider === 'openai_codex') {
+      if (!Number.isFinite(m.points ?? checked?.points))
+        throw new Error('kappa ' + id(p, g, c) + ': Codex measured row missing movement points; provide points or hash-matched kappa_fit_checks');
+      if (m.cls?.startsWith(cls) && m.solo_check === undefined && checked?.solo_check === undefined)
+        throw new Error('kappa ' + id(p, g, c) + ': Codex dispatch fit missing solo_check; provide evidence (null only for no solo sample) or hash-matched kappa_fit_checks');
+    }
+    const solo = m && Object.hasOwn(m, 'solo_check') ? m.solo_check : checked?.solo_check ?? null;
+    if (solo !== null && (!Number.isSafeInteger(solo.n_turns) || solo.n_turns < 0 ||
+        (solo.n_turns >= rules.solo_check_min_turns && !Number.isFinite(solo.ratio))))
+      throw new Error('kappa ' + id(p, g, c) + ': invalid solo_check evidence');
     const soloOK = !solo || solo.n_turns < rules.solo_check_min_turns ||
       (solo.ratio >= rules.solo_check_band[0] && solo.ratio <= rules.solo_check_band[1]);
     const thick = m && m.n_account_weeks >= rules.min_account_weeks[plan.provider] && m.cls?.startsWith(cls) && soloOK;
@@ -1859,6 +1895,11 @@ export function main(argv = process.argv.slice(2)) {
     writeNew(join(dir, `routing-law-evidence-${options.date}.json`), canonical(snapshotEvidence(readFileSync(options.tiers))));
     writeNew(join(dir, `routing-law-quota-${options.date}.json`), canonical(snapshotQuota(options.quota)));
     writeNew(join(dir, `routing-law-ledger-${options.date}.json`), canonical(snapshotLedger(readFileSync(options.ledger))));
+    return 0;
+  }
+  if (command === 'check-cost-basis') {
+    validateIdentityCostBasis(JSON.parse(readFileSync(join(ROOT, INPUTS.quota), 'utf8')));
+    process.stdout.write('quota identity USD matches measured cost basis within 1e-9 relative\n');
     return 0;
   }
   const bytes = canonical(compileTable(readInputs()));

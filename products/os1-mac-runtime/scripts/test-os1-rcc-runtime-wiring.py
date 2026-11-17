@@ -1488,7 +1488,8 @@ check(f'public static let tableSHA256 = "{law_sha}"' in law_swift and
       json.loads(law_literal.rstrip().rstrip(";")) == law_resource.decode().rstrip("\n") and
       (ROOT / "scripts/routing-law-table.mjs").is_file() and (ROOT / "scripts/routing-law-policy.json").is_file() and
       all((ROOT / f"scripts/routing-law-{name}-20261029.json").is_file() for name in ("evidence", "ledger", "audits")) and
-      (ROOT / "scripts/routing-law-quota-20261117.json").is_file() and (ROOT / "scripts/routing-law-kappa-20261117.json").is_file() and
+      (ROOT / "scripts/routing-law-quota-20261117.json").is_file() and
+      (ROOT / "scripts/routing-law-quota-20261117-fix1.json").is_file() and (ROOT / "scripts/routing-law-kappa-20261117.json").is_file() and
       'node "$script_dir/routing-law-table.mjs" check' in RELEASE,
       "447: the routing-law table is the compiler's bytes from committed inputs, pinned in Resources, Core and Swift; release-checked")
 check("export const ROUTING_POLICIES = Object.freeze(['law_446', 'law_447']);" in RUNTIME and

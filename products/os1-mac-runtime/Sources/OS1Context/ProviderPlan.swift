@@ -20,6 +20,23 @@ public struct ProviderPlan: Codable, Equatable, Sendable {
         guard let value = value as? String, !value.isEmpty, value.count <= 128 else { return nil }
         return SHA256.hash(data: Data(value.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
     }
+    /// Typed, domain-separated hash. Account and user IDs are not interchangeable.
+    public static func codexAccountKey(rateLimits: [String: Any]?, account: [String: Any]?) -> String? {
+        for (kind, raw) in [("acct", rateLimits?["accountId"]), ("user", account?["userId"])] {
+            guard let value = raw as? String, !value.isEmpty, value.count <= 128 else { continue }
+            let hash = SHA256.hash(data: Data((kind + ":" + value).utf8)).prefix(8)
+                .map { String(format: "%02x", $0) }.joined()
+            return kind + ":" + hash
+        }
+        return nil
+    }
+    /// Untyped pre-upgrade keys provide no evidence of a provider identity switch.
+    public static func codexIdentityConflict(_ current: String?, _ prior: String?) -> Bool {
+        guard let current, let prior,
+              let kind = ["acct:", "user:"].first(where: { current.hasPrefix($0) }),
+              prior.hasPrefix(kind) else { return false }
+        return current != prior
+    }
     public static func displayLabel(_ value: String?, limit: Int = 32) -> String? {
         guard let value, !value.isEmpty, value.unicodeScalars.count <= limit, !value.contains("@"),
               value.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else { return nil }
@@ -40,7 +57,7 @@ public struct ProviderPlan: Codable, Equatable, Sendable {
         let labels = ["promax": "Pro 500", "pro": "Pro 200", "prolite": "Pro 100", "plus": "Plus", "free": "Free"]
         return Self(key: "codex:" + selected, source: ratePlan == nil ? "account_read" : "rate_limit_snapshot",
             label: labels[selected], mismatch: ratePlan != nil && accountPlan != nil && ratePlan != accountPlan ? "rate_limit_account_plan_mismatch" : nil,
-            providerAccountKey: accountKey(rateLimits["accountId"]) ?? accountKey(account?["userId"]))
+            providerAccountKey: codexAccountKey(rateLimits: rateLimits, account: account))
     }
     public static func needsClaudeTier(subscriptionType: String?, windows: [BackendHealth.QuotaSnapshot.Window]) -> Bool {
         guard let type = subscriptionType, ["max", "team", "enterprise"].contains(type) else { return false }

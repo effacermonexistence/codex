@@ -38,10 +38,11 @@ public struct BackendHealth: Codable, Equatable, Sendable {
         public let source: Source
         public let windows: [Window]
         public var plan: ProviderPlan? = nil
+        public var providerAccountKey: String? = nil
         public var ordinaryUsageAllowed: Bool? = nil
-        public init(accountID: String, observedAt: Date, source: Source, windows: [Window], plan: ProviderPlan? = nil, ordinaryUsageAllowed: Bool? = nil) {
+        public init(accountID: String, observedAt: Date, source: Source, windows: [Window], plan: ProviderPlan? = nil, ordinaryUsageAllowed: Bool? = nil, providerAccountKey: String? = nil) {
             self.accountID = accountID; self.observedAt = observedAt; self.source = source; self.windows = windows
-            self.plan = plan; self.ordinaryUsageAllowed = ordinaryUsageAllowed
+            self.plan = plan; self.ordinaryUsageAllowed = ordinaryUsageAllowed; self.providerAccountKey = providerAccountKey
         }
         public static let maximumAge: TimeInterval = 120
         /// An observation kept after a failed refresh (2026-10-19: Anthropic's
@@ -286,7 +287,8 @@ public struct BackendHealth: Codable, Equatable, Sendable {
             let allowed = body["ordinaryUsageAllowed"] as? NSNumber
             return Self(accountID: accountID, observedAt: observedAt, source: .codexNative, windows: windows,
                 plan: ProviderPlan.codex(rateLimits: body, account: account),
-                ordinaryUsageAllowed: allowed.flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? $0.boolValue : nil })
+                ordinaryUsageAllowed: allowed.flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? $0.boolValue : nil },
+                providerAccountKey: ProviderPlan.codexAccountKey(rateLimits: body, account: account))
         }
     }
     /// The latest native quota metadata attempt: what happened, when, and
@@ -420,7 +422,7 @@ public struct BackendHealth: Codable, Equatable, Sendable {
                                supersededAt: [String: Date] = [:], now: Date = Date()) -> BackendHealth {
         func retain(_ current: Backend, _ prior: Backend?, provider: String, markExhausted: Bool) -> Backend {
             guard current.quota == nil, let account = accountIDs[provider], let quota = prior?.quota,
-                  provider != "codex" || current.providerAccountKey == nil || current.providerAccountKey == quota.plan?.providerAccountKey,
+                  provider != "codex" || !ProviderPlan.codexIdentityConflict(current.providerAccountKey, quota.providerAccountKey ?? quota.plan?.providerAccountKey),
                   supersededAt[provider].map({ quota.observedAt > $0 }) ?? true,
                   ![.loggedOut, .missing, .disabled].contains(current.state),
                   let remaining = quota.observedRemaining(accountID: account, now: now) else { return current }

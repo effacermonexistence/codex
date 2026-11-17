@@ -908,12 +908,12 @@ export function regimeHeadroom(regime, real = null, at = null) {
     const spec = regime[pool];
     if (spec?.from === 'pools') {
       if (!real?.pools?.[pool]) throw new Error('regime ' + regime.name + ' needs the real pools file for ' + pool);
-      pools[pool] = real.pools[pool];
+      pools[pool] = {...real.pools[pool], ...(spec.plan ? {plan: spec.plan} : {})};
     } else if (spec?.from === 'open_codex_account') {
       const open = (real?.sources?.codex?.account_weeks ?? []).filter(w => w.open_at_now && w.window_minutes === 10080)
         .sort((a, b) => a.last_used_percent - b.last_used_percent)[0];
       if (!open) throw new Error('regime ' + regime.name + ': no open Codex account-week in the pools file');
-      pools[pool] = {observed_at_ms: now, valid_until_ms: now + 600000,
+      pools[pool] = {observed_at_ms: now, valid_until_ms: now + 600000, ...(spec.plan ? {plan: spec.plan} : {}),
         windows: [{used_percent: open.last_used_percent, resets_at_ms: Date.parse(open.resets_at), window_minutes: 10080}]};
     } else if (spec && Number.isFinite(spec.used_percent) && Number.isFinite(spec.ttr)) {
       pools[pool] = {observed_at_ms: now, valid_until_ms: now + 600000, ...(spec.plan ? {plan: spec.plan} : {}),

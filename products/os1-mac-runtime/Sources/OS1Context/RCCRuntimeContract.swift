@@ -639,7 +639,7 @@ public enum RCCRuntimeContract {
         }
         /// An exact provider model name (no alias is ever guessed).
         public static func validModel(_ model: String) -> Bool {
-            model.range(of: #"^[a-z0-9][a-z0-9._-]{0,127}\\z"#, options: .regularExpression) != nil
+            model.range(of: #"^[a-z0-9][a-z0-9._-]{0,127}\z"#, options: .regularExpression) != nil
         }
         static func validRows(_ lists: [String: [Entry]]) -> Bool {
             Set(lists.keys) == Set(CapabilityRoutes.pools) && lists.values.allSatisfy { rows in

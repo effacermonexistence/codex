@@ -4,9 +4,21 @@ import OS1Context
 /// Fixtures only: never consult a real Claude home or credential store.
 func runProviderPlanFixtures() throws {
     var count = 0
-    func check(_ value: @autoclosure () -> Bool, _ message: String) {
-        precondition(value(), "Provider plan: " + message); count += 1
+    struct FixtureFailure: Error { let message: String }
+    func check(_ value: @autoclosure () -> Bool, _ message: String) throws {
+        guard value() else { throw FixtureFailure(message: "Provider plan: " + message) }
+        count += 1
     }
+    func require<T>(_ value: T?, _ message: String) throws -> T {
+        guard let value else { throw FixtureFailure(message: message) }
+        return value
+    }
+    try check(RCCRuntimeContract.CapabilityRoutes.validModel("gpt-6.1-sol"), "valid model")
+    try check(!RCCRuntimeContract.CapabilityRoutes.validModel("gpt-6.1-sol\n"), "newline rejected")
+    try check(!RCCRuntimeContract.CapabilityRoutes.validModel("Bad"), "uppercase rejected")
+    try check(!RCCRuntimeContract.CapabilityRoutes.validModel(String(repeating: "a", count: 129)), "129 characters rejected")
+    _ = ModelCapabilityTable.compiled // regression: used to trap via try! decode
+
     typealias Q = BackendHealth.QuotaSnapshot
     let now = Date(timeIntervalSince1970: 1_794_916_800)
     let reset = now.addingTimeInterval(86_400)
@@ -15,88 +27,126 @@ func runProviderPlanFixtures() throws {
     var body: [String: Any] = ["rateLimitsByLimitId": ["codex": ["planType": "promax", "primary": window]],
         "rateLimits": ["limitId": "codex", "planType": "plus", "primary": window], "accountId": "fixture-account", "ordinaryUsageAllowed": false]
     let q = Q.codexRateLimits(body, accountID: "fixture", models: [], observedAt: now, account: account)!
-    check(q.plan?.key == "codex:promax" && q.plan?.source == "rate_limit_snapshot", "rate limit precedence")
-    check(q.plan?.mismatch != nil, "mismatch recorded")
-    check(q.ordinaryUsageAllowed == false, "ordinary gate parsed")
-    check(q.plan?.providerAccountKey?.count == 16 && q.plan?.providerAccountKey == ProviderPlan.accountKey("fixture-account"), "only hashed id")
+    try check(q.plan?.key == "codex:promax" && q.plan?.source == "rate_limit_snapshot", "rate limit precedence")
+    try check(q.plan?.mismatch != nil, "mismatch recorded")
+    try check(q.ordinaryUsageAllowed == false, "ordinary gate parsed")
+    try check(q.providerAccountKey?.count == 21 && q.providerAccountKey == q.plan?.providerAccountKey && q.providerAccountKey == ProviderPlan.codexAccountKey(rateLimits: body, account: account), "only typed hashed id")
     body.removeValue(forKey: "rateLimitsByLimitId")
-    check(ProviderPlan.codex(rateLimits: body, account: account)?.key == "codex:plus", "single snapshot fallback")
+    try check(ProviderPlan.codex(rateLimits: body, account: account)?.key == "codex:plus", "single snapshot fallback")
     body.removeValue(forKey: "rateLimits")
-    check(ProviderPlan.codex(rateLimits: body, account: account)?.source == "account_read", "account fallback")
+    try check(ProviderPlan.codex(rateLimits: body, account: account)?.source == "account_read", "account fallback")
     for value in ["unknown", "garbage"] {
-        check(ProviderPlan.codex(rateLimits: ["rateLimits": ["limitId": "codex", "planType": value]]) == nil, "unknown and garbage nil")
+        try check(ProviderPlan.codex(rateLimits: ["rateLimits": ["limitId": "codex", "planType": value]]) == nil, "unknown and garbage nil")
     }
-    check(ProviderPlan.codexPlanTypes.count == 20, "installed enum count")
+    try check(ProviderPlan.codexPlanTypes.count == 20, "installed enum count")
     let weekly = Q.Window(bucket: "weekly_all", usedPercent: 10, resetsAt: reset)
     let session = Q.Window(bucket: "session", usedPercent: 20, resetsAt: reset)
-    check(ProviderPlan.claude(subscriptionType: "max", windows: [weekly])?.key == "claude:max:no_session", "Ultra shape")
-    check(ProviderPlan.claude(subscriptionType: "max", windows: [weekly, session])?.key == "claude:max:unknown", "ambiguous max")
-    check(!ProviderPlan.needsClaudeTier(subscriptionType: "pro", windows: [session]), "no read for Pro")
-    check(!ProviderPlan.needsClaudeTier(subscriptionType: "max", windows: [weekly]), "no read for verified Ultra")
+    try check(ProviderPlan.claude(subscriptionType: "max", windows: [weekly])?.key == "claude:max:no_session", "Ultra shape")
+    try check(ProviderPlan.claude(subscriptionType: "max", windows: [weekly, session])?.key == "claude:max:unknown", "ambiguous max")
+    try check(!ProviderPlan.needsClaudeTier(subscriptionType: "pro", windows: [session]), "no read for Pro")
+    try check(!ProviderPlan.needsClaudeTier(subscriptionType: "max", windows: [weekly]), "no read for verified Ultra")
     let iso = ISO8601DateFormatter().string(from: reset)
     var usage: [String: Any] = ["rate_limits_available": true, "subscription_type": "max", "rate_limits": [
         "limits": [["kind":"weekly_all", "percent":10, "severity":"none", "is_active":true, "resets_at":iso],
                    ["kind":"weekly_scoped", "percent":20, "severity":"none", "is_active":true, "resets_at":iso, "scope":["model":["display_name":"Fable"]]]],
         "weekly_scoped_shares": [["limit_index":1,"allowance_percent_of_weekly":50], ["limit_index":0,"allowance_percent_of_weekly":50], ["limit_index":1,"allowance_percent_of_weekly":-1]]]]
     let claude = Q.claudeUsage(usage, accountID: "fixture", observedAt: now)!
-    check(claude.windows[1].shareOfWeekly == 0.5 && claude.windows[0].shareOfWeekly == nil, "shares map only to scoped index; malformed ignored")
+    try check(claude.windows[1].shareOfWeekly == 0.5 && claude.windows[0].shareOfWeekly == nil, "shares map only to scoped index; malformed ignored")
     usage["subscription_type"] = NSNull()
-    check(Q.claudeUsage(usage, accountID: "fixture", observedAt: now)?.plan == nil, "null subscription survives")
+    try check(Q.claudeUsage(usage, accountID: "fixture", observedAt: now)?.plan == nil, "null subscription survives")
 
-    // All reader fixture files are created in the repository, not the real home.
-    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent(".provider-plan-fixture-" + UUID().uuidString)
+    // Throwing checks unwind defer; fixtures never write into source or a real home.
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("os1-provider-plan-fixture-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let file = root.appendingPathComponent(".claude.json")
-    check(ClaudePlanTier.read(configDirectory: root.path) == nil, "missing config")
+    try check(ClaudePlanTier.read(configDirectory: root.path) == nil, "missing config")
     let allowed: [String: Any] = ["organizationRateLimitTier":"default_claude_max_20x", "userRateLimitTier":"default", "seatTier":"premium",
         "planDisplayName":"Ultra", "organizationType":"claude_max", "billingType":"subscription", "hasExtraUsageEnabled":false]
     var decoys = allowed; decoys["emailAddress"] = "fixture@invalid"; decoys["accountUuid"] = "not-an-id"
     try JSONSerialization.data(withJSONObject: ["oauthAccount": decoys, "primaryApiKey":"DECOY-NOT-A-KEY", "projects":["fixture":["history":["DECOY"]]]]).write(to: file)
-    let tier = ClaudePlanTier.read(configDirectory: root.path)!
-    check(Set(Mirror(reflecting: tier).children.compactMap(\.label)) == Set(ClaudePlanTier.allowedKeys), "exact seven-field projection")
-    check(tier.organizationRateLimitTier == "default_claude_max_20x" && tier.hasExtraUsageEnabled == false, "allowlisted values")
-    check(ProviderPlan.claude(subscriptionType: "max", tier: tier, windows: [weekly, session])?.mismatch == "session_window_present", "20x with session mismatch")
+    let tier = try require(ClaudePlanTier.read(configDirectory: root.path), "allowlisted fixture must read")
+    try check(Set(Mirror(reflecting: tier).children.compactMap(\.label)) == Set(ClaudePlanTier.allowedKeys), "exact seven-field projection")
+    try check(tier.organizationRateLimitTier == "default_claude_max_20x" && tier.hasExtraUsageEnabled == false, "allowlisted values")
+    try check(ProviderPlan.claude(subscriptionType: "max", tier: tier, windows: [weekly, session])?.mismatch == "session_window_present", "20x with session mismatch")
     try FileManager.default.removeItem(at: file)
     let target = root.appendingPathComponent("fixture.json")
-    try Data("{}".utf8).write(to: target)
-    try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
-    check(ClaudePlanTier.read(configDirectory: root.path) == nil, "no symlink")
+    let validTier = Data(#"{"oauthAccount":{"organizationRateLimitTier":"default_claude_max_20x"}}"#.utf8)
+    try validTier.write(to: file)
+    try check(ClaudePlanTier.read(configDirectory: root.path)?.organizationRateLimitTier == "default_claude_max_20x", "regular-file positive control")
     try FileManager.default.removeItem(at: file)
-    try Data(repeating: 32, count: 4 * 1024 * 1024 + 1).write(to: file)
-    check(ClaudePlanTier.read(configDirectory: root.path) == nil, "4 MiB cap")
+    try validTier.write(to: target)
+    try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
+    try check(ClaudePlanTier.read(configDirectory: root.path) == nil, "no symlink")
+    try FileManager.default.removeItem(at: file)
+    let cap = 4 * 1024 * 1024
+    var padded = Data(validTier.dropLast())
+    padded.append(Data(repeating: 32, count: cap - validTier.count))
+    padded.append(Data("}".utf8))
+    try padded.write(to: file)
+    try check(ClaudePlanTier.read(configDirectory: root.path)?.organizationRateLimitTier == "default_claude_max_20x", "valid JSON at 4 MiB accepted")
+    padded.insert(32, at: padded.count - 1) // legal whitespace inside the object
+    _ = try JSONSerialization.jsonObject(with: padded)
+    try padded.write(to: file)
+    try check(ClaudePlanTier.read(configDirectory: root.path) == nil, "4 MiB cap")
 
     var scoped = q
-    scoped.plan = ProviderPlan(key: "codex:promax", source: "rate_limit_snapshot", label: "Pro 500", providerAccountKey: ProviderPlan.accountKey("old"))
+    scoped.plan = ProviderPlan(key: "codex:promax", source: "rate_limit_snapshot", label: "Pro 500", providerAccountKey: ProviderPlan.codexAccountKey(rateLimits: ["accountId":"old"], account: nil))
     let snap = Q(accountID: "fixture", observedAt: now, source: .codexNative,
         windows: [.init(bucket: "codex.primary", usedPercent: 13, resetsAt: reset, windowMinutes: 10080),
                   .init(bucket: "sol.primary", usedPercent: 40, resetsAt: reset, model: "gpt-6.1-sol", windowMinutes: 300)], plan: scoped.plan)
-    let pools = RoutingLaw.poolStates(codex: snap, claude: nil, accountIDs: ["codex":"fixture"], models: ["codex":["gpt-6.1-sol","gpt-6-astra"]], accountLabels: ["codex":"Fixture account"], now: now)!
-    check(pools["openai_codex"]?.windows[1].appliesTo == ["gpt-6.1-sol"], "exact slug scope")
-    check(pools["openai_codex"]?.plan == "codex:promax" && pools["openai_codex"]?.planSource == "rate_limit_snapshot" && pools["openai_codex"]?.planLabel == "Pro 500" && pools["openai_codex"]?.accountLabel == "Fixture account", "plan/source/label travel")
+    let pools = try require(RoutingLaw.poolStates(codex: snap, claude: nil, accountIDs: ["codex":"fixture"], models: ["codex":["gpt-6.1-sol","gpt-6-astra"]], accountLabels: ["codex":"Fixture account"], now: now), "routing pools")
+    try check(pools["openai_codex"]?.windows[1].appliesTo == ["gpt-6.1-sol"], "exact slug scope")
+    try check(pools["openai_codex"]?.plan == "codex:promax" && pools["openai_codex"]?.planSource == "rate_limit_snapshot" && pools["openai_codex"]?.planLabel == "Pro 500" && pools["openai_codex"]?.accountLabel == "Fixture account", "plan/source/label travel")
     let encoded = try JSONEncoder().encode(pools)
-    check(!String(decoding: encoded, as: UTF8.self).contains("account_id"), "no account id on wire")
+    try check(!String(decoding: encoded, as: UTF8.self).contains("account_id"), "no account id on wire")
     let many = Q(accountID: "fixture", observedAt: now, source: .codexNative, windows: (0..<30).map { .init(bucket:"b\($0)",usedPercent:10,resetsAt:reset,windowMinutes:10080) })
-    check(RoutingLaw.poolStates(codex: many, claude: nil, accountIDs:["codex":"fixture"],now:now)?["openai_codex"]?.windows.count == 16, "16-window cap")
+    try check(RoutingLaw.poolStates(codex: many, claude: nil, accountIDs:["codex":"fixture"],now:now)?["openai_codex"]?.windows.count == 16, "16-window cap")
+    scoped.providerAccountKey = scoped.plan?.providerAccountKey
     var prior = BackendHealth.Backend(state: .usable); prior.quota = scoped
-    var current = BackendHealth.Backend(state: .usable); current.providerAccountKey = ProviderPlan.accountKey("new")
+    var current = BackendHealth.Backend(state: .usable); current.providerAccountKey = ProviderPlan.codexAccountKey(rateLimits: ["accountId":"new"], account: nil)
     let retained = BackendHealth(claude: .init(state:.missing),codex:current,checkedAt:now).retainingQuota(
         from: BackendHealth(claude:.init(state:.missing),codex:prior,checkedAt:now),accountIDs:["codex":"fixture"],now:now)
-    check(retained.codex.quota == nil, "changed provider account invalidates retained quota")
+    try check(retained.codex.quota == nil, "changed provider account invalidates retained quota")
+    func retains(_ snapshot: Q, _ key: String?, accountID: String = "fixture") -> Bool {
+        var p = BackendHealth.Backend(state: .usable); p.quota = snapshot
+        var c = BackendHealth.Backend(state: .usable); c.providerAccountKey = key
+        return BackendHealth(claude: .init(state: .missing), codex: c, checkedAt: now).retainingQuota(
+            from: BackendHealth(claude: .init(state: .missing), codex: p, checkedAt: now),
+            accountIDs: ["codex": accountID], now: now).codex.quota != nil
+    }
+    try check(retains(q, q.providerAccountKey), "same account-key snapshot retained")
+    let failedReadKey = ProviderPlan.codexAccountKey(rateLimits: nil, account: account)
+    try check(retains(q, failedReadKey), "account-key snapshot survives user-key failed refresh")
+    var userBody = body; userBody.removeValue(forKey: "accountId")
+    userBody["rateLimits"] = ["limitId": "codex", "primary": window]
+    let userSnapshot = try require(Q.codexRateLimits(userBody, accountID: "fixture", models: [], observedAt: now, account: account), "user-key quota")
+    try check(retains(userSnapshot, failedReadKey), "user-key snapshot survives failed refresh")
+    try check(!retains(userSnapshot, ProviderPlan.codexAccountKey(rateLimits: nil, account: ["userId": "other"])), "different user key drops quota")
+    let nilPlan = try require(Q.codexRateLimits(userBody, accountID: "fixture", models: [], observedAt: now,
+        account: ["userId": "fixture-user"]), "plan-nil quota")
+    try check(nilPlan.plan == nil && nilPlan.providerAccountKey == failedReadKey && retains(nilPlan, failedReadKey), "plan-nil snapshot retains typed key")
+    let nilPlanRoundtrip = try JSONDecoder().decode(Q.self, from: JSONEncoder().encode(nilPlan))
+    try check(nilPlanRoundtrip.plan == nil && nilPlanRoundtrip.providerAccountKey == failedReadKey, "plan-nil key persists in snapshot JSON")
+    var oldSnapshot = nilPlan; oldSnapshot.providerAccountKey = nil
+    try check(retains(oldSnapshot, failedReadKey), "old unkeyed snapshot survives failed refresh")
+    try check(!retains(q, failedReadKey, accountID: "different-home"), "cross-kind comparison preserves accountID guard")
+    let keyJSON = String(decoding: try JSONEncoder().encode(q), as: UTF8.self)
+    try check(!keyJSON.contains("fixture-account") && !keyJSON.contains("fixture-user"), "raw provider identifiers never serialized")
     let store = ClaudeQuotaStore(accountID:"fixture",snapshot:claude)
     let storeURL = root.appendingPathComponent("quota.json")
     try store.save(to:storeURL)
-    check(ClaudeQuotaStore.load(from:storeURL) == store, "store roundtrip with plan")
-    var old = try JSONSerialization.jsonObject(with: JSONEncoder().encode(claude)) as! [String: Any]
-    old.removeValue(forKey:"plan");old.removeValue(forKey:"ordinaryUsageAllowed")
-    old["windows"] = (old["windows"] as! [[String: Any]]).map { window in
+    try check(ClaudeQuotaStore.load(from:storeURL) == store, "store roundtrip with plan")
+    var old = try require(JSONSerialization.jsonObject(with: JSONEncoder().encode(claude)) as? [String: Any], "old snapshot object")
+    old.removeValue(forKey:"plan");old.removeValue(forKey:"ordinaryUsageAllowed");old.removeValue(forKey:"providerAccountKey")
+    old["windows"] = (try require(old["windows"] as? [[String: Any]], "old snapshot windows")).map { window in
         var oldWindow = window; oldWindow.removeValue(forKey: "shareOfWeekly"); return oldWindow
     }
     let oldDecoded = try JSONDecoder().decode(Q.self,from:JSONSerialization.data(withJSONObject:old))
-    check(oldDecoded.plan == nil && oldDecoded.ordinaryUsageAllowed == nil, "old snapshot decodes")
+    try check(oldDecoded.plan == nil && oldDecoded.ordinaryUsageAllowed == nil && oldDecoded.providerAccountKey == nil, "old snapshot decodes")
     let oldStore = ClaudeQuotaStore(accountID:"fixture",snapshot:oldDecoded)
-    try oldStore.save(to:storeURL);check(ClaudeQuotaStore.load(from:storeURL)?.snapshot?.plan == nil,"old store decodes")
-    var bad = pools["openai_codex"]!;bad.plan = "bad";check(!bad.valid,"bad plan rejected")
-    bad = pools["openai_codex"]!;bad.accountLabel = "bad@label";check(!bad.valid,"bad label rejected")
+    try oldStore.save(to:storeURL);try check(ClaudeQuotaStore.load(from:storeURL)?.snapshot?.plan == nil,"old store decodes")
+    var bad = try require(pools["openai_codex"], "Codex pool");bad.plan = "bad";try check(!bad.valid,"bad plan rejected")
+    bad = try require(pools["openai_codex"], "Codex pool");bad.accountLabel = "bad@label";try check(!bad.valid,"bad label rejected")
     print("ProviderPlan fixtures: \(count) passed")
 }

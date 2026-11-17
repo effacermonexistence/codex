@@ -25,7 +25,7 @@ import {ROUTING_LAW_TABLE_SHA256, ROUTING_POLICIES, routingLawTable, lawFamily, 
   lawLocalEvidence, lawReaderHypotheses, lawToolDeficit, lawReferenceSuccess, lawSmallTalkReading, lawReadEvidence, lawReadJudged, lawScreenPriorMean, lawIsReference, lawReferenceAnchorOutcome, openRoutingLedger, lawDeterministicCheck, lawDeterministicVerifier, lawDetPFail, lawDetClassPFail, lawScreenPFail, lawScreenOutcome, lawDeterministicFindings,
   hostContextFingerprint, lawSmallTalkScope, catalogProbesDeferred} from '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs';
 import {canonical, compileAdmission, compileCapability, compileSkills, compileFamilies, compilePFail, compileTable, compileTau, tauOfUnit,
-  readInputs, snapshotLedger, compileKappa, groupOf, snapshotQuota,
+  readInputs, snapshotLedger, compileKappa, groupOf, snapshotQuota, validateIdentityCostBasis,
   compileDeterministicVerifiers, validateDeterministicVerifier, snapshotDetOutcomes} from '../routing-law-table.mjs';
 import {auditDeliveryPolicy} from '../route-replay.mjs';
 
@@ -3903,7 +3903,9 @@ test('K-T1 every legacy cell × shape × state is build 450 identity at 1e-9 rel
   const states = [null, kPool(null, [kWindow(10080, 50)]), kPool(null, [kWindow(10080, 95, .4)]),
     kPool(null, [kWindow(10080, 20, .1)]), kPool(null, [kWindow(10080, 90)], {valid_until_ms: K_NOW - 1}),
     kPool(null, [kWindow(10080, 100)]), kPool(null, [kWindow(10080, 99, -1)]),
-    kPool(null, [kWindow(10080, 50), kWindow(10080, 80, .9, {applies_to: ['claude-fable-5-1'], scope_label: 'Fable'})])];
+    kPool(null, [kWindow(10080, 50), kWindow(10080, 80, .9, {applies_to: ['claude-fable-5-1'], scope_label: 'Fable'})]),
+    kPool(null, [kWindow(10080, 80, .9, {applies_to: ['claude-fable-5-1']})]),
+    kPool(null, [kWindow(10080, 90, -1), kWindow(300, 80, .9, {applies_to: ['gpt-6.1-sol']})])];
   for (const [key, old] of Object.entries(LEGACY_Q.quota)) for (const shape of ['answer','agentic','verify','repair','det_repair']) {
     const cell = TABLE.quota[key], candidate = kCandidate(cell.model, cell.pool);
     for (const state of states) for (const remaining of [null, .6, 0]) {
@@ -4071,4 +4073,200 @@ test('scoped binding receipt appends its window even without a scope label',()=>
     {used_percent:90,resets_at_ms:at+302400000,window_minutes:10080,bucket:'weekly_scoped',applies_to:['claude-fable-5-1']} ]}};
   const result=routeOf(q.request,c);
   assert.ok(result.law.candidates.every(row=>row.length===6&&row[5]==='weekly_scoped'));
+});
+
+
+test('fix1 compiler refuses refreshed Codex fits missing movement or solo evidence', () => {
+  const input = structuredClone(K_INPUT);
+  input.sources[K_POLICY.kappa_fit_checks.source] = 'f'.repeat(64);
+  assert.throws(() => compileKappa(input, K_POLICY), /missing movement points/);
+  for (const m of input.measured) {
+    const checked = K_POLICY.kappa_fit_checks.cells[`${m.plan}|${m.group}|${m.window}`];
+    if (checked) m.points = checked.points;
+  }
+  assert.throws(() => compileKappa(input, K_POLICY), /missing solo_check/);
+  for (const m of input.measured) {
+    const checked = K_POLICY.kappa_fit_checks.cells[`${m.plan}|${m.group}|${m.window}`];
+    if (checked) m.solo_check = checked.solo_check;
+  }
+  assert.deepEqual(compileKappa(input, K_POLICY), GOLD_K);
+  input.measured.find(m => m.plan === 'codex:promax').solo_check = {n_turns: 14, ratio: 3};
+  assert.equal(compileKappa(input, K_POLICY).plans['codex:promax'].windows['all/10080'].sol.basis, 'measured_thin');
+});
+
+test('fix1 scoped-only block windows preserve no-state pricing in legacy and calibrated plans', () => {
+  for (const plan of [null, 'codex:promax']) {
+    const scoped = kPool(plan, [kWindow(300, 80, .8, {applies_to: ['gpt-6.1-sol']})]);
+    const c = kCandidate('gpt-6.1-sol');
+    for (const remaining of [null, .6, 0]) {
+      const a = lawRowRate(kCatalog({openai_codex: scoped}), TABLE, c, K_NOW, remaining);
+      const b = lawRowRate(kCatalog({openai_codex: kPool(plan, [])}), TABLE, c, K_NOW, remaining);
+      assert.equal(a.rate, b.rate);
+      assert.deepEqual(a.block_only, ['model/300']);
+    }
+    scoped.windows[0].used_percent = 100;
+    assert.equal(lawRowRate(kCatalog({openai_codex: scoped}), TABLE, c, K_NOW).rate, Infinity);
+  }
+});
+
+test('fix1 K-T13 lawPoolPrice directly ignores scoped scarcity and exhaustion', () => {
+  for (const used of [90, 100]) {
+    const c = kCatalog({anthropic_shared: kPool(null, [kWindow(10080, 50),
+      kWindow(10080, used, .9, {applies_to: ['claude-fable-5-1']})])});
+    assert.equal(lawPoolPrice(c, 'anthropic_shared', K_NOW).price, 1);
+    c.routing_law.pools.anthropic_shared.windows.shift();
+    assert.equal(lawPoolPrice(c, 'anthropic_shared', K_NOW, .5).price, 2);
+  }
+});
+
+test('fix1 R7 lawRowRate derives a reported scoped share, never legacy', () => {
+  const windows = [kWindow(10080, 10, .5), kWindow(300, 90, .8,
+    {bucket: 'sol.primary', applies_to: ['gpt-6.1-sol'], share_of_weekly: .5})];
+  const rate = lawRowRate(kCatalog({openai_codex: kPool('codex:promax', windows)}), TABLE, kCandidate('gpt-6.1-sol'), K_NOW);
+  assert.equal(rate.binding.bucket, 'sol.primary');
+  assert.equal(rate.binding.kappa, .3411 / .5);
+  assert.equal(rate.binding.kappa_basis, 'derived_weekly_share:0.5');
+  assert.ok(Math.abs(rate.rate - .3411 / .5 * 8) < 1e-10);
+  const legacy = lawRowRate(kCatalog({openai_codex: kPool(null, windows)}), TABLE, kCandidate('gpt-6.1-sol'), K_NOW);
+  assert.equal(legacy.binding.kappa, .2839);
+  assert.ok(legacy.block_only.includes('sol.primary'));
+});
+
+function fix1Routed(pools, onlyPool = null) {
+  const q = question(3), c = lawOf(q);
+  if (onlyPool) c.candidates = c.candidates.filter(x => x.quota_pool === onlyPool);
+  const at = clockOf(c), delta = at - K_NOW;
+  c.routing_law.pools = Object.fromEntries(Object.entries(pools).map(([pool, s]) => [pool,
+    {...s, observed_at_ms: s.observed_at_ms + delta, valid_until_ms: s.valid_until_ms + delta,
+      windows: s.windows.map(w => ({...w, resets_at_ms: w.resets_at_ms + delta}))}]));
+  return routeOf(q.request, c);
+}
+
+test('fix1 K-T2 ROUTED receipt names the actual Plus binding window', () => {
+  for (const [short, week, bucket] of [[90, 10, 'five_hour'], [10, 95, 'weekly']]) {
+    const r = fix1Routed({openai_codex: kPool('codex:plus', [kWindow(300, short, .8, {bucket: 'five_hour'}),
+      kWindow(10080, week, short === 90 ? 6/7 : 3/7, {bucket: 'weekly'})])}, 'openai_codex');
+    assert.equal(r.kind, 'law');
+    assert.equal(r.law.argmin_quota.window, bucket);
+  }
+});
+
+test('fix1 K-T7 ROUTED unpriced rows are never pool_exhausted', () => {
+  for (const [plan, model, pool, basis, minutes] of [
+    ['codex:go', 'gpt-6-astra', 'openai_codex', 'plan_uncalibrated', 10080],
+    ['codex:self_serve_business_usage_based', 'gpt-6-astra', 'openai_codex', 'no_included_allowance', 10080],
+    ['codex:free', 'gpt-6-astra', 'openai_codex', 'no_priced_window', 43200],
+    ['claude:pro:*', 'claude-fable-5-1', 'anthropic_shared', 'plan_gated_model', 10080]]) {
+    const r = fix1Routed({[pool]: kPool(plan, [kWindow(minutes, 10)])});
+    assert.equal(r.kind, 'law');
+    const all = r.law.candidates.filter(([key]) => key.includes(':' + model + '@'));
+    assert.ok(all.every(row => row[4] !== 'pool_exhausted'));
+    const rows = all.filter(row => row[4] !== 'no_evidence');
+    assert.ok(rows.length > 0);
+    for (const row of rows) {
+      assert.equal(row[4], 'unpriced');
+      assert.equal(r.law.quota_exclusions[row[0]], basis);
+    }
+  }
+});
+
+test('fix1 K-T8 ROUTED unknown plan receipts retain legacy numbers', () => {
+  for (const [pool, plan] of [['openai_codex', null], ['openai_codex', 'codex:unknown'],
+    ['anthropic_shared', 'claude:max:unknown']]) {
+    const r = fix1Routed({[pool]: kPool(plan, [kWindow(10080, 50)])}, pool);
+    const legacy = fix1Routed({[pool]: kPool(null, [kWindow(10080, 50)])}, pool);
+    assert.equal(r.kind, 'law');
+    assert.equal(r.route, legacy.route);
+    assert.equal(r.law.eq, legacy.law.eq);
+    assert.equal(r.law.argmin_quota.rate, legacy.law.argmin_quota.rate);
+    assert.equal(r.law.rates[pool].legacy, true);
+  }
+  // S5/K-T10 reject null-valued and wrong-prefix wire plans. D5's helper
+  // still resolves them defensively; do not weaken the transport validator.
+  for (const plan of [null, 'codex:promax']) {
+    const pools = {anthropic_shared: {...kPool(null, [kWindow(10080, 50)]), plan}};
+    assert.equal(validLawPools(pools), false);
+    const rate = lawRowRate(kCatalog(pools), TABLE, kCandidate('claude-opus-5-5', 'anthropic_shared'), K_NOW);
+    assert.equal(rate.rate, .0362);
+  }
+});
+
+test('fix1 replay carries regime plans in both real-source branches without mutating input', () => {
+  const real = {generated_at: new Date(K_NOW).toISOString(), pools: {
+    anthropic_shared: kPool(null, [kWindow(10080, 10)]), openai_codex: kPool(null, [kWindow(10080, 10)])},
+    sources: {codex: {account_weeks: [{open_at_now: true, window_minutes: 10080, last_used_percent: 13,
+      resets_at: new Date(K_NOW + 604800000).toISOString()}]}}};
+  const before = structuredClone(real);
+  for (const from of ['pools', 'open_codex_account']) {
+    const h = regimeHeadroom({name: 'fixture', openai_codex: {from, plan: 'codex:promax'},
+      anthropic_shared: {from: 'pools', plan: 'claude:max:no_session'}}, real);
+    assert.equal(h.pools.openai_codex.plan, 'codex:promax');
+    assert.equal(h.pools.anthropic_shared.plan, 'claude:max:no_session');
+  }
+  assert.deepEqual(real, before);
+});
+
+test('fix1 legacy reference fallback keeps build-450 ungrouped model eligibility', () => {
+  const q = question(3), c = lawOf(q);
+  c.candidates = c.candidates.filter(row => row.model === 'gpt-6-astra').map(row => ({...row, model: 'gpt-5.5'}));
+  c.model_tiers['gpt-5.5'] = 'frontier';
+  c.native_reference_efforts.codex['gpt-5.5'] = c.native_reference_efforts.codex['gpt-6-astra'];
+  const at = clockOf(c);
+  c.routing_law.pools = {openai_codex: {observed_at_ms: at, valid_until_ms: at + 600000,
+    windows: [{window_minutes: 10080, resets_at_ms: at + 302400000, used_percent: 50}]}};
+  const r = routeOf(q.request, c);
+  assert.match(r.route, /^codex:gpt-5\.5@/);
+  assert.ok(r.law);
+  assert.equal(r.law.argmin, null); // reference serve, not invented priced admission
+  c.routing_law.pools.openai_codex.windows.push({window_minutes: 300, resets_at_ms: at + 100000,
+    used_percent: 100, applies_to: ['gpt-5.5']});
+  assert.throws(() => routeOf(q.request, c), /no_dispatchable_candidate/, 'ungrouped fallback still respects scoped exhaustion');
+  c.routing_law.pools.openai_codex.windows.pop();
+  c.routing_law.pools.openai_codex.ordinary_usage_allowed = false;
+  assert.throws(() => routeOf(q.request, c), /no_dispatchable_candidate/);
+});
+
+test('fix1 snapshot uses model_groups for every conversion and has a strict independent dollar-basis audit', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'os1-snapshot-cost-'));
+  try {
+    writeFileSync(join(dir, 'claude_turns.csv'), 'ent,calls_total,weekly_pct,effort,model,output,cost_total,input,cache_write,cache_read\n');
+    writeFileSync(join(dir, 'codex_turns.csv'), 'src,cls,calls,pro_weekly_pct,model,effort,output,cost,uncached,cached\n' +
+      'token_usage_record,owner_manual,16,0.2839,gpt-daybreak-blue-latest,high,10,1,10,0\n');
+    writeFileSync(join(dir, 'calibration.json'), '{}');
+    const prices = Buffer.from(JSON.stringify({models: {'gpt-daybreak-blue-latest': {input: 50000, cached_input: 0, output: 50000}}}));
+    const a = snapshotQuota(dir, prices, K_POLICY), b = snapshotQuota(dir, prices, K_POLICY);
+    assert.deepEqual(a, b);
+    assert.equal(a.cells[0].identity_cost_median, 1);
+    assert.equal(a.cells[0].legacy_projection_cost_median, 1, 'Daybreak uses explicit sol group, not regex luna');
+    assert.equal(validateIdentityCostBasis(a), true);
+    const bad = structuredClone(a); bad.cells[0].identity_cost_median *= 1.00001;
+    assert.throws(() => validateIdentityCostBasis(bad), /differs from measured cost basis/);
+  } finally { rmSync(dir, {recursive: true, force: true}); }
+});
+
+
+test('fix1 every snapshot cell is measured dollars; compiler ignores quota-derived identity projections', () => {
+  const input = readInputs(), snapshot = JSON.parse(input.quota);
+  assert.equal(validateIdentityCostBasis(snapshot), true);
+  assert.equal(snapshot.cells.length, 79);
+  for (const c of snapshot.cells) {
+    assert.equal(c.identity_cost_median, c.cost_median);
+    assert.equal(c.identity_cost_premium_median, c.cost_premium_median);
+  }
+  const baseline = compileTable(input);
+  for (const c of snapshot.cells) {
+    c.pct_median = 999999;
+    c.identity_cost_median = 999999;
+    c.identity_cost_premium_median = 999999;
+    c.legacy_projection_cost_median = 999999;
+    c.legacy_projection_cost_premium_median = 999999;
+  }
+  const changed = {...input, quota: Buffer.from(JSON.stringify(snapshot))};
+  assert.deepEqual(compileTable(changed).quota, baseline.quota, 'observed percentages and compatibility aliases cannot set USD');
+  for (const c of snapshot.cells) {
+    if (c.cost_median !== null) c.cost_median *= 2;
+    if (c.cost_premium_median !== null) c.cost_premium_median *= 2;
+  }
+  changed.quota = Buffer.from(JSON.stringify(snapshot));
+  assert.notDeepEqual(compileTable(changed).quota, baseline.quota, 'actual measured dollar costs must control USD');
 });
