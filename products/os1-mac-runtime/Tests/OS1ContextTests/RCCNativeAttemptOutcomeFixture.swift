@@ -309,8 +309,10 @@ func runRCCNativeAttemptOutcomeFixtures() throws {
     try check(try C.decodeCatalog(bytes).exclusions == [.init(provider: "claude", reason: "quota_backoff", count: 2)],
               "the strict Swift catalog decoder accepts quota_backoff")
     try check(C.Exclusion.reasons.contains("quota_backoff") && C.Exclusion.reasons.contains("reference_unavailable") &&
-              C.Exclusion.reasons.contains("unclassified_model") && C.Exclusion.informational == ["unclassified_model"],
-              "quota_backoff, reference_unavailable and the informational unclassified_model (K14) are contract reasons")
+              C.Exclusion.reasons.contains("unclassified_model") &&
+              C.Exclusion.reasons.contains("unprofiled_native_model") && C.Exclusion.reasons.contains("quota_evidence_expired") &&
+              C.Exclusion.informational == ["unclassified_model", "unprofiled_native_model"],
+              "quota_backoff, reference_unavailable, quota_evidence_expired and the informational unclassified_model (K14) and unprofiled_native_model are contract reasons")
     try check(ClaudeQuotaBackoff.activeModels(directory: directory, now: now.addingTimeInterval(ClaudeQuotaBackoff.modelCooldown)).isEmpty &&
               ClaudeQuotaBackoff.active(at: directory.appendingPathComponent(ClaudeQuotaBackoff.defaultURL.lastPathComponent),
                                         now: now.addingTimeInterval(ClaudeQuotaBackoff.cooldown)) == nil,
