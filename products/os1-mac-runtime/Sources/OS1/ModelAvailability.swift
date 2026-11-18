@@ -59,6 +59,14 @@ private final class MetadataCommandResult: @unchecked Sendable {
         guard let result else { throw OS1Error.message("Native metadata command did not finish") }
         return try result.get()
     }
+    // Release 3c: one secondary binary's inventory rows.
+    private var rowsResult: Result<[ClaudeNativeRow], Error>?
+    func storeRows(_ value: Result<[ClaudeNativeRow], Error>) { lock.lock(); rowsResult = value; lock.unlock() }
+    func rows() throws -> [ClaudeNativeRow] {
+        lock.lock(); defer { lock.unlock() }
+        guard let rowsResult else { throw OS1Error.message("Native metadata command did not finish") }
+        return try rowsResult.get()
+    }
 }
 
 /// Fixed native metadata protocol only: initialize, then get_usage. No user
@@ -212,13 +220,10 @@ final class ClaudeInventoryCache: @unchecked Sendable {
     func clear() { lock.lock(); entry = nil; lock.unlock() }
 }
 
-struct NativeClaudeModel {
-    let model: String
-    let invocation: String
-    let efforts: [String]
-    // Metadata only: invocation may be an alias, coverage names the resolved ID.
-    var resolvedModel: String? = nil
-}
+/// Release 3c: the row type lives in OS1Context (`ClaudeNativeRow`) so the
+/// alias guard and the two-binary union are fixture-tested there; a row now
+/// also names the pinned binary that listed it (nil: the base lookup).
+typealias NativeClaudeModel = ClaudeNativeRow
 
 enum ModelAvailability {
     /// Unpaid, no-prompt plan metadata through the one shared observation
@@ -251,7 +256,7 @@ enum ModelAvailability {
     /// judged on its body even if the CLI's exit was not clean afterwards.
     private static func probeClaudeQuota(workspace: String, accountID: String, environment: [String: String])
         -> (outcome: BackendHealth.QuotaProbe.Outcome, snapshot: BackendHealth.QuotaSnapshot?) {
-        guard let executable = try? findExecutable("claude") else { return (.executableMissing, nil) }
+        guard let executable = ClaudeCLIHost.primaryExecutable() else { return (.executableMissing, nil) }
         let control = ClaudeQuotaMetadataControl()
         defer { control.finish() }
         let output = try? commandOutput(executable, ["--safe-mode", "--print", "--input-format", "stream-json",
@@ -283,7 +288,8 @@ enum ModelAvailability {
             "supportedReasoningEfforts": [["reasoningEffort": "medium"]]]
         let fable: [String: Any] = ["value": "claude-fable-5-1[1m]", "resolvedModel": "claude-fable-5-1",
             "supportsEffort": true, "supportedEffortLevels": ["low", "high"]]
-        let sonnet: [String: Any] = ["value": "sonnet", "resolvedModel": "claude-sonnet-5",
+        // Release 3c: `sonnet` names a row only when it resolves to its pin.
+        let sonnet: [String: Any] = ["value": "sonnet", "resolvedModel": "claude-sonnet-5-5",
             "supportsEffort": true, "supportedEffortLevels": ["medium"]]
         let defaults: [String: Any] = ["value": "default", "resolvedModel": "claude-opus-5[1m]",
             "supportsEffort": true, "supportedEffortLevels": ["high", "max"]]
@@ -320,7 +326,7 @@ enum ModelAvailability {
             // One native row with several configured names keeps a fixed
             // order (value, resolved id, family alias) in every process.
             claudeRows([fable, sonnet]).map(\.model) ==
-                ["claude-fable-5-1", "fable", "sonnet", "claude-sonnet-5"],
+                ["claude-fable-5-1", "fable", "sonnet", "claude-sonnet-5-5"],
             excludingModelLimited(["fable", "opus", "sonnet", "claude-fable-5-1[1m]"].map {
                 ClaudeModelCapability(model: $0, supportedEfforts: ["low"]) }, limited: ["fable"]).map(\.model) == ["opus", "sonnet"],
             excludingModelLimited([ClaudeModelCapability(model: "opus", supportedEfforts: ["xhigh"])], limited: []).count == 1,
@@ -339,7 +345,7 @@ enum ModelAvailability {
                 "supportsEffort": true, "supportedEffortLevels": ["max"]]]), profiled: ["fable"]) == ["claude-fable-5-2"],
             // Every name of one native row shares that row's rank.
             nativeRowRanks(claudeRows([fable, sonnet])) ==
-                ["claude-fable-5-1": 0, "fable": 0, "sonnet": 1, "claude-sonnet-5": 1],
+                ["claude-fable-5-1": 0, "fable": 0, "sonnet": 1, "claude-sonnet-5-5": 1],
             // Effort "none" (2026-10-15): a row with no effort control is one
             // fixed level under every name; anything half-stated is skipped.
             effortlessRows.map(\.model) == ["claude-fable-5-1", "fable", "haiku", "claude-haiku-4-5-20251001"],
@@ -464,44 +470,10 @@ enum ModelAvailability {
         }
     }
 
-    static func claudeRows(_ rows: [[String: Any]]) -> [NativeClaudeModel] {
-        var result: [NativeClaudeModel] = []
-        for row in rows {
-            // Native Claude keeps a synthetic default row even when
-            // availableModels excludes its resolved family. It is not evidence
-            // that OS1 may explicitly select that family or full model ID.
-            guard let value = row["value"] as? String, value != "default", value.count <= 128,
-                  value.range(of: #"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]*$"#, options: .regularExpression) != nil else { continue }
-            let efforts: [String]
-            if row["supportsEffort"] as? Bool == true {
-                guard let rawEfforts = row["supportedEffortLevels"] as? [String] else { continue }
-                efforts = rawEfforts.filter { ["low", "medium", "high", "xhigh", "max"].contains($0) }
-                guard !efforts.isEmpty, Set(efforts).count == efforts.count else { continue }
-            } else if hasNoEffortControl(row) {
-                // A model with no reasoning-effort control has one fixed level,
-                // effort "none" (owner decision 2026-10-15): the CLI 2.1.290 inventory row
-                // `haiku` -> claude-haiku-4-5-20251001 carries neither key, and
-                // `claude -p --model haiku` with no `--effort` answered on it.
-                efforts = ["none"]
-            } else { continue }
-            let resolved = row["resolvedModel"] as? String ?? value
-            // Only map a family when the native response actually names it.
-            // In particular "default" never means every available family.
-            let alias = ["fable", "sonnet", "opus", "haiku"].first { family in
-                value == family || value.hasPrefix(family + "[") || resolved.hasPrefix("claude-" + family + "-")
-            }
-            // A fixed order (native value, resolved id, family alias), never a
-            // Set: Set iteration is seeded per process, and this order ranks
-            // the configured Claude models in the RCC catalog.
-            var names: [String] = []
-            for name in [value, resolved] + (alias.map { [$0] } ?? []) where !names.contains(name) { names.append(name) }
-            for model in names where isSafeModelIdentifier(model) {
-                if !result.contains(where: { $0.model == model }) {
-                    result.append(NativeClaudeModel(model: model, invocation: value, efforts: efforts, resolvedModel: resolved))
-                }
-            }
-        }
-        return result
+    /// Release 3c: `ClaudeCLI.rows` with the alias guard (decision 14); the
+    /// base lookup's rows carry no pinned binary.
+    static func claudeRows(_ rows: [[String: Any]], binary: ClaudeCLI.Binary? = nil) -> [NativeClaudeModel] {
+        ClaudeCLI.rows(rows, binary: binary, isSafe: isSafeModelIdentifier)
     }
 
     /// A native row that states no effort control at all: `supportsEffort`
@@ -509,14 +481,7 @@ enum ModelAvailability {
     /// null or empty, and a String `resolvedModel` naming the model. Any other
     /// shape (false beside listed levels, a non-boolean flag, no resolved ID)
     /// is malformed and skipped: fail closed, never guessed into "none".
-    static func hasNoEffortControl(_ row: [String: Any]) -> Bool {
-        let flag = row["supportsEffort"]
-        let noFlag = flag == nil || flag is NSNull ||
-            (flag as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() && !$0.boolValue } == true
-        let levels = row["supportedEffortLevels"]
-        let noLevels = levels == nil || levels is NSNull || (levels as? [Any])?.isEmpty == true
-        return noFlag && noLevels && row["resolvedModel"] is String
-    }
+    static func hasNoEffortControl(_ row: [String: Any]) -> Bool { ClaudeCLI.hasNoEffortControl(row) }
 
     /// The one admission rule for running a native row at an effort: the row
     /// must list it, and "none" only ever runs a model whose whole row is
@@ -564,7 +529,7 @@ enum ModelAvailability {
     /// Read-only login state of the local Claude Code CLI. Never issues a
     /// login; used to explain an empty catalog and to decide self-repair.
     static func claudeAuthProbe(workspace: String) -> ClaudeAuthProbe {
-        guard let executable = try? findExecutable("claude") else { return .missing }
+        guard let executable = ClaudeCLIHost.primaryExecutable() else { return .missing }
         guard let auth = try? commandOutput(executable, ["auth", "status", "--json"], timeout: 8, currentDirectory: workspace,
                                             environmentOverrides: backendAccountEnvironment("claude")) else {
             return .failed("auth status probe did not run")
@@ -596,8 +561,40 @@ enum ModelAvailability {
         return models
     }
 
+    /// Release 3c (B3): the base lookup's one binary, or the pinned primary
+    /// plus a secondary probed in parallel and united (`ClaudeCLI.union`). The
+    /// login is checked once, on the primary. A failed probe of a secondary
+    /// drops only its rows (diagnostic on stderr); a failed primary probe fails
+    /// the inventory exactly as the base build's single probe did.
     private static func probeClaudeModels(workspace: String) throws -> [NativeClaudeModel] {
-        let executable = try findExecutable("claude")
+        let resolution = ClaudeCLIHost.resolution()
+        guard let primary = resolution.primary else {
+            return try probeClaudeModels(workspace: workspace, executable: try findExecutable("claude"), binary: nil, checkAuth: true)
+        }
+        let secondaryRows = resolution.secondaries.map { _ in MetadataCommandResult() }
+        let group = DispatchGroup()
+        for (index, binary) in resolution.secondaries.enumerated() {
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { group.leave() }
+                secondaryRows[index].storeRows(Result { try probeClaudeModels(workspace: workspace, executable: binary.path,
+                                                                             binary: binary, checkAuth: false) })
+            }
+        }
+        let primaryRows = Result { try probeClaudeModels(workspace: workspace, executable: primary.path, binary: primary, checkAuth: true) }
+        group.wait()
+        var secondaries: [[NativeClaudeModel]?] = []
+        for (index, binary) in resolution.secondaries.enumerated() {
+            do { secondaries.append(try secondaryRows[index].rows()) } catch {
+                FileHandle.standardError.write(Data("os1 claude-cli: \(binary.version) inventory failed; its rows are dropped\n".utf8))
+                secondaries.append(nil)
+            }
+        }
+        return ClaudeCLI.union(primary: try primaryRows.get(), secondaries: secondaries)
+    }
+
+    private static func probeClaudeModels(workspace: String, executable: String, binary: ClaudeCLI.Binary?,
+                                          checkAuth: Bool) throws -> [NativeClaudeModel] {
         let id = UUID().uuidString
         let input = try JSONSerialization.data(withJSONObject: ["type": "control_request", "request_id": id,
             "request": ["subtype": "initialize"]]) + Data([10])
@@ -608,11 +605,13 @@ enum ModelAvailability {
         // workspace. BOTH results are required before any model is returned.
         let authResult = MetadataCommandResult(), modelResult = MetadataCommandResult()
         let finished = DispatchGroup()
-        finished.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            defer { finished.leave() }
-            authResult.store(Result { try commandOutput(executable, ["auth", "status", "--json"], timeout: 8,
-                currentDirectory: workspace, environmentOverrides: accountEnvironment) })
+        if checkAuth {
+            finished.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { finished.leave() }
+                authResult.store(Result { try commandOutput(executable, ["auth", "status", "--json"], timeout: 8,
+                    currentDirectory: workspace, environmentOverrides: accountEnvironment) })
+            }
         }
         finished.enter()
         DispatchQueue.global(qos: .userInitiated).async {
@@ -627,9 +626,12 @@ enum ModelAvailability {
         guard BackendAccounts.environment(provider: "claude", in: BackendAccounts.load()) == accountEnvironment else {
             throw OS1Error.message("Claude account selection changed during inventory")
         }
-        let auth = try authResult.value(), output = try modelResult.value()
-        guard auth.0 == 0, let status = try JSONSerialization.jsonObject(with: auth.1) as? [String: Any],
-              status["loggedIn"] as? Bool == true else { throw OS1Error.message("Claude account is unavailable") }
+        if checkAuth {
+            let auth = try authResult.value()
+            guard auth.0 == 0, let status = try JSONSerialization.jsonObject(with: auth.1) as? [String: Any],
+                  status["loggedIn"] as? Bool == true else { throw OS1Error.message("Claude account is unavailable") }
+        }
+        let output = try modelResult.value()
         guard output.0 == 0, output.1.count <= 2_000_000 else { throw OS1Error.message("Claude model metadata unavailable") }
         for line in output.1.split(separator: 10) {
             guard let message = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
@@ -638,7 +640,7 @@ enum ModelAvailability {
                   response["request_id"] as? String == id, response["subtype"] as? String == "success",
                   let body = response["response"] as? [String: Any], let rows = body["models"] as? [[String: Any]],
                   rows.count <= 128 else { continue }
-            return claudeRows(rows)
+            return claudeRows(rows, binary: binary)
         }
         throw OS1Error.message("Claude did not return a model inventory")
     }
@@ -685,9 +687,13 @@ enum ModelAvailability {
     static func nativeRowRanks(_ native: [NativeClaudeModel]) -> [String: Int] {
         var rows: [String] = []
         var ranks: [String: Int] = [:]
+        // Release 3c: one native row is one (binary, value): `haiku` from the
+        // secondary binary (Haiku 5.5) is not an alias of the primary's
+        // `haiku` row (Haiku 4.5). Without pins every binary is nil (as before).
         for entry in native {
-            if !rows.contains(entry.invocation) { rows.append(entry.invocation) }
-            if ranks[entry.model] == nil { ranks[entry.model] = rows.firstIndex(of: entry.invocation) }
+            let row = (entry.binary.map { $0.version + "|" } ?? "") + entry.invocation
+            if !rows.contains(row) { rows.append(row) }
+            if ranks[entry.model] == nil { ranks[entry.model] = rows.firstIndex(of: row) }
         }
         return ranks
     }

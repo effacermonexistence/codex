@@ -771,7 +771,7 @@ enum RCCRuntimeGatewayClient {
         guard data.count > 2, data.count <= maximumResponseBytes,
               let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               Set(value.keys).isSubset(of: ["schema", "task_id", "request_sha256", "state", "revision", "children",
-                  "result", "error", "install_handoff", "routing_intent", "skipped_routes", "resource_usage"]),
+                  "result", "error", "install_handoff", "routing_intent", "skipped_routes", "resource_usage", "refusal"]),
               value["schema"] as? Int == 1, value["task_id"] as? String == id,
               value["request_sha256"] as? String == requestSHA256,
               let revision = value["revision"] as? Int, revision >= minimumRevision,

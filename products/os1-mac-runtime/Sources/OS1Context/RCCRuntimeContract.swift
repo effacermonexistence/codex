@@ -1275,6 +1275,9 @@ public enum RCCRuntimeContract {
         public var stagedWriter: StagedWriter?
         /// Actual host-prepared input metadata, never a token/quality/admission certificate.
         public var configuredInputObservation: RCCConfiguredInputObservation?
+        /// Release 3c (B5, record-only): the Claude CLI binary an attempt ran
+        /// on and the model ids its result reported. Never gates delivery.
+        public var cliIdentity: CLIIdentity? = nil
         public init(schema: Int = 1, taskID: String, nodeID: String, attemptID: String, candidateID: String,
                     configurationSHA256: String, selectedConfig: ExactConfig, acknowledgedConfig: ExactConfig?,
                     observedConfig: ExactConfig?, status: ExecutionStatus, output: String?, executionVerified: Bool,
@@ -1306,6 +1309,7 @@ public enum RCCRuntimeContract {
             case parityState = "parity_state", nativeReceipt = "native_receipt", sideEffects = "side_effects"
             case dispatchStage = "dispatch_stage", nativeSummary = "native_summary"
             case configuredInputObservation = "configured_input_observation"
+            case cliIdentity = "cli_identity"
         }
     }
     /// Why the OpenClaw Core host bound this exact row (2026-10-13). The local
@@ -1573,20 +1577,62 @@ public enum RCCRuntimeContract {
         public var skippedRoutes: [SkippedRoute]?
         public var routingIntent: RoutingIntentSummary?
         public var resourceUsage: ResourceUsageSummary?
+        /// Release 3c (Part D): the host's explained catalog refusal (Core
+        /// hostCatalogRefusal), present only on such a task.
+        public var refusal: Refusal?
         public init(schema: Int = 1, taskID: String, requestSHA256: String, state: State, revision: Int,
                     children: [ChildSnapshot], result: Result?, error: String?, installHandoff: InstallHandoff? = nil,
                     skippedRoutes: [SkippedRoute]? = nil, routingIntent: RoutingIntentSummary? = nil,
-                    resourceUsage: ResourceUsageSummary? = nil) {
+                    resourceUsage: ResourceUsageSummary? = nil, refusal: Refusal? = nil) {
             self.schema = schema; self.taskID = taskID; self.requestSHA256 = requestSHA256; self.state = state
             self.revision = revision; self.children = children; self.result = result; self.error = error
             self.installHandoff = installHandoff; self.skippedRoutes = skippedRoutes; self.routingIntent = routingIntent
-            self.resourceUsage = resourceUsage
+            self.resourceUsage = resourceUsage; self.refusal = refusal
         }
         enum CodingKeys: String, CodingKey {
             case schema, state, revision, children, result, error, taskID = "task_id", requestSHA256 = "request_sha256"
             case installHandoff = "install_handoff", skippedRoutes = "skipped_routes", routingIntent = "routing_intent"
-            case resourceUsage = "resource_usage"
+            case resourceUsage = "resource_usage", refusal
         }
+    }
+    /// Release 3c (B5): `cli_identity` of a Claude execution record.
+    public struct CLIIdentity: Codable, Equatable, Sendable {
+        public var cliVersion: String
+        public var cliSHA256: String?
+        public var requestedModel: String
+        /// "known" or "unknown" (empty or missing `modelUsage`).
+        public var reported: String
+        public var reportedModels: [String]?
+        public var modelSubstituted: Bool?
+        public init(cliVersion: String, cliSHA256: String?, requestedModel: String, reportedModels: [String]?) {
+            self.cliVersion = cliVersion; self.cliSHA256 = cliSHA256; self.requestedModel = ClaudeCLI.baseID(requestedModel)
+            self.reportedModels = reportedModels; self.reported = reportedModels == nil ? "unknown" : "known"
+            self.modelSubstituted = ClaudeCLI.modelSubstituted(requested: requestedModel, reported: reportedModels)
+        }
+        enum CodingKeys: String, CodingKey {
+            case reported, cliVersion = "claude_cli_version", cliSHA256 = "claude_cli_sha256", requestedModel = "requested_model"
+            case reportedModels = "reported_models", modelSubstituted = "model_substituted"
+        }
+    }
+    /// Release 3c (Part D): the owner-facing sentence of a catalog refusal.
+    public struct Refusal: Codable, Equatable, Sendable {
+        public var kind: String
+        public var message: String
+        public init(kind: String, message: String) { self.kind = kind; self.message = message }
+    }
+    public static let catalogRefusalKinds: Set<String> = ["intent_unresolved", "exceeds_bound", "unexplained_empty_catalog"]
+    /// What the owner reads for a validated snapshot that carries a refusal:
+    /// the sentence itself (already in the request's language), else nil.
+    public static func ownerRefusalText(_ snapshot: Snapshot) -> String? {
+        guard let refusal = snapshot.refusal, (try? validate(snapshot)) != nil else { return nil }
+        return refusal.message
+    }
+    /// The receipt line under a refusal: no model ran; an unresolved reading
+    /// is final (never retried), a builder failure stays held.
+    public static func refusalReceiptNote(_ snapshot: Snapshot) -> String {
+        snapshot.refusal?.kind == "intent_unresolved"
+            ? os1Tr("모델 호출 없음 · 사용량 없음 · 다시 시도하지 않음", "No model was called · no usage · not retried")
+            : os1Tr("모델 호출 없음 · 작업 보류됨", "No model was called · task held")
     }
     public struct Event: Codable, Equatable, Sendable {
         public var schema: Int
@@ -2326,6 +2372,14 @@ public enum RCCRuntimeContract {
             guard value.installHandoff?.state == .staged, value.result?.taskVerified != true else { throw Rejection.invalidSnapshot }
         }
         guard value.error.map({ text($0, max: 8_192) }) ?? true else { throw Rejection.invalidSnapshot }
+        if let refusal = value.refusal {
+            // Release 3c (Part D): an unresolved reading is terminal and ran
+            // nothing; a builder failure keeps its held catalog_failed state.
+            guard catalogRefusalKinds.contains(refusal.kind), text(refusal.message, max: 2_048),
+                  refusal.kind == "intent_unresolved"
+                    ? (value.state == .failed && value.error == "intent_unresolved" && value.children.isEmpty && value.result == nil)
+                    : (value.state == .held && value.error == "catalog_failed") else { throw Rejection.invalidSnapshot }
+        }
         if let skipped = value.skippedRoutes {
             guard !skipped.isEmpty, skipped.count <= 8,
                   skipped.allSatisfy({ text($0.instruction, max: 12_000) && text($0.reason, max: 1_024) }) else { throw Rejection.invalidSnapshot }
@@ -2466,7 +2520,7 @@ public enum RCCRuntimeContract {
     private static let stagedWriterShape = Shape.object(["state", "receipt_path", "receipt_sha256"])
     private static let configuredBytesShape = Shape.object(["sha256", "utf8_bytes"])
     private static let configuredInputShape = Shape.object(["schema", "kind", "task_id", "node_id", "attempt_id", "candidate_id", "request_sha256", "source_fingerprint", "original_source_fingerprint", "policy_sha256", "policy_source_sha256", "configuration_sha256", "selected_config_sha256", "renderer_id", "harness_sha256", "launch_entry_sha256", "native_binary_sha256", "native_binary_basis", "catalog_sha256", "catalog_observed_at_ms", "prepared_at_ms", "catalog_basis", "channel", "session_state", "delegated_input", "provider_input", "instructions", "base_instructions", "execution_configuration_sha256", "execution_configuration_basis", "input_coverage", "capture_state", "backend_inclusion_verified", "quality_certified", "execution_authorized", "tokenizer_id", "input_tokens", "context_window_tokens", "family", "capacity_upper_bound"], ["delegated_input": configuredBytesShape, "provider_input": configuredBytesShape, "instructions": configuredBytesShape, "base_instructions": configuredBytesShape])
-    private static let recordShape = Shape.object(["schema", "task_id", "node_id", "attempt_id", "candidate_id", "configuration_sha256", "selected_config", "acknowledged_config", "observed_config", "status", "output", "execution_verified", "task_verified", "task_quality", "parity_state", "native_receipt", "side_effects", "usage", "error", "dispatch_stage", "native_summary", "handback", "repair_source", "native_turn_terminated", "operational_quality", "staged_writer", "configured_input_observation"], ["selected_config": configShape, "acknowledged_config": configShape, "observed_config": configShape, "usage": usageShape, "handback": handbackShape, "repair_source": repairSourceShape, "operational_quality": operationalQualityShape, "staged_writer": stagedWriterShape, "configured_input_observation": configuredInputShape])
+    private static let recordShape = Shape.object(["schema", "task_id", "node_id", "attempt_id", "candidate_id", "configuration_sha256", "selected_config", "acknowledged_config", "observed_config", "status", "output", "execution_verified", "task_verified", "task_quality", "parity_state", "native_receipt", "side_effects", "usage", "error", "dispatch_stage", "native_summary", "handback", "repair_source", "native_turn_terminated", "operational_quality", "staged_writer", "configured_input_observation", "cli_identity"], ["selected_config": configShape, "acknowledged_config": configShape, "observed_config": configShape, "usage": usageShape, "handback": handbackShape, "repair_source": repairSourceShape, "operational_quality": operationalQualityShape, "staged_writer": stagedWriterShape, "configured_input_observation": configuredInputShape, "cli_identity": .object(["claude_cli_version", "claude_cli_sha256", "requested_model", "reported", "reported_models", "model_substituted"])])
     private static let partialShape = Shape.object(["coverage", "parent", "nodes"], ["coverage": .object(["completed_node_ids", "unresolved_node_ids"]), "parent": .object(["task_id", "request_sha256", "revision"]), "nodes": .array(.object(["node_id", "attempt_id", "output_sha256", "native_receipt_sha256"]))])
     private static let resultShape = Shape.object(["output", "execution_verified", "task_verified", "task_quality", "parity_state", "native_receipt", "native_summary", "native_summaries", "partial"], ["partial": partialShape])
     private static let ladderShape = Shape.object(["cheap_effort", "reference_effort", "cheap_model", "reference_model"])
@@ -2476,7 +2530,7 @@ public enum RCCRuntimeContract {
     private static let skippedRouteShape = Shape.object(["surface", "instruction", "reason"])
     private static let routingIntentSummaryShape = Shape.object(["state", "notices", "reason", "resolution_sha256"])
     private static let resourceUsageShape = Shape.object(["schema", "accounting_complete", "total_tokens_observed", "local_tokens_observed", "native_tokens_observed", "local_calls_started", "local_calls_settled", "local_worker_attempts", "native_attempts", "plan_model_calls", "issues", "quota_savings", "cash_cost", "accounting_scope"])
-    private static let snapshotShape = Shape.object(["schema", "task_id", "request_sha256", "state", "revision", "children", "result", "error", "install_handoff", "skipped_routes", "routing_intent", "resource_usage"], ["children": .array(childShape), "result": resultShape, "install_handoff": installHandoffShape, "skipped_routes": .array(skippedRouteShape), "routing_intent": routingIntentSummaryShape, "resource_usage": resourceUsageShape])
+    private static let snapshotShape = Shape.object(["schema", "task_id", "request_sha256", "state", "revision", "children", "result", "error", "install_handoff", "skipped_routes", "routing_intent", "resource_usage", "refusal"], ["children": .array(childShape), "result": resultShape, "install_handoff": installHandoffShape, "skipped_routes": .array(skippedRouteShape), "routing_intent": routingIntentSummaryShape, "resource_usage": resourceUsageShape, "refusal": .object(["kind", "message"])])
     private static let eventShape = Shape.object(["schema", "task_id", "revision", "type", "node_id", "attempt_id", "observed_at_ms", "snapshot"], ["snapshot": snapshotShape])
     private static func checkShape(_ object: Any, _ shape: Shape, depth: Int = 0) throws {
         guard depth <= 32 else { throw Rejection.oversized }

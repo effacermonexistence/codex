@@ -12,7 +12,15 @@ def block(text,start):
         elif text[end]=='}': depth-=1
         end+=1
     return text[i:end]
-program='import Foundation\nimport CoreFoundation\n'+block(source,'struct NativeClaudeModel {')+'\n'
+# Release 3c: the row type and its parser live in OS1Context (ClaudeCLI.swift),
+# with the alias pins (ModelTiers) and the family helper (BackendRecovery).
+cli=(ROOT/'Sources/OS1Context/ClaudeCLI.swift').read_text().replace('import Foundation\n','')
+tiers=(ROOT/'Sources/OS1Context/ModelTiers.swift').read_text()
+recovery=(ROOT/'Sources/OS1Context/BackendRecovery.swift').read_text()
+start=tiers.index('    public static let claudeAliasPins'); pins=tiers[start:tiers.index(']',tiers.index('= [',start))+1]
+program='import Foundation\nimport CoreFoundation\n'+cli+'\nenum ModelTiers {\n'+pins+'\n}\n'
+program+='enum BackendRecovery {\n'+block(recovery,'public static func claudeModelFamily(')+'\n}\n'
+program+='typealias NativeClaudeModel = ClaudeNativeRow\n'
 program+=block(main,'func isSafeModelIdentifier(')+'\nenum ModelAvailability {\n'
 for name in ['claudeRows','hasNoEffortControl','nativeRowRanks','unprofiledResolvedModels']:
     program+=block(source,'static func '+name+'(')+'\n'

@@ -165,11 +165,13 @@ public enum RCCNativeAttemptOutcome {
     /// the default is the same directory `ModelAvailability` reads.
     public static func recordClaudeBackoff(_ scope: ClaudeQuotaScope,
                                            directory: URL = ClaudeQuotaBackoff.defaultDirectory,
-                                           now: Date = Date()) throws {
+                                           now: Date = Date(), resetsAt: Date? = nil) throws {
         switch scope {
         case .model(let family): try ClaudeQuotaBackoff.record(model: family, directory: directory, now: now)
         case .account:
-            try ClaudeQuotaBackoff.record(at: directory.appendingPathComponent(ClaudeQuotaBackoff.defaultURL.lastPathComponent), now: now)
+            // Release 3c (B6): an account-wide limit keeps its stated reset.
+            try ClaudeQuotaBackoff.record(at: directory.appendingPathComponent(ClaudeQuotaBackoff.defaultURL.lastPathComponent),
+                                          now: now, resetsAt: resetsAt)
         }
     }
 

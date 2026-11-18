@@ -1768,7 +1768,7 @@ check("let forbidsModel = request.budget.forbidModelGeneration == true" in MAIN_
       "const tiledZeroModel = this._modelGenerationForbidden(taskID) && lawTiledZeroModelRequest(task);" in RUNTIME and
       "if (tiledZeroModel && !this._allowModelGeneration(taskID)) return;" in RUNTIME and
       RUNTIME.index("const tiledZeroModel = this._modelGenerationForbidden(taskID)") <
-      RUNTIME.index("catalog = validateCatalog(await this.catalog(immutable(task)), task);") <
+      RUNTIME.index("catalog = validateCatalog(built, task);") <
       RUNTIME.index("if (tiledZeroModel && !this._allowModelGeneration(taskID)) return;") <
       RUNTIME.index("const askBack = lawAskBack(task, catalog);"),
       "448 round 6: under --forbid-model-generation a tiled exact greeting or sum is answered as under Auto (the law's pool filter) or held after the catalog (the rollback's pin); the host reads with no model")

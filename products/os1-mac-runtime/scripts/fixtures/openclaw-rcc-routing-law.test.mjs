@@ -319,16 +319,21 @@ test('DESIGN-9 evidence (b): the request\'s tiers at its band, inferred within t
   // percentage evaluations publish none: their benchmarks keep the unit tau.
   const floors = Object.fromEntries(Object.entries(TABLE.capability.tiers).flatMap(([tier, pools]) => Object.entries(pools)
     .flatMap(([pool, entry]) => entry.benchmarks.filter(b => 'tolerance' in b).map(b => [`${tier}|${pool}|${b.alias}`, b.tolerance]))));
+  // Release 3c (H0' evidence refresh, merge-3b/held-ref/WIRING-H0.md): the
+  // floors are recomputed from the 20261117 rows (new Codex rows on the Vals
+  // and Epoch strings); Codex Harvey LAB moves from Vals to Artificial
+  // Analysis (decision 11) and so carries no floor; AA-Briefcase is the
+  // 2026-11-17 snapshot (Briefcase-lb17).
   assert.deepEqual(floors, {'C2|openai_codex|SWE-MM-Vals': 6.2369, 'C3|anthropic_shared|VibeCode': 4.1212,
-    'C3|openai_codex|VibeCode': 7.0521, 'C3S|anthropic_shared|MysteryMech': 9.3134, 'C3S|openai_codex|BioMystery': 3.9173,
-    'C3S|openai_codex|MysteryMech': 8.8496, 'T2|openai_codex|GPQA-Epoch': 3.9685, 'T3M|anthropic_shared|FM-T4-Epoch': 12.9603,
-    'T3M|openai_codex|FM-T4-Epoch': 6.7068, 'W2|anthropic_shared|EMB': 6.3484, 'W2|anthropic_shared|LegalRes': 9.6114,
-    'W2|anthropic_shared|TaxAgent': 9.9511, 'W2|openai_codex|Briefcase-lb': 12.149, 'W2|openai_codex|EMB': 6.7161,
-    'W2|openai_codex|FinAgent': 5.8625, 'W2|openai_codex|GDPval-lb': 27.5373, 'W2|openai_codex|HLAB-Vals': 4.9066,
-    'W2|openai_codex|LegalRes': 9.1379, 'W2|openai_codex|TaxAgent': 8.0248});
-  const briefcase = TABLE.capability.tiers.W2.openai_codex.benchmarks.find(b => b.alias === 'Briefcase-lb').tolerance_basis;
+    'C3|openai_codex|VibeCode': 7.0521, 'C3S|anthropic_shared|MysteryMech': 9.3134, 'C3S|openai_codex|BioMystery': 2.4069,
+    'C3S|openai_codex|MysteryMech': 9.0539, 'T2|openai_codex|GPQA-Epoch': 4.0838, 'T3M|anthropic_shared|FM-T4-Epoch': 12.9603,
+    'T3M|openai_codex|FM-T4-Epoch': 6.7068, 'W2|anthropic_shared|EMB': 6.3484, 'W2|anthropic_shared|LegalRes': 9.5976,
+    'W2|anthropic_shared|TaxAgent': 9.8084, 'W2|openai_codex|Briefcase-lb17': 11.7815, 'W2|openai_codex|EMB': 6.3064,
+    'W2|openai_codex|FinAgent': 5.8625, 'W2|openai_codex|GDPval-lb': 27.5373,
+    'W2|openai_codex|LegalRes': 9.369, 'W2|openai_codex|TaxAgent': 8.1774});
+  const briefcase = TABLE.capability.tiers.W2.openai_codex.benchmarks.find(b => b.alias === 'Briefcase-lb17').tolerance_basis;
   assert.deepEqual([briefcase.source, briefcase.n, briefcase.reference_cell, briefcase.reference_half_width_95, briefcase.binding],
-    ['95% confidence interval (Artificial Analysis leaderboard)', 19, 'gpt-6-astra@max', 8.015, 'published_noise']);
+    ['95% confidence interval (Artificial Analysis leaderboard)', 49, 'gpt-6-astra@max', 8.015, 'published_noise']);
   for (const [tier, pool, alias] of [['T3', 'openai_codex', 'ARC2-ARCP'], ['T3', 'openai_codex', 'HLE-D'], ['C2', 'openai_codex', 'FC2'],
     ['W2', 'openai_codex', 'GDP.pdf'], ['T3', 'anthropic_shared', 'ARC2-ARCP']])
     assert.equal(TABLE.capability.tiers[tier][pool].benchmarks.find(b => b.alias === alias).tolerance, undefined, alias);
@@ -449,7 +454,9 @@ test('DESIGN-9 evidence (b): the request\'s tiers at its band, inferred within t
   // bar's (Astra's) run (owner order 2026-11-16, R3), so they hold no T3M
   // value while Astra and Luna do (Luna at max measured 41.5 points short).
   const science = ev(['T1', 'T1F', 'T2'], 'anthropic_shared', 'claude-opus-5-5', 'xhigh', 'deep');
-  assert.deepEqual([science.form, science.gap, science.residual, science.tiers[2]], ['b', false, false, ['T2', 'pass', 'T2<-T1:GMMLU+0.9*']]);
+  assert.deepEqual([science.form, science.gap, science.residual, science.tiers[2]], ['b', false, false, ['T2', 'pass', 'T2<-T1:MILU+1.1*']]);
+  // Release 3c (H0'): Claude T1 rests on GMMLU and MILU (the MILU supersession);
+  // the fill is the worse of the two, MILU, still within tau.
   const t2 = ev(['T2'], 'anthropic_shared', 'claude-opus-5-5', 'xhigh', 'deep');
   assert.deepEqual([t2.form, t2.inferred, t2.worst], ['b', true, ev(['T1'], 'anthropic_shared', 'claude-opus-5-5', 'xhigh', 'deep').worst]);
   assert.equal(ev(['T2'], 'anthropic_shared', 'claude-opus-5-5', 'low', 'deep').form, 'none');
@@ -1043,7 +1050,9 @@ test('one pricing (round 3 of the 448 review, decision 2): E[Q] prices the runti
   // one effort step down, Opus at xhigh is inferred 1.43 points short (0.23
   // + tau), so Opus at max is the cheapest row below the reference.
   assert.equal(routed.route, 'claude:claude-opus-5-5@max');
-  assert.match(cand('claude:claude-opus-5-5@xhigh')[1], /^x:.*T2P=fail\[HB-AA\+1\.43\*\]/);
+  // Release 3c (H0'): Claude HealthBench is the Fable 5.2 card's (first-party,
+  // R4 priority i) over HB-AA; Opus at xhigh is inferred 1.4 points short.
+  assert.match(cand('claude:claude-opus-5-5@xhigh')[1], /^x:.*T2P=fail\[HB-card-adj\+1\.4\*\]/);
   const chatRow = cand('claude-chat:claude-opus-5-5@max');
   assert.ok(chatRow[4] === null && chatRow[2] === qRow && chatRow[3] > eqRow, JSON.stringify(chatRow));
   assert.ok(routed.law.candidates.every(([, , , eq, excluded]) => excluded !== null || eq >= eqRow - 1e-9));
@@ -3839,9 +3848,17 @@ test('rules E1 and E2 under D-A: DESIGN-9 section 5\'s light Codex cells hold on
   // priced at E 1.005 tau and admitted at 0.997: the writing misread's W2
   // deficits that lie within Vals's published noise (Harvey LAB, its floor
   // carried to the light band) are within tolerance.
-  for (const n of [10, 11, 12, 17, 25]) assert.equal(codexRoute(n).route, 'codex:gpt-6.1-sol@high', '#' + n);
+  // Release 3c (H0' evidence, merge-3b/held-ref/WIRING-H0.md): Codex Harvey
+  // LAB moves from Vals to Artificial Analysis (decision 11), so it carries no
+  // published noise floor; Sol at high's writing-misread deficit keeps its
+  // unit-tau size (E 1.01 tau, just past the line) and these Codex-only light
+  // fact routes take Sol 6.1 at xhigh. Over both pools (the owner fixture)
+  // no route changes (0 of 270).
+  for (const n of [10, 11, 12, 17, 25]) assert.equal(codexRoute(n).route, 'codex:gpt-6.1-sol@xhigh', '#' + n);
   assert.match(codexRoute(10).law.candidates.find(([key]) => key === 'codex:gpt-6.1-sol@high')[1],
-    /^b:T1=pass\[MMMU-Pro\+0\.08\],T1F=pass\[FactErr-new\+0\.6\],E=pass\[1\.005tau unmeasured T3M adm 0\.997\]$/);
+    /^x:T1=pass\[MMMU-Pro\+0\.08\],T1F=pass\[FactErr-new\+0\.6\],E=fail\[1\.01tau most light unmeasured T3M\]$/);
+  assert.match(codexRoute(10).law.candidates.find(([key]) => key === 'codex:gpt-6.1-sol@xhigh')[1],
+    /^b:T1=pass\[MMMU-Pro\+0\.08\],T1F=pass\[FactErr-new\+0\.32\],E=pass\[0\.717tau unmeasured T3M\]$/);
   // Facts, light, with web research: Sol 6.1 at xhigh (cb757901's route; the
   // section 5 cell, high, was already xhigh there).
   for (const n of [7, 28]) assert.equal(codexRoute(n).route, 'codex:gpt-6.1-sol@xhigh', '#' + n);
@@ -3858,10 +3875,12 @@ test('rules E1 and E2 under D-A: DESIGN-9 section 5\'s light Codex cells hold on
   const mail = codexRoute(27);
   assert.equal(mail.route, 'codex:gpt-6.1-sol@max');
   const sol = effort => mail.law.candidates.find(([key]) => key === 'codex:gpt-6.1-sol@' + effort)[1];
-  assert.match(sol('medium'), /^x:W2=fail\[Briefcase-lb\+2\.24\]/);
-  assert.match(sol('high'), /^x:W2=pass\[Briefcase-lb\+0\.77\],E=fail\[2\.401tau most standard/);
-  assert.match(sol('xhigh'), /^x:W2=pass\[Briefcase-lb\+0\.44\],E=fail\[1\.449tau most standard unmeasured T3M\]$/);
-  assert.match(sol('max'), /^b:W2=pass\[Briefcase-lb\+0\.08\],E=pass\[0\.349tau unmeasured T3M adm 0\.306\]$/);
+  // Release 3c (H0'): AA-Briefcase is the 2026-11-17 snapshot and Harvey LAB
+  // AA's (no floor); the worst W2 string per effort moves, the route does not.
+  assert.match(sol('medium'), /^x:W2=fail\[Briefcase-lb17\+2\.24\]/);
+  assert.match(sol('high'), /^x:W2=pass\[HLAB-AA\+0\.96\*\],E=fail\[2\.457tau most standard/);
+  assert.match(sol('xhigh'), /^x:W2=pass\[HLAB-AA\+0\.54\*\],E=fail\[1\.523tau most standard unmeasured T3M\]$/);
+  assert.match(sol('max'), /^b:W2=pass\[HLAB-AA\+0\.26\],E=pass\[0\.439tau unmeasured T3M\]$/);
   // Over both pools the Codex row binds (FIX2: Fable at max).
   assert.equal(routeOf(question(27).request, lawOf(question(27))).route, 'codex:gpt-6.1-sol@max');
   // A deep refactor (question 24): Opus 5.5 at medium (cb757901; FIX2: max).
@@ -3872,8 +3891,10 @@ test('rules E1 and E2 under D-A: DESIGN-9 section 5\'s light Codex cells hold on
   const refactor = routeOf(question(24).request, lawOf(question(24)));
   assert.equal(refactor.route, 'claude:claude-opus-5-5@medium');
   assert.match(refactor.law.candidates.find(([key]) => key === 'claude:claude-opus-5-5@medium')[1],
-    /^b:C3=pass\[VibeCode\+3\.57\*\],E=pass\[2\.856tau adm 0\.899\]$/);
-  assert.deepEqual([refactor.law.hypotheses.expected, refactor.law.hypotheses.expected_admission], [2.856, 0.899]);
+    /^b:C3=pass\[VibeCode\+3\.57\*\],E=pass\[2\.856tau adm 0\.9\]$/);
+  // Release 3c (H0'): the other hypotheses' admission sizes move with the
+  // refreshed floors (0.899 -> 0.9); the route and its price do not.
+  assert.deepEqual([refactor.law.hypotheses.expected, refactor.law.hypotheses.expected_admission], [2.856, 0.9]);
 });
 
 // Per-plan percentage pricing, PER-PLAN-SPEC §6. Independent migration oracle.

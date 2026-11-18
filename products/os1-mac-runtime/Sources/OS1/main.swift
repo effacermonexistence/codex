@@ -1051,7 +1051,7 @@ private func observeNativeSurfaceAuth(provider: String, workspace: String, book:
         mode = nativeSurfaceAuthMode(provider: provider, status: facts.account, configuration: facts.configuration, environment: effective)
         signedIn = facts.account.keys.contains("account") ? facts.account["account"] is [String: Any] : nil
     } else {
-        guard let executable = try? findExecutable("claude"),
+        guard let executable = ClaudeCLIHost.primaryExecutable(),
               let response = try? commandOutput(executable, ["auth", "status", "--json"], timeout: 12, environmentOverrides: overrides),
               response.0 == 0, response.1.count <= 64_000,
               let status = try? JSONSerialization.jsonObject(with: response.1) as? [String: Any] else { return nil }
@@ -1472,6 +1472,8 @@ struct RejectedProviderExecution: Error, CustomStringConvertible {
     var quotaRejectedBeforeExecution: Bool = false
     /// Scope of a Claude quota rejection; nil when unclassified (treated as account-wide).
     var quotaScope: ClaudeQuotaScope? = nil
+    /// Release 3c (B6): the reset a Claude limit sentence states, if any.
+    var quotaResetsAt: Date? = nil
     /// The provider's own retry hint for a limit rejection, in seconds
     /// (`CodexTurnRejection.retryAfter`); nil when none was given.
     var quotaRetryAfter: TimeInterval? = nil
@@ -3412,7 +3414,8 @@ private func claudeLoginAlreadyRunning() -> Bool {
 }
 
 func runClaudeLoginInTerminal(home: URL? = nil, deadlineSeconds: Int = 300) throws -> (Int32, Data, Data) {
-    let claude = try findExecutable("claude")
+    // Release 3c (B4): login and auth probes use the primary pinned binary.
+    let claude = try ClaudeCLIHost.primaryExecutable() ?? findExecutable("claude")
     // Which account signs in: an added account has its own config directory,
     // and the default one keeps the CLI's own.
     let configDirectory = home?.path ?? backendAccountEnvironment("claude")["CLAUDE_CONFIG_DIR"]
@@ -3668,7 +3671,7 @@ private func verifyClaudeConnection() throws -> String {
 /// on its own; `withConnectionRecovery` decides whether a fresh `claude auth
 /// login` is warranted after this throws `.authentication`.
 private func existingClaudeConnection(home: URL? = nil) throws -> String {
-    let claude = try findExecutable("claude")
+    let claude = try ClaudeCLIHost.primaryExecutable() ?? findExecutable("claude")
     let environment = home.map { ["CLAUDE_CONFIG_DIR": $0.path] } ?? backendAccountEnvironment("claude")
     let result = try commandOutput(claude, ["auth", "status", "--json"], timeout: 15,
                                    environmentOverrides: environment)
@@ -8944,6 +8947,7 @@ private func recordPreDispatchGovernance(
     driftState: String,
     routeAdmission: URL? = nil,
     ownerPolicyProjectionChannel: String? = nil,
+    claudeCLI: [String: Any]? = nil,
     root: URL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/OS-1/pre-dispatch-governance", isDirectory: true)
 ) throws -> String {
@@ -8999,6 +9003,9 @@ private func recordPreDispatchGovernance(
         "recorded_at": ISO8601DateFormatter().string(from: Date())
     ]
     if let ownerPolicyProjectionChannel { receipt["owner_policy_projection_channel"] = ownerPolicyProjectionChannel }
+    // Release 3c (B5, record-only): which Claude CLI binary runs this attempt
+    // and the model id it is asked for (reported ids follow in the routing ledger).
+    if let claudeCLI { for (key, value) in claudeCLI { receipt[key] = value } }
     let data = try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys])
     guard data.count <= 8_192 else { throw OS1Error.message("OS-1 pre-dispatch receipt exceeds its bound") }
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,
@@ -10099,7 +10106,9 @@ private func execute(
                 conversationID: memoryTurn.conversationID, workspace: workspace, boundProjectID: memoryTurn.projectID)
         }
     } else {
-        guard let claude = try? findExecutable("claude") else {
+        // Release 3c (B4/B8): the base lookup stays the fallback; the run
+        // itself uses the pinned binary that listed the dispatched row.
+        guard let lookedUpClaude = ClaudeCLIHost.primaryExecutable() else {
             throw OS1Error.backendBlocked(.capabilityUnavailable)
         }
         let sourceOnly = rccSnapshotOnlySource(preloadedR2Evidence) && ticket.permissionProfile == "read_only"
@@ -10129,11 +10138,18 @@ private func execute(
             workspace == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
         let previousSessionID = try normalizedSessionID(providerSessionID)
         let previousMeasured = MemoryContextMeter.readNative(provider: "claude", id: previousSessionID)
+        // Release 3c (B4): a session created by one CLI binary is never
+        // resumed by another (same version and hash at another path is the
+        // same binary); it continues in a fresh session with the memory handoff.
+        let earlyRow = try? ModelAvailability.claudeModels(workspace: executionWorkspace, maxAge: 60).first {
+            ModelAvailability.nativeClaudeRowAdmits($0, model: model, effort: effort) }
+        let crossBinary = previousSessionID != nil &&
+            !ClaudeCLI.mayResume(sessionBinary: ClaudeCLIHost.sessionBinary(previousSessionID), rowBinary: earlyRow?.binary)
         let contextBudget = try memoryTurn.map { try pagingBudget(manifest: $0, provider: "claude", model: model,
             previousID: previousSessionID, prompt: prompt, instructions: instructions,
-            forceFresh: manuallyFresh || sourceOnly || chatLane || previousSessionID == nil || previousMeasured == nil) }
+            forceFresh: manuallyFresh || sourceOnly || chatLane || crossBinary || previousSessionID == nil || previousMeasured == nil) }
         let rotateContext = OS1FullAccessContinuation.sessionID == nil && memoryTurn != nil && (manuallyFresh || contextBudget?.action == .rotateSession ||
-            (previousSessionID != nil && previousMeasured == nil))
+            crossBinary || (previousSessionID != nil && previousMeasured == nil))
         if let memoryTurn, let previousSessionID,
            let path = claudeTranscriptPath(sessionID: previousSessionID),
            let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber,
@@ -10153,13 +10169,13 @@ private func execute(
         // A chat-mode turn starts its own session: resuming a full Claude Code
         // thread would reload everything this lane exists to leave out.
         let pinnedResumeID = OS1FullAccessContinuation.sessionID
-        if pinnedResumeID != nil && (ticket.permissionProfile != "workspace_write" || desktopOwnsPrevious || previousSessionID != pinnedResumeID) {
+        if pinnedResumeID != nil && (ticket.permissionProfile != "workspace_write" || desktopOwnsPrevious || crossBinary || previousSessionID != pinnedResumeID) {
             throw OS1Error.message("Full-access handback cannot safely resume the exact original Claude session; no substitute session was started.")
         }
-        let requestedSessionID = pinnedResumeID ?? ((previousSessionID == nil || desktopOwnsPrevious || sourceOnly || chatLane || rotateContext)
+        let requestedSessionID = pinnedResumeID ?? ((previousSessionID == nil || desktopOwnsPrevious || sourceOnly || chatLane || rotateContext || crossBinary)
             ? UUID().uuidString.lowercased()
             : previousSessionID!)
-        let startsNewSession = pinnedResumeID == nil && (previousSessionID == nil || desktopOwnsPrevious || sourceOnly || chatLane || rotateContext)
+        let startsNewSession = pinnedResumeID == nil && (previousSessionID == nil || desktopOwnsPrevious || sourceOnly || chatLane || rotateContext || crossBinary)
         let activeSessionID = requestedSessionID
         defer {
             if let memoryTurn, let path = claudeTranscriptPath(sessionID: activeSessionID),
@@ -10193,6 +10209,15 @@ private func execute(
             ?? routed(ModelAvailability.claudeModels(workspace: executionWorkspace)) else {
             throw OS1Error.backendBlocked(.capabilityUnavailable)
         }
+        // Release 3c (B4): dispatch on the binary that listed this row. A row
+        // whose binary differs from the one the resume decision saw (the
+        // inventory changed in between) is refused, never run cross-binary.
+        guard !(previousSessionID != nil && !startsNewSession &&
+                !ClaudeCLI.mayResume(sessionBinary: ClaudeCLIHost.sessionBinary(previousSessionID), rowBinary: nativeModel.binary)) else {
+            throw OS1Error.backendBlocked(.capabilityUnavailable)
+        }
+        let claude = nativeModel.binary?.path ?? lookedUpClaude
+        ClaudeCLIHost.recordSession(activeSessionID, binary: nativeModel.binary)
         // Live steering: with an owning OS-1 submission, the run reads
         // stream-json user messages from stdin so the owner's corrections
         // join this same session mid-run — Codex parity. Source-only answers
@@ -10248,7 +10273,10 @@ private func execute(
             contractSHA256: executorContract.sha256, channel: "claude_append_system",
             instructions: configuredSystemInstructions,
             driftState: driftApplication == nil ? "unavailable_base_contract_retained" : "applied",
-            routeAdmission: admissionPath)
+            routeAdmission: admissionPath,
+            claudeCLI: ClaudeCLI.identityRecord(binary: nativeModel.binary,
+                requested: nativeModel.resolvedModel ?? nativeModel.model, reported: nil)
+                .filter { ["claude_cli_version", "claude_cli_sha256", "requested_model"].contains($0.key) })
         onPreDispatchReceipt?(preDispatchGovernanceReceipt!)
         if projectlessRead && !sourceOnly && !chatLane { arguments.insert("--safe-mode", at: 1) }
         if CheckoutTurn.enabled && ticket.permissionProfile == "workspace_write" && !sourceOnly && !chatLane {
@@ -10340,6 +10368,9 @@ private func execute(
         }
         AttemptLatencyTrace.mark("provider_exited")
         let resultData = stream.result ?? raw.1
+        // Release 3c (B5): record which binary ran and which ids the result reports.
+        ClaudeCLIHost.noteAttempt(binary: nativeModel.binary, requested: nativeModel.resolvedModel ?? nativeModel.model,
+            result: (try? JSONSerialization.jsonObject(with: resultData)) as? [String: Any])
         // Tool-result diagnostics may be absent from the final success-shaped
         // envelope. Read only this execution window in the exact active native
         // record; the stream admits only IDs it already observed on transport.
@@ -10387,6 +10418,7 @@ private func execute(
                 if ticket.permissionProfile == "read_only" { scoped["permission_denials"] = [] as [Any] }
                 rejection.quotaScope = BackendRecovery.claudeQuotaScope(status: raw.0 == 0 ? 1 : raw.0,
                     object: scoped, dispatchedModel: model)
+                rejection.quotaResetsAt = ClaudeQuotaBackoff.statedReset(in: scoped["result"] as? String ?? "")
             }
             throw rejection
         }
@@ -14506,7 +14538,7 @@ the actual completed work and remaining limits. Do not repeat the prior answer's
                         ? ((error as? RejectedProviderExecution)?.quotaScope ?? .account) : nil
                     switch claudeScope {
                     case .model(let family)?: try? ClaudeQuotaBackoff.record(model: family)
-                    case .account?: try? ClaudeQuotaBackoff.record()
+                    case .account?: try? ClaudeQuotaBackoff.record(resetsAt: (error as? RejectedProviderExecution)?.quotaResetsAt)
                     case nil: break
                     }
                     let modelScoped = claudeScope.map { $0 != .account } ?? false
@@ -20139,7 +20171,14 @@ struct OS1Main {
                     throw OS1Error.message("RCC native bridge accepts one private input file")
                 }
                 let input = try rccPrivateInput(arguments[2])
-                let output = command == "rcc-catalog" ? try await rccNativeCatalog(input) : try await rccNativeAdapter(input)
+                let output: Data
+                do { output = command == "rcc-catalog" ? try await rccNativeCatalog(input) : try await rccNativeAdapter(input) }
+                catch let refusal as RCCCatalogRefusal where command == "rcc-catalog" {
+                    // Release 3c (Part D): an explained refusal reaches Core as
+                    // data (exit 0), so the owner reads its sentence instead
+                    // of "held · catalog_failed". Still no model call.
+                    output = try refusal.data()
+                }
                 print(String(decoding: output, as: UTF8.self))
             case "version", "--version", "-V": print(os1RuntimeVersionString)
             // Owner order 2026-10-28: dictation quality equal to Codex's own.
@@ -20812,6 +20851,30 @@ func rccPrivateInput(_ path: String) throws -> Data {
 /// catalog. The builder owns row identity, admission and order; this wrapper
 /// only probes providers that can still yield a candidate under the current
 /// preference, capacity, intent and chat gate.
+/// Release 3c (Part D): an explained catalog refusal, printed by `rcc-catalog`
+/// as `{"catalog_refusal": {"schema": 1, "kind", "message"}}` (Core
+/// hostCatalogRefusal). Its text is the owner-facing sentence; its
+/// description keeps the old stderr text for any other caller.
+struct RCCCatalogRefusal: Error, CustomStringConvertible {
+    let kind: String
+    let message: String
+    var description: String { message }
+    func data() throws -> Data {
+        try JSONSerialization.data(withJSONObject: ["catalog_refusal": ["schema": 1, "kind": kind, "message": message]],
+                                   options: [.sortedKeys])
+    }
+    static func exceedsBoundMessage(request: String) -> String {
+        OS1ReplyLanguage.pick("OS-1의 모델 목록이 한 번에 다룰 수 있는 크기를 넘었어. 아무 모델도 빼지 않았고 아무것도 실행하지 않았어.",
+                              "RCC native catalog exceeds bounded capacity; no profiles discarded",
+                              language: OS1ReplyLanguage.forRequest(request))
+    }
+    static func emptyCatalogMessage(request: String) -> String {
+        OS1ReplyLanguage.pick("허용된 제공자에 설정된 모델 프로필이 없어서 아무것도 실행하지 않았어.",
+                              "RCC native catalog has no configured profile for the admitted providers",
+                              language: OS1ReplyLanguage.forRequest(request))
+    }
+}
+
 private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     let request = try RCCRuntimeContract.decodeRequest(bytes)
     guard let host = request.hostContext else { throw OS1Error.message("RCC host context missing") }
@@ -21151,15 +21214,17 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     catch RCCNativeCatalogBuilder.Failure.exceedsBound {
         // Never truncate: that once erased the available newer models while
         // retaining older profiles. Oversize is an explicit boundary.
-        throw OS1Error.message("RCC native catalog exceeds bounded capacity; no profiles discarded")
+        // Release 3c (Part D): the same sentence, now shown to the owner.
+        throw RCCCatalogRefusal(kind: "exceeds_bound", message: RCCCatalogRefusal.exceedsBoundMessage(request: input.request))
     } catch RCCNativeCatalogBuilder.Failure.unexplainedEmptyCatalog {
-        throw OS1Error.message("RCC native catalog has no configured profile for the admitted providers")
+        throw RCCCatalogRefusal(kind: "unexplained_empty_catalog",
+                                message: RCCCatalogRefusal.emptyCatalogMessage(request: input.request))
     } catch RCCNativeCatalogBuilder.Failure.intentUnresolved {
         // Review fix 1 (D2): an unresolved model/effort reading (an
         // unregistered model, two models, a superlative...) is an explained
         // refusal before any dispatch: zero model calls, no quota, never
         // another version, never the error's default text.
-        throw OS1Error.message(RCCNativeCatalogBuilder.unresolvedIntentMessage(input))
+        throw RCCCatalogRefusal(kind: "intent_unresolved", message: RCCNativeCatalogBuilder.unresolvedIntentMessage(input))
     }
     // A table certificate that did not load is a private receipt line (its
     // class and reason, never artifact content); the catalog carries none.
@@ -22189,7 +22254,7 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         let quotaExhausted = backendBlocker(error) == .quotaExhausted
         if let cooldown = RCCNativeAttemptOutcome.claudeBackoffScope(provider: provider,
             quotaExhausted: quotaExhausted, scope: rejected?.quotaScope) {
-            try? RCCNativeAttemptOutcome.recordClaudeBackoff(cooldown)
+            try? RCCNativeAttemptOutcome.recordClaudeBackoff(cooldown, resetsAt: rejected?.quotaResetsAt)
         }
         // A classified Codex rate/usage-limit rejection cools that model for a
         // bounded time (its retry hint, at most ten minutes), so the next
@@ -22279,6 +22344,8 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         ] as [String: Any]
         record.nativeSummary = String(decoding: try JSONSerialization.data(withJSONObject: summary, options: [.sortedKeys]), as: UTF8.self)
     }
+    // Release 3c (B5, record-only): the Claude CLI identity this attempt ran on.
+    if provider == "claude" { record.cliIdentity = ClaudeCLIHost.takeAttemptIdentity() }
     timing.mark(.receiptPersistStarted)
     let data = try RCCRuntimeContract.encode(record)
     try data.write(to: receipt, options: [.atomic]); try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: receipt.path)

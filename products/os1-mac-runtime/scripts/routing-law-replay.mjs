@@ -96,6 +96,13 @@ const {hostPlan, resolveRoutePlan, deliveryBasisOf, hostContextFingerprint, zero
   lawDeterministicCheck, lawDeterministicVerifier, lawSkills, lawEvidence, lawReferenceSuccess, ROUTING_LAW_TABLE_SHA256} = core;
 configureLocalModel(process.env.LOCAL_MODEL ?? 'qwen3.5:9b');
 const sha = text => createHash('sha256').update(text).digest('hex');
+// Release 3b: an Astra start is a route on any model of the Codex pool's 'astra' group (policy model_groups:
+// gpt-6-astra, gpt-6.2-astra), never the literal 'gpt-6-astra' (a new Astra is counted the same way).
+const ASTRA_MODELS = (() => {
+  const groups = JSON.parse(readFileSync(join(ROOT, 'scripts/routing-law-policy.json'), 'utf8')).model_groups?.openai_codex?.astra ?? ['gpt-6-astra'];
+  return new Set(groups);
+})();
+const isAstra = route => typeof route === 'string' && /^[^:]+:([^@]+)@/.test(route) && ASTRA_MODELS.has(/^[^:]+:([^@]+)@/.exec(route)[1]);
 // The local reader's prompt version (Swift LocalRequestClassifier.promptVersion).
 const LOCAL_PROMPT_VERSION = /public static let promptVersion = "([^"]+)"/.exec(readFileSync(join(ROOT,
   'Sources/OS1Context/LocalRequestClassifier.swift'), 'utf8'))?.[1] ?? 'unknown';
@@ -580,7 +587,7 @@ export function gateOf(totals, astra, rates = null) {
  * a family that got worse). */
 function astraByFamily(rows) {
   const out = {};
-  for (const row of rows) for (const arm of ARMS) if (row[arm].route.includes('gpt-6-astra')) {
+  for (const row of rows) for (const arm of ARMS) if (isAstra(row[arm].route)) {
     out[row.family] ??= Object.fromEntries(ARMS.map(a => [a, 0]));
     out[row.family][arm]++;
   }
@@ -693,7 +700,7 @@ export function replay(catalogRows, routes446, intents = {}, headroom = null, dr
         reason: r.arms.law447.result.reason ?? null},
       build446: view('build446'), all_reference: view('all_reference')});
   }
-  const astra = Object.fromEntries(ARMS.map(arm => [arm, rows.filter(r => r[arm].route.includes('gpt-6-astra')).length]));
+  const astra = Object.fromEntries(ARMS.map(arm => [arm, rows.filter(r => isAstra(r[arm].route)).length]));
   const rounded = Object.fromEntries(ARMS.map(arm => [arm, Object.fromEntries(Object.entries(totals[arm]).map(([basis, v]) =>
     [basis, {claude_week: r4(v.claude_week), codex_week: r4(v.codex_week), priced: r4(v.priced)}]))]));
   return {table_sha256: ROUTING_LAW_TABLE_SHA256, rows,
@@ -791,8 +798,8 @@ export function ownerFixture(catalogRows, routes446, intents = {}, extras = {}, 
       const route446 = routeOf(row.request, row.catalog).route;
       // Review of 447: a golden route is never pinned silently where it starts
       // Astra (the owner's complaint) or leaves build 446's route: flagged.
-      const flags = [...(routed.route.includes('gpt-6-astra') ? ['astra_start'] : []),
-        ...(routed.route.includes('gpt-6-astra') && !route446.includes('gpt-6-astra') ? ['astra_where_446_was_not'] : []),
+      const flags = [...(isAstra(routed.route) ? ['astra_start'] : []),
+        ...(isAstra(routed.route) && !isAstra(route446) ? ['astra_where_446_was_not'] : []),
         ...(routed.route !== route446 ? ['differs_from_446'] : [])];
       // Review of 448: a question of a family with a deterministic verifier
       // carries the local model's recorded draft of it (zero quota,
@@ -850,7 +857,7 @@ export function ownerFixtureFromRows(rows, examples = [], {readAt = null, labels
       const law = lawCatalog(row);
       const routed = routeOf(row.request, law);
       const route446 = routeOf(row.request, row.catalog).route;
-      const flags = [...(routed.route.includes('gpt-6-astra') ? ['astra_start'] : []),
+      const flags = [...(isAstra(routed.route) ? ['astra_start'] : []),
         ...(routed.route !== route446 ? ['differs_from_446'] : [])];
       return {n, request: row.request, origin: (example ? 'DESIGN-9 example ' + example : 'owner question ' + n) +
           '; live local reading ' + (readAt ?? 'qwen3.5:9b') + ' (harness449); host facts of the current host',
@@ -884,7 +891,7 @@ export function ownerTable(catalogRows, intents = {}, extras = {}, headroom = nu
         modeled: {draw: Object.fromEntries(Object.entries(r.arms.law447_modeled.priced.draw).map(([k, v]) => [k, r4(v)]))}},
       build446: view('build446'), all_reference: view('all_reference')});
   }
-  const astra = Object.fromEntries(ARMS.map(arm => [arm, questions.filter(q => q[arm]?.route?.includes('gpt-6-astra')).length]));
+  const astra = Object.fromEntries(ARMS.map(arm => [arm, questions.filter(q => isAstra(q[arm]?.route)).length]));
   const rounded = Object.fromEntries(ARMS.map(arm => [arm, Object.fromEntries(Object.entries(totals[arm]).map(([basis, v]) =>
     [basis, {claude_week: r4(v.claude_week), codex_week: r4(v.codex_week), priced: r4(v.priced)}]))]));
   return {table_sha256: ROUTING_LAW_TABLE_SHA256, headroom: headroomLabel(headroom), rates: ratesView(rates),

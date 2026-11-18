@@ -66,6 +66,14 @@ public enum ModelTier: String, CaseIterable, Codable, Sendable {
 }
 
 public enum ModelTiers {
+    /// Release 3c (LEAD-DECISION-3B decision 14): a Claude family alias names
+    /// exactly one pinned resolved id, compared with any `[...]` suffix
+    /// stripped (`ClaudeCLI.rows`). A native row resolving elsewhere (a server
+    /// push showing Fable 5.2 under 2.1.290, `haiku` = Haiku 5.5 under 2.1.325)
+    /// is known only by its own id, never by the family word.
+    public static let claudeAliasPins: [String: String] = [
+        "fable": "claude-fable-5-1", "haiku": "claude-haiku-4-5-20251001",
+        "opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5"]
     /// Exact provider model names (every alias and observed resolved ID).
     public static let table: [String: ModelTier] = [
         "gpt-6-astra": .frontier,

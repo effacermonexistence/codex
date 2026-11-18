@@ -7005,6 +7005,9 @@ private func nativeRecordReceipt(_ step: AppRunStep) -> String {
 private func rccCoreBoundaryHeadline(_ core: RCCRuntimeContract.Snapshot) -> String? {
     guard (try? RCCRuntimeContract.validate(core)) != nil,
           ![.completed, .returnedUnverified].contains(core.state) else { return nil }
+    // Release 3c (Part D): an explained catalog refusal is shown in its own
+    // words (the request's language), never as "held · catalog_failed".
+    if let refusal = RCCRuntimeContract.ownerRefusalText(core) { return refusal }
     if core.state == .held, core.error == "explicit_route_surface_unavailable:chatgpt" {
         return os1Tr("일반 ChatGPT 경로 연결 불가 · 원래 요청과 작업 분기는 보존됨",
                      "Ordinary ChatGPT route unavailable · original request and task branches preserved")
@@ -12899,6 +12902,8 @@ private final class SessionStore: ObservableObject {
                         ? os1Tr("결과 수신 · 작업 완성도/최상위 품질 동등성 미검증", "Result received · task completeness/reference parity unverified")
                         : core.state == .awaitingInstall
                         ? os1Tr("소스·빌드 준비됨 · 원래 작업의 검증 설치 대기 · 아직 완료 아님", "Source/build staged · waiting for the original task's verified install · not complete")
+                        : RCCRuntimeContract.ownerRefusalText(core) != nil
+                        ? RCCRuntimeContract.refusalReceiptNote(core)
                         : os1Tr("OpenClaw 작업 보존: ", "OpenClaw task preserved: ") + (core.error ?? core.state.rawValue)
                     if core.state == .awaitingInstall {
                         do {
@@ -12915,13 +12920,17 @@ private final class SessionStore: ObservableObject {
                                       "Installation binding rejected · original core task preserved · no automatic replay")))
                         }
                     }
-                    if let boundary = rccCoreBoundaryHeadline(core) {
+                    let refusal = RCCRuntimeContract.ownerRefusalText(core)
+                    if refusal == nil, let boundary = rccCoreBoundaryHeadline(core) {
                         sessions[target].messages.append(ChatMessage(role: .system, text: boundary))
                     }
                     var receipt = rccCoreReceipt(core, submission: submission, localReceipt: localReceipt, note: note)
                     // No result: the routes it ran stay visible with its record.
                     if resultText == nil { receipt.routeLanes = laneRecord }
                     sessions[target].messages.append(receipt)
+                    // Release 3c (Part D): the refusal sentence is the task's
+                    // final message (no model answered, so no route line).
+                    if let refusal { sessions[target].messages.append(ChatMessage(role: .system, text: refusal)) }
                     sessions[target].lastBackendFailure = nil
                     sessions[target].lastFailure = nil
                     sessions[target].updatedAt = Date()

@@ -75,7 +75,9 @@ export const INPUTS = Object.freeze({
   // Owner order 2026-11-16: public benchmarks for the Codex models (and the
   // same rules for Claude): capability-evidence-20261116.json (R1-R4) through
   // price-performance/tiers-20261116 (R5: tau from first-party rows only).
-  evidence: 'scripts/routing-law-evidence-20261116.json',
+  // Release 3b held-reference (LEAD-DECISION-3B): the stage-3 evidence refresh,
+  // references held, pricing and tau inputs frozen (routing-law-evidence-20261117.json frozen_inputs).
+  evidence: 'scripts/routing-law-evidence-20261117.json',
   quota: 'scripts/routing-law-quota-20261117-fix1.json',
   kappa: 'scripts/routing-law-kappa-20261117.json',
   // Round 3 of the 448 review: schema 4 (the structural screen counts beside
