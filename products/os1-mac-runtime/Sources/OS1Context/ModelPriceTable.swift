@@ -94,8 +94,17 @@ public struct ModelPriceTable: Codable, Equatable, Sendable {
               (attributes[.type] as? FileAttributeType) == .typeRegular,
               let modified = attributes[.modificationDate] as? Date, now.timeIntervalSince(modified) <= maximumAge,
               now.timeIntervalSince(modified) >= -300,
-              let data = try? Data(contentsOf: url), let table = try? decode(data) else { return (compiled, false, compiledSHA256) }
+              let data = try? Data(contentsOf: url), let table = try? decode(data),
+              // Review fix 1 (D4): a refresh written before the compiled table
+              // gained a model never hides it; the compiled table is used and
+              // the refresh is due at once (`ModelPriceRefresh.isDue`).
+              covers(table) else { return (compiled, false, compiledSHA256) }
         return (table, true, SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
+    }
+
+    /// Whether a table prices every model of the compiled table.
+    public static func covers(_ table: ModelPriceTable) -> Bool {
+        Set(compiled.models.keys).isSubset(of: table.models.keys)
     }
 
     /// The price of an exact model name. A native context-window suffix

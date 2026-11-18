@@ -191,6 +191,26 @@ private func modelPriceRefreshChecks() async throws -> Int {
     try check(ModelPriceRefresh.isDue(home: home, now: now.addingTimeInterval(24 * 3600)), "a day later: due")
     try check(ModelPriceRefresh.isDue(home: home, now: now.addingTimeInterval(-3600)), "a receipt from the future: due")
 
+    // 1b. Review fix 1 (D4): a fresh, valid refreshed table written before
+    //     the compiled table gained a model (the 10-model tables of older
+    //     builds) never hides it: the compiled table and its digest are used,
+    //     and the refresh is due at once.
+    let partialHome = try temporaryHome(); homes.append(partialHome)
+    let partialRun = await ModelPriceRefresh.run(home: partialHome, now: now, dryRun: false, transport: transport(baseline))
+    try check(partialRun.receipt.outcome == "written" && !ModelPriceRefresh.isDue(home: partialHome, now: now),
+              "a covering refresh is written and not due")
+    var older = try JSONSerialization.jsonObject(with: ModelPriceTable.compiledBytes) as! [String: Any]
+    var olderModels = older["models"] as! [String: Any]
+    for id in ["gpt-6.2-astra", "gpt-6.2-sol", "claude-fable-5-2"] { olderModels.removeValue(forKey: id) }
+    older["models"] = olderModels
+    try JSONSerialization.data(withJSONObject: older, options: [.sortedKeys]).write(to: ModelPriceTable.refreshedPath(home: partialHome))
+    let partialCurrent = ModelPriceTable.currentWithDigest(home: partialHome, now: now)
+    try check((try? ModelPriceTable.decode(try Data(contentsOf: ModelPriceTable.refreshedPath(home: partialHome)))) != nil &&
+              !partialCurrent.refreshed && partialCurrent.table == compiled && partialCurrent.sha256 == ModelPriceTable.compiledSHA256 &&
+              partialCurrent.table.price(of: "gpt-6.2-astra") != nil,
+              "a valid fresh refresh that lacks a compiled model is not used; the compiled table and digest are")
+    try check(ModelPriceRefresh.isDue(home: partialHome, now: now), "a refresh that lacks a compiled model is due at once")
+
     // 2. A plausible change (x4) is written and recorded; the band then
     //    measures against the refreshed table, not the compiled one.
     let lunaPage = "[0,&quot;gpt-6-luna&quot;],[0,0.1],[0,0.01]"

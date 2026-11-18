@@ -153,6 +153,10 @@ public enum ModelPriceRefresh {
     /// or its time lies in the future (the clock moved back).
     public static func isDue(home: URL = FileManager.default.homeDirectoryForCurrentUser, now: Date = Date()) -> Bool {
         guard let receipt = lastReceipt(home: home), let fetched = timestamp(receipt.fetchedAt) else { return true }
+        // Review fix 1 (D4): a refreshed table that lacks a compiled model is
+        // stale whatever its age.
+        if let data = try? Data(contentsOf: ModelPriceTable.refreshedPath(home: home)),
+           let table = try? ModelPriceTable.decode(data), !ModelPriceTable.covers(table) { return true }
         let age = now.timeIntervalSince(fetched)
         return age >= minimumInterval || age < -300
     }

@@ -133,6 +133,10 @@ public enum RCCNativeCatalogBuilder {
         public var requestSHA256: String
         /// The owner's request text: scope, intent and nothing from history.
         public var request: String
+        /// Review fix 1 (D5): the models pending route-core deployment
+        /// (lead decision D-C). Always `ModelTiers.pendingRouteCore` in
+        /// production; fixtures inject a set to keep the fallback under test.
+        public var pendingRouteCore: Set<String> = ModelTiers.pendingRouteCore
         public var providerPreference: String
         public var requireReadOnly: Bool
         public var hasMaterialRefs: Bool
@@ -391,7 +395,7 @@ public enum RCCNativeCatalogBuilder {
         // Lead decision D-C (2026-11-17): a model pending route-core
         // deployment is offered in no catalog, Auto or named, exactly as if it
         // had no profile (`namedPending` records the ones the owner named).
-        if ModelTiers.isPendingRouteCore(profile.model) { return .skip }
+        if ModelTiers.isPendingRouteCore(profile.model, in: input.pendingRouteCore) { return .skip }
         guard providerSurfaces(profile.provider).contains(where: { admits(preference: input.providerPreference, surface: $0) }) else { return .skip }
         if profile.provider == "codex", !input.showCodex { return .excluded("codex_hidden") }
         if capacity(profile.provider, input.capacityPlan) == 0,
@@ -408,11 +412,15 @@ public enum RCCNativeCatalogBuilder {
             }
             if let model = v2.exactModel, model != profile.model { return .intentFiltered }
             if let family = v2.modelFamily, !RoutingIntent.model(profile.model, belongsTo: family) { return .intentFiltered }
+            // Review fix 1 (D3): a family word never selects a model held
+            // named-only for stage 3b while the family has a tiered model.
+            if let family = v2.modelFamily, ModelTiers.heldFromFamilyWord(profile.model, family: family) { return .intentFiltered }
             if !reference, let effort = v2.effort, effort != profile.effort { return .intentFiltered }
         }
         guard effortOrder.contains(profile.effort) else { return .excluded("model_unavailable") }
         let constraint = reference ? RoutingIntent(modelFamily: intent.modelFamily) : intent
         if !constraint.admits(model: profile.model, effort: profile.effort) { return .intentFiltered }
+        if let family = constraint.modelFamily, ModelTiers.heldFromFamilyWord(profile.model, family: family) { return .intentFiltered }
         if normalizedPreference(input.providerPreference) == "claude-chat", !(input.chatLaneEligible && !input.hasMaterialRefs) {
             return .excluded("chat_gate_refused")
         }
@@ -584,6 +592,15 @@ public enum RCCNativeCatalogBuilder {
         return probe
     }
 
+    /// Review fix 1 (D2): the owner-facing sentence when the request's v2
+    /// reading is unresolved (`Failure.intentUnresolved`): the request's
+    /// language, the unregistered id and the family's registered ids, never
+    /// another version and never the error's default text.
+    public static func unresolvedIntentMessage(_ input: Input) -> String {
+        let known = Set(input.profiles.map(\.model) + input.codexModels.map(\.slug) + input.claudeModels.map(\.model))
+        return RoutingIntent.unresolvedMessage(input.request, knownModelIDs: known)
+    }
+
     /// Lead decision D-C (2026-11-17): the profiles of a model pending
     /// route-core deployment (`ModelTiers.pendingRouteCore`) that the owner's
     /// model constraint names (a family word, or the v2 exact model or family),
@@ -592,7 +609,7 @@ public enum RCCNativeCatalogBuilder {
                              _ v2: RCCRuntimeContract.RoutingIntentV2?) -> [String: Int] {
         var named: [String: Int] = [:]
         for profile in input.profiles where ["codex", "claude"].contains(profile.provider) &&
-            ModelTiers.isPendingRouteCore(profile.model) {
+            ModelTiers.isPendingRouteCore(profile.model, in: input.pendingRouteCore) {
             if intent.modelFamily.map({ RoutingIntent.model(profile.model, belongsTo: $0) }) == true ||
                 v2?.exactModel == profile.model ||
                 v2?.modelFamily.map({ RoutingIntent.model(profile.model, belongsTo: $0) }) == true {
@@ -925,7 +942,7 @@ public enum RCCNativeCatalogBuilder {
             intents.map { routeIntent -> RoutingIntent in
                 guard let family = routeIntent.modelFamily else { return routeIntent }
                 let pending = input.profiles.filter { ["codex", "claude"].contains($0.provider) &&
-                    ModelTiers.isPendingRouteCore($0.model) && RoutingIntent.model($0.model, belongsTo: family) }
+                    ModelTiers.isPendingRouteCore($0.model, in: input.pendingRouteCore) && RoutingIntent.model($0.model, belongsTo: family) }
                 guard !pending.isEmpty else { return routeIntent }
                 for profile in pending { excluded[profile.provider, default: [:]]["model_unavailable", default: 0] += 1 }
                 return rows.contains { RoutingIntent.model($0.model, belongsTo: family) } ? routeIntent :

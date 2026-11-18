@@ -4369,3 +4369,83 @@ test('fix2 cost audit reports discrepancies but rejects changed compiled measure
   assert.equal(mutations, report.compiled_checked);
   assert.ok(mutations > 0);
 });
+
+// Review fix 1 of stage 3a (D6, 2026-11-17): the stage-3a models are
+// offered as untiered rows (known untiered until stage 3b). Rows for them,
+// placed first in each pool and also last, never change an Auto route of
+// the owner fixture in any gate regime, under the law and under build 446's
+// rollback arm, and Core raises nothing; an exact-model intent binds each.
+const STAGE_3A_ROWS = {
+  openai_codex: [['gpt-6.2-astra', ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']],
+    ['gpt-6.2-sol', ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']],
+    ['gpt-6.1-terra', ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']]],
+  anthropic_shared: [['claude-fable-5-2', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['claude-haiku-5-5', ['low', 'medium', 'high', 'xhigh', 'max']]],
+};
+const STAGE_3A_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+function withStage3aRows(catalog, place) {
+  const out = structuredClone(catalog);
+  for (const [pool, models] of Object.entries(STAGE_3A_ROWS)) {
+    const poolRows = out.candidates.filter(row => row.quota_pool === pool);
+    if (!poolRows.length) continue;
+    const provider = pool === 'openai_codex' ? 'codex' : 'claude';
+    const templates = new Map();
+    for (const row of poolRows) if (Object.hasOwn(out.model_tiers ?? {}, row.model))
+      templates.set([row.surface, row.effort, row.scope, row.permission_profile].join('|'), row);
+    const added = [];
+    for (const [model, efforts] of models) {
+      for (const template of templates.values()) {
+        if (!efforts.includes(template.effort)) continue;
+        const digest = sha(template.id + '|' + model);
+        added.push({...template, model, id: 'cfg-' + digest.slice(0, 32), configuration_sha256: digest});
+      }
+      if (out.native_reference_efforts?.[provider])
+        out.native_reference_efforts[provider][model] = efforts.reduce((a, b) => STAGE_3A_EFFORTS.indexOf(b) > STAGE_3A_EFFORTS.indexOf(a) ? b : a);
+    }
+    const first = out.candidates.findIndex(row => row.quota_pool === pool);
+    const last = out.candidates.length - 1 - [...out.candidates].reverse().findIndex(row => row.quota_pool === pool);
+    out.candidates.splice(place === 'first' ? first : last + 1, 0, ...added);
+  }
+  return out;
+}
+test('stage 3a (D6): rows of the new untiered models, first or last in each pool, never change an Auto route; an exact intent binds each', () => {
+  const regimes = [null, ...JSON.parse(readFileSync(join(ROOT, 'scripts/routing-law-gate-regimes-20261117.json'), 'utf8')).regimes
+    .filter(regime => !Object.values(regime).some(value => value?.from))];
+  let compared = 0;
+  for (const q of OWNER.questions) {
+    if (q.pending) continue;
+    for (const [arm, base] of [['law', lawOf(q)], ['446', q.catalog]]) {
+      for (const regime of regimes) {
+        const headroom = regime && regimeHeadroom(regime);
+        const expected = routeOf(q.request, atHeadroom(base, headroom));
+        for (const place of ['first', 'last']) {
+          const augmented = withStage3aRows(base, place);
+          assert.ok(augmented.candidates.length > base.candidates.length, `#${q.n} ${arm} rows added`);
+          let routed;
+          assert.doesNotThrow(() => { routed = routeOf(q.request, atHeadroom(augmented, headroom)); }, `#${q.n} ${arm} ${regime?.name} ${place}`);
+          assert.equal(routed.route, expected.route, `#${q.n} ${arm} ${regime?.name ?? 'recorded'} ${place}`);
+          assert.equal(routed.kind, expected.kind, `#${q.n} ${arm} ${regime?.name ?? 'recorded'} ${place}`);
+          compared += 1;
+        }
+      }
+    }
+  }
+  assert.ok(compared >= 30 * 2 * 9 * 2 - 200, `compared ${compared}`);
+  // An exact-model intent (the builder offers only that model's rows) binds it.
+  const q = OWNER.questions.find(item => !item.pending && item.catalog.candidates.some(row => row.quota_pool === 'openai_codex') &&
+    item.catalog.candidates.some(row => row.quota_pool === 'anthropic_shared') && !item.expected_route.startsWith('calculator') &&
+    !item.expected_route.startsWith('local'));
+  for (const model of Object.values(STAGE_3A_ROWS).flat().map(([name]) => name)) {
+    const catalog = withStage3aRows(lawOf(q), 'first');
+    catalog.candidates = catalog.candidates.filter(row => row.model === model);
+    catalog.model_tiers = Object.fromEntries(Object.entries(catalog.model_tiers).filter(([name]) => name === model));
+    if (catalog.quota_scores) catalog.quota_scores = Object.fromEntries(Object.entries(catalog.quota_scores).filter(([name]) => name === model));
+    catalog.native_reference_efforts = Object.fromEntries(Object.entries(catalog.native_reference_efforts)
+      .map(([provider, models]) => [provider, Object.fromEntries(Object.entries(models).filter(([name]) => name === model))])
+      .filter(([, models]) => Object.keys(models).length));
+    catalog.routing_intent_v2 = {...catalog.routing_intent_v2, allowed_surfaces: [], exact_model: model, model_family: null,
+      effort: null, require_native_ceiling: false, quality_target: null, state: 'resolved'};
+    const routed = routeOf(q.request, catalog);
+    assert.equal(routed.candidate.model, model, `exact ${model}: ${routed.route}`);
+  }
+});

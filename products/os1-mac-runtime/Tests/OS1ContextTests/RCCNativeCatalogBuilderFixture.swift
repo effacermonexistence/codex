@@ -1044,6 +1044,131 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     unknown.routingIntentPolicyVersion = C.RoutingIntentV2.version; unknown.enableRoutingIntentV2 = true
     do { _ = try B.build(unknown); try check(false, "follow-up: an unknown named version must not build") }
     catch B.Failure.intentUnresolved { checks += 1 }
+    try check(B.unresolvedIntentMessage(unknown).hasPrefix("claude-sonnet-5는 OS-1에 등록된 모델이 아니야.") &&
+              !B.unresolvedIntentMessage(unknown).contains("intentUnresolved"),
+              "D2: the catalog refusal explains the unregistered model: \(B.unresolvedIntentMessage(unknown))")
+    // Review fix 1 (D3): a family word alone never binds a held sibling.
+    func v2Input(_ request: String) -> B.Input {
+        var value = lineupInput(request)
+        value.routingIntentPolicyVersion = C.RoutingIntentV2.version; value.enableRoutingIntentV2 = true
+        return value
+    }
+    var astraCooling = v2Input("아스트라로 돌려"); astraCooling.codexQuotaBackoffModels = ["gpt-6-astra"]
+    let astraCoolingOut = try B.build(astraCooling)
+    try check(astraCoolingOut.candidates.isEmpty && reasons(astraCoolingOut).contains { $0.contains("explicit_constraint_unavailable") } &&
+              (try route(astraCoolingOut)).hasPrefix("error:"),
+              "D3: \"아스트라로 돌려\" with gpt-6-astra cooling holds, never gpt-6.2-astra: \(reasons(astraCoolingOut))")
+    var legacyCooling = lineupInput("아스트라로 돌려"); legacyCooling.codexQuotaBackoffModels = ["gpt-6-astra"]
+    let legacyCoolingOut = try B.build(legacyCooling)
+    try check(!legacyCoolingOut.candidates.contains { ($0["model"] as? String ?? "").contains("6.2") },
+              "D3: the legacy reading offers no held sibling either: \(reasons(legacyCoolingOut))")
+    for (request, held) in [("아스트라로 돌려", "gpt-6.2-astra"), ("솔 써줘", "gpt-6.2-sol"), ("페이블로 돌려", "claude-fable-5-2"),
+                            ("하이쿠로 돌려", "claude-haiku-5-5")] {
+        let out = try B.build(v2Input(request))
+        try check(!out.candidates.contains { $0["model"] as? String == held }, "D3: \"\(request)\" never offers \(held)")
+    }
+    var exactCooling = v2Input("use gpt-6.2-astra"); exactCooling.codexQuotaBackoffModels = ["gpt-6-astra"]
+    try check((try route(B.build(exactCooling))).hasPrefix("openai_codex/gpt-6.2-astra/"), "D3: the exact id binds gpt-6.2-astra")
+    try check((try route(B.build(v2Input("테라로 돌려")))).hasPrefix("openai_codex/gpt-6.1-terra/"),
+              "D3: terra has no tiered model, so \"테라로 돌려\" binds gpt-6.1-terra")
+
+    // ---- Review fix 1 (D5): the D-C fallback, kept under test ---------------
+    // Production's pending set is empty since stage 3a; the mechanism stays
+    // for the next model whose tuples the route core does not authorize yet.
+    // These are the c83f4896 D-C assertions verbatim, against a fixture-local
+    // pending set ({gpt-6.1-terra}) injected through the builder input.
+    do {
+        // ---- Lead decision D-C (2026-11-17): a model pending route core --------
+        // gpt-6.1-terra ships its cx_61terra_* profiles, but the installed gateway
+        // does not authorize those tuples until the route core is deployed
+        // (TERRA-DEPLOY-PLAN.md), so a bound Terra row could only end as a held
+        // task. No catalog offers it (Auto, named, an explicit route test), and
+        // an owner request naming it resolves: another offered model it names
+        // (gpt-5.6-terra for "terra"), else the Auto catalog, never an explained
+        // empty hold. The named profiles are recorded as model_unavailable.
+        let pending: Set<String> = ["gpt-6.1-terra"]
+        try check(ModelTiers.isPendingRouteCore("gpt-6.1-terra", in: pending) &&
+                  ModelTiers.isPendingRouteCore("gpt-6.1-terra[1m]", in: pending) && !ModelTiers.isPendingRouteCore("gpt-5.6-terra", in: pending) &&
+                  !ModelTiers.isPendingRouteCore("gpt-6.1-sol", in: pending) && ModelTiers.classification(of: "gpt-6.1-terra") == .knownUntiered &&
+                  ModelTiers.tier(of: "gpt-6.1-terra") == nil,
+                  "D-C: gpt-6.1-terra is the one model pending route core, still known untiered")
+        let terraEfforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
+        func withTerra(_ base: B.Input, olderNative: Bool = true) -> B.Input {
+            var value = offering(base, "codex", "gpt-6.1-terra", terraEfforts, rank: 2)
+            value.pendingRouteCore = pending
+            if olderNative { return offering(value, "codex", "gpt-5.6-terra", terraEfforts, rank: 8) }
+            value.profiles += terraEfforts.map { B.Profile(action: "k14_gpt-5.6-terra_\($0)", provider: "codex", model: "gpt-5.6-terra", effort: $0) }
+            return value
+        }
+        func offersTerra61(_ output: B.Output) -> Bool { output.candidates.contains { $0["model"] as? String == "gpt-6.1-terra" } }
+        // Absent from every catalog: Auto gives the same bytes as without its
+        // profiles (as before they shipped); an explicit route test has no row.
+        let autoTerra = try B.build(withTerra(referenceInput()))
+        let autoNoTerra = try B.build(offering(referenceInput(), "codex", "gpt-5.6-terra", terraEfforts, rank: 8))
+        try check(!offersTerra61(autoTerra) &&
+                  (try B.catalogData(autoTerra, taskID: "task-fixture", requestSHA256: C.digest(Data("r".utf8)))) ==
+                    (try B.catalogData(autoNoTerra, taskID: "task-fixture", requestSHA256: C.digest(Data("r".utf8)))) &&
+                  (try routes(autoTerra)) == (try routes(autoNoTerra)),
+                  "D-C: an Auto catalog offers no gpt-6.1-terra row and equals the catalog without its profiles: \(reasons(autoTerra))")
+        var routeTestTerra = withTerra(referenceInput()); routeTestTerra.explicitRouteSurfaces = ["codex", "claude"]
+        let routeTestOut = try B.build(routeTestTerra)
+        try check(!offersTerra61(routeTestOut) && !routeTestOut.candidates.isEmpty,
+                  "D-C: an explicit route test offers no gpt-6.1-terra row")
+        // The owner names Terra: the family keeps its offered model, gpt-5.6-terra.
+        for request in ["테라로 돌려", "terra 모델로 설명해줘", "use terra for this"] {
+            let named = try B.build(withTerra(referenceInput(request)))
+            let models = Set(named.candidates.map { $0["model"] as? String ?? "" })
+            let bound = try route(named)
+            try check(B.intent(withTerra(referenceInput(request))).modelFamily == "terra" && named.intent.modelFamily == "terra" &&
+                      models == ["gpt-5.6-terra"] && reasons(named).contains("codex:model_unavailable:6") &&
+                      !reasons(named).contains { $0.contains("explicit_constraint_unavailable") } &&
+                      bound.hasPrefix("openai_codex/gpt-5.6-terra/"),
+                      "D-C: \"\(request)\" binds the offered Terra model, never gpt-6.1-terra, never a hold: \(reasons(named)) \(bound)")
+        }
+        // No other offered model of the family: the request routes as Auto (the
+        // family word dropped), with the named profiles recorded, not held.
+        let onlyNew = withTerra(referenceInput("테라로 돌려"), olderNative: false)
+        let fallback = try B.build(onlyNew)
+        let fallbackData = try B.catalogData(fallback, taskID: "task-fixture", requestSHA256: C.digest(Data("r".utf8)))
+        let fallbackBound = try route(fallback)
+        try check(fallback.intent.isEmpty && !fallback.candidates.isEmpty &&
+                  !fallback.candidates.contains { ($0["model"] as? String ?? "").contains("terra") } &&
+                  reasons(fallback).contains("codex:model_unavailable:12") &&
+                  !reasons(fallback).contains { $0.contains("explicit_constraint_unavailable") } &&
+                  !String(decoding: fallbackData, as: UTF8.self).contains("routing_intent") &&
+                  !fallbackBound.hasPrefix("error:") && !fallbackBound.contains("terra"),
+                  "D-C: \"테라로 돌려\" with no runnable Terra model resolves as Auto, never a hold: \(reasons(fallback)) \(fallbackBound)")
+        try check(B.providersToProbe(onlyNew) == ["codex", "claude"],
+                  "D-C: a request naming a pending model probes what its Auto fallback needs: \(B.providersToProbe(onlyNew))")
+        // Only a pending name widens the probe: a family constraint on an offered
+        // model still probes its own provider, Terra's profiles notwithstanding.
+        try check(B.providersToProbe(withTerra(referenceInput("opus로 돌려"))) == ["claude"],
+                  "D-C: a constraint naming an offered family probes only its provider: \(B.providersToProbe(withTerra(referenceInput("opus로 돌려"))))")
+        // The exact model (intent v2): dropped, an effort word kept.
+        var exactTerra = withTerra(referenceInput("use gpt-6.1-terra reasoning:max"))
+        exactTerra.routingIntentPolicyVersion = C.RoutingIntentV2.version; exactTerra.enableRoutingIntentV2 = true
+        let exactTerraOut = try B.build(exactTerra)
+        let exactTerraBound = try route(exactTerraOut)
+        try check(RoutingIntent.parseV2("use gpt-6.1-terra reasoning:max", knownModelIDs: Set(exactTerra.profiles.map(\.model))).exactModel ==
+                    "gpt-6.1-terra" && exactTerraOut.intentV2?.exactModel == nil &&
+                  exactTerraOut.intentV2?.modelFamily == nil && exactTerraOut.intentV2?.effort == "max" &&
+                  !exactTerraOut.candidates.isEmpty && exactTerraOut.candidates.allSatisfy { $0["effort"] as? String == "max" } &&
+                  !offersTerra61(exactTerraOut) && reasons(exactTerraOut).contains("codex:model_unavailable:6") &&
+                  !exactTerraBound.hasPrefix("error:") && !exactTerraBound.contains("terra"),
+                  "D-C: an exact gpt-6.1-terra pin resolves on the other max rows, never a hold: \(reasons(exactTerraOut)) \(exactTerraBound)")
+        // An explicit route's own Terra word: kept while gpt-5.6-terra is
+        // offered, dropped (the route keeps its surface) when nothing else is.
+        var routeWord = withTerra(referenceInput(), olderNative: false)
+        routeWord.explicitRouteSurfaces = ["codex"]; routeWord.explicitRouteIntents = [RoutingIntent(effort: nil, modelFamily: "terra")]
+        var routeWordOlder = withTerra(referenceInput())
+        routeWordOlder.explicitRouteSurfaces = ["codex"]; routeWordOlder.explicitRouteIntents = [RoutingIntent(effort: nil, modelFamily: "terra")]
+        let routeWordOut = try B.build(routeWord), routeWordOlderOut = try B.build(routeWordOlder)
+        try check(routeWordOut.explicitRouteIntents == [RoutingIntent()] && reasons(routeWordOut).contains("codex:model_unavailable:12") &&
+                  !offersTerra61(routeWordOut) &&
+                  routeWordOlderOut.explicitRouteIntents == [RoutingIntent(effort: nil, modelFamily: "terra")] &&
+                  reasons(routeWordOlderOut).contains("codex:model_unavailable:6") && !offersTerra61(routeWordOlderOut),
+                  "D-C: an explicit route's Terra word keeps an offered Terra model, else its surface")
+    }
 
     // ---- Build 407-g: the per-kind table end to end -----------------------
     // The host facts this builder emits (owner_scope, chat_lane_eligible,
@@ -2060,6 +2185,57 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     // The legacy parser (no v2 marker) still carries only the family.
     try check(RoutingIntent.parse("6.2 astra로 돌려") == RoutingIntent(effort: nil, modelFamily: "astra"),
               "the legacy v1 reading is unchanged")
+    // Review fix 1 (D1): an exact id is read whole, with a following effort word.
+    for (text, model, effort) in [("use astra 6.2 ultra", "gpt-6.2-astra", "ultra"), ("use sol 6.1 high", "gpt-6.1-sol", "high"),
+                                  ("use gpt 6.2 astra high", "gpt-6.2-astra", "high"), ("use 6.2 sol low", "gpt-6.2-sol", "low"),
+                                  ("use gpt-6.1-sol high", "gpt-6.1-sol", "high")] {
+        let parsed = shipped(text)
+        try check(parsed.state == "resolved" && parsed.exactModel == model && parsed.effort == effort,
+                  "D1: \(text) -> \(model)@\(effort), got \(parsed.exactModel ?? "nil")@\(parsed.effort ?? "nil") \(parsed.state)")
+    }
+    for model in versioned {
+        let (f, v, w) = (model.family, model.version, model.provider)
+        var forms = ["use \(f) \(v) high", "use \(w) \(v) \(f) high", "use \(model.id) high"]
+        if v.contains(".") { forms.append("use \(v) \(f) high") }
+        for text in forms {
+            let parsed = shipped(text)
+            try check(parsed.state == "resolved" && parsed.exactModel == model.id && parsed.effort == "high",
+                      "D1: \(text) pins \(model.id) at high: \(parsed.exactModel ?? "nil") \(parsed.effort ?? "nil") \(parsed.state)")
+        }
+    }
+    try check(shipped("use gpt-6.2-astra.").exactModel == "gpt-6.2-astra" && shipped("gpt-6.2-astra로 돌려.").exactModel == "gpt-6.2-astra" &&
+              shipped("claude-haiku-4-5-20251001로 돌려").exactModel == "claude-haiku-4-5-20251001",
+              "D1: a sentence-final period ends the id; a dated id is read whole")
+    let preview = shipped("use gpt-6.2-astra-preview")
+    try check(preview.state == "unresolved" && preview.exactModel == nil, "D1: gpt-6.2-astra-preview is never gpt-6.2-astra")
+    // Review fix 1 (D2): a number right before the terra word is a quantity
+    // unless it names a registered model.
+    for text in ["디스크를 1.5 테라로 늘려줘", "외장하드 2테라로 바꿔줘", "2.5 테라로 백업해줘", "500 테라로 늘려줘", "upgrade to 2 terra로 돌려"] {
+        let parsed = shipped(text)
+        try check(parsed.state == "resolved" && parsed.exactModel == nil && parsed.modelFamily == nil,
+                  "D2: a terabyte quantity names no model: \(text) -> \(parsed.modelFamily ?? "nil") \(parsed.state)")
+    }
+    try check(shipped("6.1 테라로 돌려").exactModel == "gpt-6.1-terra", "D2: a registered terra version still pins")
+    // Every other unregistered version inside a control span is unresolved
+    // and explained; outside one it stays data.
+    for text in ["haiku 5로 돌려", "fable 5로 돌려", "테라 2.0으로 돌려", "3.5 sonnet으로 돌려", "1.5 opus로 돌려"] {
+        let explained = RoutingIntent.parseV2Explained(text, knownModelIDs: shippedModels)
+        guard case .unregisteredModel? = explained.reason else {
+            try check(false, "D2: \(text) is an unregistered model: \(String(describing: explained.reason))"); continue
+        }
+        try check(explained.intent.state == "unresolved" && explained.intent.exactModel == nil, "D2: \(text) never binds")
+    }
+    for text in ["sonnet 5가 나왔어?", "what is opus 4.8", "explain the terra luna 2.0 crash"] {
+        try check(shipped(text).state == "resolved", "D2: a model mention outside a control span stays data: \(text)")
+    }
+    let messages = [("소네트 5로 돌려", "claude-sonnet-5는 OS-1에 등록된 모델이 아니야. 등록된 sonnet 모델: claude-sonnet-5-5. 버전까지 정확히 말해 줘."),
+        ("use opus 4.8 for this", "claude-opus-4-8 is not a model registered in OS-1. Registered opus models: claude-opus-5-5. Please name the exact version."),
+        ("claude 3.5 sonnet으로 돌려", "claude-sonnet-3-5는 OS-1에 등록된 모델이 아니야. 등록된 sonnet 모델: claude-sonnet-5-5. 버전까지 정확히 말해 줘."),
+        ("use the strongest model for this", "\"The strongest model\" is not an exact model. Please name the model or say maximum reasoning.")]
+    for (text, expected) in messages {
+        let message = RoutingIntent.unresolvedMessage(text, knownModelIDs: shippedModels)
+        try check(message == expected, "D2: the owner sees an explanation: \(text) -> \(message)")
+    }
     let providerV2: [(String, [String])] = [
         ("Use Codex without changing authentication", ["codex"]),
         ("Use Codex now", ["codex"]),

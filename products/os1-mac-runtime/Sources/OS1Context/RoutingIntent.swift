@@ -276,8 +276,26 @@ extension RoutingIntent {
     /// hold instead of choosing a favorable interpretation. Legacy parse stays
     /// byte-for-byte unchanged. Exact model IDs come from this host's inventory.
     public static func parseV2(_ text: String, knownModelIDs: Set<String>) -> RCCRuntimeContract.RoutingIntentV2 {
+        parseV2Explained(text, knownModelIDs: knownModelIDs).intent
+    }
+
+    /// Review fix 1 (D2): why a v2 reading is unresolved, for the owner-facing
+    /// sentence only (`unresolvedMessage`). It never changes WHEN a reading is
+    /// unresolved; the first reason found is kept.
+    public enum UnresolvedReason: Equatable, Sendable {
+        /// An exact id (written, or a family named with a version) that no
+        /// execution profile or native model of this host has.
+        case unregisteredModel(id: String, family: String?)
+        case unsupportedSurface, superlative, qualityWithSetting, negatedOrConditional, quoted,
+             conflicting, invalidEffort, invalidText
+    }
+
+    public static func parseV2Explained(_ text: String, knownModelIDs: Set<String>)
+        -> (intent: RCCRuntimeContract.RoutingIntentV2, reason: UnresolvedReason?) {
         var result = RCCRuntimeContract.RoutingIntentV2()
-        guard text.utf8.count <= 64_000, !text.contains("\0") else { result.state = "unresolved"; return result }
+        var reason: UnresolvedReason?
+        func unresolve(_ why: UnresolvedReason) { result.state = "unresolved"; if reason == nil { reason = why } }
+        guard text.utf8.count <= 64_000, !text.contains("\0") else { unresolve(.invalidText); return (result, reason) }
         func matches(_ value: String, _ pattern: String) -> Bool {
             value.range(of: pattern, options: .regularExpression) != nil
         }
@@ -305,7 +323,7 @@ extension RoutingIntent {
         // Apostrophes in contractions are intentionally not quote openers.
         if (["\"", "`", "“", "”", "‘", "’"].contains(where: body.contains) || matches(body, #"(?<![a-z])'"#)) &&
             matches(body, #"gpt-|claude-|codex|코덱스|클로드|reasoning|effort|리즈닝|추론|model\s*:"#) {
-            result.state = "unresolved"; return result
+            unresolve(.quoted); return (result, reason)
         }
         // Follow-up of stage 3a (2026-11-17): a family word named WITH its
         // version ("6.2 아스트라로", "astra 6.2", "gpt 6.2 sol", "fable 5.2",
@@ -315,7 +333,7 @@ extension RoutingIntent {
         // Only control-shaped spans own settings. Provider/model/effort words
         // inside the task argument are data, even when another span says use/run.
         let providerToken = #"(?:codex|코덱스|claude(?:\s+code)?|클로드(?:\s*코드)?|클라우드\s*코드|chatgpt|챗\s*지?피티|gpt\s*chat|채찌피티)"#
-        let modelToken = #"(?:(?:gpt|claude)-[a-z0-9][a-z0-9.\-]*|"# +
+        let modelToken = "(?:" + modelIDToken + "|" +
             familyWords.map { "(?:" + $0.pattern + ")" }.joined(separator: "|") + ")"
         let targetToken = "(?:" + modelToken + "|" + providerToken + ")"
         let effortValue = #"(?:max(?:imum)?|highest|high|x[\s-]?high|extra[\s-]?high|medium|low|minimal|minimum|ultra|최대|맥스|높은|높게|중간|낮은|낮게|최소|울트라)"#
@@ -444,7 +462,7 @@ extension RoutingIntent {
             let routes = routeSpans(clause).filter { !taskArgument($0.range) && !informational(clause, $0) }
             var settings = routes
             let familyToken = "(?:" + familyWords.map { "(?:" + $0.pattern + ")" }.joined(separator: "|") + ")"
-            let tuple = "(?:" + familyToken + #"|(?:gpt|claude)-[a-z0-9][a-z0-9.\-]*)(?:\s+[0-9]+(?:\.[0-9]+)*)?\s+"# + effortValue
+            let tuple = "(?:" + familyToken + "|" + modelIDToken + #")(?:\s+[0-9]+(?:\.[0-9]+)*)?\s+"# + effortValue
             settings += spans(clause, #"^\s*("# + tuple + ")" + end, kind: "tuple") +
                 spans(clause, #"\b(?:use|using)\s+(?:the\s+)?("# + tuple + ")" + end, kind: "tuple")
             // Assignments have their own syntax, but an assignment mentioned
@@ -480,13 +498,13 @@ extension RoutingIntent {
                 negative(clause, candidate) || settings.contains(where: {
                     $0.range == candidate.range && $0.kind == candidate.kind
                 }) && conditional(clause, candidate)
-            }) { result.state = "unresolved"; continue }
+            }) { unresolve(.negatedOrConditional); continue }
             for setting in routes {
                 let token = setting.value
                 if matches(token, #"^(?:codex|코덱스)$"#) { surfaces.insert("codex") }
                 else if matches(token, #"^(?:claude(?:\s+code)?|클로드(?:\s*코드)?|클라우드\s*코드)$"#) {
                     surfaces.insert("claude"); surfaces.insert("claude-chat")
-                } else if matches(token, #"^(?:chatgpt|챗\s*지?피티|gpt\s*chat|채찌피티)$"#) { result.state = "unresolved" }
+                } else if matches(token, #"^(?:chatgpt|챗\s*지?피티|gpt\s*chat|채찌피티)$"#) { unresolve(.unsupportedSurface) }
             }
             let quality = matches(clause, #"결과|출력|품질|\b(result|output|quality|parity)\b"#) &&
                 matches(clause, #"수준|동등|이상|같거나|똑같|최고|최상|최대|맥스|\b(match|equal|same|equivalent|highest|top|max|maximum|ultra|flagship|quality\s*target)\b"#)
@@ -498,7 +516,7 @@ extension RoutingIntent {
                 let executionConstraint = settings.contains { setting in
                     setting.kind != "target" || !matches(setting.value, "^(?:" + providerToken + ")$")
                 }
-                if executionConstraint { result.state = "unresolved" }
+                if executionConstraint { unresolve(.qualityWithSetting) }
                 continue
             }
             for setting in settings {
@@ -507,28 +525,28 @@ extension RoutingIntent {
                     if matches(setting.value, "^(?:" + providerToken + ")$") { continue }
                     if matches(setting.value, #"^(?:gpt|claude)-"#) {
                         if let actual = knownModelIDs.first(where: { $0.lowercased() == setting.value }) { models.insert(actual) }
-                        else { result.state = "unresolved" }
+                        else { unresolve(.unregisteredModel(id: setting.value, family: familyOf(id: setting.value))) }
                     } else if let family = familyWords.first(where: { matches(setting.value, "^(?:" + $0.pattern + ")$") })?.family {
                         families.insert(family)
                     }
                 case "ceiling": ceiling = true
-                case "superlative": result.state = "unresolved"
+                case "superlative": unresolve(.superlative)
                 case "tuple":
                     let intent = parse(setting.value)
                     // An exact id (a version-qualified name rewritten above)
                     // pins that model; its family word is not read again.
-                    if let id = setting.value.range(of: #"^(?:gpt|claude)-[a-z0-9][a-z0-9.\-]*"#, options: .regularExpression)
+                    if let id = setting.value.range(of: "^" + modelIDToken, options: .regularExpression)
                         .map({ String(setting.value[$0]) }) {
                         if let actual = knownModelIDs.first(where: { $0.lowercased() == id }) { models.insert(actual) }
-                        else { result.state = "unresolved" }
+                        else { unresolve(.unregisteredModel(id: id, family: familyOf(id: id))) }
                     } else if let family = intent.modelFamily { families.insert(family) }
                     if let effort = intent.effort { efforts.insert(effort) }
                 case "model":
                     if let actual = knownModelIDs.first(where: { $0.lowercased() == setting.value }) { models.insert(actual) }
-                    else { result.state = "unresolved" }
+                    else { unresolve(.unregisteredModel(id: setting.value, family: familyOf(id: setting.value))) }
                 case "effort":
                     if RCCRuntimeContract.Effort(rawValue: setting.value) != nil { efforts.insert(setting.value) }
-                    else { result.state = "unresolved" }
+                    else { unresolve(.invalidEffort) }
                 default:
                     // Generic maximum is the native ceiling in either word
                     // order. A literal `reasoning: max` is handled separately.
@@ -539,15 +557,75 @@ extension RoutingIntent {
         }
         // A multi-provider instruction is not silently read as an intersection
         // or as a parallel plan. This migration covers ordinary one-route Auto.
-        if surfaces.contains("codex") && surfaces.contains("claude") { result.state = "unresolved" }
+        if surfaces.contains("codex") && surfaces.contains("claude") { unresolve(.conflicting) }
         if models.count > 1 || families.count > 1 || efforts.count > 1 ||
-            (!models.isEmpty && !families.isEmpty) || (ceiling && !efforts.isEmpty) { result.state = "unresolved" }
+            (!models.isEmpty && !families.isEmpty) || (ceiling && !efforts.isEmpty) { unresolve(.conflicting) }
         result.allowedSurfaces = surfaces.sorted()
         result.exactModel = models.count == 1 ? models.first : nil
         result.modelFamily = families.count == 1 ? families.first : nil
         result.effort = efforts.count == 1 ? efforts.first : nil
         result.requireNativeCeiling = ceiling
-        return result
+        return (result, reason)
+    }
+
+    /// Review fix 1 (D1): an exact model id is read whole, segments joined by
+    /// one "." or "-" and never followed by another segment, so a backtrack
+    /// can never cut "gpt-6.2-astra" to "gpt-6" (a sentence-final "." is not
+    /// a segment) and "gpt-6.2-astra-preview" is never "gpt-6.2-astra".
+    static let modelIDToken = #"(?:gpt|claude)-[a-z0-9]+(?:[.\-][a-z0-9]+)*(?![a-z0-9]|[.\-][a-z0-9])"#
+
+    /// The family an exact id names ("gpt-6.2-astra" -> astra,
+    /// "claude-sonnet-5" -> sonnet), or nil.
+    static func familyOf(id: String) -> String? {
+        let parts = id.lowercased().split(separator: "-").map(String.init)
+        if parts.first == "claude", parts.count > 1, families.contains(parts[1]) { return parts[1] }
+        return parts.reversed().first { families.contains($0) }
+    }
+
+    /// Review fix 1 (D2): the owner-facing sentence for an unresolved v2
+    /// reading, in the request's language (Korean when it has Hangul). An
+    /// unregistered model names the id it read and the registered ids of
+    /// that family and asks for the exact version; nothing is guessed.
+    public static func unresolvedMessage(_ text: String, knownModelIDs: Set<String>) -> String {
+        let korean = text.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) || (0x3131...0x318E).contains($0.value) }
+        let reason = parseV2Explained(text, knownModelIDs: knownModelIDs).reason
+        switch reason {
+        case .unregisteredModel(let id, let family)?:
+            let registered = family.map { family in
+                knownModelIDs.filter { $0.hasPrefix("gpt-") || $0.hasPrefix("claude-") }
+                    .filter { model($0, belongsTo: family) }.sorted()
+            } ?? []
+            if korean {
+                let list = registered.isEmpty ? "" : " 등록된 \(family ?? "") 모델: " + registered.joined(separator: ", ") + "."
+                return "\(id)는 OS-1에 등록된 모델이 아니야.\(list) 버전까지 정확히 말해 줘."
+            }
+            let list = registered.isEmpty ? "" : " Registered \(family ?? "") models: " + registered.joined(separator: ", ") + "."
+            return "\(id) is not a model registered in OS-1.\(list) Please name the exact version."
+        case .unsupportedSurface?:
+            return korean ? "ChatGPT로는 더 이상 실행하지 않아. Codex나 Claude로 말해 줘." :
+                "OS-1 no longer runs requests on ChatGPT. Please name Codex or Claude."
+        case .superlative?:
+            return korean ? "'가장 강한 모델'은 정확한 모델이 아니야. 모델 이름이나 최대 리즈닝처럼 정확히 말해 줘." :
+                "\"The strongest model\" is not an exact model. Please name the model or say maximum reasoning."
+        case .qualityWithSetting?:
+            return korean ? "품질 목표와 실행 설정을 한 문장에서 같이 정할 수는 없어. 둘 중 하나만 말해 줘." :
+                "A quality target and an execution setting in the same sentence cannot both be applied. Please name one."
+        case .negatedOrConditional?:
+            return korean ? "모델이나 리즈닝을 빼거나 조건부로 정하는 지시는 아직 따를 수 없어. 쓸 것을 직접 말해 줘." :
+                "A model or reasoning setting that is excluded or conditional cannot be applied yet. Please name the one to use."
+        case .quoted?:
+            return korean ? "따옴표가 닫히지 않아서 어떤 모델 설정인지 확정할 수 없어. 다시 말해 줘." :
+                "An unclosed quote makes the model setting ambiguous. Please say it again."
+        case .conflicting?:
+            return korean ? "서로 다른 모델, 제공자 또는 리즈닝이 함께 지정돼서 하나를 고를 수 없어. 하나만 말해 줘." :
+                "Two different models, providers or reasoning levels were named, so none was chosen. Please name one."
+        case .invalidEffort?:
+            return korean ? "리즈닝 값을 알 수 없어. low, medium, high, xhigh, max, ultra 중 하나로 말해 줘." :
+                "Unknown reasoning value. Please use low, medium, high, xhigh, max or ultra."
+        case .invalidText?, nil:
+            return korean ? "요청의 모델 설정을 확정할 수 없어. 모델이나 리즈닝을 다시 말해 줘." :
+                "The model setting in this request could not be resolved. Please name the model or reasoning again."
+        }
     }
 
     /// OpenAI families (`gpt-<version>-<family>`); the others are Claude
@@ -592,8 +670,17 @@ extension RoutingIntent {
                     let word = match.range(at: 1).location == NSNotFound ? nil : ns.substring(with: match.range(at: 1))
                     let number = ns.substring(with: match.range(at: 2))
                     if let word, (word == "gpt") != openAI { continue }
-                    if form == 0, word == nil, !number.contains(".") { continue }
                     let id = versionedModelID(family: family, version: number, knownModelIDs: knownModelIDs)
+                    let known = knownModelIDs.contains { $0.lowercased() == id }
+                    // Review fix 1 (D2): "1.5 테라", "2테라", "500 terra" is a
+                    // quantity (terabytes) unless it names a registered
+                    // model: masked, it neither pins a model nor selects
+                    // the family ("6.1 테라로 돌려" still pins gpt-6.1-terra).
+                    if form == 0, word == nil, family == "terra", !known {
+                        text = (text as NSString).replacingCharacters(in: match.range, with: number + " tb")
+                        continue
+                    }
+                    if form == 0, word == nil, !number.contains(".") { continue }
                     text = (text as NSString).replacingCharacters(in: match.range, with: id)
                 }
             }

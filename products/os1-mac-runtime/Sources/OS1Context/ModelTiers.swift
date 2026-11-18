@@ -128,10 +128,25 @@ public enum ModelTiers {
     /// and runs only when the owner names it.
     public static let pendingRouteCore: Set<String> = []
 
-    /// Whether a model is pending route-core deployment (`pendingRouteCore`;
-    /// a native context-window suffix names the same model).
-    public static func isPendingRouteCore(_ model: String) -> Bool {
-        pendingRouteCore.contains(model) || suffixBase(model).map(pendingRouteCore.contains) == true
+    /// Whether a model is pending route-core deployment (`pendingRouteCore`,
+    /// or the set a fixture injects; a native context-window suffix names the
+    /// same model).
+    public static func isPendingRouteCore(_ model: String, in pending: Set<String> = pendingRouteCore) -> Bool {
+        pending.contains(model) || suffixBase(model).map(pending.contains) == true
+    }
+
+    /// Review fix 1 (D3): the stage-3a models held named-only until stage 3b
+    /// tiers them. A family word alone ("astra로", "fable") never selects one
+    /// while its family has a tiered model, so stage 3a does not change what
+    /// a family word binds (at c83f4896 none of them had a profile); the
+    /// exact id or a version-qualified name binds them. Terra has no tiered
+    /// model, so "terra" keeps gpt-6.1-terra. Older untiered siblings
+    /// (gpt-6-sol, gpt-5.6-*) keep their c83f4896 behaviour.
+    public static let heldFromFamilyWords: Set<String> = ["gpt-6.2-astra", "gpt-6.2-sol", "claude-fable-5-2", "claude-haiku-5-5"]
+
+    public static func heldFromFamilyWord(_ model: String, family: String) -> Bool {
+        guard heldFromFamilyWords.contains(suffixBase(model) ?? model), tier(of: model) == nil else { return false }
+        return table.keys.contains { RoutingIntent.model($0, belongsTo: family) }
     }
 
     /// K14: whether OS-1 knows this model at all. Same native suffix rule as

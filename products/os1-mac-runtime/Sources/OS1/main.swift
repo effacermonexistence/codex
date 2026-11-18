@@ -21154,6 +21154,12 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         throw OS1Error.message("RCC native catalog exceeds bounded capacity; no profiles discarded")
     } catch RCCNativeCatalogBuilder.Failure.unexplainedEmptyCatalog {
         throw OS1Error.message("RCC native catalog has no configured profile for the admitted providers")
+    } catch RCCNativeCatalogBuilder.Failure.intentUnresolved {
+        // Review fix 1 (D2): an unresolved model/effort reading (an
+        // unregistered model, two models, a superlative...) is an explained
+        // refusal before any dispatch: zero model calls, no quota, never
+        // another version, never the error's default text.
+        throw OS1Error.message(RCCNativeCatalogBuilder.unresolvedIntentMessage(input))
     }
     // A table certificate that did not load is a private receipt line (its
     // class and reason, never artifact content); the catalog carries none.

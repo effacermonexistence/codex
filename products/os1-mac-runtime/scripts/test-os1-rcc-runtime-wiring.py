@@ -1423,8 +1423,13 @@ signed = {profile["model"].split("[", 1)[0] for profile in PRODUCTION["execution
 # authorizes every signed tuple (gpt-6.1-terra since v68, the 22 stage-3a
 # tuples with v69), so the set is empty; the mechanism stays for the next model.
 pending_route_core = set(re.findall(r'"([^"]+)"', section(TIERS, "public static let pendingRouteCore: Set<String> = [", "]")))
+# Review fix 1 (D5): the set is injectable (builder Input, default the
+# production set) so the fallback stays under test with a fixture-local set.
+FIXTURE = (ROOT / "Tests/OS1ContextTests/RCCNativeCatalogBuilderFixture.swift").read_text()
 check(pending_route_core == set() and
-      "if ModelTiers.isPendingRouteCore(profile.model) { return .skip }" in BUILDER and
+      "if ModelTiers.isPendingRouteCore(profile.model, in: input.pendingRouteCore) { return .skip }" in BUILDER and
+      "public var pendingRouteCore: Set<String> = ModelTiers.pendingRouteCore" in BUILDER and
+      'let pending: Set<String> = ["gpt-6.1-terra"]' in FIXTURE and "value.pendingRouteCore = pending" in FIXTURE and
       "let constrained = try build(input, intent: intent, v2: v2, namedPending: named)" in BUILDER and
       'excluded[provider, default: [:]]["model_unavailable", default: 0] += count' in BUILDER,
       "a signed model pending route-core deployment is in no catalog and never holds a request that names it (D-C)")
