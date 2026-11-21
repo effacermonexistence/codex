@@ -296,6 +296,34 @@ func runRelease3cClaudeCLIFixtures() throws {
     try check(ClaudePinVerifier.fileStamp(pinsFolder + "/2.1.290/claude") != nil && ClaudePinVerifier.fileStamp(pinsFolder + "/2.1.290/alias") == nil &&
               ClaudePinVerifier.hashFile(pinsFolder + "/2.1.290/claude") == RCCRuntimeContract.digest(Data("pinned".utf8)),
               "the stamp is the file's own (lstat, regular files only); sha256 of the bytes")
+    // Fix H2 (REVIEW-FIX2 N1): a missing or non-regular pinned file is named as such, not as a path outside the folder.
+    try check(ClaudePinVerifier.pathProblem(pinsFolder + "/2.1.290/missing", directory: pinsFolder) == "file missing" &&
+              ClaudePinVerifier.pathProblem(pinsFolder + "/2.1.290/alias", directory: pinsFolder) == "not a regular file" &&
+              ClaudePinVerifier.pathProblem(pinsFolder + "/2.1.290", directory: pinsFolder) == "not a regular file" &&
+              ClaudePinVerifier.pathProblem(pinsFolder + "/2.1.290/claude", directory: pinsFolder) == nil &&
+              ClaudePinVerifier.pathProblem(pinsFolder + "/escape/claude", directory: pinsFolder) == nil,
+              "H2: missing, a symlink, a directory; a regular file and an escape have no problem of their own")
+    func folderDiagnostic(_ path: String) -> String? {
+        let pin = ClaudeCLI.Pin(version: "2.1.290", path: path, sha256: p290.sha256, teamID: "Q6L2SF6YDW", primary: true)
+        let io = ClaudePinVerifier.IO(stamp: ClaudePinVerifier.fileStamp,
+                                      pathAllowed: { ClaudePinVerifier.pathInside($0, directory: pinsFolder) },
+                                      sha256: { _ in nil }, signatureVerified: { _ in false }, version: { _ in nil },
+                                      pathProblem: { ClaudePinVerifier.pathProblem($0, directory: pinsFolder) })
+        return ClaudePinVerifier.measure(pinsData: pins([pin]), pinsDirectory: pinsFolder, state: .init(), now: t0, io: io)
+            .resolution.diagnostics.first
+    }
+    try check(folderDiagnostic(pinsFolder + "/2.1.290/missing") == "claude pin 2.1.290: file missing" &&
+              folderDiagnostic(pinsFolder + "/2.1.290/alias") == "claude pin 2.1.290: not a regular file" &&
+              folderDiagnostic(pinsFolder + "/escape/claude") == "claude pin 2.1.290: path outside OS-1's cli/claude folder",
+              "H2: status.json / os1 doctor tell a missing file, a symlink and an escape apart")
+    // Fix H1 (REVIEW-FIX2 S1): the anchored requirement and the exact codesign arguments (a bare binary, an app bundle).
+    let requirement = #"anchor apple generic and certificate leaf[subject.OU] = "Q6L2SF6YDW""#
+    try check(ClaudePinVerifier.signingRequirement == requirement,
+              "H1: the requirement is the Apple anchor with leaf OU = Q6L2SF6YDW: \(ClaudePinVerifier.signingRequirement)")
+    try check(ClaudePinVerifier.signatureArguments(path: "/pins/2.1.290/claude") == ["--verify", "--strict", "-R=" + requirement, "/pins/2.1.290/claude"] &&
+              ClaudePinVerifier.signatureArguments(path: "/pins/2.1.325/claude.app/Contents/MacOS/claude") ==
+                ["--verify", "--strict", "--deep", "-R=" + requirement, "/pins/2.1.325/claude.app"],
+              "H1: codesign --verify --strict [--deep] -R=<requirement> <path>, a bundle at its .app root")
 
     // F6 (G2): the launch environment of a pinned path; G9: every --version run's environment.
     try check(ClaudePinVerifier.launchEnvironment(executable: "/pins/2.1.290/claude", base: ["CLAUDE_CONFIG_DIR": "/acct", "DISABLE_AUTOUPDATER": "0"],
@@ -320,6 +348,18 @@ func runRelease3cClaudeCLIFixtures() throws {
     try FileManager.default.createDirectory(atPath: fsRoot.path + "/other-pins", withIntermediateDirectories: true)
     try FileManager.default.createSymbolicLink(atPath: fsRoot.path + "/other-pins/version-home", withDestinationPath: outsideFolder)
     try check(ClaudePinVerifier.versionHome(pinsDirectory: fsRoot.path + "/other-pins") == nil, "G9: a symlinked version home is refused")
+    // Fix H3 (REVIEW-FIX2 N4): an existing version home is brought to 0700; a file there, or one not the user's own, is refused.
+    try FileManager.default.createDirectory(atPath: fsRoot.path + "/loose-pins/version-home", withIntermediateDirectories: true,
+                                            attributes: [.posixPermissions: 0o755])
+    let looseHome = ClaudePinVerifier.versionHome(pinsDirectory: fsRoot.path + "/loose-pins")
+    let looseMode = looseHome.flatMap { try? FileManager.default.attributesOfItem(atPath: $0)[.posixPermissions] as? Int }
+    try check(looseHome == fsRoot.path + "/loose-pins/version-home" && looseMode == 0o700,
+              "H3: an existing 0755 version home is brought to 0700 before a run: \(String(describing: looseMode))")
+    try FileManager.default.createDirectory(atPath: fsRoot.path + "/file-pins", withIntermediateDirectories: true)
+    try Data().write(to: URL(fileURLWithPath: fsRoot.path + "/file-pins/version-home"))
+    try check(ClaudePinVerifier.versionHome(pinsDirectory: fsRoot.path + "/file-pins") == nil &&
+              ClaudePinVerifier.versionHome(pinsDirectory: pinsFolder, owner: getuid() &+ 1) == nil,
+              "H3: a file at the version home, or a directory not the user's own, is refused (no run)")
 
     // F7 (G2): version from the installer's file name, and the lookup-version cache decision.
     try check(ClaudePinVerifier.versionFromName("/Users/someone/.local/share/claude/versions/2.1.290") == "2.1.290" &&
@@ -365,6 +405,18 @@ func runRelease3cClaudeCLIFixtures() throws {
         ("main.swift", ".merging(ClaudeCLIHost.launchEnvironment(claude)) { _, pinned in pinned }", 1),
         ("main.swift", #"ClaudeCLIHost.isPinnedPath(claude) ? "pinned" : """#, 1),
         ("main.swift", #"[[ "${3:-}" == pinned ]] && export DISABLE_AUTOUPDATER=1"#, 1),
+        // Fix H1/G9/H2 (REVIEW-FIX2 S1): the host's two processes (codesign with the built arguments, a version run
+        // with the built environment), both version runs going through it, and the path-problem wiring.
+        ("ClaudeCLIHost.swift", #"commandOutput("/usr/bin/codesign", ClaudePinVerifier.signatureArguments(path: path), timeout: 60)"#, 1),
+        ("ClaudeCLIHost.swift", "(try? commandOutput(executable, arguments, timeout: 20, environmentOverrides: environment)).map { ($0.0, $0.1) }", 1),
+        ("ClaudeCLIHost.swift", "commandOutput(", 2),
+        ("ClaudeCLIHost.swift", "version: { versionRun($0, pinsDirectory: directory) },", 1),
+        ("ClaudeCLIHost.swift", "run: { versionRun(real, pinsDirectory: directory.path) })", 1),
+        ("ClaudeCLIHost.swift", "pathProblem: { ClaudePinVerifier.pathProblem($0, directory: directory) })", 1),
+        // Fix G5 (REVIEW-FIX2 S1): the early row and the dispatched (re-read) row ask the lookup; the session records it.
+        ("main.swift", "lookupVersion: lookup.binary(forRow: earlyRow?.binary)?.version)", 1),
+        ("main.swift", "lookupVersion: lookup.binary(forRow: nativeModel.binary)?.version)) else {", 1),
+        ("main.swift", "ClaudeCLIHost.recordSession(activeSessionID, binary: nativeModel.binary ?? lookup.binary(forRow: nil))", 1),
     ]
     var siteTotals: [String: Int] = [:]
     for site in launchSites {

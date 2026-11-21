@@ -59,11 +59,13 @@ public enum ClaudePinVerifier {
         public var signatureVerified: (String) -> Bool
         /// Runs the file's `--version`: asked only after its hash and signature verified.
         public var version: (String) -> String?
+        /// Fix H2: why a refused path is refused (`pathProblem`); nil = outside the folder.
+        public var pathProblem: (String) -> String?
         public init(stamp: @escaping (String) -> String?, pathAllowed: @escaping (String) -> Bool,
                     sha256: @escaping (String) -> String?, signatureVerified: @escaping (String) -> Bool,
-                    version: @escaping (String) -> String?) {
+                    version: @escaping (String) -> String?, pathProblem: @escaping (String) -> String? = { _ in nil }) {
             self.stamp = stamp; self.pathAllowed = pathAllowed; self.sha256 = sha256
-            self.signatureVerified = signatureVerified; self.version = version
+            self.signatureVerified = signatureVerified; self.version = version; self.pathProblem = pathProblem
         }
     }
 
@@ -144,10 +146,12 @@ public enum ClaudePinVerifier {
             }
             // A verified entry of the same file stands for its hash, signature and version (no re-measure).
             let entry = reusable(pin, state: state, stamp: current)
-            let outcome = ClaudeCLI.check(pin, measure: ClaudeCLI.Measurer(pathAllowed: io.pathAllowed,
+            var measurer = ClaudeCLI.Measurer(pathAllowed: io.pathAllowed,
                 sha256: { entry?.sha256 ?? io.sha256($0) },
                 signatureVerified: { entry != nil || io.signatureVerified($0) },
-                version: { entry?.version ?? io.version($0) }))
+                version: { entry?.version ?? io.version($0) })
+            measurer.pathProblem = io.pathProblem
+            let outcome = ClaudeCLI.check(pin, measure: measurer)
             outcomes.append(outcome)
             let key = current ?? "missing"
             switch outcome {
@@ -189,6 +193,28 @@ public enum ClaudePinVerifier {
               let real = realPath(path), let folder = realPath(directory) else { return false }
         return real.hasPrefix(folder + "/")
     }
+    /// Fix H2 (REVIEW-FIX2 N1): why a pinned path inside the folder is refused
+    /// when it is not an escape from it: it is missing, or it is not a regular
+    /// file (a symlink, a directory). Nil otherwise: "path outside" stands.
+    public static func pathProblem(_ path: String, directory: String) -> String? {
+        guard ClaudeCLI.pinPathInside(path, directory: directory) else { return nil }
+        var value = stat()
+        guard lstat(path, &value) == 0 else { return "file missing" }
+        return (value.st_mode & S_IFMT) == S_IFREG ? nil : "not a regular file"
+    }
+
+    // MARK: F4 / H1 — the code signature
+
+    /// The anchored code requirement every pinned binary must satisfy: an
+    /// Apple-anchored chain whose leaf certificate's OU is Team ID Q6L2SF6YDW.
+    public static let signingRequirement = "anchor apple generic and certificate leaf[subject.OU] = \"\(ClaudeCLI.expectedTeamID)\""
+    /// Fix H1 (REVIEW-FIX2 S1): the `codesign` arguments that check it:
+    /// `--verify --strict`, `--deep` for an app bundle (checked at its `.app`
+    /// root), `-R=<requirement>`, the path. Reads the signature; never runs the file.
+    public static func signatureArguments(path: String) -> [String] {
+        let bundle = path.range(of: ".app/Contents/MacOS/").map { String(path[..<$0.lowerBound]) + ".app" }
+        return ["--verify", "--strict"] + (bundle == nil ? [] : ["--deep"]) + ["-R=" + signingRequirement, bundle ?? path]
+    }
 
     // MARK: F6 / G9 — environments
 
@@ -205,13 +231,18 @@ public enum ClaudePinVerifier {
     public static func versionEnvironment(versionHome: String) -> [String: String] {
         ["DISABLE_AUTOUPDATER": "1", "CLAUDE_CONFIG_DIR": versionHome]
     }
-    /// `cli/claude/version-home`, created 0700 when missing. Nil when it cannot
-    /// be made or is not a real directory (a symlink): then no version run happens.
-    public static func versionHome(pinsDirectory: String) -> String? {
+    /// `cli/claude/version-home`, created 0700 when missing and brought to 0700
+    /// when it exists (fix H3). Nil when it cannot be made, is not a real
+    /// directory (a symlink, a file) or is not `owner`'s: then no version run happens.
+    public static func versionHome(pinsDirectory: String, owner: uid_t = getuid()) -> String? {
         let path = (pinsDirectory.hasSuffix("/") ? String(pinsDirectory.dropLast()) : pinsDirectory) + "/version-home"
         try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var value = stat()
-        guard lstat(path, &value) == 0, (value.st_mode & S_IFMT) == S_IFDIR, value.st_uid == getuid() else { return nil }
+        guard lstat(path, &value) == 0, (value.st_mode & S_IFMT) == S_IFDIR, value.st_uid == owner else { return nil }
+        if value.st_mode & 0o7777 != 0o700 {
+            guard chmod(path, 0o700) == 0, lstat(path, &value) == 0, (value.st_mode & S_IFMT) == S_IFDIR,
+                  value.st_mode & 0o7777 == 0o700 else { return nil }
+        }
         return path
     }
     /// The CLI version a file reports (`<version> (Claude Code)`): its first

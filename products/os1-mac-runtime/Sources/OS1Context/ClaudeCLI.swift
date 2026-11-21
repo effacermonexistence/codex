@@ -110,14 +110,14 @@ public enum ClaudeCLI {
         /// Fix F3: a reason this pin is not measured now (its last verification
         /// failed and the retry backoff has not passed); nil = measure it.
         public var skip: (String) -> String? = { _ in nil }
+        /// Fix H2: why a refused path is refused when it is not an escape from
+        /// the pins folder ("file missing", "not a regular file"); nil = outside.
+        public var pathProblem: (String) -> String? = { _ in nil }
         public init(pathAllowed: @escaping (String) -> Bool, sha256: @escaping (String) -> String?,
                     signatureVerified: @escaping (String) -> Bool, version: @escaping (String) -> String?) {
             self.pathAllowed = pathAllowed; self.sha256 = sha256; self.signatureVerified = signatureVerified; self.version = version
         }
     }
-    /// The anchored code requirement every pinned binary must satisfy.
-    public static let signingRequirement = "anchor apple generic and certificate leaf[subject.OU] = \"\(expectedTeamID)\""
-
     /// The executables OS-1 may run, and why any pin was not used.
     public struct Resolution: Equatable, Sendable {
         /// The verified primary, or nil: then the base build's lookup is used
@@ -155,7 +155,7 @@ public enum ClaudeCLI {
     /// path, hash or signature does not verify is never run.
     public static func check(_ pin: Pin, measure: Measurer) -> PinOutcome {
         if let why = measure.skip(pin.path) { return .skipped(why) }
-        guard measure.pathAllowed(pin.path) else { return .failed("path outside OS-1's cli/claude folder") }
+        guard measure.pathAllowed(pin.path) else { return .failed(measure.pathProblem(pin.path) ?? "path outside OS-1's cli/claude folder") }
         guard let hash = measure.sha256(pin.path) else { return .failed("file missing") }
         guard hash == pin.sha256 else { return .failed("sha256 mismatch") }
         guard measure.signatureVerified(pin.path) else { return .failed("signature or Team ID not verified") }

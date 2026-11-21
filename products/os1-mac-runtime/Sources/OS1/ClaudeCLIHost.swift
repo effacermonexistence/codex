@@ -76,16 +76,13 @@ enum ClaudeCLIHost {
                              pathAllowed: { ClaudePinVerifier.pathInside($0, directory: directory) },
                              sha256: ClaudePinVerifier.hashFile,
                              signatureVerified: signatureSatisfiesRequirement,
-                             version: { versionRun($0, pinsDirectory: directory) })
+                             version: { versionRun($0, pinsDirectory: directory) },
+                             pathProblem: { ClaudePinVerifier.pathProblem($0, directory: directory) })
     }
-    /// F4: `codesign --verify --strict` (bundles `--deep`) against the anchored
-    /// requirement: an Apple-anchored chain with leaf OU = Team ID Q6L2SF6YDW.
-    /// Reads the signature only; never executes the file.
+    /// F4/H1: runs `codesign` with `ClaudePinVerifier.signatureArguments` (the
+    /// anchored requirement). Reads the signature only; never executes the file.
     private static func signatureSatisfiesRequirement(_ path: String) -> Bool {
-        let bundle = path.range(of: ".app/Contents/MacOS/").map { String(path[..<$0.lowerBound]) + ".app" }
-        let arguments = ["--verify", "--strict"] + (bundle == nil ? [] : ["--deep"]) +
-            ["-R=" + ClaudeCLI.signingRequirement, bundle ?? path]
-        return (try? commandOutput("/usr/bin/codesign", arguments, timeout: 60))?.0 == 0
+        (try? commandOutput("/usr/bin/codesign", ClaudePinVerifier.signatureArguments(path: path), timeout: 60))?.0 == 0
     }
     /// G9: every `--version` run (a pin, the base lookup) uses OS-1's own empty
     /// config directory and the auto-updater off (`ClaudePinVerifier.versionEnvironment`).
