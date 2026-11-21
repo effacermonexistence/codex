@@ -114,14 +114,16 @@ enum BackendAccountCommands {
     /// Read-only: it starts no login and makes no model call.
     static func setupProbe(provider: String, home: URL, isDefault: Bool,
                            accountID: String, checkedAt: Date = Date()) -> BackendSetupProvider {
-        guard let executable = try? findExecutable(provider) else {
+        // Fix F5: Claude's status runs on the verified pinned primary when the
+        // pins are valid (the CLI OS-1 runs), else the base lookup.
+        guard let executable = provider == "claude" ? ClaudeCLIHost.primaryExecutable() : (try? findExecutable(provider)) else {
             return BackendSetupProvider(provider: provider, executablePath: nil, state: .missing,
                 checkedAt: checkedAt, accountID: accountID, detail: "The native executable was not found.")
         }
         let environment = accountEnvironment(provider: provider, home: home, isDefault: isDefault)
         let arguments = provider == "claude" ? ["auth", "status", "--json"] : ["login", "status"]
         guard let output = try? commandOutput(executable, arguments, timeout: 12,
-                                              environmentOverrides: environment) else {
+                                              environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, environment)) else {
             return BackendSetupProvider(provider: provider, executablePath: executable, state: .unverified,
                 checkedAt: checkedAt, accountID: accountID, detail: "The native sign-in status check did not finish.")
         }
@@ -277,9 +279,11 @@ enum BackendAccountCommands {
 
     private static func signOut(provider: String, home: URL, isDefault: Bool) throws -> Bool {
         let environment = accountEnvironment(provider: provider, home: home, isDefault: isDefault)
-        let executable = try findExecutable(provider)
+        // Fix F5: sign-out uses the same Claude CLI as status and runs.
+        let executable = try (provider == "claude" ? ClaudeCLIHost.primaryExecutable() : nil) ?? findExecutable(provider)
         let arguments = provider == "claude" ? ["auth", "logout"] : ["logout"]
-        let output = try? commandOutput(executable, arguments, timeout: 30, environmentOverrides: environment)
+        let output = try? commandOutput(executable, arguments, timeout: 30,
+                                        environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, environment))
         return probe(provider: provider, home: home, isDefault: isDefault).signedIn == false && (output?.0 == 0 || output == nil)
     }
 

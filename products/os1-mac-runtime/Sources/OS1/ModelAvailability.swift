@@ -206,16 +206,26 @@ struct ClaudeModelCapability: Codable, Equatable {
 final class ClaudeInventoryCache: @unchecked Sendable {
     static let shared = ClaudeInventoryCache()
     private let lock = NSLock()
-    private var entry: (workspace: String, at: Date, models: [NativeClaudeModel])?
+    private var entry: (workspace: String, at: Date, models: [NativeClaudeModel], primaryListed: [String]?)?
     func models(workspace: String, maxAge: TimeInterval, now: Date = Date()) -> [NativeClaudeModel]? {
+        fresh(workspace: workspace, maxAge: maxAge, now: now)?.models
+    }
+    /// Fix F13 (decision 23): the same probe's verified primary pin's raw
+    /// listed ids (`ClaudeCLI.listedIDs`), under the same freshness rule; nil
+    /// without a verified primary or when its list is unknown.
+    func primaryListed(workspace: String, maxAge: TimeInterval, now: Date = Date()) -> [String]? {
+        fresh(workspace: workspace, maxAge: maxAge, now: now)?.primaryListed
+    }
+    private func fresh(workspace: String, maxAge: TimeInterval, now: Date)
+        -> (workspace: String, at: Date, models: [NativeClaudeModel], primaryListed: [String]?)? {
         lock.lock(); defer { lock.unlock() }
         guard let entry, entry.workspace == workspace, maxAge > 0,
               now.timeIntervalSince(entry.at) >= 0, now.timeIntervalSince(entry.at) <= maxAge else { return nil }
-        return entry.models
+        return entry
     }
-    func store(_ models: [NativeClaudeModel], workspace: String, at: Date = Date()) {
+    func store(_ models: [NativeClaudeModel], workspace: String, at: Date = Date(), primaryListed: [String]? = nil) {
         lock.lock(); defer { lock.unlock() }
-        entry = (workspace, at, models)
+        entry = (workspace, at, models, primaryListed)
     }
     func clear() { lock.lock(); entry = nil; lock.unlock() }
 }
@@ -262,7 +272,8 @@ enum ModelAvailability {
         let output = try? commandOutput(executable, ["--safe-mode", "--print", "--input-format", "stream-json",
             "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--mcp-config",
             "{\"mcpServers\":{}}", "--tools", "", "--no-session-persistence"],
-            timeout: 8, currentDirectory: workspace, isProvider: true, environmentOverrides: environment,
+            timeout: 8, currentDirectory: workspace, isProvider: true,
+            environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, environment),
             onOutput: { control.receive($0) }, interactiveStdin: { control.start($0) })
         guard BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id == accountID,
               BackendAccounts.environment(provider: "claude", in: BackendAccounts.load()) == environment else {
@@ -453,8 +464,22 @@ enum ModelAvailability {
             cache.models(workspace: "/other", maxAge: 60, now: t.addingTimeInterval(1)) == nil,
             cache.models(workspace: "/w", maxAge: 0, now: t) == nil,
             cache.models(workspace: "/w", maxAge: 60, now: t.addingTimeInterval(-5)) == nil,
+            // Fix F13: the verified primary pin's raw listed ids follow the same entry and freshness.
+            cache.primaryListed(workspace: "/w", maxAge: 60, now: t.addingTimeInterval(30)) == nil,
+            { cache.store(rows, workspace: "/w", at: t, primaryListed: ["claude-fable-5-1"])
+              return cache.primaryListed(workspace: "/w", maxAge: 60, now: t.addingTimeInterval(30)) == ["claude-fable-5-1"] &&
+                  cache.primaryListed(workspace: "/w", maxAge: 60, now: t.addingTimeInterval(61)) == nil &&
+                  cache.primaryListed(workspace: "/other", maxAge: 60, now: t.addingTimeInterval(1)) == nil }(),
+            codexListedIDs([["model": "gpt-6-astra", "hidden": true], ["model": "gpt-6.2-astra"], ["model": "gpt-6.2-astra"],
+                            ["model": "bad id"], ["slug": "gpt-6-luna"]]) == ["gpt-6-astra", "gpt-6.2-astra"],
             { cache.clear(); return cache.models(workspace: "/w", maxAge: 60, now: t) == nil }(),
         ]
+    }
+    /// Fix F13 (decision 23): every model id the native model/list returned,
+    /// in order, before `codexRows`' parse rules and every later filter.
+    static func codexListedIDs(_ rows: [[String: Any]]) -> [String] {
+        var seen = Set<String>()
+        return rows.compactMap { $0["model"] as? String }.filter { isSafeModelIdentifier($0) && seen.insert($0).inserted }
     }
     static func codexRows(_ rows: [[String: Any]]) -> [CodexModelCapability] {
         var seen = Set<String>()
@@ -531,7 +556,7 @@ enum ModelAvailability {
     static func claudeAuthProbe(workspace: String) -> ClaudeAuthProbe {
         guard let executable = ClaudeCLIHost.primaryExecutable() else { return .missing }
         guard let auth = try? commandOutput(executable, ["auth", "status", "--json"], timeout: 8, currentDirectory: workspace,
-                                            environmentOverrides: backendAccountEnvironment("claude")) else {
+                                            environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, backendAccountEnvironment("claude"))) else {
             return .failed("auth status probe did not run")
         }
         guard let status = (try? JSONSerialization.jsonObject(with: auth.1)) as? [String: Any] else {
@@ -554,22 +579,33 @@ enum ModelAvailability {
         return try claudeModels(workspace: workspace)
     }
 
-    /// Always a live probe; a successful one refreshes the process cache.
+    /// Always a live probe; a successful one refreshes the process cache
+    /// (with the verified primary pin's raw listed ids, fix F13).
     static func claudeModels(workspace: String) throws -> [NativeClaudeModel] {
-        let models = try probeClaudeModels(workspace: workspace)
-        ClaudeInventoryCache.shared.store(models, workspace: workspace)
-        return models
+        let probed = try probeClaudeModels(workspace: workspace)
+        ClaudeInventoryCache.shared.store(probed.rows, workspace: workspace, primaryListed: probed.primaryListed)
+        return probed.rows
     }
 
     /// Release 3c (B3): the base lookup's one binary, or the pinned primary
-    /// plus a secondary probed in parallel and united (`ClaudeCLI.union`). The
-    /// login is checked once, on the primary. A failed probe of a secondary
-    /// drops only its rows (diagnostic on stderr); a failed primary probe fails
-    /// the inventory exactly as the base build's single probe did.
-    private static func probeClaudeModels(workspace: String) throws -> [NativeClaudeModel] {
+    /// plus a secondary probed in parallel and united (`ClaudeCLI.served`:
+    /// B3 plus the minimum CLI version per model, fix F11). The login is
+    /// checked once, on the primary. A failed probe of a secondary drops only
+    /// its rows; a failed primary probe fails the inventory exactly as the base
+    /// build's single probe did. Every dropped or moved row is a diagnostic
+    /// (stderr and cli/claude/status.json, which os1 doctor prints).
+    /// Fix F13 (decision 23): `primaryListed` is the verified primary pin's
+    /// raw listed ids, nil on the base lookup (no verified primary pin: Claude
+    /// R9 stays dormant, so a newer owner CLI never fires it).
+    private static func probeClaudeModels(workspace: String) throws -> (rows: [NativeClaudeModel], primaryListed: [String]?) {
         let resolution = ClaudeCLIHost.resolution()
         guard let primary = resolution.primary else {
-            return try probeClaudeModels(workspace: workspace, executable: try findExecutable("claude"), binary: nil, checkAuth: true)
+            // Fix F11 (no pins): the found binary serves only the models its
+            // version may run (its version cached as in F7; unknown: all).
+            let rows = try probeClaudeModels(workspace: workspace, executable: try findExecutable("claude"), binary: nil, checkAuth: true).rows
+            let served = ClaudeCLI.served(lookup: rows, version: ClaudeCLIHost.lookupBinary()?.version)
+            ClaudeCLIHost.recordStatus(resolution, inventory: served.diagnostics)
+            return (served.rows, nil)
         }
         let secondaryRows = resolution.secondaries.map { _ in MetadataCommandResult() }
         let group = DispatchGroup()
@@ -578,23 +614,26 @@ enum ModelAvailability {
             DispatchQueue.global(qos: .userInitiated).async {
                 defer { group.leave() }
                 secondaryRows[index].storeRows(Result { try probeClaudeModels(workspace: workspace, executable: binary.path,
-                                                                             binary: binary, checkAuth: false) })
+                                                                             binary: binary, checkAuth: false).rows })
             }
         }
         let primaryRows = Result { try probeClaudeModels(workspace: workspace, executable: primary.path, binary: primary, checkAuth: true) }
         group.wait()
-        var secondaries: [[NativeClaudeModel]?] = []
+        var secondaries: [[NativeClaudeModel]?] = [], notes: [String] = []
         for (index, binary) in resolution.secondaries.enumerated() {
             do { secondaries.append(try secondaryRows[index].rows()) } catch {
-                FileHandle.standardError.write(Data("os1 claude-cli: \(binary.version) inventory failed; its rows are dropped\n".utf8))
+                notes.append("claude cli: \(binary.version) inventory failed; its rows are dropped")
                 secondaries.append(nil)
             }
         }
-        return ClaudeCLI.union(primary: try primaryRows.get(), secondaries: secondaries)
+        let probedPrimary = try primaryRows.get()
+        let served = ClaudeCLI.served(primary: probedPrimary.rows, secondaries: secondaries)
+        ClaudeCLIHost.recordStatus(resolution, inventory: notes + served.diagnostics)
+        return (served.rows, probedPrimary.listed)
     }
 
     private static func probeClaudeModels(workspace: String, executable: String, binary: ClaudeCLI.Binary?,
-                                          checkAuth: Bool) throws -> [NativeClaudeModel] {
+                                          checkAuth: Bool) throws -> (rows: [NativeClaudeModel], listed: [String]?) {
         let id = UUID().uuidString
         let input = try JSONSerialization.data(withJSONObject: ["type": "control_request", "request_id": id,
             "request": ["subtype": "initialize"]]) + Data([10])
@@ -610,7 +649,7 @@ enum ModelAvailability {
             DispatchQueue.global(qos: .userInitiated).async {
                 defer { finished.leave() }
                 authResult.store(Result { try commandOutput(executable, ["auth", "status", "--json"], timeout: 8,
-                    currentDirectory: workspace, environmentOverrides: accountEnvironment) })
+                    currentDirectory: workspace, environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, accountEnvironment)) })
             }
         }
         finished.enter()
@@ -620,7 +659,7 @@ enum ModelAvailability {
                 "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--mcp-config",
                 "{\"mcpServers\":{}}", "--tools", "", "--no-session-persistence"], input: input,
                 timeout: 12, currentDirectory: workspace, isProvider: true,
-                environmentOverrides: accountEnvironment) })
+                environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, accountEnvironment)) })
         }
         finished.wait()
         guard BackendAccounts.environment(provider: "claude", in: BackendAccounts.load()) == accountEnvironment else {
@@ -640,7 +679,7 @@ enum ModelAvailability {
                   response["request_id"] as? String == id, response["subtype"] as? String == "success",
                   let body = response["response"] as? [String: Any], let rows = body["models"] as? [[String: Any]],
                   rows.count <= 128 else { continue }
-            return claudeRows(rows, binary: binary)
+            return (claudeRows(rows, binary: binary), ClaudeCLI.listedIDs(rows))
         }
         throw OS1Error.message("Claude did not return a model inventory")
     }
@@ -664,7 +703,8 @@ enum ModelAvailability {
             let efforts = row.efforts.filter { mapped.contains($0) }
             return efforts.isEmpty ? nil : ClaudeModelCapability(model: model, supportedEfforts: efforts)
         }
-        return (configured, excludingModelLimited(configured, limited: Set(ClaudeQuotaBackoff.activeModels())))
+        // Fix F2: per-model receipts plus the active account's backed-off quota groups.
+        return (configured, excludingModelLimited(configured, limited: Set(ClaudeQuotaBackoff.limitedFamilies())))
     }
 
     /// Configured capabilities in the native inventory's own order (the order
@@ -785,6 +825,6 @@ enum ModelAvailability {
         return ActiveCodexCatalog(models: catalog.models, source: source, quotaResetsAt: quotaResetsAt,
                                   quotaWindow: quotaWindow, quotaSnapshot: quotaSnapshot, providerAccountKey: ProviderPlan.codexAccountKey(rateLimits: metadata.rateLimits, account: metadata.account),
                                   providerUserKey: ProviderPlan.codexIdentityKeys(rateLimits: metadata.rateLimits, account: metadata.account).user, quotaExcludedModels: quotaExcluded,
-                                  nativeModelIDs: metadata.models.map(\.slug))
+                                  nativeModelIDs: metadata.models.map(\.slug), listedModelIDs: metadata.listed)
     }
 }

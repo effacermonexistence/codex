@@ -163,15 +163,27 @@ public enum RCCNativeAttemptOutcome {
 
     /// Writes that cooldown receipt. `directory` is injectable for fixtures;
     /// the default is the same directory `ModelAvailability` reads.
+    /// Fix F2: an account-wide limit sentence that states its reset (a weekly
+    /// limit "· resets Nov 22 at 4pm (America/Los_Angeles)") backs off only the
+    /// refused model's quota group on the refused account, until that reset
+    /// (cleared earlier by a verified successful run of that group there); the
+    /// pool-level decision stays with the live usage reading. Without a usable
+    /// stated reset, or without the account or model, the pre-3c 300 s
+    /// account-wide receipt.
     public static func recordClaudeBackoff(_ scope: ClaudeQuotaScope,
                                            directory: URL = ClaudeQuotaBackoff.defaultDirectory,
-                                           now: Date = Date(), resetsAt: Date? = nil) throws {
+                                           now: Date = Date(), resetsAt: Date? = nil,
+                                           account: String? = nil, model: String? = nil) throws {
         switch scope {
         case .model(let family): try ClaudeQuotaBackoff.record(model: family, directory: directory, now: now)
         case .account:
-            // Release 3c (B6): an account-wide limit keeps its stated reset.
-            try ClaudeQuotaBackoff.record(at: directory.appendingPathComponent(ClaudeQuotaBackoff.defaultURL.lastPathComponent),
-                                          now: now, resetsAt: resetsAt)
+            if let reset = ClaudeQuotaBackoff.usableReset(resetsAt, now: now), let account, let model,
+               ClaudeQuotaBackoff.groupURL(group: ClaudeQuotaBackoff.quotaGroup(model: model), account: account, directory: directory) != nil {
+                try ClaudeQuotaBackoff.record(group: ClaudeQuotaBackoff.quotaGroup(model: model), account: account, resetsAt: reset,
+                                              directory: directory, now: now)
+            } else {
+                try ClaudeQuotaBackoff.record(at: directory.appendingPathComponent(ClaudeQuotaBackoff.defaultURL.lastPathComponent), now: now)
+            }
         }
     }
 

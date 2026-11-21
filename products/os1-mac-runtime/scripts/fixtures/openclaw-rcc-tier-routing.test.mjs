@@ -1364,3 +1364,43 @@ test('native_reference_efforts is optional but present maps must be bounded, kno
   assert.equal(valid.done.state, 'completed', valid.done.error);
   assert.deepEqual(valid.tuples, ['gpt-6-luna/low']);
 });
+
+// Release 3c fix F12 (REVIEW-C M1, LEAD-DECISION-3B decision 27): the reviewer's no-model-call probe. A certified
+// gpt-6-luna/low whose answer is empty escalates to the Codex stand-in (gpt-6-astra delisted, the catalog stating the
+// succession): the escalated decision keeps the reference_served_by token first, so the receipt states the bar and
+// the route line shows the stand-in (the Swift side: R9ReferenceSuccessionFixture, both interface languages).
+test('R9: an escalation to the stand-in keeps the reference_served_by token (no model call)', async t => {
+  const dir = await fixture(t);
+  const request = task(dir, 'Answer one question: R9 escalation fixture', {attempts: 1});
+  const standIn = [['gpt-6.2-astra', ['low', 'medium', 'high', 'xhigh', 'max']], ['gpt-6.1-sol', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['gpt-6-luna', ['low', 'medium', 'high', 'xhigh', 'max']]];
+  const catalog = {...tierCatalog(request, {codex: standIn, claude: []}),
+    reference_succession: [{pool: 'openai_codex', outgoing: 'gpt-6-astra', successor: 'gpt-6.2-astra', reason: 'delisted'}]};
+  assert.equal(catalog.model_tiers['gpt-6.2-astra'], undefined, 'the stand-in is untiered');
+  const tickets = [];
+  const runtime = await createRCCRuntime({stateDir: join(dir, 'state'), verifierRegistry: CERTIFY, catalog: async () => catalog,
+    plan: async () => plan(request, [unbound('n')]),
+    execute: async ticket => { tickets.push(ticket); return tickets.length === 1 ? execution(ticket, {output: ''}) : execution(ticket); },
+    verifyTask: taskVerdict});
+  t.after(async () => { await runtime.close(); });
+  await runtime.submit(request);
+  const done = await wait(runtime, request);
+  assert.equal(done.state, 'completed');
+  assert.deepEqual(tickets.map(x => `${x.selected_config.model}/${x.selected_config.effort}`), ['gpt-6-luna/low', 'gpt-6.2-astra/max']);
+  const decision = done.children[0].routing_decision;
+  assert.equal(decision.model, 'gpt-6.2-astra');
+  assert.ok(decision.reason.startsWith('reference_served_by_gpt_6_2_astra_bar_gpt_6_astra;tier_escalated_after_failure_signal;'),
+    decision.reason.slice(0, 120));
+  assert.equal(decision.ladder?.reference_model, 'gpt-6.2-astra');
+  // Without the field the same rows have no reference: nothing below it binds (R9 never keys on row absence).
+  const dormantDir = await fixture(t);
+  const dormantRequest = task(dormantDir, 'Answer one question: R9 escalation fixture', {attempts: 1});
+  const dormant = await createRCCRuntime({stateDir: join(dormantDir, 'state'), verifierRegistry: CERTIFY,
+    catalog: async () => ({...tierCatalog(dormantRequest, {codex: standIn, claude: []})}),
+    plan: async () => plan(dormantRequest, [unbound('n')]), execute: async ticket => execution(ticket), verifyTask: taskVerdict});
+  t.after(async () => { await dormant.close(); });
+  await dormant.submit(dormantRequest);
+  const held = await wait(dormant, dormantRequest);
+  assert.notEqual(held.state, 'completed');
+  assert.ok(!JSON.stringify(held).includes('reference_served_by_'));
+});

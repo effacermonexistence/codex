@@ -75,15 +75,9 @@ struct ExecutorContract: Codable {
     let directives: [String]
 }
 
-func isSafeModelIdentifier(_ value: String) -> Bool {
-    guard !value.isEmpty, value.count <= 128 else { return false }
-    return value.unicodeScalars.allSatisfy { scalar in
-        switch scalar.value {
-        case 48...57, 65...90, 97...122, 45, 46, 58, 95: return true
-        default: return false
-        }
-    }
-}
+// Release 3c fix F6: the rule lives in OS1Context (ModelIdentifier.isSafe),
+// so the fixtures use exactly this production check.
+func isSafeModelIdentifier(_ value: String) -> Bool { ModelIdentifier.isSafe(value) }
 
 func isSupportedEffort(_ value: String) -> Bool {
     ["low", "medium", "high", "xhigh", "max", "ultra"].contains(value)
@@ -181,6 +175,11 @@ struct ActiveCodexCatalog {
     var quotaExcludedModels: [CodexModelCapability] = []
     /// Raw native IDs for informational profile coverage, not routing admission.
     var nativeModelIDs: [String] = []
+    /// Fix F13 (LEAD-DECISION-3B decisions 23-24): every model id model/list
+    /// returned, before the parse, rate-bucket and context-budget filters;
+    /// nil when no live list was read (R9 stays dormant). R9 judges delisting
+    /// on it, never on `models`.
+    var listedModelIDs: [String]? = nil
 }
 
 /// Health of the local backends as this preflight observed them. The Claude
@@ -196,7 +195,8 @@ func observedBackendHealth(claudeCatalog: [ClaudeModelCapability], codexCatalog:
                            authProbe: ((String) -> ModelAvailability.ClaudeAuthProbe)? = nil,
                            now: Date = Date()) -> BackendHealth {
     var claude: BackendHealth.Backend
-    let modelLimited = ClaudeQuotaBackoff.activeModels(directory: receipts, now: now).joined(separator: ", ")
+    // Fix F2: per-model receipts plus the active account's backed-off quota groups.
+    let modelLimited = ClaudeQuotaBackoff.limitedFamilies(directory: receipts, now: now).joined(separator: ", ")
     if ClaudeQuotaBackoff.active(at: receipts.appendingPathComponent(ClaudeQuotaBackoff.defaultURL.lastPathComponent), now: now) != nil {
         claude = BackendHealth.Backend(state: .quotaExhausted,
             detail: os1Tr("최근 실행에서 한도 거절됨 · 5분 재시도 간격 적용, 실제 한도 복구 시각은 미확인",
@@ -439,7 +439,7 @@ func claudeUnavailableDescription(workspace: String) -> String? {
     case .missing:
         return os1Tr("claude 실행 파일이 없습니다", "the claude executable is missing")
     case .loggedIn:
-        let limited = ClaudeQuotaBackoff.activeModels().joined(separator: ", ")
+        let limited = ClaudeQuotaBackoff.limitedFamilies().joined(separator: ", ")
         return limited.isEmpty ? nil : os1Tr("모델별 한도: \(limited)", "model limits: \(limited)")
     case .failed(let detail):
         return detail
@@ -1052,7 +1052,8 @@ private func observeNativeSurfaceAuth(provider: String, workspace: String, book:
         signedIn = facts.account.keys.contains("account") ? facts.account["account"] is [String: Any] : nil
     } else {
         guard let executable = ClaudeCLIHost.primaryExecutable(),
-              let response = try? commandOutput(executable, ["auth", "status", "--json"], timeout: 12, environmentOverrides: overrides),
+              let response = try? commandOutput(executable, ["auth", "status", "--json"], timeout: 12,
+                                                environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, overrides)),
               response.0 == 0, response.1.count <= 64_000,
               let status = try? JSONSerialization.jsonObject(with: response.1) as? [String: Any] else { return nil }
         mode = nativeSurfaceAuthMode(provider: provider, status: status, configuration: nil, environment: effective)
@@ -3478,6 +3479,7 @@ func runClaudeLoginInTerminal(home: URL? = nil, deadlineSeconds: Int = 300) thro
     set -u
     claude_bin="$1"
     [[ -n "${2:-}" ]] && export CLAUDE_CONFIG_DIR="$2"
+    [[ "${3:-}" == pinned ]] && export DISABLE_AUTOUPDATER=1
     run_dir="$(mktemp -d "${TMPDIR:-/tmp}/os1-claude-login.XXXXXX")"
     chmod 700 "$run_dir"
     fifo="$run_dir/stdin"
@@ -3515,7 +3517,8 @@ func runClaudeLoginInTerminal(home: URL? = nil, deadlineSeconds: Int = 300) thro
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
     func quoted(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
     let launched = try commandOutput("/bin/sh", ["-c",
-        "nohup \(quoted(script.path)) \(quoted(claude)) \(quoted(configDirectory ?? "")) > /dev/null 2>&1 &"], timeout: 20)
+        "nohup \(quoted(script.path)) \(quoted(claude)) \(quoted(configDirectory ?? "")) " +
+        "\(quoted(ClaudeCLIHost.isPinnedPath(claude) ? "pinned" : "")) > /dev/null 2>&1 &"], timeout: 20)
     guard launched.0 == 0 else { throw ConnectionFailure.unavailable }
     RuntimeActivity.emit(.authorizing,
         publicText: os1Tr("공식 Claude 로그인을 열었습니다. 브라우저에서 승인한 뒤 표시된 코드를 앞에 뜬 팝업에 붙여넣으면 OS1이 같은 작업을 이어갑니다.",
@@ -3674,7 +3677,7 @@ private func existingClaudeConnection(home: URL? = nil) throws -> String {
     let claude = try ClaudeCLIHost.primaryExecutable() ?? findExecutable("claude")
     let environment = home.map { ["CLAUDE_CONFIG_DIR": $0.path] } ?? backendAccountEnvironment("claude")
     let result = try commandOutput(claude, ["auth", "status", "--json"], timeout: 15,
-                                   environmentOverrides: environment)
+                                   environmentOverrides: ClaudeCLIHost.launchEnvironment(claude, environment))
     let text = String(decoding: result.1 + result.2, as: UTF8.self)
     guard result.0 == 0, let status = decodedJSONObject(result.1), status["loggedIn"] as? Bool == true else {
         throw ConnectionFailure.classify(text.isEmpty ? "not logged in" : text)
@@ -7459,7 +7462,7 @@ final class CodexAppServerClient: @unchecked Sendable {
     /// Unpaid account/model/quota metadata only. One writer sends this fixed
     /// whitelist, and one reader retains every reply ID despite reordering.
     /// No thread, turn, approval grant, or inference is started by this batch.
-    func catalogMetadata(deadline: Date) throws -> (models: [CodexModelCapability], rateLimits: [String: Any]?, quotaObservedAt: Date?, account: [String: Any]) {
+    func catalogMetadata(deadline: Date) throws -> (models: [CodexModelCapability], rateLimits: [String: Any]?, quotaObservedAt: Date?, account: [String: Any], listed: [String]) {
         var collected = CodexMetadataReplies(firstID: nextRequestID)
         nextRequestID += CodexMetadataReplies.methods.count
         for id in collected.expected.keys.sorted() {
@@ -7501,7 +7504,7 @@ final class CodexAppServerClient: @unchecked Sendable {
             page = try request("model/list", params: ["limit": 100, "includeHidden": false, "cursor": cursor], deadline: deadline)
         }
         return (ModelAvailability.codexRows(rows), collected.optionalRateLimits, collected.rateLimitsObservedAt, ["account": ["type": account["type"] ?? NSNull(), "planType": account["planType"] ?? NSNull()],
-            "userId": (try collected.required("account/read"))["userId"] ?? NSNull()])
+            "userId": (try collected.required("account/read"))["userId"] ?? NSNull()], ModelAvailability.codexListedIDs(rows))
     }
 
     func surfaceAuthenticationMetadata(deadline: Date) throws -> (account: [String: Any], configuration: [String: Any]) {
@@ -10143,8 +10146,12 @@ private func execute(
         // same binary); it continues in a fresh session with the memory handoff.
         let earlyRow = try? ModelAvailability.claudeModels(workspace: executionWorkspace, maxAge: 60).first {
             ModelAvailability.nativeClaudeRowAdmits($0, model: model, effort: effort) }
+        // Fix F7: without pins the base lookup's version (cached by path, size
+        // and mtime) decides; a session made by another CLI version starts fresh.
+        let lookupBinary = earlyRow?.binary == nil ? ClaudeCLIHost.lookupBinary() : nil
         let crossBinary = previousSessionID != nil &&
-            !ClaudeCLI.mayResume(sessionBinary: ClaudeCLIHost.sessionBinary(previousSessionID), rowBinary: earlyRow?.binary)
+            !ClaudeCLI.mayResume(sessionBinary: ClaudeCLIHost.sessionBinary(previousSessionID), rowBinary: earlyRow?.binary,
+                                 lookupVersion: lookupBinary?.version)
         let contextBudget = try memoryTurn.map { try pagingBudget(manifest: $0, provider: "claude", model: model,
             previousID: previousSessionID, prompt: prompt, instructions: instructions,
             forceFresh: manuallyFresh || sourceOnly || chatLane || crossBinary || previousSessionID == nil || previousMeasured == nil) }
@@ -10213,11 +10220,15 @@ private func execute(
         // whose binary differs from the one the resume decision saw (the
         // inventory changed in between) is refused, never run cross-binary.
         guard !(previousSessionID != nil && !startsNewSession &&
-                !ClaudeCLI.mayResume(sessionBinary: ClaudeCLIHost.sessionBinary(previousSessionID), rowBinary: nativeModel.binary)) else {
+                !ClaudeCLI.mayResume(sessionBinary: ClaudeCLIHost.sessionBinary(previousSessionID), rowBinary: nativeModel.binary,
+                                     lookupVersion: nativeModel.binary == nil ? lookupBinary?.version : nil)) else {
             throw OS1Error.backendBlocked(.capabilityUnavailable)
         }
-        let claude = nativeModel.binary?.path ?? lookedUpClaude
-        ClaudeCLIHost.recordSession(activeSessionID, binary: nativeModel.binary)
+        // Fix F3: a row the base lookup listed runs on the base lookup itself
+        // (the inventory may have been taken while a pin was being verified).
+        let claude = nativeModel.binary?.path ?? (try? findExecutable("claude")) ?? lookedUpClaude
+        // Fix F7: a base-lookup session records the lookup's CLI version.
+        ClaudeCLIHost.recordSession(activeSessionID, binary: nativeModel.binary ?? lookupBinary)
         // Live steering: with an owning OS-1 submission, the run reads
         // stream-json user messages from stdin so the owner's corrections
         // join this same session mid-run — Codex parity. Source-only answers
@@ -10311,6 +10322,8 @@ private func execute(
             currentDirectory: executionWorkspace,
             isProvider: true,
             environmentOverrides: backendAccountEnvironment("claude").merging(claudeLeanEnvironment()) { _, lean in lean }
+                // Fix F6: a pinned copy runs with its auto-updater off.
+                .merging(ClaudeCLIHost.launchEnvironment(claude)) { _, pinned in pinned }
                 .merging(contextBudget.map { ["CLAUDE_CODE_AUTO_COMPACT_WINDOW": String(min(1_000_000, max(100_000, $0.softLimitTokens)))] } ?? [:]) { _, budget in budget }
                 .merging(claudePromptCacheEnvironment(startsNewSession: startsNewSession, chatLane: chatLane,
                     sourceOnly: sourceOnly, delegatedOneShot: delegatedOneShotSession)) { _, ttl in ttl },
@@ -10399,7 +10412,11 @@ private func execute(
                 tools: hosts, count: stream.claudeInspectionNetworkDenials.count)
         }
         parsed = try parseClaudeCommandResult(raw.0, resultData, requestedSessionID: activeSessionID,
-                                                    boundedShell: ticket.permissionProfile == "read_only", confinedPaths: Array(Set(confinedPaths + fullAccessPaths))) }
+                                                    boundedShell: ticket.permissionProfile == "read_only", confinedPaths: Array(Set(confinedPaths + fullAccessPaths)))
+        // Fix F2: a verified successful run of this model's quota group on this
+        // account ends that group's stated-reset backoff there.
+        ClaudeQuotaBackoff.clear(model: nativeModel.resolvedModel ?? nativeModel.model,
+                                 account: BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id) }
         catch {
             let object = (try? JSONSerialization.jsonObject(with: resultData)) as? [String: Any]
             let rawProgress = object?["session_id"] as? String == activeSessionID ? (object?["result"] as? String ?? stream.text) : stream.text
@@ -13961,6 +13978,10 @@ func runTaskWithOwnerPolicy(
         // it, and never treat its absence as a failure to repair.
         codexCatalog = ActiveCodexCatalog(models: [], source: BackendHealth.disabledCatalogSource)
     }
+    // Fix F13 (LEAD-DECISION-3B decision 24): the raw model/list ids this run
+    // observed, kept before any filter rebuilds the catalog below. The REVAS
+    // escalation fallback judges R9 delisting on them only.
+    let codexListedModelIDs = codexCatalog.listedModelIDs
     var claudeInventoryDeferred = ModelAvailability.deferAlternateInventory(preference: providerPreference,
         codexReady: !codexCatalog.models.isEmpty, workflow: workflowStage != nil)
     let claudeCatalogs = claudeInventoryDeferred
@@ -14216,9 +14237,6 @@ the actual completed work and remaining limits. Do not repeat the prior answer's
     var qualityCorrectionPrepared: PreparedTaskQuality?
     var qualityCorrectionPrompt: String?
     var quotaUnavailableProviders = Set<String>()
-    // R9 (17a): a provider that rejected a dispatch for quota in this run; its
-    // reference may be missing from the filtered catalog, never delisted.
-    var quotaRejectedProviders = Set<String>()
     var lastLocalFailure: String?
     var sourceBackendSwitched = false
     var continuation: BackendContinuation?
@@ -14541,7 +14559,10 @@ the actual completed work and remaining limits. Do not repeat the prior answer's
                         ? ((error as? RejectedProviderExecution)?.quotaScope ?? .account) : nil
                     switch claudeScope {
                     case .model(let family)?: try? ClaudeQuotaBackoff.record(model: family)
-                    case .account?: try? ClaudeQuotaBackoff.record(resetsAt: (error as? RejectedProviderExecution)?.quotaResetsAt)
+                    // Fix F2: a stated reset backs off only (this account, this model's group).
+                    case .account?: try? RCCNativeAttemptOutcome.recordClaudeBackoff(.account,
+                        resetsAt: (error as? RejectedProviderExecution)?.quotaResetsAt,
+                        account: BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id, model: model)
                     case nil: break
                     }
                     let modelScoped = claudeScope.map { $0 != .account } ?? false
@@ -14569,7 +14590,6 @@ the actual completed work and remaining limits. Do not repeat the prior answer's
                     }
                     guard step < attemptLimit,
                           BackendRecovery.permitsAutomaticReplay(permission: ticket.permissionProfile, stage: dispatchStage) else { throw error }
-                    quotaRejectedProviders.insert(ticket.provider)
                     if ticket.provider == "codex" {
                         codexCatalog = ActiveCodexCatalog(models: codexCatalog.models.filter { $0.slug != model }, source: codexCatalog.source)
                         if codexCatalog.models.isEmpty { quotaUnavailableProviders.insert("codex") }
@@ -14901,15 +14921,17 @@ the actual completed work and remaining limits. Do not repeat the prior answer's
            terminalPermissionFailure == nil, sourceRecoveryProvider == nil,
            step < config.maximumSteps {
             // Delegated workers escalate through parent integration, preserving owner constraints.
-            // R9: the pool reference, else (only while the reference id is not
-            // listed and the provider shows no quota rejection or cooldown, 17a)
-            // its active successor at the same effort.
-            let held: Set<String> = quotaRejectedProviders.union(quotaUnavailableProviders)
-                .union(CodexQuotaBackoff.activeModels().isEmpty ? [] : ["codex"])
-                .union(ClaudeQuotaBackoff.active() == nil && ClaudeQuotaBackoff.activeModels().isEmpty ? [] : ["claude"])
+            // R9: the pool reference, else (only while the reference is delisted
+            // on the provider's RAW list, fix F13 / decision 24: the model/list
+            // ids this run observed, the verified primary pin's Claude list;
+            // never this run's filtered catalogs, no quota hold) its successor
+            // at the same effort.
             let reference = providerPreference == "auto" && request.executionContext?.governedDelegation == nil ?
                 RoutingLaw.escalationReference(codex: codexCatalog.models.map { ($0.slug, $0.supportedEfforts) },
-                                               claude: claudeCatalog.map { ($0.model, $0.supportedEfforts) }, held: held) : nil
+                                               claude: claudeCatalog.map { ($0.model, $0.supportedEfforts) },
+                                               raw: ["codex": codexListedModelIDs,
+                                                     "claude": claudeInventoryDeferred ? nil :
+                                                        ClaudeInventoryCache.shared.primaryListed(workspace: canonicalWorkspace, maxAge: 600)]) : nil
             let correction = TaskQualityCorrection.decide(contract: witness.contract, receipt: witness.receipt,
                 artifact: witness.artifact, evaluation: taskQuality,
                 boundary: .init(ownerObjective: objectiveRequest, workspace: observedWorkspace, scope: resolvedScope,
@@ -15391,7 +15413,10 @@ func doctor() throws {
           try validateExecutorContract(config.executorContract) else {
         throw OS1Error.message("OS-1 model or effort profiles are missing; reinstall OS-1")
     }
-    for command in ["codex", "claude"] { _ = try findExecutable(command) }
+    _ = try findExecutable("codex")
+    // Fix F5: Claude exists when OS-1 can run it (the verified pinned primary,
+    // else the base lookup), not only when ~/.local/bin/claude exists.
+    guard ClaudeCLIHost.primaryExecutable() != nil else { throw OS1Error.message("claude executable missing") }
     let key = try SigningKey.loadOrCreate()
     _ = try deviceID()
     _ = try findExecutable("gh")
@@ -15414,6 +15439,8 @@ func doctor() throws {
     }
     print("GitHub: available")
     for line in backendStates { print(line) }
+    // Fix F3: the pinned Claude CLI copies and why any is not used.
+    print(ClaudeCLIHost.doctorLine())
 }
 
 func steeringProtocolSelfTest() throws {
@@ -21053,7 +21080,8 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // A cooldown left by a real Claude quota rejection (local receipt files
     // only; no provider call) excludes that family before any probe.
     input.claudeAccountQuotaBackoff = ClaudeQuotaBackoff.active() != nil
-    input.claudeQuotaBackoffFamilies = Set(ClaudeQuotaBackoff.activeModels())
+    // Fix F2: per-model receipts plus this account's backed-off quota groups.
+    input.claudeQuotaBackoffFamilies = Set(ClaudeQuotaBackoff.limitedFamilies(account: input.accountIDs["claude"]))
     // Likewise a Codex model a real rate/usage-limit rejection just cooled.
     input.codexQuotaBackoffModels = Set(CodexQuotaBackoff.activeModels())
     let probe = RCCNativeCatalogBuilder.providersToProbe(input)
@@ -21128,6 +21156,8 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
             available: codex.models.map { .init(slug: $0.slug, supportedEfforts: $0.supportedEfforts, priority: $0.priority) },
             quotaExcluded: codex.quotaExcludedModels.map { .init(slug: $0.slug, supportedEfforts: $0.supportedEfforts, priority: $0.priority) })
         input.codexModels = shaped.models
+        // Fix F13 (decision 23): R9 judges delisting on the raw model/list ids.
+        input.codexNativeIDs = codex.listedModelIDs
         let profiledCodex = Set(input.profiles.filter { $0.provider == "codex" }.map(\.model))
         input.unprofiledNativeModels["codex"] = Array(Set(codex.nativeModelIDs).subtracting(profiledCodex))
         input.codexQuotaExhaustedModels = shaped.quotaExhausted
@@ -21140,6 +21170,9 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         // One inventory read for both the order and the native row of each
         // configured name (alias and resolved ID of one row share a rank).
         let native = ClaudeInventoryCache.shared.models(workspace: host.workspace, maxAge: 600)
+        // Fix F13 (decision 23): the verified primary pin's raw listed ids (nil
+        // without a verified primary: Claude R9 stays dormant).
+        input.claudeNativeIDs = native == nil ? nil : ClaudeInventoryCache.shared.primaryListed(workspace: host.workspace, maxAge: 600)
         let ranks = native.map(ModelAvailability.nativeRowRanks) ?? [:]
         if let native {
             let profiledNames = Set(input.profiles.filter { $0.provider == "claude" }.map(\.model))
@@ -22262,7 +22295,9 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         let quotaExhausted = backendBlocker(error) == .quotaExhausted
         if let cooldown = RCCNativeAttemptOutcome.claudeBackoffScope(provider: provider,
             quotaExhausted: quotaExhausted, scope: rejected?.quotaScope) {
-            try? RCCNativeAttemptOutcome.recordClaudeBackoff(cooldown, resetsAt: rejected?.quotaResetsAt)
+            // Fix F2: keyed by the dispatched row's account and the model's quota group.
+            try? RCCNativeAttemptOutcome.recordClaudeBackoff(cooldown, resetsAt: rejected?.quotaResetsAt,
+                account: t.selectedConfig.accountID, model: t.selectedConfig.model)
         }
         // A classified Codex rate/usage-limit rejection cools that model for a
         // bounded time (its retry hint, at most ten minutes), so the next

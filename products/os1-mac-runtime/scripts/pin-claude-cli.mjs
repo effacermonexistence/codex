@@ -9,17 +9,23 @@
 //
 // <source> is a single Mach-O file (copied with `cp -p`) or an app bundle
 // `claude.app` (copied with `ditto`; the pinned path is Contents/MacOS/claude).
-// Each copy is verified: sha256 (and the expected one, if given), `--version`,
-// `codesign --verify --deep --strict` and Team ID Q6L2SF6YDW. The pins file is
-// written only when every pin verifies; an existing pinned copy of the same
-// version is kept when it is byte-identical, else the run stops.
+// Each copy is verified in the order the App verifies it (release 3c fix F4):
+// sha256 (and the expected one, if given), then the code signature against the
+// anchored requirement (Apple anchor, leaf OU = Team ID Q6L2SF6YDW: `codesign
+// --verify --strict [--deep] -R=...`, nothing read from text), and only then
+// `--version`, run with the auto-updater off (fix F6: DISABLE_AUTOUPDATER=1).
+// The pins file is written only when every pin verifies; an existing pinned
+// copy of the same version is kept when it is byte-identical, else the run
+// stops. --dest is resolved to an absolute path; the App only accepts pins
+// inside its own cli/claude folder, which is the default.
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, chmodSync} from 'node:fs';
 import {homedir} from 'node:os';
-import {basename, join} from 'node:path';
+import {basename, join, resolve} from 'node:path';
 
 export const TEAM_ID = 'Q6L2SF6YDW';
+export const REQUIREMENT = `anchor apple generic and certificate leaf[subject.OU] = "${TEAM_ID}"`;
 export const defaultDest = () => join(homedir(), 'Library/Application Support/OS-1/cli/claude');
 
 export function parseArgs(argv) {
@@ -29,7 +35,7 @@ export function parseArgs(argv) {
     if (flag === '--dry-run') { out.dryRun = true; continue; }
     if (!['--primary', '--secondary', '--dest', '--expect-sha256'].includes(flag) || value === undefined) throw Error(`bad argument: ${flag}`);
     i++;
-    if (flag === '--dest') { out.dest = value; continue; }
+    if (flag === '--dest') { out.dest = resolve(value); continue; }
     const at = value.indexOf('=');
     if (at < 1) throw Error(`expected <version>=<value>: ${value}`);
     const version = value.slice(0, at), rest = value.slice(at + 1);
@@ -46,17 +52,17 @@ export function parseArgs(argv) {
 export const sha256File = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 export const binaryOf = (dir, source) => basename(source).endsWith('.app') ? join(dir, 'claude.app/Contents/MacOS/claude') : join(dir, 'claude');
 
-export function verify(path, version, expected, run = execFileSync) {
-  const sha = sha256File(path);
+export function verify(path, version, expected, run = execFileSync, hash = sha256File) {
+  const sha = hash(path);
   if (expected && sha !== expected) throw Error(`${version}: sha256 ${sha} is not the expected ${expected}`);
-  const reported = String(run(path, ['--version'], {encoding: 'utf8', timeout: 20_000, env: {PATH: '/usr/bin:/bin', HOME: homedir()}})).trim();
+  // Fix F4: the signature is checked against the anchored requirement BEFORE the file is ever executed.
+  const bundle = path.includes('.app/Contents/MacOS/') ? path.slice(0, path.indexOf('.app/') + 4) : null;
+  try { run('/usr/bin/codesign', ['--verify', '--strict', ...(bundle ? ['--deep'] : []), '-R=' + REQUIREMENT, bundle ?? path], {encoding: 'utf8'}); }
+  catch { throw Error(`${version}: the code signature does not satisfy ${REQUIREMENT}`); }
+  // Fix F6: a pinned copy never updates itself, not even while it is verified.
+  const reported = String(run(path, ['--version'], {encoding: 'utf8', timeout: 20_000,
+    env: {PATH: '/usr/bin:/bin', HOME: homedir(), DISABLE_AUTOUPDATER: '1'}})).trim();
   if (!reported.startsWith(version + ' ') && reported !== version) throw Error(`${version}: --version reported ${reported}`);
-  const signed = path.includes('.app/Contents/MacOS/') ? path.slice(0, path.indexOf('.app/') + 4) : path;
-  run('/usr/bin/codesign', ['--verify', '--deep', '--strict', signed], {encoding: 'utf8'});
-  // codesign -dv prints on stderr: read it through sh's 2>&1 (no shell input from the caller: $0 is the path).
-  const detail = String(run('/bin/sh', ['-c', '/usr/bin/codesign -dv --verbose=2 "$0" 2>&1', path], {encoding: 'utf8'}));
-  const team = /TeamIdentifier=([A-Z0-9]{10})/.exec(detail)?.[1];
-  if (team !== TEAM_ID) throw Error(`${version}: Team ID ${team ?? 'none'} is not ${TEAM_ID}`);
   return sha;
 }
 

@@ -1620,10 +1620,20 @@ public enum RCCRuntimeContract {
         public var reported: String
         public var reportedModels: [String]?
         public var modelSubstituted: Bool?
-        public init(cliVersion: String, cliSHA256: String?, requestedModel: String, reportedModels: [String]?) {
-            self.cliVersion = cliVersion; self.cliSHA256 = cliSHA256; self.requestedModel = ClaudeCLI.baseID(requestedModel)
-            self.reportedModels = reportedModels; self.reported = reportedModels == nil ? "unknown" : "known"
-            self.modelSubstituted = ClaudeCLI.modelSubstituted(requested: requestedModel, reported: reportedModels)
+        /// Fix F1: only an identity Core can record is built (a recordable
+        /// requested id, a pinned version or "unpinned", a sha256 or none);
+        /// reported ids are filtered and bounded before writing. Otherwise nil:
+        /// the receipt is written without `cli_identity` (record-only).
+        public init?(cliVersion: String, cliSHA256: String?, requestedModel: String, reportedModels: [String]?) {
+            let requested = ClaudeCLI.baseID(requestedModel)
+            guard ClaudeCLI.isRecordableModelID(requested),
+                  cliVersion == "unpinned" || cliVersion.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil,
+                  cliSHA256.map({ $0.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil }) ?? true else { return nil }
+            let reported = reportedModels.map { $0.filter(ClaudeCLI.isRecordableModelID) }
+            self.cliVersion = cliVersion; self.cliSHA256 = cliSHA256; self.requestedModel = requested
+            self.reportedModels = ClaudeCLI.boundedReported(reported, requested: requested)
+            self.reported = reported == nil ? "unknown" : "known"
+            self.modelSubstituted = ClaudeCLI.modelSubstituted(requested: requested, reported: reported)
         }
         enum CodingKeys: String, CodingKey {
             case reported, cliVersion = "claude_cli_version", cliSHA256 = "claude_cli_sha256", requestedModel = "requested_model"
@@ -1867,19 +1877,10 @@ public enum RCCRuntimeContract {
                 }) else { throw Rejection.invalidObservation }
             }
         }
-        // R9: at most one entry per provider pool; the outgoing id is that
-        // pool's reference and offers no row (delisted); the successor is
-        // declared for it; the only reason is `delisted`.
-        if let successions = value.referenceSuccession {
-            let providers = ["openai_codex": "codex", "anthropic_shared": "claude"]
-            guard (1...2).contains(successions.count), Set(successions.map(\.pool)).count == successions.count,
-                  successions.allSatisfy({ entry in
-                      guard let provider = providers[entry.pool] else { return false }
-                      return entry.reason == "delisted" && OS1Context.RoutingLaw.references[provider] == entry.outgoing &&
-                          OS1Context.RoutingLaw.referenceSuccessors[provider]?.contains(entry.successor) == true &&
-                          !value.candidates.contains(where: { $0.quotaPool.rawValue == entry.pool && $0.model == entry.outgoing })
-                  }) else { throw Rejection.invalidObservation }
-        }
+        // R9: reference_succession is never a reason to reject a catalog (fix
+        // F14, LEAD-DECISION-3B decision 25): decodeCatalog drops an invalid
+        // one with a diagnostic (`validReferenceSuccession`) and Core drops it
+        // again on its side; either way the pool takes the dormant path.
         if let native = value.nativeReferenceEfforts {
             let efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "ultracode"]
             var represented: [String: Set<String>] = [:]
@@ -2469,9 +2470,20 @@ public enum RCCRuntimeContract {
         } else if [.completed, .returnedUnverified, .awaitingInstall].contains(snapshot.state) {
             delivered = { $0.state == .completed || $0.state == .succeeded }
         } else { return nil }
+        // Fix F12 (decision 27): an escalation that landed on the stand-in (its
+        // ladder's reference is a declared successor and it ran) gets the line
+        // too, also for a task escalated before its reason carried the token.
+        func escalatedStandIn(_ decision: RoutingDecision?) -> (successor: String, bar: String)? {
+            guard let decision, let target = decision.ladder?.referenceModel, decision.model == target else { return nil }
+            for (provider, successors) in OS1Context.RoutingLaw.referenceSuccessors where successors.contains(target) {
+                if let bar = OS1Context.RoutingLaw.references[provider] { return (target, bar) }
+            }
+            return nil
+        }
         let lines = snapshot.children.compactMap { child -> String? in
             guard delivered(child), let config = child.selectedConfig, config.transport != .local,
-                  let pair = child.routingDecision.flatMap({ referenceSuccession(reason: $0.reason) }),
+                  let pair = child.routingDecision.flatMap({ referenceSuccession(reason: $0.reason) }) ??
+                    escalatedStandIn(child.routingDecision),
                   config.model == pair.successor else { return nil }
             return os1Tr("\(pair.successor) · \(config.effort.rawValue) (\(pair.bar) 대신 실행 · 기준 \(pair.bar))",
                          "\(pair.successor) · \(config.effort.rawValue) (stand-in for \(pair.bar) · bar \(pair.bar))")
@@ -2666,7 +2678,44 @@ public enum RCCRuntimeContract {
         mutating func scan() throws { try value(depth: 0); spaces(); guard index == bytes.count else { throw Rejection.invalidInput } }
     }
     public static func decodeRequest(_ data: Data) throws -> Request { let x = try decode(Request.self, data: data, shape: requestShape); try validate(x); return x }
-    public static func decodeCatalog(_ data: Data, request: Request? = nil) throws -> Catalog { let x = try decode(Catalog.self, data: data, shape: catalogShape); try validate(x, request: request); return x }
+    public static func decodeCatalog(_ data: Data, request: Request? = nil) throws -> Catalog {
+        var x = try decode(Catalog.self, data: droppingMalformedReferenceSuccession(data), shape: catalogShape)
+        // Fix F14 (decision 25): an invalid reference_succession never rejects
+        // a catalog: it is dropped with a diagnostic (R9 dormant), as Core does.
+        if let successions = x.referenceSuccession, !validReferenceSuccession(successions, candidates: x.candidates) {
+            x.referenceSuccession = nil
+            FileHandle.standardError.write(Data("os1 rcc-catalog: reference_succession dropped (invalid); R9 dormant\n".utf8))
+        }
+        try validate(x, request: request); return x
+    }
+    /// Fix F14: a `reference_succession` whose JSON is not the contract's shape
+    /// (an array of objects with exactly pool, outgoing, successor and reason
+    /// strings) is removed before decoding, with the same diagnostic, so the
+    /// shape check never rejects the catalog for it. Other bytes are unchanged.
+    static func droppingMalformedReferenceSuccession(_ data: Data) -> Data {
+        guard data.range(of: Data("\"reference_succession\"".utf8)) != nil,
+              var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let field = object["reference_succession"] else { return data }
+        let keys: Set<String> = ["pool", "outgoing", "successor", "reason"]
+        if let entries = field as? [[String: Any]],
+           entries.allSatisfy({ Set($0.keys) == keys && $0.values.allSatisfy { $0 is String } }) { return data }
+        object.removeValue(forKey: "reference_succession")
+        FileHandle.standardError.write(Data("os1 rcc-catalog: reference_succession dropped (invalid); R9 dormant\n".utf8))
+        return (try? JSONSerialization.data(withJSONObject: object)) ?? data
+    }
+    /// R9: at most one entry per provider pool; the outgoing id is that pool's
+    /// reference and offers no row (delisted); the successor is declared for
+    /// it; the only reason is `delisted`.
+    public static func validReferenceSuccession(_ successions: [ReferenceSuccession], candidates: [Candidate]) -> Bool {
+        let providers = ["openai_codex": "codex", "anthropic_shared": "claude"]
+        return (1...2).contains(successions.count) && Set(successions.map(\.pool)).count == successions.count &&
+            successions.allSatisfy { entry in
+                guard let provider = providers[entry.pool] else { return false }
+                return entry.reason == "delisted" && OS1Context.RoutingLaw.references[provider] == entry.outgoing &&
+                    OS1Context.RoutingLaw.referenceSuccessors[provider]?.contains(entry.successor) == true &&
+                    !candidates.contains(where: { $0.quotaPool.rawValue == entry.pool && $0.model == entry.outgoing })
+            }
+    }
     public static func decodePlan(_ data: Data, catalog: Catalog? = nil,
                                   context: PlanValidationContext = .authored) throws -> Plan {
         let x = try decode(Plan.self, data: data, shape: planShape)

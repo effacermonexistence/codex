@@ -26,7 +26,7 @@ import Foundation
 /// catalog then carries no `routing_law` and Core keeps build 446's routes.
 public enum RoutingLaw {
     /// SHA-256 of `Resources/routing-law-table.json` (the compiled table).
-    public static let tableSHA256 = "cef1a7cdc4430edeca8982181379605af45c8b970e09e2b16e6469c83ea14119"
+    public static let tableSHA256 = "f4c581654d2c0f4b4cc163a10941d44a08043a4d2894b5b0e53e85d60d27daeb"
 
     /// R9 (LEAD-DECISION-3B decisions 17, 17a-17c, 18): each pool's reference
     /// id and its ordered successors, as compiled into the table
@@ -48,20 +48,35 @@ public enum RoutingLaw {
         }
     }
 
-    /// R9 (17a): whether the provider's native inventory no longer lists the
-    /// pool reference id (`names`: every native name after the alias guard; a
-    /// family alias never counts, a `[...]` context suffix names the same id),
-    /// and the provider carries no quota exhaustion or cooldown (`quotaHeld`):
-    /// exhaustion and cooldown never fire R9. Then the first listed successor
-    /// with a native row and a signed row at its native ceiling (`ceiling`,
-    /// `signed`) stands in. Nil otherwise (R9 dormant).
-    public static func succession(provider: String, names: [String], quotaHeld: Bool,
+    /// R9 (17a; fix F13, LEAD-DECISION-3B decision 23): whether `provider`'s
+    /// pool reference is delisted, judged ONLY on the provider's raw native
+    /// list (`raw`): Codex, every id model/list returned before any parse,
+    /// context-budget, rate-bucket, surface, stage, quota or cooldown filter;
+    /// Claude, the verified primary pinned binary's listed ids
+    /// (`ClaudeCLI.listedIDs`). A `[...]` context suffix names the same id.
+    /// Nil = unknown, never delisted: the list was not observed (a failed or
+    /// partial probe, no verified primary pin), or it carries a row that could
+    /// be the reference under another name (`ClaudeCLI.listedIDs` returns
+    /// nil for an alias row without a resolved id). Quota-held and cooled
+    /// models stay in a raw list, so quota state never reads as delisting.
+    public static func delisted(provider: String, raw: [String]?) -> Bool? {
+        guard let reference = references[provider], let raw else { return nil }
+        return !raw.contains { (ModelTiers.suffixBase($0) ?? $0) == reference }
+    }
+
+    /// R9: the pool's succession when its reference is delisted on the raw
+    /// list (`delisted` true, see above) and the first listed successor this
+    /// run offers (`offered`: this build's native names, a `[...]`
+    /// suffix naming the same id) has a signed row at its native ceiling
+    /// (`ceiling`, `signed`). Nil otherwise (R9 dormant). Fix F13: no quota
+    /// or cooldown state holds it (the provider-wide hold is removed,
+    /// decision 23): a reference that is listed but absent from this run, for
+    /// a context budget, a rate bucket or a cooldown, is not delisted.
+    public static func succession(provider: String, delisted: Bool?, offered: [String],
                                   ceiling: (String) -> String?, signed: (String, String) -> Bool) -> Succession? {
-        guard let reference = references[provider], !quotaHeld else { return nil }
-        let base = { (name: String) -> String in ModelTiers.suffixBase(name) ?? name }
-        let listed = Set(names.map(base))
-        guard !listed.contains(reference) else { return nil }
-        for successor in referenceSuccessors[provider] ?? [] where listed.contains(successor) {
+        guard let reference = references[provider], delisted == true else { return nil }
+        let names = Set(offered.map { ModelTiers.suffixBase($0) ?? $0 })
+        for successor in referenceSuccessors[provider] ?? [] where names.contains(successor) {
             guard let top = ceiling(successor), signed(successor, top) else { continue }
             return Succession(provider: provider, outgoing: reference, successor: successor, ceiling: top)
         }
@@ -69,15 +84,20 @@ public enum RoutingLaw {
     }
 
     /// R9: the REVAS reference-escalation target of the host's quality loop:
-    /// the pool reference at its effort, else, only while the reference id is
-    /// not listed at all, its first listed successor at the same effort.
+    /// the pool reference at its effort in this run's inventory, else, only
+    /// while the reference is delisted on the provider's RAW list (`raw`,
+    /// keyed by provider; fix F13, decision 24: never this run's filtered
+    /// lists, and no quota hold), its first successor this run offers at the
+    /// same effort. A reference listed but filtered out of this run (a context
+    /// overflow, a rate bucket, a stage or surface filter) or an unknown raw
+    /// list moves on to the next pool, as before R9.
     public static func escalationReference(codex: [(model: String, efforts: [String])],
                                            claude: [(model: String, efforts: [String])],
-                                           held: Set<String> = []) -> (String, String, String)? {
+                                           raw: [String: [String]?] = [:]) -> (String, String, String)? {
         for (provider, effort, inventory) in [("codex", "ultra", codex), ("claude", "max", claude)] {
             guard let reference = references[provider] else { continue }
             if inventory.contains(where: { $0.model == reference && $0.efforts.contains(effort) }) { return (provider, reference, effort) }
-            if held.contains(provider) || inventory.contains(where: { (ModelTiers.suffixBase($0.model) ?? $0.model) == reference }) { continue }
+            guard delisted(provider: provider, raw: raw[provider] ?? nil) == true else { continue }
             for successor in referenceSuccessors[provider] ?? []
             where inventory.contains(where: { $0.model == successor && $0.efforts.contains(effort) }) {
                 return (provider, successor, effort)

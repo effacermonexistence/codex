@@ -358,6 +358,28 @@ func runRCCAdmissionFactsFixtures() throws {
     let held = k11(filled, [measurement: artifactBytes], reference: false)
     try check(try B.build(held).exclusions.contains { $0.provider == "codex" && $0.reason == "reference_unavailable" } &&
               outcome(held) == .referenceMismatch, "K11-g: a pool without a current reference loads no certificate")
+    // Release 3c fix F16 (K11 outgoing key, decision 17c): in a Codex flip (gpt-6-astra delisted on the raw
+    // model/list) the stand-in's row is the pool's reference row and a certificate stays keyed to the OUTGOING
+    // model: one measured against gpt-6-astra at ultra still loads; one measured against the successor does not.
+    func flipped(_ input: B.Input) -> B.Input {
+        var value = input
+        value.profiles = value.profiles.map { $0.model == "gpt-6-astra" ?
+            .init(action: $0.action, provider: "codex", model: "gpt-6.2-astra", effort: $0.effort) : $0 }
+        value.codexModels = value.codexModels.map { $0.slug == "gpt-6-astra" ?
+            .init(slug: "gpt-6.2-astra", supportedEfforts: $0.supportedEfforts, priority: $0.priority) : $0 }
+        value.codexNativeIDs = value.codexModels.map(\.slug)
+        return value
+    }
+    let flippedOut = try B.build(flipped(k11(filled, [measurement: artifactBytes])))
+    try check(flippedOut.referenceSuccession.map(\.successor) == ["gpt-6.2-astra"] &&
+              flippedOut.admission?.classCertificate == signedCertificate && flippedOut.admission?.classCertificateRejection == nil,
+              "K11 under R9: the certificate measured against the outgoing gpt-6-astra@ultra still loads")
+    let (successorTable, successorArtifacts) = try measured(inner("reference", "model", "gpt-6.2-astra"))
+    try check(try outcome(flipped(k11(successorTable, successorArtifacts))) == .referenceMismatch,
+              "K11 under R9: a measurement against the successor is not the bar (reference_mismatch)")
+    var unknownRaw = flipped(k11(filled, [measurement: artifactBytes])); unknownRaw.codexNativeIDs = nil
+    try check(try B.build(unknownRaw).referenceSuccession.isEmpty && outcome(unknownRaw) == .referenceMismatch,
+              "K11 with no raw list: R9 dormant, the pool has no current reference, no certificate")
 
     // K11-h executor contract and harness profile.
     try expect(.executorMismatch, "another executor contract", field("executor_contract_sha256", String(repeating: "d", count: 64)))

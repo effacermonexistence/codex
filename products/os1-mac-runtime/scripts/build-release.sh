@@ -128,6 +128,7 @@ node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-admission.t
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-routing-intent-v2.test.mjs"
 # Release 3c part D: an explained catalog refusal reaches the owner (terminal, no dispatch).
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-catalog-refusal.test.mjs"
+node --test --test-timeout=180000 "$script_dir/fixtures/pin-claude-cli.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-host-plan.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-reference-floor.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-read-pool.test.mjs"

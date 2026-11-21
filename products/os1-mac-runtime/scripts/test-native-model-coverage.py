@@ -18,7 +18,8 @@ cli=(ROOT/'Sources/OS1Context/ClaudeCLI.swift').read_text().replace('import Foun
 tiers=(ROOT/'Sources/OS1Context/ModelTiers.swift').read_text()
 recovery=(ROOT/'Sources/OS1Context/BackendRecovery.swift').read_text()
 start=tiers.index('    public static let claudeAliasPins'); pins=tiers[start:tiers.index(']',tiers.index('= [',start))+1]
-program='import Foundation\nimport CoreFoundation\n'+cli+'\nenum ModelTiers {\n'+pins+'\n}\n'
+identifier=(ROOT/'Sources/OS1Context/ModelIdentifier.swift').read_text().replace('import Foundation\n','')
+program='import Foundation\nimport CoreFoundation\n'+cli+identifier+'\nenum ModelTiers {\n'+pins+'\n}\n'
 program+='enum BackendRecovery {\n'+block(recovery,'public static func claudeModelFamily(')+'\n}\n'
 program+='typealias NativeClaudeModel = ClaudeNativeRow\n'
 program+=block(main,'func isSafeModelIdentifier(')+'\nenum ModelAvailability {\n'

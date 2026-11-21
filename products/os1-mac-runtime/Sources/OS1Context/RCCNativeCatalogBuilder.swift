@@ -154,6 +154,14 @@ public enum RCCNativeCatalogBuilder {
         public var routingIntentPolicyVersion: String? = nil
         public var codexModels: [CodexModel] = []
         public var claudeModels: [ClaudeModel] = []
+        /// Fix F13 (LEAD-DECISION-3B decision 23): the RAW native ids R9
+        /// judges delisting on (`RoutingLaw.delisted`), never the filtered
+        /// lists above; nil = unknown, that pool's R9 stays dormant. Codex:
+        /// every id model/list returned (`ActiveCodexCatalog.listedModelIDs`).
+        /// Claude: the verified primary pin's listed ids
+        /// (`ClaudeCLI.listedIDs`); nil without a verified primary pin.
+        public var codexNativeIDs: [String]? = nil
+        public var claudeNativeIDs: [String]? = nil
         /// Coverage-only inventory after native alias resolution; never used for routing.
         public var unprofiledNativeModels: [String: [String]] = [:]
         /// nil = not observed (treated as signed out).
@@ -290,23 +298,21 @@ public enum RCCNativeCatalogBuilder {
         public var referenceSuccession: [RoutingLaw.Succession] = []
     }
 
-    /// R9 (17a): the active reference successions of this build, keyed by
-    /// provider (`RoutingLaw.succession`). The quota state that holds R9 is
-    /// the provider's: an exhausted or cooled model (Codex), an account or
-    /// family cooldown (Claude), or a profile whose observed quota is zero.
+    /// R9 (17a; fix F13, decision 23): the active reference successions of
+    /// this build, keyed by provider (`RoutingLaw.succession`). Delisting is
+    /// judged on the raw native ids only (`codexNativeIDs`,
+    /// `claudeNativeIDs`; nil keeps that pool dormant); the successor must be
+    /// one of this build's names with a signed row at its native ceiling. No
+    /// quota exhaustion, cooldown or zero reading holds R9: quota-held models
+    /// stay in the raw lists, so the former provider-wide hold could only
+    /// cancel a genuine succession.
     public static func successions(_ input: Input, ceiling: (String, String) -> String?) -> [String: RoutingLaw.Succession] {
         var out: [String: RoutingLaw.Succession] = [:]
         for provider in ["codex", "claude"] {
-            let names = provider == "codex" ? input.codexModels.map(\.slug) : input.claudeModels.map(\.model)
-            let quota = provider == "codex" ? input.codexQuota : input.claudeQuota
-            let account = input.accountIDs[provider] ?? ""
-            let quotaZero = input.profiles.contains { $0.provider == provider &&
-                quota?.estimate(accountID: account, model: $0.model, now: input.now)?.remainingPercent == 0 }
-            let held = quotaZero || (provider == "codex"
-                ? !input.codexQuotaExhaustedModels.isEmpty || !input.codexQuotaBackoffModels.isEmpty
-                : input.claudeAccountQuotaBackoff || !input.claudeQuotaBackoffFamilies.isEmpty)
-            out[provider] = RoutingLaw.succession(provider: provider, names: names, quotaHeld: held,
-                ceiling: { ceiling(provider, $0) },
+            let offered = provider == "codex" ? input.codexModels.map(\.slug) : input.claudeModels.map(\.model)
+            let raw = provider == "codex" ? input.codexNativeIDs : input.claudeNativeIDs
+            out[provider] = RoutingLaw.succession(provider: provider, delisted: RoutingLaw.delisted(provider: provider, raw: raw),
+                offered: offered, ceiling: { ceiling(provider, $0) },
                 signed: { model, effort in input.auth[provider] == .subscription &&
                     !ModelTiers.isPendingRouteCore(model, in: input.pendingRouteCore) &&
                     input.profiles.contains { $0.provider == provider && $0.model == model && $0.effort == effort } })
@@ -729,11 +735,12 @@ public enum RCCNativeCatalogBuilder {
             let supported = nativeEfforts(provider, model)
             return effortOrder.last(where: supported.contains)
         }
-        // R9 (LEAD-DECISION-3B decisions 17, 17a-17c, 18): a pool whose
-        // provider no longer lists the reference id (delisted; never quota
-        // exhaustion or a cooldown) while a declared successor has a native row
-        // and a signed row at its native ceiling. Decided from the inventory,
-        // the signed profiles and the quota state, before any owner word.
+        // R9 (LEAD-DECISION-3B decisions 17, 17a-17c, 18, 23): a pool whose
+        // provider no longer lists the reference id on its raw native list
+        // (delisted; never quota exhaustion, a cooldown or a filter) while a
+        // declared successor has a native row and a signed row at its native
+        // ceiling. Decided from the raw list, this build's names and the
+        // signed profiles, before any owner word.
         let successions = Self.successions(input, ceiling: nativeMaximum)
         let standIns = Set(successions.values.map(\.successor))
         // Each pool's reference profiles (see the type comment): its

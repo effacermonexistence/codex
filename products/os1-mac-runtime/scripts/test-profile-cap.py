@@ -15,7 +15,9 @@ def block(marker):
     return source[start:end]
 names = ['isSafeModelIdentifier', 'isSupportedEffort', 'isSupportedProfileEffort', 'executionProfileEffortAdmitted', 'isSafeActionIdentifier']
 validator = block('static func validExecutionProfiles(')
-program = 'import Foundation\n' + block('struct RoutedExecutionProfile:') + '\n' + '\n'.join(block('func '+n+'(') for n in names)
+# Release 3c fix F6: isSafeModelIdentifier forwards to OS1Context ModelIdentifier.isSafe.
+identifier = (root / 'Sources/OS1Context/ModelIdentifier.swift').read_text().replace('import Foundation\n', '')
+program = 'import Foundation\n' + identifier + '\n' + block('struct RoutedExecutionProfile:') + '\n' + '\n'.join(block('func '+n+'(') for n in names)
 program += '\nstruct RuntimeConfig {\n' + validator + '\n}\n'
 program += '''
 var checks = 0

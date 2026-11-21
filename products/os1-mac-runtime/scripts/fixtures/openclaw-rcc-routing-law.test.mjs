@@ -12,7 +12,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {chmod, mkdtemp, readFile, rm} from 'node:fs/promises';
-import {copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
@@ -26,7 +26,8 @@ import {ROUTING_LAW_TABLE_SHA256, ROUTING_POLICIES, routingLawTable, lawFamily, 
   hostContextFingerprint, lawSmallTalkScope, catalogProbesDeferred} from '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs';
 import {canonical, compileAdmission, compileCapability, compileSkills, compileFamilies, compilePFail, compileTable, compileTau, tauOfUnit,
   readInputs, snapshotLedger, compileKappa, groupOf, snapshotQuota, validateIdentityCostBasis,
-  compileDeterministicVerifiers, validateDeterministicVerifier, snapshotDetOutcomes} from '../routing-law-table.mjs';
+  compileDeterministicVerifiers, validateDeterministicVerifier, snapshotDetOutcomes, freezeEvidence, frozenInputsCheck,
+  readFrozenValues, main as tableMain} from '../routing-law-table.mjs';
 import {auditDeliveryPolicy} from '../route-replay.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -319,17 +320,17 @@ test('DESIGN-9 evidence (b): the request\'s tiers at its band, inferred within t
   // percentage evaluations publish none: their benchmarks keep the unit tau.
   const floors = Object.fromEntries(Object.entries(TABLE.capability.tiers).flatMap(([tier, pools]) => Object.entries(pools)
     .flatMap(([pool, entry]) => entry.benchmarks.filter(b => 'tolerance' in b).map(b => [`${tier}|${pool}|${b.alias}`, b.tolerance]))));
-  // Release 3c (H0' evidence refresh, merge-3b/held-ref/WIRING-H0.md): the
+  // Release 3c (H0'' evidence refresh, merge-3b/held-ref/WIRING-H0PP.md): the
   // floors are recomputed from the 20261117 rows (new Codex rows on the Vals
-  // and Epoch strings); Codex Harvey LAB moves from Vals to Artificial
-  // Analysis (decision 11) and so carries no floor; AA-Briefcase is the
-  // 2026-11-17 snapshot (Briefcase-lb17).
+  // and Epoch strings); Codex Harvey LAB stays on Vals (decision 20, which
+  // withdraws decision 11) and keeps its floor, HLAB-Vals 5.1704; AA-Briefcase
+  // is the 2026-11-17 snapshot (Briefcase-lb17).
   assert.deepEqual(floors, {'C2|openai_codex|SWE-MM-Vals': 6.2369, 'C3|anthropic_shared|VibeCode': 4.1212,
     'C3|openai_codex|VibeCode': 7.0521, 'C3S|anthropic_shared|MysteryMech': 9.3134, 'C3S|openai_codex|BioMystery': 2.4069,
     'C3S|openai_codex|MysteryMech': 9.0539, 'T2|openai_codex|GPQA-Epoch': 4.0838, 'T3M|anthropic_shared|FM-T4-Epoch': 12.9603,
     'T3M|openai_codex|FM-T4-Epoch': 6.7068, 'W2|anthropic_shared|EMB': 6.3484, 'W2|anthropic_shared|LegalRes': 9.5976,
     'W2|anthropic_shared|TaxAgent': 9.8084, 'W2|openai_codex|Briefcase-lb17': 11.7815, 'W2|openai_codex|EMB': 6.3064,
-    'W2|openai_codex|FinAgent': 5.8625, 'W2|openai_codex|GDPval-lb': 27.5373,
+    'W2|openai_codex|FinAgent': 5.8625, 'W2|openai_codex|GDPval-lb': 27.5373, 'W2|openai_codex|HLAB-Vals': 5.1704,
     'W2|openai_codex|LegalRes': 9.369, 'W2|openai_codex|TaxAgent': 8.1774});
   const briefcase = TABLE.capability.tiers.W2.openai_codex.benchmarks.find(b => b.alias === 'Briefcase-lb17').tolerance_basis;
   assert.deepEqual([briefcase.source, briefcase.n, briefcase.reference_cell, briefcase.reference_half_width_95, briefcase.binding],
@@ -3848,17 +3849,17 @@ test('rules E1 and E2 under D-A: DESIGN-9 section 5\'s light Codex cells hold on
   // priced at E 1.005 tau and admitted at 0.997: the writing misread's W2
   // deficits that lie within Vals's published noise (Harvey LAB, its floor
   // carried to the light band) are within tolerance.
-  // Release 3c (H0' evidence, merge-3b/held-ref/WIRING-H0.md): Codex Harvey
-  // LAB moves from Vals to Artificial Analysis (decision 11), so it carries no
-  // published noise floor; Sol at high's writing-misread deficit keeps its
-  // unit-tau size (E 1.01 tau, just past the line) and these Codex-only light
-  // fact routes take Sol 6.1 at xhigh. Over both pools (the owner fixture)
-  // no route changes (0 of 270).
-  for (const n of [10, 11, 12, 17, 25]) assert.equal(codexRoute(n).route, 'codex:gpt-6.1-sol@xhigh', '#' + n);
+  // Release 3c (H0'' evidence, merge-3b/held-ref/WIRING-H0PP.md): R4 counts
+  // only the scope note's law candidates (LEAD-DECISION-3B decision 20, which
+  // withdraws decision 11), so Codex Harvey LAB stays on Vals with its E2 noise
+  // floor (HLAB-Vals 5.1704): Sol at high is again E 1.005 tau, admitted at
+  // 0.997, and these Codex-only light fact routes stay Sol 6.1 at high, as
+  // shipped. Over both pools (the owner fixture) no route changes (0 of 270).
+  for (const n of [10, 11, 12, 17, 25]) assert.equal(codexRoute(n).route, 'codex:gpt-6.1-sol@high', '#' + n);
   assert.match(codexRoute(10).law.candidates.find(([key]) => key === 'codex:gpt-6.1-sol@high')[1],
-    /^x:T1=pass\[MMMU-Pro\+0\.08\],T1F=pass\[FactErr-new\+0\.6\],E=fail\[1\.01tau most light unmeasured T3M\]$/);
+    /^b:T1=pass\[MMMU-Pro\+0\.08\],T1F=pass\[FactErr-new\+0\.6\],E=pass\[1\.005tau unmeasured T3M adm 0\.997\]$/);
   assert.match(codexRoute(10).law.candidates.find(([key]) => key === 'codex:gpt-6.1-sol@xhigh')[1],
-    /^b:T1=pass\[MMMU-Pro\+0\.08\],T1F=pass\[FactErr-new\+0\.32\],E=pass\[0\.717tau unmeasured T3M\]$/);
+    /^b:T1=pass\[MMMU-Pro\+0\.08\],T1F=pass\[FactErr-new\+0\.32\],E=pass\[0\.711tau unmeasured T3M\]$/);
   // Facts, light, with web research: Sol 6.1 at xhigh (cb757901's route; the
   // section 5 cell, high, was already xhigh there).
   for (const n of [7, 28]) assert.equal(codexRoute(n).route, 'codex:gpt-6.1-sol@xhigh', '#' + n);
@@ -3875,12 +3876,13 @@ test('rules E1 and E2 under D-A: DESIGN-9 section 5\'s light Codex cells hold on
   const mail = codexRoute(27);
   assert.equal(mail.route, 'codex:gpt-6.1-sol@max');
   const sol = effort => mail.law.candidates.find(([key]) => key === 'codex:gpt-6.1-sol@' + effort)[1];
-  // Release 3c (H0'): AA-Briefcase is the 2026-11-17 snapshot and Harvey LAB
-  // AA's (no floor); the worst W2 string per effort moves, the route does not.
+  // Release 3c (H0''): AA-Briefcase is the 2026-11-17 snapshot and Harvey LAB
+  // stays on Vals with its floor (decision 20); the worst W2 string per effort
+  // is the Briefcase one, the route does not move.
   assert.match(sol('medium'), /^x:W2=fail\[Briefcase-lb17\+2\.24\]/);
-  assert.match(sol('high'), /^x:W2=pass\[HLAB-AA\+0\.96\*\],E=fail\[2\.457tau most standard/);
-  assert.match(sol('xhigh'), /^x:W2=pass\[HLAB-AA\+0\.54\*\],E=fail\[1\.523tau most standard unmeasured T3M\]$/);
-  assert.match(sol('max'), /^b:W2=pass\[HLAB-AA\+0\.26\],E=pass\[0\.439tau unmeasured T3M\]$/);
+  assert.match(sol('high'), /^x:W2=pass\[Briefcase-lb17\+0\.77\],E=fail\[2\.401tau most standard/);
+  assert.match(sol('xhigh'), /^x:W2=pass\[Briefcase-lb17\+0\.44\],E=fail\[1\.453tau most standard unmeasured T3M\]$/);
+  assert.match(sol('max'), /^b:W2=pass\[Briefcase-lb17\+0\.08\],E=pass\[0\.351tau unmeasured T3M adm 0\.308\]$/);
   // Over both pools the Codex row binds (FIX2: Fable at max).
   assert.equal(routeOf(question(27).request, lawOf(question(27))).route, 'codex:gpt-6.1-sol@max');
   // A deep refactor (question 24): Opus 5.5 at medium (cb757901; FIX2: max).
@@ -4469,4 +4471,52 @@ test('stage 3a (D6): rows of the new untiered models, first or last in each pool
     const routed = routeOf(q.request, catalog);
     assert.equal(routed.candidate.model, model, `exact ${model}: ${routed.route}`);
   }
+});
+
+test('release 3c fix F9 (decision 22): the frozen evidence fields are enforced by the repo tooling and the committed evidence regenerates', () => {
+  const E = 'scripts/routing-law-evidence-20261117.json', F = 'scripts/routing-law-evidence-frozen-20261117.json',
+    M = 'scripts/routing-law-evidence-mechanical-20261117.json', FROM = 'scripts/routing-law-evidence-20261116.json';
+  const fields = ['/first_party_ratios', '/inversions', '/replicates', '/elo_discrepancies'];
+  // check's assertion on the committed tree.
+  assert.deepEqual(frozenInputsCheck(ROOT), {ok: true, detail: '4 fields = ' + F});
+  const evidence = JSON.parse(readFileSync(join(ROOT, E), 'utf8')), frozen = JSON.parse(readFileSync(join(ROOT, F), 'utf8'));
+  const mechanical = JSON.parse(readFileSync(join(ROOT, M), 'utf8')), from = JSON.parse(readFileSync(join(ROOT, FROM), 'utf8'));
+  assert.equal(frozen.from_sha256, sha(readFileSync(join(ROOT, FROM))));
+  for (const field of fields) assert.deepEqual(evidence[field.slice(1)], from[field.slice(1)], field + ' is the 20261116 value');
+  // The mechanical values differ only in the two fields the wiring names.
+  assert.deepEqual(fields.filter(f => canonical(mechanical.fields[f]) !== canonical(frozen.fields[f])), ['/first_party_ratios', '/inversions']);
+  // Regeneration: the snapshot's own (mechanical) evidence, frozen by the repo function with the committed
+  // options, is the committed evidence and mechanical file byte for byte (the CLI's snapshot --freeze-from).
+  const own = structuredClone(evidence);
+  delete own.frozen_inputs;
+  for (const field of fields) own[field.slice(1)] = mechanical.fields[field];
+  const out = freezeEvidence(own, {root: ROOT, frozenPath: F, date: '20261117', tiersSHA256: evidence.source.sha256, fields,
+    decision: 'LEAD-DECISION-3B decisions 4, 5 and 22: no reference switches, so pricing inputs and tau stay as shipped'});
+  assert.equal(canonical(out.evidence), readFileSync(join(ROOT, E), 'utf8'));
+  assert.equal(canonical(out.mechanical), readFileSync(join(ROOT, M), 'utf8'));
+  assert.equal(out.mechanicalPath, M);
+  assert.throws(() => freezeEvidence(own, {root: ROOT, frozenPath: F, date: '20261117', tiersSHA256: 'a'.repeat(64), fields: fields.slice(1)}),
+    /--fields must list exactly/);
+  assert.throws(() => freezeEvidence(own, {root: ROOT, frozenPath: F, date: '20261118', tiersSHA256: 'a'.repeat(64)}), /is for scripts\/routing-law-evidence-20261117/);
+  assert.throws(() => readFrozenValues(ROOT, '/etc/hosts'), /not a path inside the product/);
+  assert.throws(() => tableMain(['snapshot', '--tiers', 'x', '--date', '20261117', '--out-dir', tmpdir(), '--fields', '/inversions']),
+    /--fields needs --freeze-from/);
+  // check fails on every broken link: a frozen value edited, the source file changed, the mechanical file gone.
+  const dir = mkdtempSync(join(tmpdir(), 'os1-frozen-inputs-'));
+  try {
+    const write = (path, text) => { mkdirSync(dirname(join(dir, path)), {recursive: true}); writeFileSync(join(dir, path), text); };
+    const reset = () => { for (const path of [E, F, M, FROM]) write(path, readFileSync(join(ROOT, path))); };
+    reset();
+    assert.equal(frozenInputsCheck(dir).ok, true);
+    write(E, canonical({...evidence, inversions: [...evidence.inversions, {tier: 'C1', unit_kind: 'pct', magnitude: 0.6}]}));
+    assert.deepEqual(frozenInputsCheck(dir), {ok: false, detail: '/inversions differs from ' + F});
+    reset(); write(FROM, readFileSync(join(ROOT, FROM), 'utf8') + ' ');
+    assert.match(frozenInputsCheck(dir).detail, /sha256 differs from from_sha256/);
+    reset(); rmSync(join(dir, M));
+    assert.equal(frozenInputsCheck(dir).ok, false);
+    reset(); write(E, canonical({...evidence, frozen_inputs: {...evidence.frozen_inputs, fields: fields.slice(0, 3)}}));
+    assert.deepEqual(frozenInputsCheck(dir), {ok: false, detail: 'frozen_inputs.fields differ from ' + F});
+    reset(); write(E, canonical(own));
+    assert.deepEqual(frozenInputsCheck(dir), {ok: true, detail: 'no frozen fields'});
+  } finally { rmSync(dir, {recursive: true, force: true}); }
 });

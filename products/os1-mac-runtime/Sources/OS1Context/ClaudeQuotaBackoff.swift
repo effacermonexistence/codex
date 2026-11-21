@@ -9,12 +9,17 @@ public struct ClaudeQuotaBackoff: Codable, Equatable {
     public let retryAfter: Date
     /// Nil for the account-wide receipt (field omitted: legacy files decode unchanged).
     public var model: String? = nil
-    /// Release 3c (B6): the reset the CLI's own limit sentence states
-    /// ("resets Nov 22 at 4pm (America/Los_Angeles)"), when it states one.
-    /// While it lies ahead (at most eight days after the refusal) the
-    /// account-wide receipt stays active until it: nothing is re-offered to a
-    /// weekly limit every five minutes. Absent: the 300 s cooldown, as before.
+    /// Release 3c (B6) and fix F2: the reset the CLI's own limit sentence
+    /// states ("resets Nov 22 at 4pm (America/Los_Angeles)"), on a receipt
+    /// keyed by ACCOUNT and QUOTA GROUP (`record(group:account:resetsAt:)`):
+    /// it backs off only the refused model's group on the refused account,
+    /// until that reset at the latest, and a verified successful run of that
+    /// group on that account clears it. The account-wide receipt keeps the
+    /// pre-3c 300 s and carries no reset.
     public var resetsAt: Date? = nil
+    /// Fix F2: the account and quota group of a stated-reset receipt.
+    public var account: String? = nil
+    public var group: String? = nil
     public static let maximumStatedReset: TimeInterval = 8 * 86_400
     public static let cooldown: TimeInterval = 300
     /// A named-model limit carries no reset time and has lasted days. Probe it at
@@ -25,16 +30,67 @@ public struct ClaudeQuotaBackoff: Codable, Equatable {
         BackendHealth.defaultURL.deletingLastPathComponent().appendingPathComponent("claude-quota-backoff.json")
     }
     public static var defaultDirectory: URL { defaultURL.deletingLastPathComponent() }
-    public static func record(at url: URL = defaultURL, now: Date = Date(), resetsAt: Date? = nil) throws {
-        let stated = resetsAt.flatMap { $0 > now && $0.timeIntervalSince(now) <= maximumStatedReset ? $0 : nil }
-        try write(Self(observedAt: now, retryAfter: now.addingTimeInterval(cooldown), resetsAt: stated), to: url)
+    /// The account-wide receipt: the pre-3c 300 s cooldown (fix F2: a stated
+    /// reset never extends it; that is the account+group receipt's job).
+    public static func record(at url: URL = defaultURL, now: Date = Date()) throws {
+        try write(Self(observedAt: now, retryAfter: now.addingTimeInterval(cooldown)), to: url)
     }
     public static func active(at url: URL = defaultURL, now: Date = Date()) -> Self? {
-        guard let value = read(url), value.model == nil,
-              value.observedAt <= now,
+        guard let value = read(url), value.model == nil, value.group == nil,
+              value.observedAt <= now, value.retryAfter > now,
               value.retryAfter.timeIntervalSince(value.observedAt) == cooldown else { return nil }
-        let statedReset = value.resetsAt.map { $0 > now && $0.timeIntervalSince(value.observedAt) <= maximumStatedReset } ?? false
-        return value.retryAfter > now || statedReset ? value : nil
+        return value
+    }
+
+    // MARK: fix F2 — the stated-reset backoff, keyed by account and quota group
+
+    /// The Claude quota groups (scripts/routing-law-policy.json
+    /// model_groups.anthropic_shared): Fable has its own weekly allowance;
+    /// Opus, Sonnet and Haiku share the standard one.
+    public static let quotaGroups: [String: [String]] = ["fable": ["fable"], "standard": ["haiku", "opus", "sonnet"]]
+    public static func quotaGroup(model: String) -> String {
+        BackendRecovery.claudeModelFamily(ClaudeCLI.baseID(model)) == "fable" ? "fable" : "standard"
+    }
+    /// Whether a stated reset can key a receipt: ahead of `now`, at most eight days.
+    public static func usableReset(_ resetsAt: Date?, now: Date = Date()) -> Date? {
+        resetsAt.flatMap { $0 > now && $0.timeIntervalSince(now) <= maximumStatedReset ? $0 : nil }
+    }
+    private static let groupPrefix = "claude-quota-backoff.group-"
+    public static func groupURL(group: String, account: String, directory: URL = defaultDirectory) -> URL? {
+        guard quotaGroups[group] != nil, !account.isEmpty, account.utf8.count <= 256 else { return nil }
+        let key = RCCRuntimeContract.digest(Data(account.utf8)).prefix(16)
+        return directory.appendingPathComponent(groupPrefix + group + "." + key + ".json")
+    }
+    /// A refusal that states its reset backs off only (account, group), until
+    /// that reset. Nothing is written for an unusable reset or group.
+    public static func record(group: String, account: String, resetsAt: Date, directory: URL = defaultDirectory, now: Date = Date()) throws {
+        guard let url = groupURL(group: group, account: account, directory: directory),
+              let reset = usableReset(resetsAt, now: now) else { return }
+        try write(Self(observedAt: now, retryAfter: reset, resetsAt: reset, account: account, group: group), to: url)
+    }
+    public static func active(group: String, account: String, directory: URL = defaultDirectory, now: Date = Date()) -> Self? {
+        guard let url = groupURL(group: group, account: account, directory: directory), let value = read(url),
+              value.group == group, value.account == account, value.model == nil, value.observedAt <= now,
+              value.retryAfter > now, value.resetsAt == value.retryAfter,
+              value.retryAfter.timeIntervalSince(value.observedAt) <= maximumStatedReset else { return nil }
+        return value
+    }
+    /// The groups backed off on `account` now, sorted.
+    public static func activeGroups(account: String, directory: URL = defaultDirectory, now: Date = Date()) -> [String] {
+        quotaGroups.keys.filter { active(group: $0, account: account, directory: directory, now: now) != nil }.sorted()
+    }
+    /// A verified successful run of `model`'s group on `account` clears its receipt.
+    public static func clear(model: String, account: String, directory: URL = defaultDirectory) {
+        guard let url = groupURL(group: quotaGroup(model: model), account: account, directory: directory) else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+    /// Every Claude family excluded now on `account`: the per-model receipts
+    /// (any account, as before) plus the families of the account's backed-off
+    /// groups. Nil account: the active Claude account (BackendAccounts).
+    public static func limitedFamilies(account: String? = nil, directory: URL = defaultDirectory, now: Date = Date()) -> [String] {
+        let account = account ?? BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id
+        let grouped = activeGroups(account: account, directory: directory, now: now).flatMap { quotaGroups[$0] ?? [] }
+        return Array(Set(activeModels(directory: directory, now: now) + grouped)).sorted()
     }
     /// B6: the reset time a Claude limit sentence states, as the CLI prints it:
     /// "resets Nov 22 at 4pm (America/Los_Angeles)", "resets 7pm (…)",

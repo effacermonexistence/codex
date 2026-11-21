@@ -31,8 +31,12 @@ public enum ClaudeCLI {
         public let version: String
         public let sha256: String
         public let primary: Bool
-        public init(path: String, version: String, sha256: String, primary: Bool) {
-            self.path = path; self.version = version; self.sha256 = sha256; self.primary = primary
+        /// Fix F7: true for the record of a session the base lookup created
+        /// (no pins): its version, cached by path, size and mtime, not hashed
+        /// (sha256 empty). Absent in pinned records and pre-F7 files.
+        public var lookup: Bool? = nil
+        public init(path: String, version: String, sha256: String, primary: Bool, lookup: Bool? = nil) {
+            self.path = path; self.version = version; self.sha256 = sha256; self.primary = primary; self.lookup = lookup
         }
         public func sameBinary(_ other: Binary) -> Bool { version == other.version && sha256 == other.sha256 }
     }
@@ -64,7 +68,7 @@ public enum ClaudeCLI {
     /// Parses and shape-checks a pins file: schema 1, one or two pins, exactly
     /// one primary, distinct versions, absolute paths, lowercase sha256, the
     /// expected Team ID. A malformed file is a diagnostic, never a partial pin.
-    public static func parsePins(_ data: Data) throws -> [Pin] {
+    public static func parsePins(_ data: Data, pinsDirectory: String) throws -> [Pin] {
         guard data.count <= 16_384 else { throw PinError.malformed("pins file too large") }
         let file: PinsFile
         do { file = try JSONDecoder().decode(PinsFile.self, from: data) } catch { throw PinError.malformed("pins file is not valid JSON") }
@@ -72,7 +76,7 @@ public enum ClaudeCLI {
         guard file.pins.filter(\.primary).count == 1 else { throw PinError.malformed("pins file needs exactly one primary") }
         guard Set(file.pins.map(\.version)).count == file.pins.count else { throw PinError.malformed("duplicate pinned version") }
         for pin in file.pins {
-            guard pin.path.hasPrefix("/"), !pin.path.contains("/../"), pin.path.utf8.count <= 1_024,
+            guard pinPathInside(pin.path, directory: pinsDirectory), pin.path.utf8.count <= 1_024,
                   pin.version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil,
                   pin.sha256.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil,
                   pin.teamID == expectedTeamID else { throw PinError.malformed("pin \(pin.version) is malformed") }
@@ -80,18 +84,39 @@ public enum ClaudeCLI {
         return file.pins
     }
     public enum PinError: Error, Equatable { case malformed(String) }
+    /// Fix F4 (lexical part): a pin path lies inside OS-1's `cli/claude`
+    /// folder: absolute, below the folder, with no empty, `.` or `..`
+    /// component. The host adds the resolved check (no symlink escapes it).
+    public static func pinPathInside(_ path: String, directory: String) -> Bool {
+        let folder = directory.hasSuffix("/") ? String(directory.dropLast()) : directory
+        guard folder.hasPrefix("/"), path.hasPrefix(folder + "/") else { return false }
+        let rest = path.dropFirst(folder.count + 1).split(separator: "/", omittingEmptySubsequences: false)
+        return !rest.isEmpty && rest.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+    }
 
     /// What the host measures of a file on disk. Injected so fixtures never
-    /// run a process; nil = could not be measured.
+    /// run a process. Fix F4: `resolve` asks in this order and stops at the
+    /// first failure: the resolved path lies inside the pins folder (no
+    /// symlink escape), the sha256 equals the pin, the code signature
+    /// satisfies the anchored requirement (Apple anchor and Team ID
+    /// Q6L2SF6YDW: `codesign --verify -R`, nothing read from text), and only
+    /// then `--version` runs the file: a file whose hash differs is never
+    /// executed. nil/false = could not be measured or did not verify.
     public struct Measurer {
+        public var pathAllowed: (String) -> Bool
         public var sha256: (String) -> String?
+        public var signatureVerified: (String) -> Bool
         public var version: (String) -> String?
-        public var teamID: (String) -> String?
-        public init(sha256: @escaping (String) -> String?, version: @escaping (String) -> String?,
-                    teamID: @escaping (String) -> String?) {
-            self.sha256 = sha256; self.version = version; self.teamID = teamID
+        /// Fix F3: a reason this pin is not measured now (its last verification
+        /// failed and the retry backoff has not passed); nil = measure it.
+        public var skip: (String) -> String? = { _ in nil }
+        public init(pathAllowed: @escaping (String) -> Bool, sha256: @escaping (String) -> String?,
+                    signatureVerified: @escaping (String) -> Bool, version: @escaping (String) -> String?) {
+            self.pathAllowed = pathAllowed; self.sha256 = sha256; self.signatureVerified = signatureVerified; self.version = version
         }
     }
+    /// The anchored code requirement every pinned binary must satisfy.
+    public static let signingRequirement = "anchor apple generic and certificate leaf[subject.OU] = \"\(expectedTeamID)\""
 
     /// The executables OS-1 may run, and why any pin was not used.
     public struct Resolution: Equatable, Sendable {
@@ -106,21 +131,24 @@ public enum ClaudeCLI {
         public var fallback: Bool { primary == nil }
     }
 
-    /// B2/B8: verify each pin (file present, sha256, `--version`, signing Team
-    /// ID). A failed primary means the base build's behaviour (no pinned
-    /// binary at all); a failed secondary drops only that binary.
-    public static func resolve(pinsData: Data?, measure: Measurer) -> Resolution {
+    /// B2/B8: verify each pin (path inside the pins folder, sha256, signature,
+    /// `--version`, in that order: fix F4). A failed primary means the base
+    /// build's behaviour (no pinned binary at all); a failed secondary drops
+    /// only that binary.
+    public static func resolve(pinsData: Data?, pinsDirectory: String, measure: Measurer) -> Resolution {
         guard let pinsData else { return Resolution(primary: nil, secondaries: [], diagnostics: ["claude pins: none (base lookup)"]) }
         let pins: [Pin]
-        do { pins = try parsePins(pinsData) } catch PinError.malformed(let why) {
+        do { pins = try parsePins(pinsData, pinsDirectory: pinsDirectory) } catch PinError.malformed(let why) {
             return Resolution(primary: nil, secondaries: [], diagnostics: ["claude pins: \(why) (base lookup)"])
         } catch { return Resolution(primary: nil, secondaries: [], diagnostics: ["claude pins: unreadable (base lookup)"]) }
         var verified: [Binary] = [], diagnostics: [String] = []
         for pin in pins {
+            if let why = measure.skip(pin.path) { diagnostics.append("claude pin \(pin.version): \(why)"); continue }
+            guard measure.pathAllowed(pin.path) else { diagnostics.append("claude pin \(pin.version): path outside OS-1's cli/claude folder"); continue }
             guard let hash = measure.sha256(pin.path) else { diagnostics.append("claude pin \(pin.version): file missing"); continue }
             guard hash == pin.sha256 else { diagnostics.append("claude pin \(pin.version): sha256 mismatch"); continue }
-            guard measure.version(pin.path) == pin.version else { diagnostics.append("claude pin \(pin.version): version mismatch"); continue }
-            guard measure.teamID(pin.path) == pin.teamID else { diagnostics.append("claude pin \(pin.version): signature or Team ID mismatch"); continue }
+            guard measure.signatureVerified(pin.path) else { diagnostics.append("claude pin \(pin.version): signature or Team ID not verified"); continue }
+            guard measure.version(pin.path) == pin.version else { diagnostics.append("claude pin \(pin.version): version not verified"); continue }
             verified.append(Binary(path: pin.path, version: pin.version, sha256: pin.sha256, primary: pin.primary))
         }
         guard let primary = verified.first(where: \.primary) else {
@@ -136,6 +164,23 @@ public enum ClaudeCLI {
         return String(id[..<open])
     }
     static let families = ["fable", "sonnet", "opus", "haiku"]
+
+    /// Fix F13 (LEAD-DECISION-3B decision 23): the ids one binary's native
+    /// inventory lists, before every parse rule, alias guard, union or
+    /// minimum-version filter: each row's `value` and `resolvedModel` that
+    /// is a full `claude-` id. Nil (unknown, never "delisted") when a row
+    /// could name any model: an alias (a family word, `default` or any other
+    /// value that is not a `claude-` id) without a `claude-` resolved id.
+    /// `RoutingLaw.delisted` judges R9 on the verified primary pin's list only.
+    public static func listedIDs(_ rows: [[String: Any]]) -> [String]? {
+        var ids: [String] = []
+        for row in rows {
+            let named = [row["value"] as? String, row["resolvedModel"] as? String].compactMap { $0 }.filter { $0.hasPrefix("claude-") }
+            guard !named.isEmpty else { return nil }
+            for id in named where !ids.contains(id) { ids.append(id) }
+        }
+        return ids
+    }
 
     /// The native inventory rows, alias guard applied (decision 14, B1): a
     /// family word names a row only when the row's base resolved id is that
@@ -189,8 +234,11 @@ public enum ClaudeCLI {
 
     /// Decision 13 / B3: the primary keeps every row it lists; a secondary
     /// adds only rows whose base resolved id the primary does not list, after
-    /// the primary's rows. `primary` nil = its probe failed (only its rows
-    /// are dropped; the secondary's then stand alone).
+    /// the primary's rows; a secondary list that is nil (its probe failed)
+    /// adds nothing. The host never passes a nil primary: a failed primary
+    /// probe fails the whole inventory, as the base build's single probe did
+    /// (nil is only read as "no primary rows"). The host uses `served`, which
+    /// is this rule plus the minimum CLI version per model (fix F11).
     public static func union(primary: [ClaudeNativeRow]?, secondaries: [[ClaudeNativeRow]?]) -> [ClaudeNativeRow] {
         var result = primary ?? []
         let primaryBase = Set((primary ?? []).map { baseID($0.resolvedModel ?? $0.model) })
@@ -203,20 +251,126 @@ public enum ClaudeCLI {
         return result
     }
 
+    /// Fix F11 (code.claude.com/docs/en/model-config.md, fetched 2026-11-17:
+    /// "Fable 5.2 requires Claude Code v2.1.321 or later, and Fable 5.1
+    /// requires v2.1.257 or later"): the minimum CLI version per base resolved
+    /// id; no entry = no minimum. A binary below a model's minimum never
+    /// serves that model.
+    public static let minimumCLIVersion: [String: String] = ["claude-fable-5-2": "2.1.321", "claude-fable-5-1": "2.1.257"]
+    /// Numeric dotted comparison (`2.1.321` >= `2.1.290`); false for a malformed version.
+    public static func versionAtLeast(_ version: String, _ minimum: String) -> Bool {
+        let parse: (String) -> [Int]? = { text in
+            let parts = text.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+            return parts.isEmpty || parts.contains(nil) || parts.contains(where: { $0! < 0 }) ? nil : parts.map { $0! }
+        }
+        guard let have = parse(version), let need = parse(minimum) else { return false }
+        for index in 0..<max(have.count, need.count) {
+            let a = index < have.count ? have[index] : 0, b = index < need.count ? need[index] : 0
+            if a != b { return a > b }
+        }
+        return true
+    }
+    /// Whether a binary of `version` may serve the row's model. An unknown
+    /// version (nil: the base lookup's could not be read) keeps the base
+    /// build's behaviour (served).
+    public static func mayServe(_ row: ClaudeNativeRow, version: String?) -> Bool {
+        guard let minimum = minimumCLIVersion[baseID(row.resolvedModel ?? row.model)], let version else { return true }
+        return versionAtLeast(version, minimum)
+    }
+    /// B3 + fix F11: the rows OS-1 may dispatch from the pinned binaries. The
+    /// primary keeps every row it lists and may serve; a model the primary
+    /// lists but may not serve (below its minimum, e.g. a server-pushed Fable
+    /// 5.2 under 2.1.290) takes its rows from the newest secondary that lists
+    /// it and meets the minimum (that binary's own efforts and invocation),
+    /// else it is dropped; a secondary otherwise adds only models the primary
+    /// does not list (B3), each only where it meets its minimum. Every moved or
+    /// dropped model is a diagnostic. On OS-1's own lists today nothing moves
+    /// or drops: the result is exactly `union`.
+    public static func served(primary: [ClaudeNativeRow], secondaries: [[ClaudeNativeRow]?]) -> (rows: [ClaudeNativeRow], diagnostics: [String]) {
+        func base(_ row: ClaudeNativeRow) -> String { baseID(row.resolvedModel ?? row.model) }
+        func may(_ row: ClaudeNativeRow) -> Bool { mayServe(row, version: row.binary?.version) }
+        var result = primary.filter(may), diagnostics: [String] = [], unserved: [String] = []
+        for row in primary where !may(row) && !unserved.contains(base(row)) { unserved.append(base(row)) }
+        let primaryBase = Set(primary.map(base)), primaryVersion = primary.first?.binary?.version ?? "the primary"
+        let newestFirst = secondaries.compactMap { $0 }.filter { !$0.isEmpty }.sorted {
+            versionAtLeast($0[0].binary?.version ?? "0", $1[0].binary?.version ?? "0") && $0[0].binary?.version != $1[0].binary?.version }
+        for model in unserved {
+            let minimum = minimumCLIVersion[model] ?? "?"
+            if let source = newestFirst.first(where: { $0.contains { base($0) == model && may($0) } }) {
+                for row in source where base(row) == model && may(row) && !result.contains(where: { $0.model == row.model }) { result.append(row) }
+                diagnostics.append("claude cli: \(model) needs Claude Code \(minimum) or later; \(primaryVersion) lists it, served by \(source[0].binary?.version ?? "?")")
+            } else {
+                diagnostics.append("claude cli: \(model) needs Claude Code \(minimum) or later; \(primaryVersion) lists it and no pinned binary qualifies: dropped")
+            }
+        }
+        var droppedBelow: [String] = []
+        for rows in secondaries {
+            for row in rows ?? [] where !primaryBase.contains(base(row)) && !result.contains(where: { $0.model == row.model }) {
+                if may(row) { result.append(row) }
+                else if !droppedBelow.contains(base(row)) {
+                    droppedBelow.append(base(row))
+                    diagnostics.append("claude cli: \(base(row)) needs Claude Code \(minimumCLIVersion[base(row)] ?? "?") or later; \(row.binary?.version ?? "?") is older: dropped")
+                }
+            }
+        }
+        return (result, diagnostics)
+    }
+    /// Fix F11 in fallback mode (no pins): the base lookup's rows its found
+    /// binary may serve, by that binary's version (cached as in F7); unknown
+    /// version: every row, as the base build.
+    public static func served(lookup rows: [ClaudeNativeRow], version: String?) -> (rows: [ClaudeNativeRow], diagnostics: [String]) {
+        var dropped: [String] = []
+        for row in rows where !mayServe(row, version: version) && !dropped.contains(baseID(row.resolvedModel ?? row.model)) {
+            dropped.append(baseID(row.resolvedModel ?? row.model))
+        }
+        return (rows.filter { mayServe($0, version: version) }, dropped.map {
+            "claude cli: \($0) needs Claude Code \(minimumCLIVersion[$0] ?? "?") or later; the found binary is \(version ?? "?"): dropped" })
+    }
+
     /// B4: whether a native session may be resumed by the row's binary. A
     /// session with no record predates pinned binaries and ran on the base
-    /// lookup, which today is the same CLI as the primary (2.1.290).
-    public static func mayResume(sessionBinary: Binary?, rowBinary: Binary?) -> Bool {
-        guard let rowBinary else { return true }
+    /// lookup, which today is the same CLI as the primary (2.1.290). Fix F7: a
+    /// row of the base lookup (no pins) resumes a recorded session only when
+    /// the session's CLI version is the lookup's current version
+    /// (`lookupVersion`, nil = unknown: resumed, as before); a session the
+    /// base lookup recorded resumes on a pinned binary of the same version.
+    public static func mayResume(sessionBinary: Binary?, rowBinary: Binary?, lookupVersion: String? = nil) -> Bool {
+        guard let rowBinary else {
+            guard let sessionBinary, let lookupVersion else { return true }
+            return sessionBinary.version == lookupVersion
+        }
         guard let sessionBinary else { return rowBinary.primary }
+        if sessionBinary.lookup == true { return sessionBinary.version == rowBinary.version }
         return sessionBinary.sameBinary(rowBinary)
     }
 
+    /// Fix F1: an id a record may carry (Core `ledgerCliIdentity`): 1-128 of
+    /// [A-Za-z0-9._:-], starting alphanumeric. Checked per scalar.
+    public static func isRecordableModelID(_ id: String) -> Bool {
+        let head = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789".unicodeScalars
+        let body = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:-".unicodeScalars
+        guard let first = id.unicodeScalars.first, head.contains(first), id.unicodeScalars.count <= 128 else { return false }
+        return id.unicodeScalars.allSatisfy { body.contains($0) }
+    }
+    /// At most this many reported ids are recorded (Core's bound).
+    public static let maximumReportedModels = 8
     /// B5 (record-only): the model ids the result reports (`modelUsage`
     /// keys, `[...]` suffix removed), or nil when absent or empty (unknown).
+    /// Fix F1: only recordable ids; none recordable = unknown.
     public static func reportedModels(_ object: [String: Any]) -> [String]? {
         guard let usage = object["modelUsage"] as? [String: Any], !usage.isEmpty else { return nil }
-        return Array(Set(usage.keys.map(baseID))).sorted()
+        let ids = Array(Set(usage.keys.map(baseID).filter(isRecordableModelID))).sorted()
+        return ids.isEmpty ? nil : ids
+    }
+    /// Fix F1: the reported ids a record carries: at most 8, sorted, the
+    /// requested base id kept when it was reported (so the record agrees with
+    /// `model_substituted`, which is computed over every reported id).
+    public static func boundedReported(_ reported: [String]?, requested: String) -> [String]? {
+        guard let reported else { return nil }
+        let ids = Array(Set(reported.filter(isRecordableModelID))).sorted()
+        guard ids.count > maximumReportedModels else { return ids }
+        let want = baseID(requested), others = ids.filter { $0 != want }
+        return ((ids.contains(want) ? [want] : []) + others.prefix(ids.contains(want) ? maximumReportedModels - 1 : maximumReportedModels)).sorted()
     }
     /// B5: true when the requested base id is absent while another id of the
     /// same family is reported; nil when the reported ids are unknown. An
@@ -230,12 +384,17 @@ public enum ClaudeCLI {
         return reported.contains { BackendRecovery.claudeModelFamily($0) == family }
     }
     /// The record-only identity of one Claude attempt (ledger and receipt).
+    /// Fix F1: an id that is not recordable is left out (the receipt keeps its
+    /// bound whatever the CLI lists), reported ids are bounded.
     public static func identityRecord(binary: Binary?, requested: String, reported: [String]?) -> [String: Any] {
+        let want = baseID(requested)
         var record: [String: Any] = ["claude_cli_version": binary?.version ?? "unpinned",
                                      "claude_cli_sha256": binary?.sha256 ?? NSNull(),
-                                     "requested_model": baseID(requested),
-                                     "reported_models": reported.map { $0 as Any } ?? "unknown"]
-        if let substituted = modelSubstituted(requested: requested, reported: reported) { record["model_substituted"] = substituted }
+                                     "reported_models": boundedReported(reported, requested: want).map { $0 as Any } ?? "unknown"]
+        if isRecordableModelID(want) { record["requested_model"] = want }
+        if let substituted = modelSubstituted(requested: want, reported: reported?.filter(isRecordableModelID)) {
+            record["model_substituted"] = substituted
+        }
         return record
     }
 }

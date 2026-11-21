@@ -10,7 +10,7 @@
 import './local-model-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -117,4 +117,60 @@ test('release 3c B5: the ledger keeps a valid record-only Claude CLI identity an
   for (const bad of [{...known, reported: 'unknown'}, {...known, extra: 1}, {...known, claude_cli_version: 'x'},
     {...known, requested_model: 'a b'}, {...known, model_substituted: 'yes'}, null])
     assert.equal(ledgerCliIdentity(bad), null);
+});
+
+// Release 3c fix F1 (REVIEW-BD M1): `cli_identity` is strictly record-only. A finished Claude attempt whose identity is
+// malformed is delivered exactly as the same receipt without the field: the receipt stands, the task returns its answer,
+// `execution_verified` stays true, and the routing ledger records `cli_identity_dropped` instead of an identity.
+test('release 3c fix F1: a malformed cli_identity never refuses a finished attempt; delivery and the ledger as without it', async t => {
+  const dir = await fixture(t);
+  const sha256 = text => createHash('sha256').update(text).digest('hex');
+  const now = Date.now();
+  const claudeRow = {id: 'fable-max', surface: 'claude', transport: 'claude_cli', account_id: 'account-1', model: 'claude-fable-5-1',
+    effort: 'max', tools: ['read', 'execute'], scope: 'read_only', permission_profile: 'read_only', quota_pool: 'anthropic_shared',
+    allowed_paths: [], configuration_sha256: sha256('config:fable-max'), availability: 'available',
+    availability_observed_at_ms: now - 100, availability_valid_until_ms: now + 60_000, quota_remaining_fraction: 0.7,
+    quota_observed_at_ms: now - 100, quota_valid_until_ms: now + 60_000, quality_state: 'policy_admitted', estimated_cost_units: 1};
+  const catalogOf = request => ({schema: 1, task_id: request.task_id, request_sha256: request.request_sha256, candidates: [claudeRow],
+    model_tiers: {'claude-fable-5-1': 'frontier'}, owner_scope: 'read_only', chat_lane_eligible: false, request_class: 'readonly_lookup'});
+  const valid = {claude_cli_version: '2.1.290', claude_cli_sha256: 'a'.repeat(64), requested_model: 'claude-fable-5-1',
+    reported: 'known', reported_models: ['claude-fable-5-1'], model_substituted: false};
+  const ids = n => Array.from({length: n}, (_, i) => 'claude-model-' + i);
+  const cases = [['absent', undefined], ['null', null], ['valid', valid],
+    ['empty object', {}], ['reported id with @', {...valid, reported_models: ['claude-fable-5-1@max']}],
+    ['reported id with /', {...valid, reported_models: ['anthropic/claude-fable-5-1']}],
+    ['requested id with a space', {...valid, requested_model: 'claude fable'}], ['9 reported ids', {...valid, reported_models: ids(9)}],
+    ['unknown key', {...valid, binary_path: '/x'}], ['a string', 'claude'], ['an array', [valid]]];
+  const seen = {};
+  for (const [label, identity] of cases) {
+    const stateDir = join(dir, 'state-' + randomUUID());
+    const runtime = await createRCCRuntime({stateDir, maximumWorkers: 2, maximumReadWorkersPerPool: 2, hostAutoPlan: true,
+      catalog: async value => catalogOf(value),
+      execute: async ticket => ({schema: 1, task_id: ticket.task_id, node_id: ticket.node_id, attempt_id: ticket.attempt_id,
+        candidate_id: ticket.candidate_id, configuration_sha256: ticket.configuration_sha256, selected_config: ticket.selected_config,
+        acknowledged_config: ticket.selected_config, observed_config: null, status: 'succeeded', dispatch_stage: 'dispatched',
+        side_effects: 'none', output: 'the answer', execution_verified: true, task_verified: false, task_quality: 'execution_only',
+        parity_state: 'unverified', native_receipt: '/private/fixture/receipt-' + ticket.attempt_id, usage: {input_tokens: 4, output_tokens: 2},
+        native_summary: JSON.stringify({node: ticket.node_id}), ...(identity === undefined ? {} : {cli_identity: identity})}),
+      verifyTask: ({task: value}) => ({schema: 1, task_id: value.task_id, task_verified: false, output: null, parity_state: 'unverified',
+        reason: 'fixture_no_parent_checker'})});
+    const request = task(dir, 'What does the interval rule in this workspace mean?');
+    await runtime.submit(request);
+    const done = await runtime.wait({schema: 1, task_id: request.task_id}, {timeoutMs: 20_000});
+    await runtime.close();
+    assert.equal(done.state, 'returned_unverified', `${label}: ${done.error}`);
+    assert.equal(done.result?.output, 'the answer', label);
+    assert.equal(done.result?.execution_verified, true, label);
+    assert.equal(done.children.length, 1, label);
+    // The public delivery is identical to the one without the field (ids and times aside).
+    const shape = value => JSON.stringify(value, (key, v) => /(^|_)(id|ids|at_ms|sha256|revision|receipt)$/.test(key) ? undefined : v);
+    seen[label] = shape({state: done.state, error: done.error, result: done.result, children: done.children.map(c => ({...c, attempt_history: undefined}))});
+    const ledger = (await readFile(join(stateDir, 'routing-ledger', 'routing-ledger.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(ledger.length, 1, label);
+    assert.equal(ledger[0].execution_verified, true, label);
+    if (label === 'valid') assert.deepEqual(ledger[0].cli_identity, valid);
+    else if (['absent', 'null'].includes(label)) assert.ok(!('cli_identity' in ledger[0]) && !('cli_identity_dropped' in ledger[0]), label);
+    else assert.ok(!('cli_identity' in ledger[0]) && ledger[0].cli_identity_dropped === 'invalid', label);
+  }
+  for (const [label] of cases) assert.equal(seen[label], seen.absent, `${label}: delivered exactly as without cli_identity`);
 });

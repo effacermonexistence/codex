@@ -32,14 +32,22 @@ func runR9ReferenceSuccessionFixtures() throws {
     let defaultHome290 = [row("default", "claude-opus-5-5", efforts: all), row("opus", "claude-opus-5-5", efforts: all),
                           row("claude-fable-5-2[1m]", "claude-fable-5-2[1m]", efforts: all), row("sonnet", "claude-sonnet-5-5", efforts: all),
                           row("haiku", "claude-haiku-4-5-20251001", efforts: nil)]
-    let safe: (String) -> Bool = { $0.count <= 128 && $0.range(of: #"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]*$"#, options: .regularExpression) != nil }
+    // Fix F6: exactly the production model-name rule.
+    let safe: (String) -> Bool = ModelIdentifier.isSafe
     let p290 = ClaudeCLI.Binary(path: "/pins/2.1.290/claude", version: "2.1.290", sha256: String(repeating: "a", count: 64), primary: true)
     let s325 = ClaudeCLI.Binary(path: "/pins/2.1.325/claude.app/Contents/MacOS/claude", version: "2.1.325",
                                 sha256: String(repeating: "b", count: 64), primary: false)
-    let unionRows = ClaudeCLI.union(primary: ClaudeCLI.rows(os1v290, binary: p290, isSafe: safe),
-                                    secondaries: [ClaudeCLI.rows(os1v325, binary: s325, isSafe: safe)])
-    let flipRows = ClaudeCLI.rows(defaultHome290, binary: nil, isSafe: safe)
+    let unionRows = ClaudeCLI.served(primary: ClaudeCLI.rows(os1v290, binary: p290, isSafe: safe),
+                                     secondaries: [ClaudeCLI.rows(os1v325, binary: s325, isSafe: safe)]).rows
+    // Fix F11: a server flip makes 2.1.290 list Fable 5.2, which needs Claude Code 2.1.321 or later, so the
+    // flip OS-1 can dispatch is the default-home 2.1.290 list as the primary with Fable 5.2 served by 2.1.325.
+    let flipServed = ClaudeCLI.served(primary: ClaudeCLI.rows(defaultHome290, binary: p290, isSafe: safe),
+                                      secondaries: [ClaudeCLI.rows(os1v325, binary: s325, isSafe: safe)])
+    let flipRows = flipServed.rows
     let dormantRows = ClaudeCLI.rows(os1v290, binary: nil, isSafe: safe)
+    // The same flip without the secondary pin, and with no pins at all (the found binary is 2.1.290).
+    let flipNoSecondary = ClaudeCLI.served(primary: ClaudeCLI.rows(defaultHome290, binary: p290, isSafe: safe), secondaries: []).rows
+    let flipNoPins = ClaudeCLI.served(lookup: ClaudeCLI.rows(defaultHome290, binary: nil, isSafe: safe), version: "2.1.290").rows
 
     // Signed profiles: Config/production.json, as the host loads them.
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -75,12 +83,15 @@ func runR9ReferenceSuccessionFixtures() throws {
         .init(accountID: account, observedAt: now.addingTimeInterval(-5), source: .codexNative,
               windows: [.init(bucket: "primary", usedPercent: used, resetsAt: now.addingTimeInterval(48 * 3600))])
     }
-    func input(_ request: String, claude: [ClaudeNativeRow], codex: [B.CodexModel] = codexListed) -> B.Input {
+    // Fix F13 (decision 23): `primary` is the verified primary pin's raw inventory (nil: no verified
+    // primary, the base lookup); R9 judges delisting on its listed ids and on every Codex id listed.
+    func input(_ request: String, claude: [ClaudeNativeRow], primary: [[String: Any]]?, codex: [B.CodexModel] = codexListed) -> B.Input {
         var value = B.Input(taskID: "task-r9", requestSHA256: C.digest(Data(request.utf8)), request: request,
             providerPreference: "auto", requireReadOnly: true, hasMaterialRefs: false, capacityPlan: nil,
             executorContractSHA256: String(repeating: "c", count: 64), now: now, showCodex: true, chatLaneEligible: false,
             profiles: profiles)
         value.claudeModels = claudeModels(claude); value.codexModels = codex
+        value.claudeNativeIDs = primary.flatMap(ClaudeCLI.listedIDs); value.codexNativeIDs = codex.map(\.slug)
         value.auth = ["codex": .subscription, "claude": .subscription]
         value.accountIDs = ["codex": "acct-codex", "claude": "acct-claude"]
         value.codexQuota = quota("acct-codex", used: 40); value.claudeQuota = quota("acct-claude", used: 20)
@@ -101,29 +112,29 @@ func runR9ReferenceSuccessionFixtures() throws {
 
     // ---- Dormancy: the saved OS-1 inventories list the reference ---------------
     for (label, native) in [("OS-1 2.1.290 alone", dormantRows), ("OS-1 2.1.290 + 2.1.325 union", unionRows)] {
-        let out = try B.build(input(explain, claude: native))
+        let out = try B.build(input(explain, claude: native, primary: os1v290))
         try check(out.referenceSuccession.isEmpty && (try wire(out, explain))["reference_succession"] == nil &&
                   !reasons(out).contains("claude:reference_unavailable") && !reasons(out).contains("codex:reference_unavailable"),
                   "\(label): R9 dormant, no succession field, no reference_unavailable")
         let firstClaude = out.candidates.first { $0["quota_pool"] as? String == "anthropic_shared" }?["model"] as? String
         try check(firstClaude == "claude-fable-5-1" || firstClaude == "claude-fable-5-1[1m]" || firstClaude == "fable",
                   "\(label): the Fable 5.1 reference still leads its pool (\(firstClaude ?? "none"))")
-        try check(B.successions(input(explain, claude: native), ceiling: { _, _ in "max" }).isEmpty, "\(label): no succession")
+        try check(B.successions(input(explain, claude: native, primary: os1v290), ceiling: { _, _ in "max" }).isEmpty, "\(label): no succession")
     }
     // The dormant union: "fable" still binds Fable 5.1 only, the exact Fable 5.2 id binds Fable 5.2 only.
     let fableWord = "fable로 돌려. " + explain
-    let dormantFable = try B.build(input(fableWord, claude: unionRows))
+    let dormantFable = try B.build(input(fableWord, claude: unionRows, primary: os1v290))
     try check(dormantFable.intent.modelFamily == "fable" && !models(dormantFable).isEmpty &&
               models(dormantFable).allSatisfy { ["fable", "claude-fable-5-1", "claude-fable-5-1[1m]"].contains($0) },
               "dormant: the family word binds the pinned Fable 5.1 (decision 14): \(Set(models(dormantFable)))")
-    var exact52 = input("use claude-fable-5-2 reasoning:max", claude: unionRows)
+    var exact52 = input("use claude-fable-5-2 reasoning:max", claude: unionRows, primary: os1v290)
     exact52.routingIntentPolicyVersion = C.RoutingIntentV2.version; exact52.enableRoutingIntentV2 = true
     let exact52Out = try B.build(exact52)
     try check(exact52Out.intentV2?.exactModel == "claude-fable-5-2" && !models(exact52Out).isEmpty &&
               models(exact52Out).allSatisfy { $0 == "claude-fable-5-2" }, "dormant: the exact id binds exactly")
 
     // ---- Claude flip: the default-home 2.1.290 list (Fable row resolves to 5.2) ---------------
-    let flip = try B.build(input(explain, claude: flipRows))
+    let flip = try B.build(input(explain, claude: flipRows, primary: defaultHome290))
     try check(!reasons(flip).contains("claude:reference_unavailable"), "flip: no reference_unavailable for Claude: \(reasons(flip))")
     try check(flip.referenceSuccession == [RoutingLaw.Succession(provider: "claude", outgoing: "claude-fable-5-1",
                                                                  successor: "claude-fable-5-2", ceiling: "max")],
@@ -137,57 +148,141 @@ func runR9ReferenceSuccessionFixtures() throws {
     let decoded = try C.decodeCatalog(data(flip, explain))
     try check(decoded.referenceSuccession == [.init(pool: "anthropic_shared", outgoing: "claude-fable-5-1", successor: "claude-fable-5-2")],
               "flip: the Swift wire contract accepts the field")
-    var forged = flipWire
-    forged["reference_succession"] = [["pool": "anthropic_shared", "outgoing": "claude-fable-5-1", "successor": "claude-opus-5-5",
-                                       "reason": "delisted"]]
-    try check((try? C.decodeCatalog(JSONSerialization.data(withJSONObject: forged))) == nil, "the contract refuses an undeclared successor")
-    forged["reference_succession"] = [["pool": "anthropic_shared", "outgoing": "claude-fable-5-1", "successor": "claude-fable-5-2",
-                                       "reason": "quota_zero"]]
-    try check((try? C.decodeCatalog(JSONSerialization.data(withJSONObject: forged))) == nil, "the contract refuses another reason")
+    // Fix F14 (decision 25): an invalid field never rejects the catalog; it is dropped (R9 dormant) and the rest decodes.
+    let entry: [String: Any] = ["pool": "anthropic_shared", "outgoing": "claude-fable-5-1", "successor": "claude-fable-5-2", "reason": "delisted"]
+    let forgedFields: [(String, Any)] = [("an undeclared successor", [entry.merging(["successor": "claude-opus-5-5"]) { $1 }]),
+                           ("another reason", [entry.merging(["reason": "quota_zero"]) { $1 }]),
+                           ("another pool's reference", [entry.merging(["pool": "openai_codex"]) { $1 }]),
+                           ("two entries for one pool", [entry, entry]), ("no entry", [[String: Any]]()),
+                           ("an extra key", [entry.merging(["extra": "1"]) { $1 }]), ("a number", [entry.merging(["reason": 1]) { $1 }]),
+                           ("not an array", "delisted"), ("null", NSNull())]
+    for (label, field) in forgedFields {
+        var forged = flipWire; forged["reference_succession"] = field
+        let out = try? C.decodeCatalog(JSONSerialization.data(withJSONObject: forged))
+        try check(out != nil && out?.referenceSuccession == nil && out?.candidates == decoded.candidates,
+                  "F14: \(label) is dropped, never a rejection")
+    }
+    // The outgoing id still offering a row: a consistent dormant catalog (5.1's rows with their tier and ceiling)
+    // plus the field keeps only the reference (the outgoing-row rule alone drops the field).
+    var withRow = try wire(B.build(input(explain, claude: unionRows, primary: os1v290)), explain)
+    try check(withRow["reference_succession"] == nil, "the dormant union catalog has no field")
+    withRow["reference_succession"] = [entry]
+    let keptRow = try? C.decodeCatalog(JSONSerialization.data(withJSONObject: withRow))
+    try check(keptRow != nil && keptRow?.referenceSuccession == nil &&
+              keptRow?.candidates.contains { $0.model == "claude-fable-5-1" && $0.quotaPool.rawValue == "anthropic_shared" } == true,
+              "F14: a field beside a row of the outgoing id is dropped; the reference row stays")
     // The family word alone binds the successor while succession is active; the exact ids bind exactly.
-    let flipFable = try B.build(input(fableWord, claude: flipRows))
+    let flipFable = try B.build(input(fableWord, claude: flipRows, primary: defaultHome290))
     try check(flipFable.intent.modelFamily == "fable" && !models(flipFable).isEmpty && models(flipFable).allSatisfy { $0 == "claude-fable-5-2" },
               "flip: \"fable로 돌려\" binds claude-fable-5-2: \(Set(models(flipFable)))")
-    var exact51 = input("use claude-fable-5-1 reasoning:max", claude: flipRows)
+    var exact51 = input("use claude-fable-5-1 reasoning:max", claude: flipRows, primary: defaultHome290)
     exact51.routingIntentPolicyVersion = C.RoutingIntentV2.version; exact51.enableRoutingIntentV2 = true
     let exact51Out = try? B.build(exact51)
     try check(exact51Out.map { !models($0).contains { $0.hasPrefix("claude-fable-5-1") || $0 == "fable" } && !models($0).contains("claude-fable-5-2") } ?? true,
               "flip: the exact delisted id never binds the stand-in")
-    var flipExact52 = input("use claude-fable-5-2 reasoning:max", claude: flipRows)
+    var flipExact52 = input("use claude-fable-5-2 reasoning:max", claude: flipRows, primary: defaultHome290)
     flipExact52.routingIntentPolicyVersion = C.RoutingIntentV2.version; flipExact52.enableRoutingIntentV2 = true
     try check(models(try B.build(flipExact52)).allSatisfy { $0 == "claude-fable-5-2" }, "flip: the exact successor id binds exactly")
 
-    // ---- 17a: quota exhaustion and cooldown never fire R9 -------------------------
-    var cooled = input(explain, claude: flipRows); cooled.claudeAccountQuotaBackoff = true
-    var familyCooled = input(explain, claude: flipRows); familyCooled.claudeQuotaBackoffFamilies = ["fable"]
-    var zero = input(explain, claude: flipRows); zero.claudeQuota = quota("acct-claude", used: 100)
-    for (label, value) in [("account cooldown", cooled), ("family cooldown", familyCooled), ("quota zero", zero)] {
-        let out = try B.build(value)
-        try check(out.referenceSuccession.isEmpty && (try wire(out, explain))["reference_succession"] == nil, "17a \(label): no succession")
+    // ---- Fix F11: Fable 5.2 is never dispatched through a CLI below its minimum ----------------
+    try check(flipRows.filter { $0.model == "claude-fable-5-2" }.map { $0.binary?.path } == [s325.path] &&
+              flipServed.diagnostics.contains { $0.contains("claude-fable-5-2 needs Claude Code 2.1.321") && $0.hasSuffix("served by 2.1.325") },
+              "F11: in the flip the Fable 5.2 row is 2.1.325's, so its dispatch uses the 2.1.325 path")
+    for (label, rows, primary) in [("no secondary pin", flipNoSecondary, Optional(defaultHome290)), ("no pins (found 2.1.290)", flipNoPins, nil)] {
+        let out = try B.build(input(explain, claude: rows, primary: primary))
+        try check(!rows.contains { ClaudeCLI.baseID($0.resolvedModel ?? $0.model) == "claude-fable-5-2" } && out.referenceSuccession.isEmpty &&
+                  (try wire(out, explain))["reference_succession"] == nil && reasons(out).contains("claude:reference_unavailable"),
+                  "F11 \(label): no Fable 5.2 row, R9 dormant, the Claude pool reports reference_unavailable as without R9: \(reasons(out))")
     }
+    // ---- Fix F2: the stated-reset backoff is the refused group only; the pool follows the live reading --
+    var fableWeek = input(explain, claude: unionRows, primary: os1v290); fableWeek.claudeQuotaBackoffFamilies = ["fable"]
+    let fableWeekOut = try B.build(fableWeek)
+    let claudeOffered = Set(fableWeekOut.candidates.filter { $0["quota_pool"] as? String == "anthropic_shared" }.compactMap { $0["model"] as? String })
+    try check(!claudeOffered.isEmpty && !claudeOffered.contains { BackendRecovery.claudeModelFamily($0) == "fable" } &&
+              claudeOffered.contains { BackendRecovery.claudeModelFamily($0) == "opus" } && !reasons(fableWeekOut).contains("claude:quota_zero"),
+              "F2: a Fable-only weekly backoff keeps Opus/Sonnet/Haiku while the live reading is open: \(claudeOffered.sorted())")
+    var allWeek = fableWeek; allWeek.claudeQuota = quota("acct-claude", used: 100)
+    let allWeekOut = try B.build(allWeek)
+    try check(!allWeekOut.candidates.contains { $0["quota_pool"] as? String == "anthropic_shared" } && reasons(allWeekOut).contains("claude:quota_zero"),
+              "F2: an all-models weekly limit closes the pool through the live reading (quota_zero)")
+
+    // ---- Fix F13 (decisions 23-24): delisting is judged on the RAW lists only ----------------
+    try check(ClaudeCLI.listedIDs(os1v290) == ["claude-opus-5-5", "claude-fable-5-1[1m]", "claude-fable-5-1", "claude-sonnet-5-5",
+                                               "claude-haiku-4-5-20251001"] &&
+              RoutingLaw.delisted(provider: "claude", raw: ClaudeCLI.listedIDs(os1v290)) == false &&
+              RoutingLaw.delisted(provider: "claude", raw: ClaudeCLI.listedIDs(defaultHome290)) == true &&
+              RoutingLaw.delisted(provider: "claude", raw: nil) == nil &&
+              RoutingLaw.delisted(provider: "codex", raw: codexListed.map(\.slug)) == false &&
+              RoutingLaw.delisted(provider: "codex", raw: codexDelisted.map(\.slug)) == true &&
+              RoutingLaw.delisted(provider: "codex", raw: ["gpt-6-astra[1m]"]) == false && RoutingLaw.delisted(provider: "x", raw: []) == nil,
+              "F13: listed ids of the saved inventories; a [...] suffix names the same id; no list is unknown, never delisted")
+    // An alias row without a resolved id could be the reference under another name: unknown.
+    var aliasFable = defaultHome290; aliasFable[2] = ["value": "fable", "supportsEffort": true, "supportedEffortLevels": all]
+    try check(ClaudeCLI.listedIDs(aliasFable) == nil && ClaudeCLI.listedIDs([["value": "default", "resolvedModel": "opusplan"]]) == nil &&
+              ClaudeCLI.listedIDs([["value": "claude-fable-5-2[1m]"]]) == ["claude-fable-5-2[1m]"],
+              "F13: an alias without a claude- resolved id makes the list unknown; a full id without one is still listed")
+    let aliasRows = ClaudeCLI.served(primary: ClaudeCLI.rows(aliasFable, binary: p290, isSafe: safe),
+                                     secondaries: [ClaudeCLI.rows(os1v325, binary: s325, isSafe: safe)]).rows
+    // Unverified pins (the base lookup) with a newer found binary that lists 5.2 and not 5.1.
+    let newerLookup = ClaudeCLI.served(lookup: ClaudeCLI.rows(os1v325, binary: nil, isSafe: safe), version: "2.1.325").rows
+    // The reference listed but absent from this run only (a profile, context or stage filter): the union minus 5.1.
+    let droppedThisRun = unionRows.filter { ClaudeCLI.baseID($0.resolvedModel ?? $0.model) != "claude-fable-5-1" && $0.model != "fable" }
+    for (label, rows, primary) in [("alias row without a resolved id", aliasRows, Optional(aliasFable)),
+                                   ("unverified pins, newer fallback binary", newerLookup, nil),
+                                   ("reference dropped for this run only", droppedThisRun, Optional(os1v290))] {
+        let out = try B.build(input(explain, claude: rows, primary: primary))
+        try check(rows.contains { ClaudeCLI.baseID($0.resolvedModel ?? $0.model) == "claude-fable-5-2" } &&
+                  out.referenceSuccession.isEmpty && (try wire(out, explain))["reference_succession"] == nil,
+                  "F13 \(label): a 5.2 row is offered but R9 stays dormant (\(reasons(out)))")
+    }
+    // Codex: the reference listed but filtered out of this run (a context budget or a rate bucket).
+    var budgeted = input(explain, claude: dormantRows, primary: os1v290, codex: codexDelisted)
+    budgeted.codexNativeIDs = codexListed.map(\.slug) + ["gpt-6.2-astra"]
+    let budgetedOut = try B.build(budgeted)
+    try check(budgetedOut.referenceSuccession.isEmpty && reasons(budgetedOut).contains("codex:reference_unavailable"),
+              "F13 context-budget filter: gpt-6-astra still listed raw, so no succession (reference_unavailable as before R9)")
+    // No quota or cooldown state holds a genuine succession (the provider-wide 17a hold is removed).
+    var cooled = input(explain, claude: flipRows, primary: defaultHome290); cooled.claudeAccountQuotaBackoff = true
+    var familyCooled = input(explain, claude: flipRows, primary: defaultHome290); familyCooled.claudeQuotaBackoffFamilies = ["fable"]
+    var sonnetCooled = input(explain, claude: flipRows, primary: defaultHome290); sonnetCooled.claudeQuotaBackoffFamilies = ["sonnet"]
+    var zero = input(explain, claude: flipRows, primary: defaultHome290); zero.claudeQuota = quota("acct-claude", used: 100)
+    let claudeSuccession = [RoutingLaw.Succession(provider: "claude", outgoing: "claude-fable-5-1", successor: "claude-fable-5-2", ceiling: "max")]
+    for (label, value) in [("account cooldown", cooled), ("Fable family cooldown", familyCooled),
+                           ("unrelated Sonnet cooldown", sonnetCooled), ("quota zero", zero)] {
+        let out = try B.build(value)
+        try check(out.referenceSuccession == claudeSuccession && (try wire(out, explain))["reference_succession"] != nil,
+                  "F13 \(label): the genuine Claude succession stays stated (no flapping)")
+    }
+    let sonnetOut = try B.build(sonnetCooled)
+    try check(sonnetOut.candidates.first { $0["quota_pool"] as? String == "anthropic_shared" }?["model"] as? String == "claude-fable-5-2" &&
+              !reasons(sonnetOut).contains("claude:reference_unavailable"),
+              "F13: beside an unrelated Sonnet cooldown the stand-in still leads its pool (\(reasons(sonnetOut)))")
     // Neither the reference nor a successor: today's reference_unavailable.
-    let neither = try B.build(input(explain, claude: flipRows.filter { !$0.model.hasPrefix("claude-fable-5-2") }))
+    let neither = try B.build(input(explain, claude: flipRows.filter { !$0.model.hasPrefix("claude-fable-5-2") }, primary: defaultHome290))
     try check(neither.referenceSuccession.isEmpty && reasons(neither).contains("claude:reference_unavailable"),
               "no successor row: reference_unavailable as before")
     // The successor without a signed row at its ceiling never stands in.
-    var unsigned = input(explain, claude: flipRows)
+    var unsigned = input(explain, claude: flipRows, primary: defaultHome290)
     unsigned.profiles.removeAll { $0.model == "claude-fable-5-2" && $0.effort == "max" }
     let unsignedOut = try B.build(unsigned)
     try check(unsignedOut.referenceSuccession.isEmpty && reasons(unsignedOut).contains("claude:reference_unavailable"),
               "no signed successor row at its ceiling: no succession")
 
     // ---- Codex hypothetical: gpt-6-astra delisted, gpt-6.2-astra listed -----------
-    let codexFlip = try B.build(input(explain, claude: dormantRows, codex: codexDelisted))
-    try check(codexFlip.referenceSuccession == [RoutingLaw.Succession(provider: "codex", outgoing: "gpt-6-astra",
-                                                                      successor: "gpt-6.2-astra", ceiling: "ultra")] &&
-              !reasons(codexFlip).contains("codex:reference_unavailable") &&
+    let codexFlip = try B.build(input(explain, claude: dormantRows, primary: os1v290, codex: codexDelisted))
+    let codexSuccession = [RoutingLaw.Succession(provider: "codex", outgoing: "gpt-6-astra", successor: "gpt-6.2-astra", ceiling: "ultra")]
+    try check(codexFlip.referenceSuccession == codexSuccession && !reasons(codexFlip).contains("codex:reference_unavailable") &&
               codexFlip.candidates.first { $0["quota_pool"] as? String == "openai_codex" }?["model"] as? String == "gpt-6.2-astra",
               "Codex hypothetical: succession at ultra, the stand-in first in its pool")
-    var exhausted = input(explain, claude: dormantRows, codex: codexDelisted); exhausted.codexQuotaExhaustedModels = ["gpt-6.1-sol"]
-    try check(try B.build(exhausted).referenceSuccession.isEmpty, "17a: a Codex quota-exhausted model holds R9")
+    var exhausted = input(explain, claude: dormantRows, primary: os1v290, codex: codexDelisted); exhausted.codexQuotaExhaustedModels = ["gpt-6.1-sol"]
+    var lunaCooled = input(explain, claude: dormantRows, primary: os1v290, codex: codexDelisted); lunaCooled.codexQuotaBackoffModels = ["gpt-6-luna"]
+    try check(try B.build(exhausted).referenceSuccession == codexSuccession && B.build(lunaCooled).referenceSuccession == codexSuccession,
+              "F13: an exhausted Sol bucket or a Luna backoff never holds the genuine Codex succession")
+    var codexUnknown = input(explain, claude: dormantRows, primary: os1v290, codex: codexDelisted); codexUnknown.codexNativeIDs = nil
+    try check(try B.build(codexUnknown).referenceSuccession.isEmpty, "F13: no raw model/list (a cached or failed probe): Codex R9 dormant")
     let astraWord = "astra로 돌려. " + explain
-    try check(models(try B.build(input(astraWord, claude: dormantRows, codex: codexDelisted))).allSatisfy { $0 == "gpt-6.2-astra" } &&
-              !models(try B.build(input(astraWord, claude: dormantRows, codex: codexListed))).contains("gpt-6.2-astra"),
+    try check(models(try B.build(input(astraWord, claude: dormantRows, primary: os1v290, codex: codexDelisted))).allSatisfy { $0 == "gpt-6.2-astra" } &&
+              !models(try B.build(input(astraWord, claude: dormantRows, primary: os1v290, codex: codexListed))).contains("gpt-6.2-astra"),
               "\"astra\" binds gpt-6.2-astra only while succession is active")
 
     // ---- End to end: the builder's catalog bytes into the sealed Core --------------
@@ -214,11 +309,11 @@ func runR9ReferenceSuccessionFixtures() throws {
         return try r9JavascriptModule(script, arguments: [String(Int64(now.timeIntervalSince1970 * 1000)), request],
                                       input: data(output, request))
     }
-    let claudeOnlyFlip = try B.build(input(explain, claude: flipRows, codex: []))
+    let claudeOnlyFlip = try B.build(input(explain, claude: flipRows, primary: defaultHome290, codex: []))
     let flipRoute = try core(claudeOnlyFlip, explain)
     try check(flipRoute.hasPrefix("claude-fable-5-2@max|reference_served_by_claude_fable_5_2_bar_claude_fable_5_1,") &&
               !flipRoute.contains("error"), "end to end, Claude flip: Core serves the stand-in at max with its token: \(flipRoute)")
-    let claudeOnlyDormant = try B.build(input(explain, claude: unionRows, codex: []))
+    let claudeOnlyDormant = try B.build(input(explain, claude: unionRows, primary: os1v290, codex: []))
     let dormantRoute = try core(claudeOnlyDormant, explain)
     try check(dormantRoute.hasPrefix("claude-fable-5-1") && dormantRoute.contains("@max|") && !dormantRoute.contains("reference_served_by_"),
               "end to end, dormant union: Core keeps the Fable 5.1 reference: \(dormantRoute)")
@@ -238,30 +333,184 @@ func runR9ReferenceSuccessionFixtures() throws {
         """, arguments: [String(Int64(now.timeIntervalSince1970 * 1000)), explain],
         input: JSONSerialization.data(withJSONObject: stripped, options: [.sortedKeys]))
     try check(!strippedRoute.contains("reference_served_by_"), "end to end: no field, no stand-in: \(strippedRoute.prefix(120))")
-    let codexOnlyFlip = try B.build(input(explain, claude: [], codex: codexDelisted))
+    let codexOnlyFlip = try B.build(input(explain, claude: [], primary: nil, codex: codexDelisted))
     let codexRoute = try core(codexOnlyFlip, explain)
     try check(codexRoute.hasPrefix("gpt-6.2-astra@ultra|reference_served_by_gpt_6_2_astra_bar_gpt_6_astra,"),
               "end to end, Codex hypothetical: the stand-in at ultra with its token: \(codexRoute)")
 
     // ---- Escalation fallback, receipts and the route notice --------------------------
     let full = ["low", "medium", "high", "xhigh", "max", "ultra"]
-    try check(RoutingLaw.escalationReference(codex: [("gpt-6-astra", full)], claude: [])! == ("codex", "gpt-6-astra", "ultra") &&
-              RoutingLaw.escalationReference(codex: [("gpt-6.2-astra", full)], claude: [])! == ("codex", "gpt-6.2-astra", "ultra") &&
-              RoutingLaw.escalationReference(codex: [("gpt-6.2-astra", full)], claude: [], held: ["codex"]) == nil &&
-              RoutingLaw.escalationReference(codex: [("gpt-6-astra", ["max"]), ("gpt-6.2-astra", full)], claude: []) == nil &&
-              RoutingLaw.escalationReference(codex: [], claude: [("claude-fable-5-2", all)])! == ("claude", "claude-fable-5-2", "max") &&
-              RoutingLaw.escalationReference(codex: [], claude: [("claude-fable-5-1[1m]", ["high"]), ("claude-fable-5-2", all)]) == nil,
-              "escalation: the reference, else the successor only while the reference id is unlisted and not quota-held")
+    // Fix F13 / F16 (decision 24): the escalation fallback judges delisting on the RAW lists main.swift passes
+    // (the run's model/list ids, the verified primary pin's Claude list), never on this run's filtered inventory.
+    let rawListed: [String: [String]?] = ["codex": codexListed.map(\.slug) + ["gpt-6.2-astra"], "claude": ClaudeCLI.listedIDs(os1v290)]
+    let rawDelisted: [String: [String]?] = ["codex": codexDelisted.map(\.slug), "claude": ClaudeCLI.listedIDs(defaultHome290)]
+    typealias E = (String, String, String)
+    func same(_ a: E?, _ b: E?) -> Bool { a?.0 == b?.0 && a?.1 == b?.1 && a?.2 == b?.2 }
+    let escalations: [(String, E?, E?)] = [
+        ("the reference at its effort", RoutingLaw.escalationReference(codex: [("gpt-6-astra", full)], claude: [], raw: rawListed),
+         ("codex", "gpt-6-astra", "ultra")),
+        ("a delisted reference: its successor at the same effort",
+         RoutingLaw.escalationReference(codex: [("gpt-6.2-astra", full)], claude: [], raw: rawDelisted), ("codex", "gpt-6.2-astra", "ultra")),
+        ("listed raw but filtered out of this run (a context overflow): the next pool's reference, never the stand-in",
+         RoutingLaw.escalationReference(codex: [("gpt-6.2-astra", full)], claude: [("claude-fable-5-1", all)], raw: rawListed),
+         ("claude", "claude-fable-5-1", "max")),
+        ("listed raw but filtered out of this run, no other pool", RoutingLaw.escalationReference(codex: [("gpt-6.2-astra", full)],
+                                                                                          claude: [], raw: rawListed), nil),
+        ("no raw list (unknown): dormant", RoutingLaw.escalationReference(codex: [("gpt-6.2-astra", full)], claude: []), nil),
+        ("a raw list recorded as unknown: dormant", RoutingLaw.escalationReference(codex: [("gpt-6.2-astra", full)], claude: [],
+                                                                                   raw: ["codex": nil]), nil),
+        ("the reference listed below its effort", RoutingLaw.escalationReference(codex: [("gpt-6-astra", ["max"]), ("gpt-6.2-astra", full)],
+                                                                                 claude: [], raw: rawListed), nil),
+        ("Claude delisted on the primary pin's list", RoutingLaw.escalationReference(codex: [], claude: [("claude-fable-5-2", all)],
+                                                                                    raw: rawDelisted), ("claude", "claude-fable-5-2", "max")),
+        ("Claude listed with a suffix below max", RoutingLaw.escalationReference(codex: [],
+            claude: [("claude-fable-5-1[1m]", ["high"]), ("claude-fable-5-2", all)], raw: rawListed), nil),
+        ("Claude: an alias row without a resolved id", RoutingLaw.escalationReference(codex: [], claude: [("claude-fable-5-2", all)],
+                                                                                      raw: ["claude": ClaudeCLI.listedIDs(aliasFable)]), nil),
+        ("a quota state is no hold: the genuine successor still serves",
+         RoutingLaw.escalationReference(codex: [("gpt-6.2-astra", full), ("gpt-6-luna", ["low"])], claude: [], raw: rawDelisted),
+         ("codex", "gpt-6.2-astra", "ultra")),
+    ]
+    for (label, got, want) in escalations {
+        try check(same(got, want), "escalation: \(label): \(got.map { "\($0)" } ?? "nil")")
+    }
     try check(C.referenceSuccession(reason: "resolver;reference_served_by_claude_fable_5_2_bar_claude_fable_5_1;route_reference")! ==
                 ("claude-fable-5-2", "claude-fable-5-1") &&
               C.referenceSuccession(reason: "reference_served_by_gpt_6_2_astra_bar_gpt_6_astra")! == ("gpt-6.2-astra", "gpt-6-astra") &&
               C.referenceSuccession(reason: "route_reference;reference_served_by_x_bar_y") == nil, "receipt token parse")
+    // ---- Fix F12 / F16: the route-line notice on real Core snapshots (no model call) ----------------
+    // The reviewer's probe (REVIEW-C M1): a durable Core with a fake executor runs (a) the dormant reference,
+    // (b) the Codex stand-in bound directly, (c) a certified gpt-6-luna/low whose empty answer escalates to it and
+    // (d) the stand-in bound directly whose attempt fails (nothing delivered).
+    let probeText = try r9JavascriptModule(r9NoticeProbeScript, input: Data())
+    guard let probe = (try? JSONSerialization.jsonObject(with: Data(probeText.utf8))) as? [String: [String: Any]],
+          ["dormant", "direct", "escalated", "failed"].allSatisfy({ probe[$0]?["snapshot"] is [String: Any] }) else {
+        throw NSError(domain: "R9ReferenceSuccessionFixture", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: "notice probe failed: \(probeText.prefix(200))"])
+    }
+    func snapshot(_ name: String, _ change: (inout [String: Any]) -> Void = { _ in }) throws -> C.Snapshot {
+        var value = probe[name]!["snapshot"] as! [String: Any]; change(&value)
+        do { return try C.decodeSnapshot(JSONSerialization.data(withJSONObject: value)) } catch {
+            throw NSError(domain: "R9ReferenceSuccessionFixture", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "notice probe \(name) does not decode: \(error)"])
+        }
+    }
+    func firstChild(_ value: inout [String: Any], _ edit: (inout [String: Any]) -> Void) {
+        var children = value["children"] as! [[String: Any]]; edit(&children[0]); value["children"] = children
+    }
+    func reason(_ name: String) -> String {
+        (((probe[name]!["snapshot"] as! [String: Any])["children"] as! [[String: Any]])[0]["routing_decision"] as! [String: Any])["reason"] as! String
+    }
+    func notices(_ value: C.Snapshot) -> [String?] {
+        defer { OS1Localization.setReplyLanguage(nil) }
+        return ["en", "ko"].map { language in OS1Localization.setReplyLanguage(language); return C.referenceSuccessionNotice(value) }
+    }
+    let line: [String?] = ["gpt-6.2-astra · max (stand-in for gpt-6-astra · bar gpt-6-astra)",
+                           "gpt-6.2-astra · max (gpt-6-astra 대신 실행 · 기준 gpt-6-astra)"]
+    try check(probe["dormant"]?["tickets"] as? [String] == ["gpt-6-astra/max"] && probe["direct"]?["tickets"] as? [String] == ["gpt-6.2-astra/max"] &&
+              probe["escalated"]?["tickets"] as? [String] == ["gpt-6-luna/low", "gpt-6.2-astra/max"],
+              "notice probe: the dormant reference, the stand-in bound directly, the luna/low escalation to the stand-in")
+    try check(reason("escalated").hasPrefix("reference_served_by_gpt_6_2_astra_bar_gpt_6_astra;tier_escalated_after_failure_signal;") &&
+              !reason("dormant").contains("reference_served_by_"),
+              "F12: the escalated decision names the stand-in first in its reason: \(reason("escalated").prefix(90))")
+    try check(notices(try snapshot("dormant")) == [nil, nil], "F16 notice: no line for the dormant reference")
+    try check(notices(try snapshot("direct")) == line, "F16 notice: the stand-in bound directly, in both languages")
+    try check(notices(try snapshot("escalated")) == line, "F12 notice: the stand-in reached by escalation, in both languages")
+    // A task escalated before its reason carried the token (an older Core) still gets the line, from its ladder.
+    let untokened = try snapshot("escalated") { value in firstChild(&value) { child in
+        var decision = child["routing_decision"] as! [String: Any]
+        decision["reason"] = (decision["reason"] as! String).split(separator: ";").filter { !$0.hasPrefix("reference_served_by_") }.joined(separator: ";")
+        child["routing_decision"] = decision } }
+    try check(notices(untokened) == line, "F12 notice: an escalated ladder whose target is the stand-in, without the token")
+    // Only a delivered answer that the stand-in ran gets the line: a token naming a model that did not run (the
+    // dormant reference ran) gives none, nor does a stand-in attempt that failed.
+    let otherModel = try snapshot("dormant") { value in firstChild(&value) { child in
+        var decision = child["routing_decision"] as! [String: Any]
+        decision["reason"] = "reference_served_by_gpt_6_2_astra_bar_gpt_6_astra;" + (decision["reason"] as! String)
+        child["routing_decision"] = decision } }
+    try check(notices(otherModel) == [nil, nil], "F16 notice: no line when the token names a model that did not run")
+    let failedRun = try snapshot("failed")
+    try check(probe["failed"]?["tickets"] as? [String] == ["gpt-6.2-astra/max"] && failedRun.state != .completed &&
+              notices(failedRun) == [nil, nil], "F16 notice: no line when the stand-in's attempt delivered nothing (\(failedRun.state))")
     print("R9 reference succession fixtures: \(checks) checks OK; model calls 0")
 }
 
+/// Fix F12 / F16: three durable-Core runs with a fake executor (no provider, no model call), the
+/// shape of the reviewer's probe and of openclaw-rcc-tier-routing.test.mjs; prints their public snapshots.
+let r9NoticeProbeScript = """
+import {pathToFileURL} from 'node:url';
+import {createHash, randomUUID} from 'node:crypto';
+import {mkdtempSync, rmSync, chmodSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+const m = await import(pathToFileURL(process.argv[1]).href);
+m.configureLocalModel('qwen3.5:4b');
+const sha = text => createHash('sha256').update(text).digest('hex');
+function task(dir, text) {
+  const policyText = 'R9 notice fixture policy.';
+  const host = {workspace: dir, context: null, provider_preference: 'auto', codex_session_id: null, claude_session_id: null,
+    require_read_only: true, owner_policy: null};
+  return {schema: 1, task_id: 'task-' + randomUUID(), request: text, request_sha256: sha(text), objective: text,
+    policy_sha256: sha(policyText), source_fingerprint: m.hostContextFingerprint(host), mode: 'auto', material_refs: [],
+    budget: {max_attempts: 1, max_parallel: 4, max_cost_units: null, max_duration_ms: 60000}, host_context: host,
+    policy: {source_sha256: sha('fixture source'), projection_sha256: sha(policyText), text: policyText}};
+}
+function row(model, effort) {
+  const now = Date.now(), id = ('codex-' + model + '-' + effort).replace(/[^A-Za-z0-9_-]/g, '_');
+  return {id, surface: 'codex', transport: 'codex_app_server', account_id: 'account-1', model, effort, tools: ['read', 'execute'],
+    scope: 'read_only', permission_profile: 'read_only', quota_pool: 'openai_codex', allowed_paths: [],
+    configuration_sha256: sha('config:' + id), availability: 'available', availability_observed_at_ms: now - 100,
+    availability_valid_until_ms: now + 30000, quota_remaining_fraction: 0.7, quota_observed_at_ms: now - 100,
+    quota_valid_until_ms: now + 30000, quality_state: 'policy_admitted', estimated_cost_units: 1};
+}
+const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+function catalog(request, standIn) {
+  const ref = standIn ? 'gpt-6.2-astra' : 'gpt-6-astra';
+  return {schema: 1, task_id: request.task_id, request_sha256: request.request_sha256,
+    candidates: [ref, 'gpt-6.1-sol', 'gpt-6-luna'].flatMap(model => efforts.map(effort => row(model, effort))),
+    model_tiers: {'gpt-6.1-sol': 'workhorse', 'gpt-6-luna': 'fast', ...(standIn ? {} : {'gpt-6-astra': 'frontier'})},
+    ...(standIn ? {reference_succession: [{pool: 'openai_codex', outgoing: 'gpt-6-astra', successor: 'gpt-6.2-astra', reason: 'delisted'}]} : {})};
+}
+const passes = async input => ({passed: typeof input.output === 'string' && input.output.startsWith('answer from '), reason: 'fixture'});
+const certify = await m.registerNodeVerifiers(new Map([['fixture-sound', {id: 'fixture-sound', scope: 'read_only',
+  surfaces: ['agent', 'chat'], soundness: 'sound_full', applies: () => true, verify: passes,
+  refutations: [{instruction: 'Do one bounded task', output: 'fixture wrong answer'}]}]]));
+const exec = (ticket, extra = {}) => ({schema: 1, task_id: ticket.task_id, node_id: ticket.node_id, attempt_id: ticket.attempt_id,
+  candidate_id: ticket.candidate_id, configuration_sha256: ticket.configuration_sha256, selected_config: ticket.selected_config,
+  acknowledged_config: ticket.selected_config, observed_config: null, status: 'succeeded', dispatch_stage: 'dispatched',
+  side_effects: 'none', output: 'answer from ' + ticket.selected_config.model + '/' + ticket.selected_config.effort,
+  execution_verified: true, task_verified: false, task_quality: 'execution_only', parity_state: 'unverified',
+  native_receipt: '/private/fixture/receipt-' + ticket.attempt_id, usage: {input_tokens: 4, output_tokens: 2},
+  native_summary: JSON.stringify({node: ticket.node_id}), native_turn_terminated: true, ...extra});
+const out = {};
+for (const [name, standIn, certified, fails] of [['dormant', false, false, false], ['direct', true, false, false],
+  ['escalated', true, true, false], ['failed', true, false, true]]) {
+  const dir = mkdtempSync(join(tmpdir(), 'os1-r9-notice-')); chmodSync(dir, 0o700);
+  try {
+    const request = task(dir, 'Answer one question: notice fixture');
+    const tickets = [];
+    const runtime = await m.createRCCRuntime({stateDir: join(dir, 'state'), ...(certified ? {verifierRegistry: certify} : {}),
+      catalog: async () => catalog(request, standIn),
+      plan: async () => ({schema: 1, task_id: request.task_id, request_sha256: request.request_sha256,
+        nodes: [{id: 'n', instruction: 'Do one bounded task', dependencies: [], kind: 'agent', scope: 'read_only', owned_paths: [], context_refs: []}]}),
+      execute: async ticket => { tickets.push(ticket);
+        if (fails) return exec(ticket, {status: 'failed', execution_verified: false, task_quality: 'failed', output: null});
+        return certified && tickets.length === 1 ? exec(ticket, {output: ''}) : exec(ticket); },
+      verifyTask: ({task: value, children}) => ({schema: 1, task_id: value.task_id, task_verified: children.every(c => c.state === 'completed'),
+        output: children.map(c => c.output).join('\\n'), parity_state: 'unverified', reason: 'fixture'})});
+    try {
+      await runtime.submit(request);
+      const snapshot = await runtime.wait({schema: 1, task_id: request.task_id}, {timeoutMs: 10000});
+      out[name] = {snapshot, tickets: tickets.map(t => t.selected_config.model + '/' + t.selected_config.effort)};
+    } finally { await runtime.close(); }
+  } finally { rmSync(dir, {recursive: true, force: true}); }
+}
+process.stdout.write(JSON.stringify(out));
+"""
+
 /// One inline ES module against the sealed runtime module path (a real Node
 /// import), the same runner as RCCNativeCatalogBuilderFixture's.
-private func r9JavascriptModule(_ script: String, arguments: [String] = [], input bytes: Data) throws -> String {
+func r9JavascriptModule(_ script: String, arguments: [String] = [], input bytes: Data) throws -> String {
     let runtimeModule = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("Resources/openclaw-os1-bridge/rcc-runtime.mjs")

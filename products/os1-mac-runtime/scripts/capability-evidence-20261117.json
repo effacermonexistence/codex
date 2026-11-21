@@ -19004,419 +19004,58 @@
     }
    },
    {
-    "benchmark_version": "Harvey LAB-AA v1.1 (120 private tasks; AA: scores are not comparable with v1.0)",
-    "caveats": [
-     "same family as \"Harvey LAB v1.1 (HLAB-Vals-1.1, Vals AI)\" (R4: one source per family); the GPT-6.2 launch post chart \"Harvey-LAB-AA v1.1\" republishes these values rounded to 3 decimals",
-     "exact value from the page data records (R1 precision rule for Artificial Analysis percentages); the rendered chart labels the default model selection with one decimal"
-    ],
-    "evaluator": "Artificial Analysis",
+    "benchmark_version": "HLAB-Vals-1.1",
+    "caveats": [],
+    "evaluator": "Vals AI",
     "family": "Harvey LAB",
     "fetches": {
-     "first": "2026-11-17T19:21:13Z",
-     "refetch": "2026-11-17T19:56:10Z",
-     "refetch_2": "2026-11-17T20:12:10Z",
-     "refetch_3": "2026-11-17T20:29:50Z"
+     "first": "2026-11-17T19:21:22Z",
+     "refetch": "2026-11-17T19:56:25Z",
+     "refetch_2": "2026-11-17T20:12:17Z",
+     "refetch_3": "2026-11-17T20:29:58Z"
     },
-    "harness": "AA Stirrup agent harness; three-judge LLM panel; headline = hallucination-gated all-pass rate; GPT-6.2 models at low..max, older Codex models at max only",
-    "quote": "\"name\":\"GPT-6 Astra (Max)\" ... \"harveyLab\":0.0861111111111111",
+    "harness": "Vals AI harness, model page \"Reasoning/Compute Effort: max\"",
+    "quote": "HLAB-Vals-1.1 16.25 % ... Reasoning Effort: max",
     "source_kind": "third_party",
+    "uncertainty": {
+     "captures": {
+      "fetch1": "2026-11-17T19:21:22Z",
+      "fetch2": "2026-11-17T19:56:25Z",
+      "fetch3": "2026-11-17T20:12:17Z",
+      "fetch4": "2026-11-17T20:29:58Z"
+     },
+     "definition": "Error bars show ±1 standard error.",
+     "definition_url": "https://www.vals.ai/benchmarks/hlab",
+     "quote": "HLAB-Vals-1.1 16.25 % ± 3.08 11 / 42 (leaderboard data: \"accuracy\" 16.25, \"stderr\" 3.084)",
+     "rule": "h = 1.96 x SE"
+    },
     "url": [
-     "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-     "https://artificialanalysis.ai/models/gpt-6-2-astra",
-     "https://artificialanalysis.ai/models/gpt-6-2-sol",
-     "https://artificialanalysis.ai/models/gpt-6-astra",
-     "https://artificialanalysis.ai/models/gpt-6-1-sol",
-     "https://artificialanalysis.ai/models/gpt-6-luna",
-     "https://artificialanalysis.ai/models/gpt-6-sol"
+     "https://www.vals.ai/models/openai_gpt-6.2-astra",
+     "https://www.vals.ai/models/openai_gpt-6.2-sol",
+     "https://www.vals.ai/models/openai_gpt-6-astra",
+     "https://www.vals.ai/models/openai_gpt-6.1-sol",
+     "https://www.vals.ai/models/openai_gpt-6.1-terra",
+     "https://www.vals.ai/models/openai_gpt-6-luna",
+     "https://www.vals.ai/benchmarks/hlab"
     ],
     "values_by_fetch": {
-     "fetch1": "0.0861111111111111",
-     "fetch2": "0.0861111111111111",
-     "fetch3": "0.0861111111111111",
-     "fetch4": "0.0861111111111111"
+     "fetch1": "16.25 ± 3.08",
+     "fetch2": "16.25 ± 3.08",
+     "fetch3": "16.25 ± 3.08",
+     "fetch4": "16.25 ± 3.08"
+    },
+    "vals_page_data": {
+     "accuracy": "16.25",
+     "stderr": "3.084",
+     "harness": [],
+     "updated": "11/16/2026"
     },
     "row_key": [
      "openai",
-     "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-     "gpt-6-astra",
-     "max",
-     8.61111111111111,
-     "confirmed"
-    ],
-    "stage3": {
-     "research": "openai",
-     "tier": "W2",
-     "family": "Harvey LAB",
-     "r4_priority": "iii"
-    }
-   },
-   {
-    "benchmark_version": "Harvey LAB-AA v1.1 (120 private tasks; AA: scores are not comparable with v1.0)",
-    "caveats": [
-     "same family as \"Harvey LAB v1.1 (HLAB-Vals-1.1, Vals AI)\" (R4: one source per family); the GPT-6.2 launch post chart \"Harvey-LAB-AA v1.1\" republishes these values rounded to 3 decimals",
-     "exact value from the page data records (R1 precision rule for Artificial Analysis percentages); the rendered chart labels the default model selection with one decimal"
-    ],
-    "evaluator": "Artificial Analysis",
-    "family": "Harvey LAB",
-    "fetches": {
-     "first": "2026-11-17T19:21:14Z",
-     "refetch": "2026-11-17T19:56:10Z",
-     "refetch_2": "2026-11-17T20:12:11Z",
-     "refetch_3": "2026-11-17T20:29:51Z"
-    },
-    "harness": "AA Stirrup agent harness; three-judge LLM panel; headline = hallucination-gated all-pass rate; GPT-6.2 models at low..max, older Codex models at max only",
-    "quote": "\"name\":\"GPT-6 Luna (Max)\" ... \"harveyLab\":0.03333333333333333",
-    "source_kind": "third_party",
-    "url": [
-     "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-     "https://artificialanalysis.ai/models/gpt-6-2-astra",
-     "https://artificialanalysis.ai/models/gpt-6-2-sol",
-     "https://artificialanalysis.ai/models/gpt-6-astra",
-     "https://artificialanalysis.ai/models/gpt-6-1-sol",
-     "https://artificialanalysis.ai/models/gpt-6-luna",
-     "https://artificialanalysis.ai/models/gpt-6-sol"
-    ],
-    "values_by_fetch": {
-     "fetch1": "0.03333333333333333",
-     "fetch2": "0.03333333333333333",
-     "fetch3": "0.03333333333333333",
-     "fetch4": "0.03333333333333333"
-    },
-    "row_key": [
-     "openai",
-     "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-     "gpt-6-luna",
-     "max",
-     3.333333333333333,
-     "confirmed"
-    ],
-    "stage3": {
-     "research": "openai",
-     "tier": "W2",
-     "family": "Harvey LAB",
-     "r4_priority": "iii"
-    }
-   },
-   {
-    "benchmark_version": "Harvey LAB-AA v1.1 (120 private tasks; AA: scores are not comparable with v1.0)",
-    "caveats": [
-     "same family as \"Harvey LAB v1.1 (HLAB-Vals-1.1, Vals AI)\" (R4: one source per family); the GPT-6.2 launch post chart \"Harvey-LAB-AA v1.1\" republishes these values rounded to 3 decimals",
-     "exact value from the page data records (R1 precision rule for Artificial Analysis percentages); the rendered chart labels the default model selection with one decimal"
-    ],
-    "evaluator": "Artificial Analysis",
-    "family": "Harvey LAB",
-    "fetches": {
-     "first": "2026-11-17T19:21:14Z",
-     "refetch": "2026-11-17T19:56:11Z",
-     "refetch_2": "2026-11-17T20:12:11Z",
-     "refetch_3": "2026-11-17T20:29:51Z"
-    },
-    "harness": "AA Stirrup agent harness; three-judge LLM panel; headline = hallucination-gated all-pass rate; GPT-6.2 models at low..max, older Codex models at max only",
-    "quote": "\"name\":\"GPT-6 Sol (Max)\" ... \"harveyLab\":0.03611111111111111",
-    "source_kind": "third_party",
-    "url": [
-     "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-     "https://artificialanalysis.ai/models/gpt-6-2-astra",
-     "https://artificialanalysis.ai/models/gpt-6-2-sol",
-     "https://artificialanalysis.ai/models/gpt-6-astra",
-     "https://artificialanalysis.ai/models/gpt-6-1-sol",
-     "https://artificialanalysis.ai/models/gpt-6-luna",
-     "https://artificialanalysis.ai/models/gpt-6-sol"
-    ],
-    "values_by_fetch": {
-     "fetch1": "0.03611111111111111",
-     "fetch2": "0.03611111111111111",
-     "fetch3": "0.03611111111111111",
-     "fetch4": "0.03611111111111111"
-    },
-    "row_key": [
-     "openai",
-     "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-     "gpt-6-sol",
-     "max",
-     3.611111111111111,
-     "confirmed"
-    ],
-    "stage3": {
-     "research": "openai",
-     "tier": "W2",
-     "family": "Harvey LAB",
-     "r4_priority": "iii"
-    }
-   },
-   {
-    "benchmark_version": "Harvey LAB-AA v1.1 (120 private tasks; AA: scores are not comparable with v1.0)",
-    "caveats": [
-     "same family as \"Harvey LAB v1.1 (HLAB-Vals-1.1, Vals AI)\" (R4: one source per family); the GPT-6.2 launch post chart \"Harvey-LAB-AA v1.1\" republishes these values rounded to 3 decimals",
-     "exact value from the page data records (R1 precision rule for Artificial Analysis percentages); the rendered chart labels the default model selection with one decimal"
-    ],
-    "evaluator": "Artificial Analysis",
-    "family": "Harvey LAB",
-    "fetches": {
-     "first": "2026-11-17T19:21:14Z",
-     "refetch": "2026-11-17T19:56:10Z",
-     "refetch_2": "2026-11-17T20:12:10Z",
-     "refetch_3": "2026-11-17T20:29:50Z"
-    },
-    "harness": "AA Stirrup agent harness; three-judge LLM panel; headline = hallucination-gated all-pass rate; GPT-6.2 models at low..max, older Codex models at max only",
-    "quote": "\"name\":\"GPT-6.1 Sol (Max)\" ... \"harveyLab\":0.06944444444444443",
-    "source_kind": "third_party",
-    "url": [
-     "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-     "https://artificialanalysis.ai/models/gpt-6-2-astra",
-     "https://artificialanalysis.ai/models/gpt-6-2-sol",
-     "https://artificialanalysis.ai/models/gpt-6-astra",
-     "https://artificialanalysis.ai/models/gpt-6-1-sol",
-     "https://artificialanalysis.ai/models/gpt-6-luna",
-     "https://artificialanalysis.ai/models/gpt-6-sol"
-    ],
-    "values_by_fetch": {
-     "fetch1": "0.06944444444444443",
-     "fetch2": "0.06944444444444443",
-     "fetch3": "0.06944444444444443",
-     "fetch4": "0.06944444444444443"
-    },
-    "row_key": [
-     "openai",
-     "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-     "gpt-6.1-sol",
-     "max",
-     6.944444444444443,
-     "confirmed"
-    ],
-    "stage3": {
-     "research": "openai",
-     "tier": "W2",
-     "family": "Harvey LAB",
-     "r4_priority": "iii"
-    }
-   },
-   {
-    "benchmark_version": "Harvey LAB-AA v1.1 (120 private tasks; AA: scores are not comparable with v1.0)",
-    "caveats": [
-     "same family as \"Harvey LAB v1.1 (HLAB-Vals-1.1, Vals AI)\" (R4: one source per family); the GPT-6.2 launch post chart \"Harvey-LAB-AA v1.1\" republishes these values rounded to 3 decimals",
-     "exact value from the page data records (R1 precision rule for Artificial Analysis percentages); the rendered chart labels the default model selection with one decimal"
-    ],
-    "evaluator": "Artificial Analysis",
-    "family": "Harvey LAB",
-    "fetches": {
-     "first": "2026-11-17T19:21:13Z",
-     "refetch": "2026-11-17T19:56:09Z",
-     "refetch_2": "2026-11-17T20:12:10Z",
-     "refetch_3": "2026-11-17T20:29:50Z"
-    },
-    "harness": "AA Stirrup agent harness; three-judge LLM panel; headline = hallucination-gated all-pass rate; GPT-6.2 models at low..max, older Codex models at max only",
-    "quote": "\"name\":\"GPT-6.2 Astra (Low)\" ... \"harveyLab\":0.02222222222222222",
-    "source_kind": "third_party",
-    "url": [
-     "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-     "https://artificialanalysis.ai/models/gpt-6-2-astra",
-     "https://artificialanalysis.ai/models/gpt-6-2-sol",
-     "https://artificialanalysis.ai/models/gpt-6-astra",
-     "https://artificialanalysis.ai/models/gpt-6-1-sol",
-     "https://artificialanalysis.ai/models/gpt-6-luna",
-     "https://artificialanalysis.ai/models/gpt-6-sol"
-    ],
-    "values_by_fetch": {
-     "fetch1": "0.02222222222222222",
-     "fetch2": "0.02222222222222222",
-     "fetch3": "0.02222222222222222",
-     "fetch4": "0.02222222222222222"
-    },
-    "row_key": [
-     "openai",
-     "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-     "gpt-6.2-astra",
-     "low",
-     2.222222222222222,
-     "confirmed"
-    ],
-    "stage3": {
-     "research": "openai",
-     "tier": "W2",
-     "family": "Harvey LAB",
-     "r4_priority": "iii"
-    }
-   },
-   {
-    "benchmark_version": "Harvey LAB-AA v1.1 (120 private tasks; AA: scores are not comparable with v1.0)",
-    "caveats": [
-     "same family as \"Harvey LAB v1.1 (HLAB-Vals-1.1, Vals AI)\" (R4: one source per family); the GPT-6.2 launch post chart \"Harvey-LAB-AA v1.1\" republishes these values rounded to 3 decimals",
-     "exact value from the page data records (R1 precision rule for Artificial Analysis percentages); the rendered chart labels the default model selection with one decimal"
-    ],
-    "evaluator": "Artificial Analysis",
-    "family": "Harvey LAB",
-    "fetches": {
-     "first": "2026-11-17T19:21:13Z",
-     "refetch": "2026-11-17T19:56:09Z",
-     "refetch_2": "2026-11-17T20:12:10Z",
-     "refetch_3": "2026-11-17T20:29:50Z"
-    },
-    "harness": "AA Stirrup agent harness; three-judge LLM panel; headline = hallucination-gated all-pass rate; GPT-6.2 models at low..max, older Codex models at max only",
-    "quote": "\"name\":\"GPT-6.2 Astra (Medium)\" ... \"harveyLab\":0.08055555555555555",
-    "source_kind": "third_party",
-    "url": [
-     "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-     "https://artificialanalysis.ai/models/gpt-6-2-astra",
-     "https://artificialanalysis.ai/models/gpt-6-2-sol",
-     "https://artificialanalysis.ai/models/gpt-6-astra",
-     "https://artificialanalysis.ai/models/gpt-6-1-sol",
-     "https://artificialanalysis.ai/models/gpt-6-luna",
-     "https://artificialanalysis.ai/models/gpt-6-sol"
-    ],
-    "values_by_fetch": {
-     "fetch1": "0.08055555555555555",
-     "fetch2": "0.08055555555555555",
-     "fetch3": "0.08055555555555555",
-     "fetch4": "0.08055555555555555"
-    },
-    "row_key": [
-     "openai",
-     "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-     "gpt-6.2-astra",
-     "medium",
-     8.055555555555555,
-     "confirmed"
-    ],
-    "stage3": {
-     "research": "openai",
-     "tier": "W2",
-     "family": "Harvey LAB",
-     "r4_priority": "iii"
-    }
-   },
-   {
-    "benchmark_version": "Harvey LAB-AA v1.1 (120 private tasks; AA: scores are not comparable with v1.0)",
-    "caveats": [
-     "same family as \"Harvey LAB v1.1 (HLAB-Vals-1.1, Vals AI)\" (R4: one source per family); the GPT-6.2 launch post chart \"Harvey-LAB-AA v1.1\" republishes these values rounded to 3 decimals",
-     "exact value from the page data records (R1 precision rule for Artificial Analysis percentages); the rendered chart labels the default model selection with one decimal"
-    ],
-    "evaluator": "Artificial Analysis",
-    "family": "Harvey LAB",
-    "fetches": {
-     "first": "2026-11-17T19:21:13Z",
-     "refetch": "2026-11-17T19:56:09Z",
-     "refetch_2": "2026-11-17T20:12:10Z",
-     "refetch_3": "2026-11-17T20:29:50Z"
-    },
-    "harness": "AA Stirrup agent harness; three-judge LLM panel; headline = hallucination-gated all-pass rate; GPT-6.2 models at low..max, older Codex models at max only",
-    "quote": "\"name\":\"GPT-6.2 Astra (High)\" ... \"harveyLab\":0.13333333333333333",
-    "source_kind": "third_party",
-    "url": [
-     "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-     "https://artificialanalysis.ai/models/gpt-6-2-astra",
-     "https://artificialanalysis.ai/models/gpt-6-2-sol",
-     "https://artificialanalysis.ai/models/gpt-6-astra",
-     "https://artificialanalysis.ai/models/gpt-6-1-sol",
-     "https://artificialanalysis.ai/models/gpt-6-luna",
-     "https://artificialanalysis.ai/models/gpt-6-sol"
-    ],
-    "values_by_fetch": {
-     "fetch1": "0.13333333333333333",
-     "fetch2": "0.13333333333333333",
-     "fetch3": "0.13333333333333333",
-     "fetch4": "0.13333333333333333"
-    },
-    "row_key": [
-     "openai",
-     "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-     "gpt-6.2-astra",
-     "high",
-     13.333333333333332,
-     "confirmed"
-    ],
-    "stage3": {
-     "research": "openai",
-     "tier": "W2",
-     "family": "Harvey LAB",
-     "r4_priority": "iii"
-    }
-   },
-   {
-    "benchmark_version": "Harvey LAB-AA v1.1 (120 private tasks; AA: scores are not comparable with v1.0)",
-    "caveats": [
-     "same family as \"Harvey LAB v1.1 (HLAB-Vals-1.1, Vals AI)\" (R4: one source per family); the GPT-6.2 launch post chart \"Harvey-LAB-AA v1.1\" republishes these values rounded to 3 decimals",
-     "exact value from the page data records (R1 precision rule for Artificial Analysis percentages); the rendered chart labels the default model selection with one decimal"
-    ],
-    "evaluator": "Artificial Analysis",
-    "family": "Harvey LAB",
-    "fetches": {
-     "first": "2026-11-17T19:21:13Z",
-     "refetch": "2026-11-17T19:56:09Z",
-     "refetch_2": "2026-11-17T20:12:10Z",
-     "refetch_3": "2026-11-17T20:29:50Z"
-    },
-    "harness": "AA Stirrup agent harness; three-judge LLM panel; headline = hallucination-gated all-pass rate; GPT-6.2 models at low..max, older Codex models at max only",
-    "quote": "\"name\":\"GPT-6.2 Astra (Xhigh)\" ... \"harveyLab\":0.12777777777777777",
-    "source_kind": "third_party",
-    "url": [
-     "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-     "https://artificialanalysis.ai/models/gpt-6-2-astra",
-     "https://artificialanalysis.ai/models/gpt-6-2-sol",
-     "https://artificialanalysis.ai/models/gpt-6-astra",
-     "https://artificialanalysis.ai/models/gpt-6-1-sol",
-     "https://artificialanalysis.ai/models/gpt-6-luna",
-     "https://artificialanalysis.ai/models/gpt-6-sol"
-    ],
-    "values_by_fetch": {
-     "fetch1": "0.12777777777777777",
-     "fetch2": "0.12777777777777777",
-     "fetch3": "0.12777777777777777",
-     "fetch4": "0.12777777777777777"
-    },
-    "row_key": [
-     "openai",
-     "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-     "gpt-6.2-astra",
-     "xhigh",
-     12.777777777777777,
-     "confirmed"
-    ],
-    "stage3": {
-     "research": "openai",
-     "tier": "W2",
-     "family": "Harvey LAB",
-     "r4_priority": "iii"
-    }
-   },
-   {
-    "benchmark_version": "Harvey LAB-AA v1.1 (120 private tasks; AA: scores are not comparable with v1.0)",
-    "caveats": [
-     "same family as \"Harvey LAB v1.1 (HLAB-Vals-1.1, Vals AI)\" (R4: one source per family); the GPT-6.2 launch post chart \"Harvey-LAB-AA v1.1\" republishes these values rounded to 3 decimals",
-     "exact value from the page data records (R1 precision rule for Artificial Analysis percentages); the rendered chart labels the default model selection with one decimal"
-    ],
-    "evaluator": "Artificial Analysis",
-    "family": "Harvey LAB",
-    "fetches": {
-     "first": "2026-11-17T19:21:13Z",
-     "refetch": "2026-11-17T19:56:09Z",
-     "refetch_2": "2026-11-17T20:12:10Z",
-     "refetch_3": "2026-11-17T20:29:50Z"
-    },
-    "harness": "AA Stirrup agent harness; three-judge LLM panel; headline = hallucination-gated all-pass rate; GPT-6.2 models at low..max, older Codex models at max only",
-    "quote": "\"name\":\"GPT-6.2 Astra (Max)\" ... \"harveyLab\":0.15",
-    "source_kind": "third_party",
-    "url": [
-     "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-     "https://artificialanalysis.ai/models/gpt-6-2-astra",
-     "https://artificialanalysis.ai/models/gpt-6-2-sol",
-     "https://artificialanalysis.ai/models/gpt-6-astra",
-     "https://artificialanalysis.ai/models/gpt-6-1-sol",
-     "https://artificialanalysis.ai/models/gpt-6-luna",
-     "https://artificialanalysis.ai/models/gpt-6-sol"
-    ],
-    "values_by_fetch": {
-     "fetch1": "0.15",
-     "fetch2": "0.15",
-     "fetch3": "0.15",
-     "fetch4": "0.15"
-    },
-    "row_key": [
-     "openai",
-     "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
+     "Harvey LAB v1.1 (HLAB-Vals-1.1, Vals AI)",
      "gpt-6.2-astra",
      "max",
-     15.0,
+     16.25,
      "confirmed"
     ],
     "stage3": {
@@ -19427,231 +19066,58 @@
     }
    },
    {
-    "benchmark_version": "Harvey LAB-AA v1.1 (120 private tasks; AA: scores are not comparable with v1.0)",
-    "caveats": [
-     "same family as \"Harvey LAB v1.1 (HLAB-Vals-1.1, Vals AI)\" (R4: one source per family); the GPT-6.2 launch post chart \"Harvey-LAB-AA v1.1\" republishes these values rounded to 3 decimals",
-     "exact value from the page data records (R1 precision rule for Artificial Analysis percentages); the rendered chart labels the default model selection with one decimal"
-    ],
-    "evaluator": "Artificial Analysis",
+    "benchmark_version": "HLAB-Vals-1.1",
+    "caveats": [],
+    "evaluator": "Vals AI",
     "family": "Harvey LAB",
     "fetches": {
-     "first": "2026-11-17T19:21:13Z",
-     "refetch": "2026-11-17T19:56:09Z",
-     "refetch_2": "2026-11-17T20:12:10Z",
-     "refetch_3": "2026-11-17T20:29:50Z"
+     "first": "2026-11-17T19:21:23Z",
+     "refetch": "2026-11-17T19:56:25Z",
+     "refetch_2": "2026-11-17T20:12:18Z",
+     "refetch_3": "2026-11-17T20:29:59Z"
     },
-    "harness": "AA Stirrup agent harness; three-judge LLM panel; headline = hallucination-gated all-pass rate; GPT-6.2 models at low..max, older Codex models at max only",
-    "quote": "\"name\":\"GPT-6.2 Sol (Low)\" ... \"harveyLab\":0.030555555555555555",
+    "harness": "Vals AI harness, model page \"Reasoning/Compute Effort: max\"",
+    "quote": "HLAB-Vals-1.1 12.08 % ... Reasoning Effort: max",
     "source_kind": "third_party",
+    "uncertainty": {
+     "captures": {
+      "fetch1": "2026-11-17T19:21:23Z",
+      "fetch2": "2026-11-17T19:56:25Z",
+      "fetch3": "2026-11-17T20:12:18Z",
+      "fetch4": "2026-11-17T20:29:59Z"
+     },
+     "definition": "Error bars show ±1 standard error.",
+     "definition_url": "https://www.vals.ai/benchmarks/hlab",
+     "quote": "HLAB-Vals-1.1 12.08 % ± 2.71 22 / 42 (leaderboard data: \"accuracy\" 12.083, \"stderr\" 2.711)",
+     "rule": "h = 1.96 x SE"
+    },
     "url": [
-     "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-     "https://artificialanalysis.ai/models/gpt-6-2-astra",
-     "https://artificialanalysis.ai/models/gpt-6-2-sol",
-     "https://artificialanalysis.ai/models/gpt-6-astra",
-     "https://artificialanalysis.ai/models/gpt-6-1-sol",
-     "https://artificialanalysis.ai/models/gpt-6-luna",
-     "https://artificialanalysis.ai/models/gpt-6-sol"
+     "https://www.vals.ai/models/openai_gpt-6.2-astra",
+     "https://www.vals.ai/models/openai_gpt-6.2-sol",
+     "https://www.vals.ai/models/openai_gpt-6-astra",
+     "https://www.vals.ai/models/openai_gpt-6.1-sol",
+     "https://www.vals.ai/models/openai_gpt-6.1-terra",
+     "https://www.vals.ai/models/openai_gpt-6-luna",
+     "https://www.vals.ai/benchmarks/hlab"
     ],
     "values_by_fetch": {
-     "fetch1": "0.030555555555555555",
-     "fetch2": "0.030555555555555555",
-     "fetch3": "0.030555555555555555",
-     "fetch4": "0.030555555555555555"
+     "fetch1": "12.08 ± 2.71",
+     "fetch2": "12.08 ± 2.71",
+     "fetch3": "12.08 ± 2.71",
+     "fetch4": "12.08 ± 2.71"
+    },
+    "vals_page_data": {
+     "accuracy": "12.083",
+     "stderr": "2.711",
+     "harness": [],
+     "updated": "11/16/2026"
     },
     "row_key": [
      "openai",
-     "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-     "gpt-6.2-sol",
-     "low",
-     3.0555555555555554,
-     "confirmed"
-    ],
-    "stage3": {
-     "research": "openai",
-     "tier": "W2",
-     "family": "Harvey LAB",
-     "r4_priority": "iii"
-    }
-   },
-   {
-    "benchmark_version": "Harvey LAB-AA v1.1 (120 private tasks; AA: scores are not comparable with v1.0)",
-    "caveats": [
-     "same family as \"Harvey LAB v1.1 (HLAB-Vals-1.1, Vals AI)\" (R4: one source per family); the GPT-6.2 launch post chart \"Harvey-LAB-AA v1.1\" republishes these values rounded to 3 decimals",
-     "exact value from the page data records (R1 precision rule for Artificial Analysis percentages); the rendered chart labels the default model selection with one decimal"
-    ],
-    "evaluator": "Artificial Analysis",
-    "family": "Harvey LAB",
-    "fetches": {
-     "first": "2026-11-17T19:21:13Z",
-     "refetch": "2026-11-17T19:56:09Z",
-     "refetch_2": "2026-11-17T20:12:10Z",
-     "refetch_3": "2026-11-17T20:29:50Z"
-    },
-    "harness": "AA Stirrup agent harness; three-judge LLM panel; headline = hallucination-gated all-pass rate; GPT-6.2 models at low..max, older Codex models at max only",
-    "quote": "\"name\":\"GPT-6.2 Sol (Medium)\" ... \"harveyLab\":0.05",
-    "source_kind": "third_party",
-    "url": [
-     "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-     "https://artificialanalysis.ai/models/gpt-6-2-astra",
-     "https://artificialanalysis.ai/models/gpt-6-2-sol",
-     "https://artificialanalysis.ai/models/gpt-6-astra",
-     "https://artificialanalysis.ai/models/gpt-6-1-sol",
-     "https://artificialanalysis.ai/models/gpt-6-luna",
-     "https://artificialanalysis.ai/models/gpt-6-sol"
-    ],
-    "values_by_fetch": {
-     "fetch1": "0.05",
-     "fetch2": "0.05",
-     "fetch3": "0.05",
-     "fetch4": "0.05"
-    },
-    "row_key": [
-     "openai",
-     "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-     "gpt-6.2-sol",
-     "medium",
-     5.0,
-     "confirmed"
-    ],
-    "stage3": {
-     "research": "openai",
-     "tier": "W2",
-     "family": "Harvey LAB",
-     "r4_priority": "iii"
-    }
-   },
-   {
-    "benchmark_version": "Harvey LAB-AA v1.1 (120 private tasks; AA: scores are not comparable with v1.0)",
-    "caveats": [
-     "same family as \"Harvey LAB v1.1 (HLAB-Vals-1.1, Vals AI)\" (R4: one source per family); the GPT-6.2 launch post chart \"Harvey-LAB-AA v1.1\" republishes these values rounded to 3 decimals",
-     "exact value from the page data records (R1 precision rule for Artificial Analysis percentages); the rendered chart labels the default model selection with one decimal"
-    ],
-    "evaluator": "Artificial Analysis",
-    "family": "Harvey LAB",
-    "fetches": {
-     "first": "2026-11-17T19:21:13Z",
-     "refetch": "2026-11-17T19:56:09Z",
-     "refetch_2": "2026-11-17T20:12:10Z",
-     "refetch_3": "2026-11-17T20:29:50Z"
-    },
-    "harness": "AA Stirrup agent harness; three-judge LLM panel; headline = hallucination-gated all-pass rate; GPT-6.2 models at low..max, older Codex models at max only",
-    "quote": "\"name\":\"GPT-6.2 Sol (High)\" ... \"harveyLab\":0.058333333333333334",
-    "source_kind": "third_party",
-    "url": [
-     "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-     "https://artificialanalysis.ai/models/gpt-6-2-astra",
-     "https://artificialanalysis.ai/models/gpt-6-2-sol",
-     "https://artificialanalysis.ai/models/gpt-6-astra",
-     "https://artificialanalysis.ai/models/gpt-6-1-sol",
-     "https://artificialanalysis.ai/models/gpt-6-luna",
-     "https://artificialanalysis.ai/models/gpt-6-sol"
-    ],
-    "values_by_fetch": {
-     "fetch1": "0.058333333333333334",
-     "fetch2": "0.058333333333333334",
-     "fetch3": "0.058333333333333334",
-     "fetch4": "0.058333333333333334"
-    },
-    "row_key": [
-     "openai",
-     "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-     "gpt-6.2-sol",
-     "high",
-     5.833333333333333,
-     "confirmed"
-    ],
-    "stage3": {
-     "research": "openai",
-     "tier": "W2",
-     "family": "Harvey LAB",
-     "r4_priority": "iii"
-    }
-   },
-   {
-    "benchmark_version": "Harvey LAB-AA v1.1 (120 private tasks; AA: scores are not comparable with v1.0)",
-    "caveats": [
-     "same family as \"Harvey LAB v1.1 (HLAB-Vals-1.1, Vals AI)\" (R4: one source per family); the GPT-6.2 launch post chart \"Harvey-LAB-AA v1.1\" republishes these values rounded to 3 decimals",
-     "exact value from the page data records (R1 precision rule for Artificial Analysis percentages); the rendered chart labels the default model selection with one decimal"
-    ],
-    "evaluator": "Artificial Analysis",
-    "family": "Harvey LAB",
-    "fetches": {
-     "first": "2026-11-17T19:21:13Z",
-     "refetch": "2026-11-17T19:56:09Z",
-     "refetch_2": "2026-11-17T20:12:10Z",
-     "refetch_3": "2026-11-17T20:29:50Z"
-    },
-    "harness": "AA Stirrup agent harness; three-judge LLM panel; headline = hallucination-gated all-pass rate; GPT-6.2 models at low..max, older Codex models at max only",
-    "quote": "\"name\":\"GPT-6.2 Sol (Xhigh)\" ... \"harveyLab\":0.06111111111111111",
-    "source_kind": "third_party",
-    "url": [
-     "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-     "https://artificialanalysis.ai/models/gpt-6-2-astra",
-     "https://artificialanalysis.ai/models/gpt-6-2-sol",
-     "https://artificialanalysis.ai/models/gpt-6-astra",
-     "https://artificialanalysis.ai/models/gpt-6-1-sol",
-     "https://artificialanalysis.ai/models/gpt-6-luna",
-     "https://artificialanalysis.ai/models/gpt-6-sol"
-    ],
-    "values_by_fetch": {
-     "fetch1": "0.06111111111111111",
-     "fetch2": "0.06111111111111111",
-     "fetch3": "0.06111111111111111",
-     "fetch4": "0.06111111111111111"
-    },
-    "row_key": [
-     "openai",
-     "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-     "gpt-6.2-sol",
-     "xhigh",
-     6.111111111111111,
-     "confirmed"
-    ],
-    "stage3": {
-     "research": "openai",
-     "tier": "W2",
-     "family": "Harvey LAB",
-     "r4_priority": "iii"
-    }
-   },
-   {
-    "benchmark_version": "Harvey LAB-AA v1.1 (120 private tasks; AA: scores are not comparable with v1.0)",
-    "caveats": [
-     "same family as \"Harvey LAB v1.1 (HLAB-Vals-1.1, Vals AI)\" (R4: one source per family); the GPT-6.2 launch post chart \"Harvey-LAB-AA v1.1\" republishes these values rounded to 3 decimals",
-     "exact value from the page data records (R1 precision rule for Artificial Analysis percentages); the rendered chart labels the default model selection with one decimal"
-    ],
-    "evaluator": "Artificial Analysis",
-    "family": "Harvey LAB",
-    "fetches": {
-     "first": "2026-11-17T19:21:13Z",
-     "refetch": "2026-11-17T19:56:09Z",
-     "refetch_2": "2026-11-17T20:12:10Z",
-     "refetch_3": "2026-11-17T20:29:50Z"
-    },
-    "harness": "AA Stirrup agent harness; three-judge LLM panel; headline = hallucination-gated all-pass rate; GPT-6.2 models at low..max, older Codex models at max only",
-    "quote": "\"name\":\"GPT-6.2 Sol (Max)\" ... \"harveyLab\":0.1111111111111111",
-    "source_kind": "third_party",
-    "url": [
-     "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-     "https://artificialanalysis.ai/models/gpt-6-2-astra",
-     "https://artificialanalysis.ai/models/gpt-6-2-sol",
-     "https://artificialanalysis.ai/models/gpt-6-astra",
-     "https://artificialanalysis.ai/models/gpt-6-1-sol",
-     "https://artificialanalysis.ai/models/gpt-6-luna",
-     "https://artificialanalysis.ai/models/gpt-6-sol"
-    ],
-    "values_by_fetch": {
-     "fetch1": "0.1111111111111111",
-     "fetch2": "0.1111111111111111",
-     "fetch3": "0.1111111111111111",
-     "fetch4": "0.1111111111111111"
-    },
-    "row_key": [
-     "openai",
-     "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
+     "Harvey LAB v1.1 (HLAB-Vals-1.1, Vals AI)",
      "gpt-6.2-sol",
      "max",
-     11.11111111111111,
+     12.08,
      "confirmed"
     ],
     "stage3": {
@@ -21846,7 +21312,7 @@
        "single_source"
       ]
      ],
-     "rule": "LEAD-DECISION-3B decision 7: a re-read status is a superseding row; the newest dated row of a key is taken"
+     "rule": "LEAD-DECISION-3B decisions 7 and 21: a re-read status is a superseding row, status only (every other field verbatim from the superseded row); the re-read source is in this provenance entry"
     }
    },
    {
@@ -21897,7 +21363,7 @@
        "single_source"
       ]
      ],
-     "rule": "LEAD-DECISION-3B decision 7: a re-read status is a superseding row; the newest dated row of a key is taken"
+     "rule": "LEAD-DECISION-3B decisions 7 and 21: a re-read status is a superseding row, status only (every other field verbatim from the superseded row); the re-read source is in this provenance entry"
     }
    },
    {
@@ -21948,7 +21414,7 @@
        "single_source"
       ]
      ],
-     "rule": "LEAD-DECISION-3B decision 7: a re-read status is a superseding row; the newest dated row of a key is taken"
+     "rule": "LEAD-DECISION-3B decisions 7 and 21: a re-read status is a superseding row, status only (every other field verbatim from the superseded row); the re-read source is in this provenance entry"
     }
    },
    {
@@ -21993,7 +21459,7 @@
        "single_source"
       ]
      ],
-     "rule": "LEAD-DECISION-3B decision 7: a re-read status is a superseding row; the newest dated row of a key is taken"
+     "rule": "LEAD-DECISION-3B decisions 7 and 21: a re-read status is a superseding row, status only (every other field verbatim from the superseded row); the re-read source is in this provenance entry"
     }
    },
    {
@@ -22038,7 +21504,7 @@
        "single_source"
       ]
      ],
-     "rule": "LEAD-DECISION-3B decision 7: a re-read status is a superseding row; the newest dated row of a key is taken"
+     "rule": "LEAD-DECISION-3B decisions 7 and 21: a re-read status is a superseding row, status only (every other field verbatim from the superseded row); the re-read source is in this provenance entry"
     }
    },
    {
@@ -22083,71 +21549,7 @@
        "single_source"
       ]
      ],
-     "rule": "LEAD-DECISION-3B decision 7: a re-read status is a superseding row; the newest dated row of a key is taken"
-    }
-   },
-   {
-    "benchmark_version": "HLE (2,500 questions), with tools",
-    "caveats": [
-     "the 2026-11-16 corpus holds this cell as disputed: 65.0 (Fable 5.1 page and card) and 65.6 (Opus 5.5 page and card)",
-     "read today: the Fable 5.1 system card table still prints 65.0; the Opus 5.5 system card table, the Fable 5.2 system card table and the Fable 5.2 launch post table print 65.6",
-     "two first-party values for one cell: by the corpus precedent the cell is disputed; this row records the 65.6 reading and its two new locations: lead decision",
-     "the chart aria-label on the launch post agrees: \"Fable 5.1 · Max: 65.6% $3.77\""
-    ],
-    "evaluator": "Anthropic",
-    "family": "HLE",
-    "fetches": {
-     "first": "2026-11-17T18:34:31Z",
-     "refetch": "2026-11-17T18:56:58Z",
-     "refetch_2": "2026-11-17T19:49:16Z",
-     "pages": {
-      "anthropic-fable52-card": {
-       "first": "2026-11-17T18:34:31Z",
-       "refetch": "2026-11-17T18:56:58Z",
-       "refetch_2": "2026-11-17T19:49:16Z"
-      },
-      "anthropic-fable52": {
-       "first": "2026-11-17T18:34:30Z",
-       "refetch": "2026-11-17T18:56:58Z",
-       "refetch_2": "2026-11-17T19:49:16Z"
-      }
-     }
-    },
-    "harness": "Anthropic HLE setup with tools (system card)",
-    "quote": "… Humanity’s Last Exam No tools 73.2 60.9 64.4 – With tools 74.2 65.6 67.7 57.2 WANDR … || launch post table: Multidisciplinary reasoning Humanity’s Last Exam (with tools) | 74.2% | 65.6% | 67.7% | 57.2% | — |",
-    "source_kind": "first_party",
-    "url": [
-     "https://www.anthropic.com/claude-fable-5-2-mythos-5-2-system-card",
-     "https://www.anthropic.com/claude-fable-and-mythos-5-2"
-    ],
-    "row_key": [
-     "anthropic",
-     "Humanity's Last Exam (with tools)",
-     "claude-fable-5-1",
-     "max",
-     65.6,
-     "confirmed"
-    ],
-    "stage3": {
-     "supersedes": [
-      [
-       "anthropic",
-       "Humanity's Last Exam (with tools)",
-       "claude-fable-5-1",
-       "max",
-       65.0,
-       "disputed"
-      ],
-      [
-       "anthropic",
-       "Humanity's Last Exam (with tools)",
-       "claude-fable-5-1",
-       "max",
-       65.6,
-       "disputed"
-      ]
-     ],
-     "rule": "LEAD-DECISION-3B decision 7: a re-read status is a superseding row; the newest dated row of a key is taken"
+     "rule": "LEAD-DECISION-3B decisions 7 and 21: a re-read status is a superseding row, status only (every other field verbatim from the superseded row); the re-read source is in this provenance entry"
     }
    },
    {
@@ -22192,7 +21594,7 @@
        "single_source"
       ]
      ],
-     "rule": "LEAD-DECISION-3B decision 7: a re-read status is a superseding row; the newest dated row of a key is taken"
+     "rule": "LEAD-DECISION-3B decisions 7 and 21: a re-read status is a superseding row, status only (every other field verbatim from the superseded row); the re-read source is in this provenance entry"
     }
    },
    {
@@ -22237,7 +21639,7 @@
        "single_source"
       ]
      ],
-     "rule": "LEAD-DECISION-3B decision 7: a re-read status is a superseding row; the newest dated row of a key is taken"
+     "rule": "LEAD-DECISION-3B decisions 7 and 21: a re-read status is a superseding row, status only (every other field verbatim from the superseded row); the re-read source is in this provenance entry"
     }
    },
    {
@@ -22282,7 +21684,7 @@
        "single_source"
       ]
      ],
-     "rule": "LEAD-DECISION-3B decision 7: a re-read status is a superseding row; the newest dated row of a key is taken"
+     "rule": "LEAD-DECISION-3B decisions 7 and 21: a re-read status is a superseding row, status only (every other field verbatim from the superseded row); the re-read source is in this provenance entry"
     }
    },
    {
@@ -22327,7 +21729,7 @@
        "single_source"
       ]
      ],
-     "rule": "LEAD-DECISION-3B decision 7: a re-read status is a superseding row; the newest dated row of a key is taken"
+     "rule": "LEAD-DECISION-3B decisions 7 and 21: a re-read status is a superseding row, status only (every other field verbatim from the superseded row); the re-read source is in this provenance entry"
     }
    },
    {
@@ -22372,12 +21774,12 @@
        "single_source"
       ]
      ],
-     "rule": "LEAD-DECISION-3B decision 7: a re-read status is a superseding row; the newest dated row of a key is taken"
+     "rule": "LEAD-DECISION-3B decisions 7 and 21: a re-read status is a superseding row, status only (every other field verbatim from the superseded row); the re-read source is in this provenance entry"
     }
    }
   ],
   "added_retrieved_on": "2026-11-16",
-  "added_rows": 517,
+  "added_rows": 504,
   "base_corpus": "capability-evidence-20261027.json",
   "base_corpus_sha256": "742bd602c79ab9d39bd418ca4fe42ca0d049489a0a69a178788098242102d63f",
   "base_provenance": {
@@ -22418,7 +21820,7 @@
    "base_corpus": "capability-evidence-20261116.json",
    "base_corpus_sha256": "8b6d8e46861de5c38c8939ffb59cb2860842773403f235318ff53b5d8a5410c1",
    "base_rows": 769,
-   "added_rows": 299,
+   "added_rows": 287,
    "candidate_inputs": {
     "claude": {
      "path": "/Users/LUA/.os1/recovery/claude-codex-evidence-20261116/stage3-20261117/evidence-research/evidence-candidate-claude-20261117.json",
@@ -22566,28 +21968,6 @@
       68.4,
       "single_source"
      ]
-    },
-    {
-     "index": 533,
-     "row_key": [
-      "anthropic",
-      "Humanity's Last Exam (with tools)",
-      "claude-fable-5-1",
-      "max",
-      65.0,
-      "disputed"
-     ]
-    },
-    {
-     "index": 534,
-     "row_key": [
-      "anthropic",
-      "Humanity's Last Exam (with tools)",
-      "claude-fable-5-1",
-      "max",
-      65.6,
-      "disputed"
-     ]
     }
    ],
    "r4_new_not_selected": {
@@ -22606,16 +21986,9 @@
       "AA-Briefcase v1.1 (Elo, AA leaderboard 2026-11-17)"
      ],
      "why": "decision 10: two snapshots of one family from the selected source (AA): the 2026-11-17 snapshot"
-    },
-    "openai|Harvey LAB v1.1 (HLAB-Vals-1.1, Vals AI)": {
-     "family": "Harvey LAB",
-     "selected": [
-      "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)"
-     ],
-     "why": "R4: Artificial Analysis (priority iii) over Vals AI (priority iii)"
     }
    },
-   "variant": "held reference (LEAD-DECISION-3B): references gpt-6-astra / claude-fable-5-1"
+   "variant": "held reference H0-double-prime (LEAD-DECISION-3B decisions 20-22): references gpt-6-astra / claude-fable-5-1; R4 candidates = scope note; HLE with tools disputed; status-only supersession"
   }
  },
  "references": {
@@ -31233,6 +30606,40 @@
   {
    "benchmark": "Humanity's Last Exam (with tools)",
    "category": "tool-use/web",
+   "cost": 3.2,
+   "lower_better": false,
+   "model": "claude-fable-5-1",
+   "note": "Fable page/card; Opus 5.5 page/card list 65.6 (re-opened Opus page shows 65.6)",
+   "provider": "anthropic",
+   "reasoning_level": "max",
+   "score": 65.0,
+   "sources": [
+    "https://www.anthropic.com/claude-fable-and-mythos-5-1",
+    "https://www.anthropic.com/claude-fable-5-1-mythos-5-1-system-card"
+   ],
+   "status": "disputed",
+   "unit": "%"
+  },
+  {
+   "benchmark": "Humanity's Last Exam (with tools)",
+   "category": "tool-use/web",
+   "cost": null,
+   "lower_better": false,
+   "model": "claude-fable-5-1",
+   "note": "Opus 5.5 page/card; Fable page/card say 65.0",
+   "provider": "anthropic",
+   "reasoning_level": "max",
+   "score": 65.6,
+   "sources": [
+    "https://www.anthropic.com/claude-opus-5-5",
+    "https://www.anthropic.com/claude-opus-5-5-system-card"
+   ],
+   "status": "disputed",
+   "unit": "%"
+  },
+  {
+   "benchmark": "Humanity's Last Exam (with tools)",
+   "category": "tool-use/web",
    "cost": null,
    "lower_better": false,
    "model": "claude-opus-5-5",
@@ -35871,12 +35278,14 @@
    "cost": null,
    "lower_better": false,
    "model": "claude-fable-5-1",
-   "note": "stated as text in the Fable 5.2 and Haiku 5.5 system cards; the corpus row has the same value with status single_source",
+   "note": "",
    "provider": "anthropic",
    "reasoning_level": "max",
    "score": 93.0,
    "sources": [
-    "https://www.anthropic.com/claude-fable-5-2-mythos-5-2-system-card",
+    "https://www.anthropic.com/claude-fable-5-1-mythos-5-1-system-card",
+    "https://www.anthropic.com/claude-opus-5-5-system-card",
+    "https://www.anthropic.com/claude-sonnet-5-5-system-card",
     "https://www.anthropic.com/claude-haiku-5-5-system-card"
    ],
    "status": "confirmed",
@@ -35888,12 +35297,14 @@
    "cost": null,
    "lower_better": false,
    "model": "claude-opus-5-5",
-   "note": "stated as text in the Fable 5.2 and Haiku 5.5 system cards; the corpus row has the same value with status single_source",
+   "note": "",
    "provider": "anthropic",
    "reasoning_level": "max",
    "score": 93.1,
    "sources": [
-    "https://www.anthropic.com/claude-fable-5-2-mythos-5-2-system-card",
+    "https://www.anthropic.com/claude-fable-5-1-mythos-5-1-system-card",
+    "https://www.anthropic.com/claude-opus-5-5-system-card",
+    "https://www.anthropic.com/claude-sonnet-5-5-system-card",
     "https://www.anthropic.com/claude-haiku-5-5-system-card"
    ],
    "status": "confirmed",
@@ -35905,12 +35316,14 @@
    "cost": null,
    "lower_better": false,
    "model": "claude-sonnet-5-5",
-   "note": "stated as text in the Fable 5.2 and Haiku 5.5 system cards; the corpus row has the same value with status single_source",
+   "note": "",
    "provider": "anthropic",
    "reasoning_level": "max",
    "score": 91.6,
    "sources": [
-    "https://www.anthropic.com/claude-fable-5-2-mythos-5-2-system-card",
+    "https://www.anthropic.com/claude-fable-5-1-mythos-5-1-system-card",
+    "https://www.anthropic.com/claude-opus-5-5-system-card",
+    "https://www.anthropic.com/claude-sonnet-5-5-system-card",
     "https://www.anthropic.com/claude-haiku-5-5-system-card"
    ],
    "status": "confirmed",
@@ -35922,11 +35335,14 @@
    "cost": null,
    "lower_better": false,
    "model": "claude-haiku-5-5",
-   "note": "stated as text in the Haiku 5.5 system card section 8.12.2; the corpus row has the same value with status single_source",
+   "note": "",
    "provider": "anthropic",
    "reasoning_level": "max",
    "score": 87.6,
    "sources": [
+    "https://www.anthropic.com/claude-fable-5-1-mythos-5-1-system-card",
+    "https://www.anthropic.com/claude-opus-5-5-system-card",
+    "https://www.anthropic.com/claude-sonnet-5-5-system-card",
     "https://www.anthropic.com/claude-haiku-5-5-system-card"
    ],
    "status": "confirmed",
@@ -35938,12 +35354,12 @@
    "cost": null,
    "lower_better": false,
    "model": "claude-fable-5-1",
-   "note": "stated as text in the Fable 5.2 system card section 8.16.3; the corpus row has the same value with status single_source",
+   "note": "",
    "provider": "anthropic",
    "reasoning_level": "max",
    "score": 61.0,
    "sources": [
-    "https://www.anthropic.com/claude-fable-5-2-mythos-5-2-system-card"
+    "https://www.anthropic.com/claude-sonnet-5-5-system-card"
    ],
    "status": "confirmed",
    "unit": "%"
@@ -35954,29 +35370,12 @@
    "cost": null,
    "lower_better": false,
    "model": "claude-opus-5-5",
-   "note": "stated as text in the Fable 5.2 system card section 8.16.3; the corpus row has the same value with status single_source",
+   "note": "",
    "provider": "anthropic",
    "reasoning_level": "max",
    "score": 68.4,
    "sources": [
-    "https://www.anthropic.com/claude-fable-5-2-mythos-5-2-system-card"
-   ],
-   "status": "confirmed",
-   "unit": "%"
-  },
-  {
-   "benchmark": "Humanity's Last Exam (with tools)",
-   "category": "tool-use/web",
-   "cost": null,
-   "lower_better": false,
-   "model": "claude-fable-5-1",
-   "note": "Anthropic Fable 5.2 system card Table 8.1.A and launch post table (Fable 5.1 column); first-party; max effort",
-   "provider": "anthropic",
-   "reasoning_level": "max",
-   "score": 65.6,
-   "sources": [
-    "https://www.anthropic.com/claude-fable-5-2-mythos-5-2-system-card",
-    "https://www.anthropic.com/claude-fable-and-mythos-5-2"
+    "https://www.anthropic.com/claude-sonnet-5-5-system-card"
    ],
    "status": "confirmed",
    "unit": "%"
@@ -35987,12 +35386,12 @@
    "cost": 0.35,
    "lower_better": false,
    "model": "claude-opus-5-5",
-   "note": "Claude Platform docs reference 11 (text): Opus 5.5 alone at each effort; the corpus holds low, high and xhigh as single_source",
+   "note": "",
    "provider": "anthropic",
    "reasoning_level": "low",
    "score": 74.8,
    "sources": [
-    "https://platform.claude.com/docs/en/about-claude/models/optimizing-for-cost-and-intelligence.md"
+    "https://platform.claude.com/docs/en/about-claude/models/optimizing-for-cost-and-intelligence"
    ],
    "status": "confirmed",
    "unit": "%"
@@ -36003,12 +35402,12 @@
    "cost": 1.38,
    "lower_better": false,
    "model": "claude-opus-5-5",
-   "note": "Claude Platform docs reference 11 (text): Opus 5.5 alone at each effort; the corpus holds low, high and xhigh as single_source",
+   "note": "",
    "provider": "anthropic",
    "reasoning_level": "high",
    "score": 88.4,
    "sources": [
-    "https://platform.claude.com/docs/en/about-claude/models/optimizing-for-cost-and-intelligence.md"
+    "https://platform.claude.com/docs/en/about-claude/models/optimizing-for-cost-and-intelligence"
    ],
    "status": "confirmed",
    "unit": "%"
@@ -36019,12 +35418,12 @@
    "cost": 4.11,
    "lower_better": false,
    "model": "claude-opus-5-5",
-   "note": "Claude Platform docs reference 11 (text): Opus 5.5 alone at each effort; the corpus holds low, high and xhigh as single_source",
+   "note": "",
    "provider": "anthropic",
    "reasoning_level": "xhigh",
    "score": 91.1,
    "sources": [
-    "https://platform.claude.com/docs/en/about-claude/models/optimizing-for-cost-and-intelligence.md"
+    "https://platform.claude.com/docs/en/about-claude/models/optimizing-for-cost-and-intelligence"
    ],
    "status": "confirmed",
    "unit": "%"
@@ -36032,15 +35431,15 @@
   {
    "benchmark": "Internal agentic-coding benchmark, 370 tasks (docs)",
    "category": "coding/agentic",
-   "cost": 0.16,
+   "cost": null,
    "lower_better": false,
    "model": "claude-sonnet-5-5",
-   "note": "Claude Platform docs reference 11 (text): Sonnet 5.5 alone; the corpus holds this value as single_source with cost null",
+   "note": "",
    "provider": "anthropic",
    "reasoning_level": "medium",
    "score": 62.7,
    "sources": [
-    "https://platform.claude.com/docs/en/about-claude/models/optimizing-for-cost-and-intelligence.md"
+    "https://platform.claude.com/docs/en/about-claude/models/optimizing-for-cost-and-intelligence"
    ],
    "status": "confirmed",
    "unit": "%"
@@ -36048,15 +35447,15 @@
   {
    "benchmark": "Internal agentic-coding benchmark, 370 tasks (docs)",
    "category": "coding/agentic",
-   "cost": 0.33,
+   "cost": null,
    "lower_better": false,
    "model": "claude-sonnet-5-5",
-   "note": "Claude Platform docs reference 11 (text): Sonnet 5.5 alone; the corpus holds this value as single_source with cost null",
+   "note": "",
    "provider": "anthropic",
    "reasoning_level": "high (API default)",
    "score": 77.8,
    "sources": [
-    "https://platform.claude.com/docs/en/about-claude/models/optimizing-for-cost-and-intelligence.md"
+    "https://platform.claude.com/docs/en/about-claude/models/optimizing-for-cost-and-intelligence"
    ],
    "status": "confirmed",
    "unit": "%"
@@ -40920,312 +40319,58 @@
    "unit": "%"
   },
   {
-   "benchmark": "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-   "category": "writing/deliverables",
-   "cost": null,
-   "lower_better": false,
-   "model": "gpt-6-astra",
-   "note": "Artificial Analysis harness; third-party; AA \"GPT-6 Astra (Max)\" harveyLab 0.0861111111111111 (exact x100 from the page data)",
-   "provider": "openai",
-   "reasoning_level": "max",
-   "score": 8.61111111111111,
-   "sources": [
-    "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-    "https://artificialanalysis.ai/models/gpt-6-2-astra",
-    "https://artificialanalysis.ai/models/gpt-6-2-sol",
-    "https://artificialanalysis.ai/models/gpt-6-astra",
-    "https://artificialanalysis.ai/models/gpt-6-1-sol",
-    "https://artificialanalysis.ai/models/gpt-6-luna",
-    "https://artificialanalysis.ai/models/gpt-6-sol"
-   ],
-   "status": "confirmed",
-   "unit": "%"
-  },
-  {
-   "benchmark": "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-   "category": "writing/deliverables",
-   "cost": null,
-   "lower_better": false,
-   "model": "gpt-6-luna",
-   "note": "Artificial Analysis harness; third-party; AA \"GPT-6 Luna (Max)\" harveyLab 0.03333333333333333 (exact x100 from the page data)",
-   "provider": "openai",
-   "reasoning_level": "max",
-   "score": 3.333333333333333,
-   "sources": [
-    "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-    "https://artificialanalysis.ai/models/gpt-6-2-astra",
-    "https://artificialanalysis.ai/models/gpt-6-2-sol",
-    "https://artificialanalysis.ai/models/gpt-6-astra",
-    "https://artificialanalysis.ai/models/gpt-6-1-sol",
-    "https://artificialanalysis.ai/models/gpt-6-luna",
-    "https://artificialanalysis.ai/models/gpt-6-sol"
-   ],
-   "status": "confirmed",
-   "unit": "%"
-  },
-  {
-   "benchmark": "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-   "category": "writing/deliverables",
-   "cost": null,
-   "lower_better": false,
-   "model": "gpt-6-sol",
-   "note": "Artificial Analysis harness; third-party; AA \"GPT-6 Sol (Max)\" harveyLab 0.03611111111111111 (exact x100 from the page data)",
-   "provider": "openai",
-   "reasoning_level": "max",
-   "score": 3.611111111111111,
-   "sources": [
-    "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-    "https://artificialanalysis.ai/models/gpt-6-2-astra",
-    "https://artificialanalysis.ai/models/gpt-6-2-sol",
-    "https://artificialanalysis.ai/models/gpt-6-astra",
-    "https://artificialanalysis.ai/models/gpt-6-1-sol",
-    "https://artificialanalysis.ai/models/gpt-6-luna",
-    "https://artificialanalysis.ai/models/gpt-6-sol"
-   ],
-   "status": "confirmed",
-   "unit": "%"
-  },
-  {
-   "benchmark": "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-   "category": "writing/deliverables",
-   "cost": null,
-   "lower_better": false,
-   "model": "gpt-6.1-sol",
-   "note": "Artificial Analysis harness; third-party; AA \"GPT-6.1 Sol (Max)\" harveyLab 0.06944444444444443 (exact x100 from the page data)",
-   "provider": "openai",
-   "reasoning_level": "max",
-   "score": 6.944444444444443,
-   "sources": [
-    "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-    "https://artificialanalysis.ai/models/gpt-6-2-astra",
-    "https://artificialanalysis.ai/models/gpt-6-2-sol",
-    "https://artificialanalysis.ai/models/gpt-6-astra",
-    "https://artificialanalysis.ai/models/gpt-6-1-sol",
-    "https://artificialanalysis.ai/models/gpt-6-luna",
-    "https://artificialanalysis.ai/models/gpt-6-sol"
-   ],
-   "status": "confirmed",
-   "unit": "%"
-  },
-  {
-   "benchmark": "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
+   "benchmark": "Harvey LAB v1.1 (HLAB-Vals-1.1, Vals AI)",
    "category": "writing/deliverables",
    "cost": null,
    "lower_better": false,
    "model": "gpt-6.2-astra",
-   "note": "Artificial Analysis harness; third-party; AA \"GPT-6.2 Astra (Low)\" harveyLab 0.02222222222222222 (exact x100 from the page data)",
-   "provider": "openai",
-   "reasoning_level": "low",
-   "score": 2.222222222222222,
-   "sources": [
-    "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-    "https://artificialanalysis.ai/models/gpt-6-2-astra",
-    "https://artificialanalysis.ai/models/gpt-6-2-sol",
-    "https://artificialanalysis.ai/models/gpt-6-astra",
-    "https://artificialanalysis.ai/models/gpt-6-1-sol",
-    "https://artificialanalysis.ai/models/gpt-6-luna",
-    "https://artificialanalysis.ai/models/gpt-6-sol"
-   ],
-   "status": "confirmed",
-   "unit": "%"
-  },
-  {
-   "benchmark": "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-   "category": "writing/deliverables",
-   "cost": null,
-   "lower_better": false,
-   "model": "gpt-6.2-astra",
-   "note": "Artificial Analysis harness; third-party; AA \"GPT-6.2 Astra (Medium)\" harveyLab 0.08055555555555555 (exact x100 from the page data)",
-   "provider": "openai",
-   "reasoning_level": "medium",
-   "score": 8.055555555555555,
-   "sources": [
-    "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-    "https://artificialanalysis.ai/models/gpt-6-2-astra",
-    "https://artificialanalysis.ai/models/gpt-6-2-sol",
-    "https://artificialanalysis.ai/models/gpt-6-astra",
-    "https://artificialanalysis.ai/models/gpt-6-1-sol",
-    "https://artificialanalysis.ai/models/gpt-6-luna",
-    "https://artificialanalysis.ai/models/gpt-6-sol"
-   ],
-   "status": "confirmed",
-   "unit": "%"
-  },
-  {
-   "benchmark": "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-   "category": "writing/deliverables",
-   "cost": null,
-   "lower_better": false,
-   "model": "gpt-6.2-astra",
-   "note": "Artificial Analysis harness; third-party; AA \"GPT-6.2 Astra (High)\" harveyLab 0.13333333333333333 (exact x100 from the page data)",
-   "provider": "openai",
-   "reasoning_level": "high",
-   "score": 13.333333333333332,
-   "sources": [
-    "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-    "https://artificialanalysis.ai/models/gpt-6-2-astra",
-    "https://artificialanalysis.ai/models/gpt-6-2-sol",
-    "https://artificialanalysis.ai/models/gpt-6-astra",
-    "https://artificialanalysis.ai/models/gpt-6-1-sol",
-    "https://artificialanalysis.ai/models/gpt-6-luna",
-    "https://artificialanalysis.ai/models/gpt-6-sol"
-   ],
-   "status": "confirmed",
-   "unit": "%"
-  },
-  {
-   "benchmark": "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-   "category": "writing/deliverables",
-   "cost": null,
-   "lower_better": false,
-   "model": "gpt-6.2-astra",
-   "note": "Artificial Analysis harness; third-party; AA \"GPT-6.2 Astra (Xhigh)\" harveyLab 0.12777777777777777 (exact x100 from the page data)",
-   "provider": "openai",
-   "reasoning_level": "xhigh",
-   "score": 12.777777777777777,
-   "sources": [
-    "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-    "https://artificialanalysis.ai/models/gpt-6-2-astra",
-    "https://artificialanalysis.ai/models/gpt-6-2-sol",
-    "https://artificialanalysis.ai/models/gpt-6-astra",
-    "https://artificialanalysis.ai/models/gpt-6-1-sol",
-    "https://artificialanalysis.ai/models/gpt-6-luna",
-    "https://artificialanalysis.ai/models/gpt-6-sol"
-   ],
-   "status": "confirmed",
-   "unit": "%"
-  },
-  {
-   "benchmark": "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-   "category": "writing/deliverables",
-   "cost": null,
-   "lower_better": false,
-   "model": "gpt-6.2-astra",
-   "note": "Artificial Analysis harness; third-party; AA \"GPT-6.2 Astra (Max)\" harveyLab 0.15 (exact x100 from the page data)",
+   "note": "Vals AI; third-party; Vals table \"HLAB-Vals-1.1 16.25 %\", model page states effort max; leaderboard vals.ai/benchmarks/hlab (Updated 11/16/2026) shows 16.25%",
    "provider": "openai",
    "reasoning_level": "max",
-   "score": 15.0,
+   "score": 16.25,
    "sources": [
-    "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-    "https://artificialanalysis.ai/models/gpt-6-2-astra",
-    "https://artificialanalysis.ai/models/gpt-6-2-sol",
-    "https://artificialanalysis.ai/models/gpt-6-astra",
-    "https://artificialanalysis.ai/models/gpt-6-1-sol",
-    "https://artificialanalysis.ai/models/gpt-6-luna",
-    "https://artificialanalysis.ai/models/gpt-6-sol"
+    "https://www.vals.ai/models/openai_gpt-6.2-astra",
+    "https://www.vals.ai/models/openai_gpt-6.2-sol",
+    "https://www.vals.ai/models/openai_gpt-6-astra",
+    "https://www.vals.ai/models/openai_gpt-6.1-sol",
+    "https://www.vals.ai/models/openai_gpt-6.1-terra",
+    "https://www.vals.ai/models/openai_gpt-6-luna",
+    "https://www.vals.ai/benchmarks/hlab"
    ],
    "status": "confirmed",
-   "unit": "%"
+   "unit": "%",
+   "uncertainty": {
+    "basis": "±1 standard error (Vals AI)",
+    "half_width_95": 6.0368,
+    "se": 3.08
+   }
   },
   {
-   "benchmark": "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
+   "benchmark": "Harvey LAB v1.1 (HLAB-Vals-1.1, Vals AI)",
    "category": "writing/deliverables",
    "cost": null,
    "lower_better": false,
    "model": "gpt-6.2-sol",
-   "note": "Artificial Analysis harness; third-party; AA \"GPT-6.2 Sol (Low)\" harveyLab 0.030555555555555555 (exact x100 from the page data)",
-   "provider": "openai",
-   "reasoning_level": "low",
-   "score": 3.0555555555555554,
-   "sources": [
-    "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-    "https://artificialanalysis.ai/models/gpt-6-2-astra",
-    "https://artificialanalysis.ai/models/gpt-6-2-sol",
-    "https://artificialanalysis.ai/models/gpt-6-astra",
-    "https://artificialanalysis.ai/models/gpt-6-1-sol",
-    "https://artificialanalysis.ai/models/gpt-6-luna",
-    "https://artificialanalysis.ai/models/gpt-6-sol"
-   ],
-   "status": "confirmed",
-   "unit": "%"
-  },
-  {
-   "benchmark": "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-   "category": "writing/deliverables",
-   "cost": null,
-   "lower_better": false,
-   "model": "gpt-6.2-sol",
-   "note": "Artificial Analysis harness; third-party; AA \"GPT-6.2 Sol (Medium)\" harveyLab 0.05 (exact x100 from the page data)",
-   "provider": "openai",
-   "reasoning_level": "medium",
-   "score": 5.0,
-   "sources": [
-    "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-    "https://artificialanalysis.ai/models/gpt-6-2-astra",
-    "https://artificialanalysis.ai/models/gpt-6-2-sol",
-    "https://artificialanalysis.ai/models/gpt-6-astra",
-    "https://artificialanalysis.ai/models/gpt-6-1-sol",
-    "https://artificialanalysis.ai/models/gpt-6-luna",
-    "https://artificialanalysis.ai/models/gpt-6-sol"
-   ],
-   "status": "confirmed",
-   "unit": "%"
-  },
-  {
-   "benchmark": "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-   "category": "writing/deliverables",
-   "cost": null,
-   "lower_better": false,
-   "model": "gpt-6.2-sol",
-   "note": "Artificial Analysis harness; third-party; AA \"GPT-6.2 Sol (High)\" harveyLab 0.058333333333333334 (exact x100 from the page data)",
-   "provider": "openai",
-   "reasoning_level": "high",
-   "score": 5.833333333333333,
-   "sources": [
-    "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-    "https://artificialanalysis.ai/models/gpt-6-2-astra",
-    "https://artificialanalysis.ai/models/gpt-6-2-sol",
-    "https://artificialanalysis.ai/models/gpt-6-astra",
-    "https://artificialanalysis.ai/models/gpt-6-1-sol",
-    "https://artificialanalysis.ai/models/gpt-6-luna",
-    "https://artificialanalysis.ai/models/gpt-6-sol"
-   ],
-   "status": "confirmed",
-   "unit": "%"
-  },
-  {
-   "benchmark": "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-   "category": "writing/deliverables",
-   "cost": null,
-   "lower_better": false,
-   "model": "gpt-6.2-sol",
-   "note": "Artificial Analysis harness; third-party; AA \"GPT-6.2 Sol (Xhigh)\" harveyLab 0.06111111111111111 (exact x100 from the page data)",
-   "provider": "openai",
-   "reasoning_level": "xhigh",
-   "score": 6.111111111111111,
-   "sources": [
-    "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-    "https://artificialanalysis.ai/models/gpt-6-2-astra",
-    "https://artificialanalysis.ai/models/gpt-6-2-sol",
-    "https://artificialanalysis.ai/models/gpt-6-astra",
-    "https://artificialanalysis.ai/models/gpt-6-1-sol",
-    "https://artificialanalysis.ai/models/gpt-6-luna",
-    "https://artificialanalysis.ai/models/gpt-6-sol"
-   ],
-   "status": "confirmed",
-   "unit": "%"
-  },
-  {
-   "benchmark": "Harvey LAB-AA v1.1, hallucination-gated all-pass (Artificial Analysis, Stirrup harness)",
-   "category": "writing/deliverables",
-   "cost": null,
-   "lower_better": false,
-   "model": "gpt-6.2-sol",
-   "note": "Artificial Analysis harness; third-party; AA \"GPT-6.2 Sol (Max)\" harveyLab 0.1111111111111111 (exact x100 from the page data)",
+   "note": "Vals AI; third-party; Vals table \"HLAB-Vals-1.1 12.08 %\", model page states effort max; leaderboard vals.ai/benchmarks/hlab (Updated 11/16/2026) shows 12.08%",
    "provider": "openai",
    "reasoning_level": "max",
-   "score": 11.11111111111111,
+   "score": 12.08,
    "sources": [
-    "https://artificialanalysis.ai/evaluations/harvey-lab-aa",
-    "https://artificialanalysis.ai/models/gpt-6-2-astra",
-    "https://artificialanalysis.ai/models/gpt-6-2-sol",
-    "https://artificialanalysis.ai/models/gpt-6-astra",
-    "https://artificialanalysis.ai/models/gpt-6-1-sol",
-    "https://artificialanalysis.ai/models/gpt-6-luna",
-    "https://artificialanalysis.ai/models/gpt-6-sol"
+    "https://www.vals.ai/models/openai_gpt-6.2-astra",
+    "https://www.vals.ai/models/openai_gpt-6.2-sol",
+    "https://www.vals.ai/models/openai_gpt-6-astra",
+    "https://www.vals.ai/models/openai_gpt-6.1-sol",
+    "https://www.vals.ai/models/openai_gpt-6.1-terra",
+    "https://www.vals.ai/models/openai_gpt-6-luna",
+    "https://www.vals.ai/benchmarks/hlab"
    ],
    "status": "confirmed",
-   "unit": "%"
+   "unit": "%",
+   "uncertainty": {
+    "basis": "±1 standard error (Vals AI)",
+    "half_width_95": 5.3116,
+    "se": 2.71
+   }
   },
   {
    "benchmark": "HealthBench length-adjusted (Artificial Analysis harness)",

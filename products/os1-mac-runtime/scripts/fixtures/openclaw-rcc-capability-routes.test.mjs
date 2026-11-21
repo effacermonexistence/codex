@@ -590,6 +590,26 @@ test('DESIGN-4 §8: a row binds only beside the live reference its table compare
   assert.equal(bound.tuple, 'claude-opus-5-5/medium');
 });
 
+test('R9 (release 3c fix F16): a pool whose live reference is the stated stand-in is not stale; its capability rows bind', () => {
+  // The Claude flip: claude-fable-5-1 delisted, its row now claude-fable-5-2 (untiered, at max), the catalog stating the
+  // succession. The table compared Claude's rows with claude-fable-5-1 (routes.references), which the stand-in serves.
+  const q = task();
+  const flipped = rows({patch: {'fable-max': {model: 'claude-fable-5-2', configuration_sha256: sha('fixture:fable52-max')}}});
+  const base = catalog(q, {request_profile: profile({domain: 'coding'}), candidates: flipped});
+  const succession = [{pool: 'anthropic_shared', outgoing: 'claude-fable-5-1', successor: 'claude-fable-5-2', reason: 'delisted'}];
+  const c = {...base, reference_succession: succession,
+    native_reference_efforts: {...base.native_reference_efforts, claude: {...base.native_reference_efforts.claude, 'claude-fable-5-2': 'max'}}};
+  const bound = bind(q, c);
+  assert.equal(bound.tuple, 'claude-opus-5-5/medium');
+  assert.equal(bound.basis, 'capability:coding');
+  assert(!bound.tokens.includes('capability_table_stale') && !bound.tokens.includes('capability_coding_table_stale'), bound.decision.reason);
+  // Its one escalation is the stand-in, the pool's live reference.
+  assert.equal(bound.route.ladder?.reference_model, 'claude-fable-5-2');
+  // The same live model without the field is no reference at all (Core keys on the field): no Claude capability row.
+  const unstated = bind(q, {...c, reference_succession: undefined});
+  assert.notEqual(unstated.pool, 'anthropic_shared', unstated.decision.reason);
+});
+
 test('the catalog contract: capability routes travel only beside a locally read profile of their domain', async t => {
   const bad = [
     {request_profile: profile({domain: 'coding'}), routes: routesFor('math')},

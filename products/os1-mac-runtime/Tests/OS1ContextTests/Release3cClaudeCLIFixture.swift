@@ -28,7 +28,9 @@ func runRelease3cClaudeCLIFixtures() throws {
     let defaultHome290 = [row("default", "claude-opus-5-5", efforts: all), row("opus", "claude-opus-5-5", efforts: all),
                           row("claude-fable-5-2[1m]", "claude-fable-5-2[1m]", efforts: all), row("sonnet", "claude-sonnet-5-5", efforts: all),
                           row("haiku", "claude-haiku-4-5-20251001", efforts: nil)]
-    let safe: (String) -> Bool = { $0.count <= 128 && $0.range(of: #"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]*$"#, options: .regularExpression) != nil }
+    // Fix F6: exactly the production rule (ModelIdentifier.isSafe, the body of
+    // main.swift's isSafeModelIdentifier): a `[1m]` value is not a name.
+    let safe: (String) -> Bool = ModelIdentifier.isSafe
     let p290 = ClaudeCLI.Binary(path: "/pins/2.1.290/claude", version: "2.1.290", sha256: String(repeating: "a", count: 64), primary: true)
     let s325 = ClaudeCLI.Binary(path: "/pins/2.1.325/claude.app/Contents/MacOS/claude", version: "2.1.325",
                                 sha256: String(repeating: "b", count: 64), primary: false)
@@ -79,7 +81,7 @@ func runRelease3cClaudeCLIFixtures() throws {
     let noPins = ClaudeCLI.rows(os1v290, binary: nil, isSafe: safe)
     try check(shape(noPins) == shapeBase(baseRows(os1v290)), "no pins: OS-1 2.1.290 rows differ from the base build")
     try check(shape(noPins) == ["opus|opus|\(all)|claude-opus-5-5", "claude-opus-5-5|opus|\(all)|claude-opus-5-5",
-        "claude-fable-5-1[1m]|claude-fable-5-1[1m]|\(all)|claude-fable-5-1", "claude-fable-5-1|claude-fable-5-1[1m]|\(all)|claude-fable-5-1",
+        "claude-fable-5-1|claude-fable-5-1[1m]|\(all)|claude-fable-5-1",
         "fable|claude-fable-5-1[1m]|\(all)|claude-fable-5-1", "sonnet|sonnet|\(all)|claude-sonnet-5-5",
         "claude-sonnet-5-5|sonnet|\(all)|claude-sonnet-5-5", "haiku|haiku|[\"none\"]|claude-haiku-4-5-20251001",
         "claude-haiku-4-5-20251001|haiku|[\"none\"]|claude-haiku-4-5-20251001"], "OS-1 2.1.290 rows")
@@ -104,7 +106,7 @@ func runRelease3cClaudeCLIFixtures() throws {
     let primaryRows = ClaudeCLI.rows(os1v290, binary: p290, isSafe: safe)
     let union = ClaudeCLI.union(primary: primaryRows, secondaries: [v325])
     try check(Array(union.prefix(primaryRows.count)) == primaryRows, "union keeps every primary row first")
-    try check(Set(union.dropFirst(primaryRows.count).map(\.model)) == ["claude-fable-5-2[1m]", "claude-fable-5-2", "claude-haiku-5-5"] &&
+    try check(Set(union.dropFirst(primaryRows.count).map(\.model)) == ["claude-fable-5-2", "claude-haiku-5-5"] &&
               union.dropFirst(primaryRows.count).allSatisfy { $0.binary == s325 }, "secondary adds only Fable 5.2 and Haiku 5.5")
     try check(union.first { $0.model == "claude-opus-5-5" }?.binary == p290 && union.first { $0.model == "sonnet" }?.binary == p290,
               "a model both list stays on the primary")
@@ -116,29 +118,66 @@ func runRelease3cClaudeCLIFixtures() throws {
               ModelTiers.table["claude-haiku-5-5"] == nil, "new models only from 2.1.325, untiered")
     try check(ClaudeCLI.union(primary: primaryRows, secondaries: [nil]) == primaryRows, "a failed secondary probe drops only its rows")
 
-    // B2/B8: pins file and verification.
+    // B2/B8: pins file and verification (fix F4: path, hash, signature, then the version run).
     func pins(_ list: [ClaudeCLI.Pin]) -> Data { try! JSONEncoder().encode(ClaudeCLI.PinsFile(pins: list)) }
     let pin290 = ClaudeCLI.Pin(version: "2.1.290", path: p290.path, sha256: p290.sha256, teamID: "Q6L2SF6YDW", primary: true)
     let pin325 = ClaudeCLI.Pin(version: "2.1.325", path: s325.path, sha256: s325.sha256, teamID: "Q6L2SF6YDW", primary: false)
-    var disk = [p290.path: (p290.sha256, "2.1.290", "Q6L2SF6YDW"), s325.path: (s325.sha256, "2.1.325", "Q6L2SF6YDW")]
+    var disk = [p290.path: (p290.sha256, "2.1.290", true), s325.path: (s325.sha256, "2.1.325", true)]
+    var calls: [String] = [], backoff: [String: String] = [:]
     func measurer() -> ClaudeCLI.Measurer {
         let snapshot = disk
-        return .init(sha256: { snapshot[$0]?.0 }, version: { snapshot[$0]?.1 }, teamID: { snapshot[$0]?.2 })
+        var value = ClaudeCLI.Measurer(pathAllowed: { calls.append("path " + $0); return ClaudeCLI.pinPathInside($0, directory: "/pins") },
+                                       sha256: { calls.append("sha " + $0); return snapshot[$0]?.0 },
+                                       signatureVerified: { calls.append("sig " + $0); return snapshot[$0]?.2 ?? false },
+                                       version: { calls.append("run " + $0); return snapshot[$0]?.1 })
+        let skipped = backoff
+        value.skip = { skipped[$0] }
+        return value
     }
-    let ok = ClaudeCLI.resolve(pinsData: pins([pin290, pin325]), measure: measurer())
+    let ok = ClaudeCLI.resolve(pinsData: pins([pin290, pin325]), pinsDirectory: "/pins", measure: measurer())
     try check(ok.primary == p290 && ok.secondaries == [s325] && ok.diagnostics.isEmpty, "both pins verify")
-    try check(ClaudeCLI.resolve(pinsData: nil, measure: measurer()).fallback, "no pins file: base lookup")
-    disk[s325.path] = (String(repeating: "c", count: 64), "2.1.325", "Q6L2SF6YDW")
-    let badSecondary = ClaudeCLI.resolve(pinsData: pins([pin290, pin325]), measure: measurer())
+    try check(calls == ["path", "sha", "sig", "run"].map { $0 + " " + p290.path } + ["path", "sha", "sig", "run"].map { $0 + " " + s325.path },
+              "F4: each pin is hashed and its signature checked before it is ever run: \(calls)")
+    try check(ClaudeCLI.resolve(pinsData: nil, pinsDirectory: "/pins", measure: measurer()).fallback, "no pins file: base lookup")
+    disk[s325.path] = (String(repeating: "c", count: 64), "2.1.325", true)
+    calls = []
+    let badSecondary = ClaudeCLI.resolve(pinsData: pins([pin290, pin325]), pinsDirectory: "/pins", measure: measurer())
     try check(badSecondary.primary == p290 && badSecondary.secondaries.isEmpty &&
               badSecondary.diagnostics.contains("claude pin 2.1.325: sha256 mismatch"), "secondary hash mismatch drops only it")
+    try check(!calls.contains("run " + s325.path) && !calls.contains("sig " + s325.path), "F4: a file whose hash differs is never executed")
+    disk[s325.path] = (s325.sha256, "2.1.325", false)
+    calls = []
+    let unsigned = ClaudeCLI.resolve(pinsData: pins([pin290, pin325]), pinsDirectory: "/pins", measure: measurer())
+    try check(unsigned.secondaries.isEmpty && unsigned.diagnostics.contains("claude pin 2.1.325: signature or Team ID not verified") &&
+              !calls.contains("run " + s325.path), "F4: a file that fails the anchored requirement is never executed")
+    disk[s325.path] = (s325.sha256, "2.1.325", true)
     disk[p290.path] = nil
-    let badPrimary = ClaudeCLI.resolve(pinsData: pins([pin290, pin325]), measure: measurer())
+    let badPrimary = ClaudeCLI.resolve(pinsData: pins([pin290, pin325]), pinsDirectory: "/pins", measure: measurer())
     try check(badPrimary.fallback && badPrimary.diagnostics.contains("claude pin 2.1.290: file missing"), "missing primary: base lookup")
-    disk[p290.path] = (p290.sha256, "2.1.290", "ABCDEFGHIJ")
-    try check(ClaudeCLI.resolve(pinsData: pins([pin290]), measure: measurer()).fallback, "wrong Team ID: base lookup")
-    try check(ClaudeCLI.resolve(pinsData: Data("{".utf8), measure: measurer()).fallback &&
-              ClaudeCLI.resolve(pinsData: pins([pin325]), measure: measurer()).fallback, "malformed / no primary: base lookup")
+    disk[p290.path] = (p290.sha256, "2.1.290", false)
+    try check(ClaudeCLI.resolve(pinsData: pins([pin290]), pinsDirectory: "/pins", measure: measurer()).fallback, "unsigned primary: base lookup")
+    disk[p290.path] = (p290.sha256, "2.1.290", true)
+    try check(ClaudeCLI.resolve(pinsData: Data("{".utf8), pinsDirectory: "/pins", measure: measurer()).fallback &&
+              ClaudeCLI.resolve(pinsData: pins([pin325]), pinsDirectory: "/pins", measure: measurer()).fallback, "malformed / no primary: base lookup")
+    // F4: a pin path must lie inside OS-1's cli/claude folder (lexically here; the host also resolves symlinks).
+    try check(ClaudeCLI.pinPathInside("/pins/2.1.290/claude", directory: "/pins") &&
+              ClaudeCLI.pinPathInside("/pins/2.1.325/claude.app/Contents/MacOS/claude", directory: "/pins/") &&
+              !["/pins/../etc/claude", "/pins/2.1.290/..", "/pins/2.1.290/./claude", "/pins//claude", "/elsewhere/claude", "/pins",
+                "/pinsx/claude", "pins/2.1.290/claude"].contains { ClaudeCLI.pinPathInside($0, directory: "/pins") },
+              "F4: pin paths inside the pins folder only")
+    let outside = ClaudeCLI.Pin(version: "2.1.290", path: "/Users/someone/.local/share/claude/versions/2.1.290", sha256: p290.sha256,
+                                teamID: "Q6L2SF6YDW", primary: true)
+    calls = []
+    let escaped = ClaudeCLI.resolve(pinsData: pins([outside]), pinsDirectory: "/pins", measure: measurer())
+    try check(escaped.fallback && calls.isEmpty, "F4: a pins file naming a path outside the folder is malformed; nothing measured or run")
+    // F3: a failure still in its retry backoff is not measured again (and never reused as a result).
+    backoff[s325.path] = "sha256 mismatch; retried after 2026-11-18T03:31:00Z"
+    calls = []
+    let waiting = ClaudeCLI.resolve(pinsData: pins([pin290, pin325]), pinsDirectory: "/pins", measure: measurer())
+    try check(waiting.primary == p290 && waiting.secondaries.isEmpty && !calls.contains { $0.hasSuffix(s325.path) } &&
+              waiting.diagnostics.contains("claude pin 2.1.325: sha256 mismatch; retried after 2026-11-18T03:31:00Z"),
+              "F3: a pin in its retry backoff is skipped with its reason")
+    backoff = [:]
 
     // B4: resume across binaries.
     let moved = ClaudeCLI.Binary(path: "/elsewhere/claude", version: "2.1.290", sha256: p290.sha256, primary: true)
@@ -147,6 +186,19 @@ func runRelease3cClaudeCLIFixtures() throws {
     try check(ClaudeCLI.mayResume(sessionBinary: p290, rowBinary: moved), "same version and hash at another path resumes")
     try check(ClaudeCLI.mayResume(sessionBinary: nil, rowBinary: p290) && !ClaudeCLI.mayResume(sessionBinary: nil, rowBinary: s325) &&
               ClaudeCLI.mayResume(sessionBinary: nil, rowBinary: nil), "pre-3c sessions resume only on the primary or the base lookup")
+    // F7: without pins a recorded session resumes only on the same CLI version of the base lookup.
+    let lookup290 = ClaudeCLI.Binary(path: "/Users/someone/.local/share/claude/versions/2.1.290", version: "2.1.290", sha256: "",
+                                     primary: false, lookup: true)
+    try check(ClaudeCLI.mayResume(sessionBinary: lookup290, rowBinary: nil, lookupVersion: "2.1.290") &&
+              !ClaudeCLI.mayResume(sessionBinary: lookup290, rowBinary: nil, lookupVersion: "2.1.330") &&
+              ClaudeCLI.mayResume(sessionBinary: lookup290, rowBinary: nil, lookupVersion: nil) &&
+              !ClaudeCLI.mayResume(sessionBinary: s325, rowBinary: nil, lookupVersion: "2.1.290") &&
+              ClaudeCLI.mayResume(sessionBinary: p290, rowBinary: nil, lookupVersion: "2.1.290"),
+              "F7: a version change of the base lookup is detected; no resume across versions")
+    try check(ClaudeCLI.mayResume(sessionBinary: lookup290, rowBinary: p290) && !ClaudeCLI.mayResume(sessionBinary: lookup290, rowBinary: s325),
+              "F7: a base-lookup session resumes on a pinned binary of the same version only")
+    let decodedLegacy = try JSONDecoder().decode(ClaudeCLI.Binary.self, from: Data(#"{"path":"/pins/2.1.290/claude","version":"2.1.290","sha256":"\#(p290.sha256)","primary":true}"#.utf8))
+    try check(decodedLegacy == p290 && decodedLegacy.lookup == nil, "a pre-F7 session record decodes unchanged")
 
     // B5: reported ids, substitution, record-only identity.
     try check(ClaudeCLI.reportedModels(["modelUsage": [String: Any]()]) == nil && ClaudeCLI.reportedModels([:]) == nil, "empty usage is unknown")
@@ -156,18 +208,44 @@ func runRelease3cClaudeCLIFixtures() throws {
     try check(ClaudeCLI.modelSubstituted(requested: "claude-fable-5-2[1m]", reported: reported) == false, "auxiliary Haiku is not a substitution")
     try check(ClaudeCLI.modelSubstituted(requested: "claude-opus-5-5", reported: ["claude-haiku-4-5-20251001"]) == false &&
               ClaudeCLI.modelSubstituted(requested: "claude-opus-5-5", reported: nil) == nil, "other family only / unknown")
-    let identity = RCCRuntimeContract.CLIIdentity(cliVersion: "2.1.290", cliSHA256: p290.sha256, requestedModel: "claude-fable-5-1", reportedModels: nil)
+    let identity = RCCRuntimeContract.CLIIdentity(cliVersion: "2.1.290", cliSHA256: p290.sha256, requestedModel: "claude-fable-5-1", reportedModels: nil)!
     let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(identity)) as! [String: Any]
     try check(encoded["reported"] as? String == "unknown" && encoded["model_substituted"] == nil &&
               encoded["requested_model"] as? String == "claude-fable-5-1", "cli_identity wire shape")
+    // Fix F1: Swift filters and bounds the ids before writing; an identity Core could not record is not written.
+    try check(ClaudeCLI.reportedModels(["modelUsage": ["claude-fable-5-1[1m]": [:], "claude-fable-5-1@max": [:], "anthropic/claude": [:],
+                                                       "claude fable": [:], "<synthetic>": [:], "x[1m][2m]": [:]]]) == ["claude-fable-5-1"] &&
+              ClaudeCLI.reportedModels(["modelUsage": ["a b": [:], "@x": [:]]]) == nil, "F1: unrecordable reported ids are dropped")
+    try check(RCCRuntimeContract.CLIIdentity(cliVersion: "2.1.290", cliSHA256: nil, requestedModel: "claude fable", reportedModels: nil) == nil &&
+              RCCRuntimeContract.CLIIdentity(cliVersion: "two", cliSHA256: nil, requestedModel: "claude-opus-5-5", reportedModels: nil) == nil &&
+              RCCRuntimeContract.CLIIdentity(cliVersion: "2.1.290", cliSHA256: "x", requestedModel: "claude-opus-5-5", reportedModels: nil) == nil,
+              "F1: no identity for an unrecordable requested id, version or hash")
+    let many = (0..<10).map { "claude-model-\($0)" } + ["claude-opus-5-5"]
+    let bounded = RCCRuntimeContract.CLIIdentity(cliVersion: "unpinned", cliSHA256: nil, requestedModel: "claude-opus-5-5", reportedModels: many)!
+    try check(bounded.reportedModels?.count == 8 && bounded.reportedModels?.contains("claude-opus-5-5") == true &&
+              bounded.modelSubstituted == false && bounded.reported == "known", "F1: at most 8 reported ids, the requested one kept")
+    let record = ClaudeCLI.identityRecord(binary: nil, requested: "claude opus" + String(repeating: "x", count: 10_000), reported: nil)
+    try check(record["requested_model"] == nil && (try JSONSerialization.data(withJSONObject: record)).count < 256,
+              "F1: an unrecordable requested id never grows the pre-dispatch receipt past its bound")
+    // Every identity Swift writes is one Core records (Core ledgerCliIdentity, the sealed runtime module).
+    let written = [identity, bounded, RCCRuntimeContract.CLIIdentity(cliVersion: "2.1.325", cliSHA256: s325.sha256,
+        requestedModel: "claude-fable-5-2[1m]", reportedModels: ClaudeCLI.reportedModels(["modelUsage": ["claude-fable-5-2[1m]": [:],
+        "claude-haiku-4-5-20251001": [:], "bad id": [:]]]))!]
+    let accepted = try r9JavascriptModule("""
+        import {pathToFileURL} from 'node:url';
+        import {readFileSync} from 'node:fs';
+        const m=await import(pathToFileURL(process.argv[1]).href);
+        process.stdout.write(JSON.parse(readFileSync(0,'utf8')).map(v=>m.ledgerCliIdentity(v)?'ok':'refused').join(','));
+        """, input: JSONEncoder().encode(written))
+    try check(accepted == "ok,ok,ok", "F1: Core records every identity Swift writes: \(accepted)")
 
-    // B6: the saved weekly-limit refusal (probe-a: exit 1, is_error true, subtype success).
+    // B6 / fix F2: the saved weekly-limit refusal (probe-a: exit 1, is_error true, subtype success).
     let probeA: [String: Any] = ["type": "result", "subtype": "success", "is_error": true, "api_error_status": 429,
         "permission_denials": [Any](), "modelUsage": [String: Any](),
         "result": "You've hit your weekly limit · resets Nov 22 at 4pm (America/Los_Angeles)"]
     try check(BackendRecovery.claudeQuotaFailure(status: 1, object: probeA), "probe-a is a quota failure (is_error, not subtype)")
     try check(BackendRecovery.claudeQuotaScope(status: 1, object: probeA, dispatchedModel: "claude-fable-5-1") == .account,
-              "probe-a is account-wide (the whole Claude pool)")
+              "probe-a is classified account-wide by its sentence")
     let now = ISO8601DateFormatter().date(from: "2026-11-18T02:30:00Z")!
     let reset = ClaudeQuotaBackoff.statedReset(in: probeA["result"] as! String, now: now)
     try check(reset == ISO8601DateFormatter().date(from: "2026-11-23T00:00:00Z"), "reset Nov 22 4pm PT = Nov 23 00:00Z: \(String(describing: reset))")
@@ -176,13 +254,76 @@ func runRelease3cClaudeCLIFixtures() throws {
     try check(ClaudeQuotaBackoff.statedReset(in: "You've hit your limit", now: now) == nil, "no stated reset")
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("os1-3c-backoff-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
-    try RCCNativeAttemptOutcome.recordClaudeBackoff(.account, directory: dir, now: now, resetsAt: reset)
     let url = dir.appendingPathComponent(ClaudeQuotaBackoff.defaultURL.lastPathComponent)
-    try check(ClaudeQuotaBackoff.active(at: url, now: now.addingTimeInterval(3_600)) != nil &&
-              ClaudeQuotaBackoff.active(at: url, now: reset!.addingTimeInterval(1)) == nil &&
-              ClaudeQuotaBackoff.lastAccountRejection(at: url, now: now.addingTimeInterval(3_600)) == now, "backoff lasts until the stated reset")
-    try RCCNativeAttemptOutcome.recordClaudeBackoff(.account, directory: dir, now: now, resetsAt: nil)
-    try check(ClaudeQuotaBackoff.active(at: url, now: now.addingTimeInterval(301)) == nil, "no stated reset: the 300 s cooldown as before")
+    let (mine, other) = ("claude.default", "f1b4b1c2-other-account")
+    // A Fable-only weekly limit: probe-a on a Fable dispatch backs off Fable on this account, until the reset.
+    try RCCNativeAttemptOutcome.recordClaudeBackoff(.account, directory: dir, now: now, resetsAt: reset, account: mine, model: "claude-fable-5-1")
+    let hour = now.addingTimeInterval(3_600)
+    try check(ClaudeQuotaBackoff.limitedFamilies(account: mine, directory: dir, now: hour) == ["fable"] &&
+              ClaudeQuotaBackoff.limitedFamilies(account: other, directory: dir, now: hour) == [] &&
+              ClaudeQuotaBackoff.active(at: url, now: now.addingTimeInterval(1)) == nil &&
+              ClaudeQuotaBackoff.lastAccountRejection(at: url, now: hour) == nil,
+              "F2: only Fable on the refused account; another account, the standard group and the live reading are untouched")
+    try check(ClaudeQuotaBackoff.activeGroups(account: mine, directory: dir, now: reset!.addingTimeInterval(-1)) == ["fable"] &&
+              ClaudeQuotaBackoff.activeGroups(account: mine, directory: dir, now: reset!.addingTimeInterval(1)) == [],
+              "F2: the backoff ends at the stated reset at the latest")
+    // An all-models weekly limit: the next refusal, on Opus, backs off the standard group as well (the live
+    // reading at 100 % is what closes the whole pool, RCCNativeCatalogBuilder's quota gate).
+    try RCCNativeAttemptOutcome.recordClaudeBackoff(.account, directory: dir, now: now, resetsAt: reset, account: mine, model: "claude-opus-5-5")
+    try check(ClaudeQuotaBackoff.limitedFamilies(account: mine, directory: dir, now: hour) == ["fable", "haiku", "opus", "sonnet"],
+              "F2: both groups after refusals in both")
+    ClaudeQuotaBackoff.clear(model: "opus", account: other, directory: dir)
+    try check(ClaudeQuotaBackoff.activeGroups(account: mine, directory: dir, now: hour) == ["fable", "standard"],
+              "F2: a run on another account clears nothing here")
+    ClaudeQuotaBackoff.clear(model: "claude-fable-5-1", account: mine, directory: dir)
+    try check(ClaudeQuotaBackoff.activeGroups(account: mine, directory: dir, now: hour) == ["standard"],
+              "F2: a verified successful Fable run on this account clears only Fable here")
+    // No stated reset (or one beyond eight days): the pre-3c 300 s account-wide cooldown.
+    try RCCNativeAttemptOutcome.recordClaudeBackoff(.account, directory: dir, now: now, resetsAt: nil, account: mine, model: "claude-fable-5-1")
+    try check(ClaudeQuotaBackoff.active(at: url, now: now.addingTimeInterval(299)) != nil &&
+              ClaudeQuotaBackoff.active(at: url, now: now.addingTimeInterval(301)) == nil &&
+              ClaudeQuotaBackoff.lastAccountRejection(at: url, now: hour) == now, "no stated reset: the 300 s cooldown as before")
+    try RCCNativeAttemptOutcome.recordClaudeBackoff(.account, directory: dir, now: hour, resetsAt: hour.addingTimeInterval(9 * 86_400),
+                                                    account: mine, model: "claude-fable-5-1")
+    try check(ClaudeQuotaBackoff.active(at: url, now: hour.addingTimeInterval(1)) != nil &&
+              ClaudeQuotaBackoff.activeGroups(account: mine, directory: dir, now: hour) == ["standard"], "a reset beyond 8 days: 300 s, no group receipt")
+    try check(ClaudeQuotaBackoff.quotaGroup(model: "fable") == "fable" && ClaudeQuotaBackoff.quotaGroup(model: "claude-fable-5-2[1m]") == "fable" &&
+              ClaudeQuotaBackoff.quotaGroup(model: "claude-haiku-5-5") == "standard" && ClaudeQuotaBackoff.quotaGroup(model: "sonnet") == "standard",
+              "F2: quota groups (routing-law-policy model_groups.anthropic_shared)")
+
+    // Fix F11: the minimum CLI version per model (code.claude.com model-config, 2026-11-17).
+    try check(ClaudeCLI.versionAtLeast("2.1.325", "2.1.321") && !ClaudeCLI.versionAtLeast("2.1.290", "2.1.321") &&
+              ClaudeCLI.versionAtLeast("2.1.290", "2.1.257") && ClaudeCLI.versionAtLeast("2.2", "2.1.321") &&
+              !ClaudeCLI.versionAtLeast("2.1.x", "2.1.1") && ClaudeCLI.minimumCLIVersion == ["claude-fable-5-2": "2.1.321", "claude-fable-5-1": "2.1.257"],
+              "F11: version comparison and the table")
+    // OS-1's own lists (R9 dormant): served = the B3 union, row for row, nothing moved or dropped.
+    let servedOwn = ClaudeCLI.served(primary: primaryRows, secondaries: [v325])
+    try check(servedOwn.rows == union && servedOwn.diagnostics.isEmpty, "F11: OS-1's own lists are unchanged")
+    // Default-home 2.1.290 (its Fable row resolves to 5.2) as the primary, 2.1.325 as the secondary.
+    let homePrimary = ClaudeCLI.rows(defaultHome290, binary: p290, isSafe: safe)
+    let flipServed = ClaudeCLI.served(primary: homePrimary, secondaries: [v325])
+    let fable52 = flipServed.rows.filter { ClaudeCLI.baseID($0.resolvedModel ?? $0.model) == "claude-fable-5-2" }
+    try check(!fable52.isEmpty && fable52.allSatisfy { $0.binary == s325 && $0.invocation == "claude-fable-5-2[1m]" && $0.efforts == all } &&
+              flipServed.rows.filter { $0.binary == p290 }.map(\.model) == homePrimary.filter { !$0.model.hasPrefix("claude-fable-5-2") }.map(\.model) &&
+              flipServed.diagnostics == ["claude cli: claude-fable-5-2 needs Claude Code 2.1.321 or later; 2.1.290 lists it, served by 2.1.325"],
+              "F11: the Fable 5.2 row comes from 2.1.325 (its own invocation and efforts); the primary keeps the rest")
+    let noSecondary = ClaudeCLI.served(primary: homePrimary, secondaries: [])
+    try check(!noSecondary.rows.contains { $0.model.hasPrefix("claude-fable-5-2") } &&
+              noSecondary.diagnostics == ["claude cli: claude-fable-5-2 needs Claude Code 2.1.321 or later; 2.1.290 lists it and no pinned binary qualifies: dropped"],
+              "F11: without the secondary pin no Fable 5.2 row, with a diagnostic")
+    let fallback = ClaudeCLI.served(lookup: ClaudeCLI.rows(defaultHome290, binary: nil, isSafe: safe), version: "2.1.290")
+    try check(!fallback.rows.contains { $0.model.hasPrefix("claude-fable-5-2") } && fallback.diagnostics.count == 1 &&
+              ClaudeCLI.served(lookup: noPins, version: "2.1.290").rows == noPins &&
+              ClaudeCLI.served(lookup: ClaudeCLI.rows(defaultHome290, binary: nil, isSafe: safe), version: nil).rows ==
+                ClaudeCLI.rows(defaultHome290, binary: nil, isSafe: safe),
+              "F11 (no pins): the found binary's version drops Fable 5.2 under 2.1.290; OS-1's list unchanged; unknown version: as the base build")
+    let old = ClaudeCLI.Binary(path: "/pins/2.1.250/claude", version: "2.1.250", sha256: String(repeating: "d", count: 64), primary: false)
+    let oldServed = ClaudeCLI.served(primary: ClaudeCLI.rows(defaultHome290.filter { ($0["value"] as? String) != "claude-fable-5-2[1m]" },
+                                                             binary: p290, isSafe: safe),
+                                     secondaries: [ClaudeCLI.rows(os1v290, binary: old, isSafe: safe)])
+    try check(!oldServed.rows.contains { $0.model == "claude-fable-5-1" } &&
+              oldServed.diagnostics.contains("claude cli: claude-fable-5-1 needs Claude Code 2.1.257 or later; 2.1.250 is older: dropped"),
+              "F11: a secondary below a model's minimum never serves it")
 
     // Part D: the snapshot contract carries the refusal; the owner reads its sentence.
     typealias C = RCCRuntimeContract
