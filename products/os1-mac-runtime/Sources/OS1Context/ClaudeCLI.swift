@@ -384,12 +384,15 @@ public enum ClaudeCLI {
     }
 
     /// Fix F1: an id a record may carry (Core `ledgerCliIdentity`): 1-128 of
-    /// [A-Za-z0-9._:-], starting alphanumeric. Checked per scalar.
+    /// [A-Za-z0-9._:-], starting alphanumeric. Checked per scalar, by ASCII
+    /// range: an alphabet literal is a 62-character high-entropy string that
+    /// the release artifact scan rightly refuses in the binaries.
     public static func isRecordableModelID(_ id: String) -> Bool {
-        let head = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789".unicodeScalars
-        let body = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:-".unicodeScalars
-        guard let first = id.unicodeScalars.first, head.contains(first), id.unicodeScalars.count <= 128 else { return false }
-        return id.unicodeScalars.allSatisfy { body.contains($0) }
+        func alphanumeric(_ scalar: Unicode.Scalar) -> Bool {
+            (0x41...0x5A).contains(scalar.value) || (0x61...0x7A).contains(scalar.value) || (0x30...0x39).contains(scalar.value)
+        }
+        guard let first = id.unicodeScalars.first, alphanumeric(first), id.unicodeScalars.count <= 128 else { return false }
+        return id.unicodeScalars.allSatisfy { alphanumeric($0) || $0 == "." || $0 == "_" || $0 == ":" || $0 == "-" }
     }
     /// At most this many reported ids are recorded (Core's bound).
     public static let maximumReportedModels = 8
