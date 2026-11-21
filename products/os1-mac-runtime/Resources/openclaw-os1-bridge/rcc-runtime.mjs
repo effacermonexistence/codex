@@ -5407,7 +5407,11 @@ export function resolveRoutePlan(plan, task, catalog, now = Date.now(), {verifie
       const bound = catalog.candidates.find(c => c.id === node.candidate_id);
       // GPT is no longer routed, by the host or by a bound adapter plan.
       assert(!bound || hostRoutable(bound), 'candidate_surface_dropped');
-      if (bound) decisions[node.id] = routingDecision(null, bound, 'adapter_bound');
+      // Fix G8 (decision 29): a node bound by candidate id to the active
+      // stand-in row is in the reference role and names it, as the replan's
+      // adapter_bound does (an exactly named successor runs as itself).
+      const standIn = bound ? lawStandInToken(catalog, bound) : null;
+      if (bound) decisions[node.id] = routingDecision(null, bound, (standIn ? standIn + ';' : '') + 'adapter_bound');
     }
     return node;
   });
@@ -9054,6 +9058,10 @@ class RCCRuntime {
         reference_effort: reference.effort, reference_candidate_id: reference.id};
       const next = {...baseline.plan, nodes: [{...node, candidate_id: candidate.id}]};
       assertFinalOutputOwnership(next, task); validatePlan(next, task, catalog, this.lawLearned);
+      // Fix F12 (decisions 26-27, 33): the token marks a stand-in execution. The
+      // calibrated pick is a tiered certified row and the successor is untiered
+      // while R9 is active, so this prefix is defensive; the stand-in is reached
+      // here only by escalation, which names it (_escalateLadder).
       const standIn = lawStandInToken(catalog, candidate);
       const decision = routingDecision(CERTIFIED_CLASS, candidate, (standIn ? standIn + ';' : '') +
         'host_calibrated_original_v1;admitted_certified_contract;' + surfaceToken(candidate), ladder, tierOf(catalog, candidate.model));

@@ -10,7 +10,7 @@ import {join,dirname} from 'node:path';
 import {performance} from 'node:perf_hooks';
 import {createRCCRuntime,hostContextFingerprint,hostPlan,resolveRoutePlan} from '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs';
 import {createCalibratedRoutePredictor} from '../../Resources/openclaw-os1-bridge/calibrated-route-predictor.mjs';
-import {writeCalibratedRouteFixture} from './calibrated-route-evidence.synthetic.mjs';
+import {writeCalibratedRouteFixture,syntheticCandidateID} from './calibrated-route-evidence.synthetic.mjs';
 import {digest,exactConfigFingerprint,candidatePoolFingerprint,stableJSON,RESOURCE_UNIT} from '../../Resources/openclaw-os1-bridge/joint-route-selector.mjs';
 const H=x=>createHash('sha256').update(x).digest('hex');
 const policyText='SYNTHETIC:policy',version='r10_joint_selection_v2';
@@ -25,12 +25,14 @@ function request(root,policyBody=policyText){
    routing_intent_policy_version:version,budget:{max_attempts:2,max_parallel:1,max_cost_units:null,max_duration_ms:10000},host_context:host,
    policy:{source_sha256:H('SYNTHETIC:rcc'),projection_sha256:H(policyBody),text:policyBody}};
 }
-function catalog(q,configs,at,originalR0='SYNTHETIC-floor'){
- const rows=configs.map(c=>({id:c.model,...c,availability:'available',availability_observed_at_ms:at-1,availability_valid_until_ms:at+60000,
+function catalog(q,configs,at,originalR0='SYNTHETIC-floor',succession=null){
+ const rows=configs.map(c=>({id:syntheticCandidateID(c.model),...c,availability:'available',availability_observed_at_ms:at-1,availability_valid_until_ms:at+60000,
    quota_remaining_fraction:.8,quota_observed_at_ms:at-1,quota_valid_until_ms:at+60000,quality_state:'policy_admitted',estimated_cost_units:1}));
  return {schema:1,task_id:q.task_id,request_sha256:q.request_sha256,owner_scope:'read_only',request_class:'readonly_lookup',chat_lane_eligible:false,
    routing_intent_v2:{version,allowed_surfaces:[],exact_model:null,model_family:null,effort:null,require_native_ceiling:false,quality_target:null,state:'resolved'},
-   model_tiers:{'SYNTHETIC-reference':'frontier','SYNTHETIC-floor':originalR0==='SYNTHETIC-floor'?'fast':'efficient','SYNTHETIC-routed':originalR0==='SYNTHETIC-routed'?'fast':'efficient'},
+   // R9 (fix G1): with a stated succession the reference row is the untiered stand-in.
+   model_tiers:{...(succession?{}:{[configs[0].model]:'frontier'}),'SYNTHETIC-floor':originalR0==='SYNTHETIC-floor'?'fast':'efficient','SYNTHETIC-routed':originalR0==='SYNTHETIC-routed'?'fast':'efficient'},
+   ...(succession?{reference_succession:succession}:{}),
    native_reference_efforts:{codex:Object.fromEntries(configs.map(c=>[c.model,c.effort]))},candidates:rows,
    task_contract:{coverage:'full',scope:'read_only',objective_sha256:q.request_sha256,contract_sha256:H('task-contract'),context_sha256:H(q.host_context.context??''),
      start_tree_sha256:H('start-tree'),reference_policy_sha256:q.policy_sha256,valid_until_ms:at+60000,bindings_checked:true,source_sha256:null}};
@@ -58,7 +60,7 @@ function prepared(q,cat,metadata){
   task_sha256:digest(t),observed_at_ms:metadata.fit.assessed_at_ms,
   valid_until_ms:Math.min(metadata.valid_until_ms??now+3600000,metadata.input.policy.valid_until_ms),components:part.components};
  const c={selector_input:{schema:1,now_ms:now,task:t,candidates,selection_policy:{schema:1,id:'synthetic-selection',version:'1',policy_sha256:q.policy_sha256,requires_live_reference_fallback:true,max_samples:1},
-   quality_reference:reference,execution_fallback:{candidate_id:'SYNTHETIC-reference',config_sha256:reference.config_sha256,quality_reference_sha256:digest(reference),resource_estimate:referenceEstimate},calibration:null,forecasts:null,host_evidence:null},
+   quality_reference:reference,execution_fallback:{candidate_id:syntheticCandidateID(metadata.referenceConfig.model),config_sha256:reference.config_sha256,quality_reference_sha256:digest(reference),resource_estimate:referenceEstimate},calibration:null,forecasts:null,host_evidence:null},
    current_bindings:{rcc_source_sha256:b.rcc_source_sha256,coverage_discriminator_sha256:b.coverage_discriminator_sha256,native_harnesses:b.native_harnesses},features,
    original_r0:{candidate_id:node.candidate_id,config_sha256:exactConfigFingerprint(candidates.find(c=>c.id===node.candidate_id).config)},
    task_boundary:{mode:'auto',turn_index:0,plan_shape:'single_original_request',source_policy:'no_external_material',samples:1}};
@@ -78,13 +80,13 @@ async function done(runtime,q){
  while(performance.now()-start<6000){const r=runtime.status({schema:1,task_id:q.task_id});if(['completed','returned_unverified','held','failed','cancelled','effects_uncertain'].includes(r.state))return r;await new Promise(r=>setTimeout(r,10));}
  throw Error('synthetic Core did not reach terminal state');
 }
-async function harness(t,{fixture=true,missing=false,failCheap=false,unknown=false,mutateTask,mutateCatalog,beforeRefresh,p7_options={},mutatePrepared,afterCreate,policyBody=policyText,originalR0='SYNTHETIC-floor'}={}){
+async function harness(t,{fixture=true,missing=false,failCheap=false,unknown=false,mutateTask,mutateCatalog,beforeRefresh,p7_options={},mutatePrepared,afterCreate,policyBody=policyText,originalR0='SYNTHETIC-floor',referenceModel='SYNTHETIC-reference',succession=null}={}){
  const parent=realpathSync(mkdtempSync(join(tmpdir(),'os1-calibrated-admission-'))),stateDir=join(parent,'core'),evidenceDir=join(parent,'evidence');mkdirSync(stateDir,{mode:0o700});mkdirSync(evidenceDir,{mode:0o700});
  let runtime;
  t.after(async()=>{await runtime?.close();rmSync(parent,{recursive:true,force:true});});
  const q=request(stateDir,policyBody),tickets=[],at=Date.now();let cat,packet,predictor=null,catalogCalls=0;
- packet=writeCalibratedRouteFixture({stateDir:evidenceDir,now_ms:at,three_configs:true,p7_options,policy_text:policyBody,prepareRecords:metadata=>{
-   cat=catalog(q,[metadata.referenceConfig,metadata.routedConfig,metadata.baselineConfig],at,originalR0);const record=prepared(q,cat,metadata);mutatePrepared?.(record,metadata);return [record];
+ packet=writeCalibratedRouteFixture({stateDir:evidenceDir,now_ms:at,three_configs:true,p7_options,policy_text:policyBody,referenceModel,prepareRecords:metadata=>{
+   cat=catalog(q,[metadata.referenceConfig,metadata.routedConfig,metadata.baselineConfig],at,originalR0,succession);const record=prepared(q,cat,metadata);mutatePrepared?.(record,metadata);return [record];
  }});
  predictor=missing?null:createCalibratedRoutePredictor({evidence:packet.capability});
  if(mutateTask){
@@ -255,4 +257,21 @@ test('large source-bound policy body is retained byte-exact while the same Core 
  const s=h.runtime._load(h.q.task_id);assert.equal(s.plan_provenance,'host_calibrated_original_v1');assert.equal(s.task.policy.text,policyBody);
  assert.equal(s.task.policy_sha256,H(policyBody));assert.equal(h.tickets[0].policy_sha256,H(policyBody));
  assert.equal(h.tickets[0].instruction,h.q.request);assert.equal(h.tickets[0].original_request,h.q.request);
+});
+// Release 3c fix G1 (REVIEW-FIX1 S1, decisions 26-27, 33): the token marks a stand-in execution. A host-calibrated
+// route whose ladder reference is the active R9 stand-in runs its cheap pick without the token; a failed cheap answer
+// escalates to the stand-in, which carries it. Dormant: no token.
+test('R9: a host-calibrated route reaches the active stand-in only by escalation, which names it (fix G1)',async t=>{
+ const succession=[{pool:'openai_codex',outgoing:'gpt-6-astra',successor:'gpt-6.2-astra',reason:'delisted'}];
+ const token='reference_served_by_gpt_6_2_astra_bar_gpt_6_astra';
+ const h=await harness(t,{referenceModel:'gpt-6.2-astra',succession});assert.equal(h.result.state,'completed',h.result.error);
+ assert.deepEqual(h.tickets.map(x=>x.candidate_id),['SYNTHETIC-routed']);
+ const s=h.runtime._load(h.q.task_id);assert.equal(s.plan_provenance,'host_calibrated_original_v1');assert.equal(s.children[0].ladder.reference_candidate_id,'gpt-6_2-astra');
+ const reason=s.children[0].routing_decision.reason;
+ assert.ok(reason.startsWith('host_calibrated_original_v1;')&&!reason.includes('reference_served_by_'),reason.slice(0,120));
+ const escalated=await harness(t,{referenceModel:'gpt-6.2-astra',succession,failCheap:true});assert.equal(escalated.result.state,'completed',escalated.result.error);
+ assert.deepEqual(escalated.tickets.map(x=>x.candidate_id),['SYNTHETIC-routed','gpt-6_2-astra']);
+ assert.ok(escalated.runtime._load(escalated.q.task_id).children[0].routing_decision.reason.startsWith(token+';'));
+ // The same rows with the default reference (no succession) never carry the token.
+ const dormant=await harness(t);assert.ok(!dormant.runtime._load(dormant.q.task_id).children[0].routing_decision.reason.includes('reference_served_by_'));
 });

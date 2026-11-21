@@ -1404,3 +1404,49 @@ test('R9: an escalation to the stand-in keeps the reference_served_by token (no 
   assert.notEqual(held.state, 'completed');
   assert.ok(!JSON.stringify(held).includes('reference_served_by_'));
 });
+
+// Release 3c fix round 2, G1 (REVIEW-FIX1 S1) and G8 (decision 29): the other routes that bind the R9 stand-in.
+const R9_SUCCESSION = [{pool: 'openai_codex', outgoing: 'gpt-6-astra', successor: 'gpt-6.2-astra', reason: 'delisted'}];
+const R9_TOKEN = 'reference_served_by_gpt_6_2_astra_bar_gpt_6_astra';
+const R9_CODEX = [['gpt-6.2-astra', ['low', 'medium', 'high', 'xhigh', 'max']], ['gpt-6.1-sol', ['low', 'medium', 'high', 'xhigh', 'max']],
+  ['gpt-6-luna', ['low', 'medium', 'high', 'xhigh', 'max']]];
+test('R9 (fix G1): a safe-subset replan that rebinds the stand-in row names it (no model call)', async t => {
+  const dir = await fixture(t);
+  const request = task(dir, 'Answer one question: R9 replan fixture');
+  const catalog = {...tierCatalog(request, {codex: R9_CODEX, claude: []}), reference_succession: R9_SUCCESSION};
+  const first = catalog.candidates.find(c => c.model === 'gpt-6.1-sol' && c.effort === 'max');
+  const standIn = catalog.candidates.find(c => c.model === 'gpt-6.2-astra' && c.effort === 'max');
+  const tickets = [];
+  const runtime = await createRCCRuntime({stateDir: join(dir, 'state'), catalog: async () => catalog,
+    plan: async ({repair}) => plan(request, [{...unbound('n'), candidate_id: repair ? standIn.id : first.id}]),
+    execute: async ticket => {
+      tickets.push(ticket);
+      if (ticket.candidate_id === first.id) return execution(ticket, {status: 'failed', dispatch_stage: 'not_dispatched',
+        side_effects: 'none', output: null, execution_verified: false, task_verified: false, task_quality: 'failed',
+        native_receipt: '/private/fixture/no-effect-' + ticket.attempt_id, acknowledged_config: null, observed_config: null});
+      return execution(ticket);
+    }, verifyTask: taskVerdict});
+  t.after(async () => { await runtime.close(); });
+  await runtime.submit(request);
+  const done = await wait(runtime, request);
+  assert.equal(done.state, 'completed', done.error);
+  assert.deepEqual(tickets.map(x => x.candidate_id), [first.id, standIn.id]);
+  assert.ok(runtime.events({schema: 1, task_id: request.task_id}).some(event => event.kind === 'safe_subset_replanned'));
+  const decision = done.children[0].routing_decision;
+  assert.equal(decision.model, 'gpt-6.2-astra');
+  assert.ok(decision.reason.startsWith(R9_TOKEN + ';adapter_bound'), decision.reason.slice(0, 120));
+});
+test('R9 (fix G8, decision 29): a node bound by candidate id to the stand-in names it; an exactly named successor runs as itself', () => {
+  const request = task('/private/r9-bound-fixture', 'Answer one question: R9 bound node fixture');
+  const catalog = {...tierCatalog(request, {codex: R9_CODEX, claude: []}), reference_succession: R9_SUCCESSION};
+  const row = model => catalog.candidates.find(c => c.model === model && c.effort === 'max');
+  const reasonOf = (value, id) => resolveRoutePlan(plan(request, [{...unbound('n'), candidate_id: id}]), request, value, Date.now())
+    .decisions.n.reason;
+  assert.equal(reasonOf(catalog, row('gpt-6.2-astra').id), R9_TOKEN + ';adapter_bound');
+  assert.equal(reasonOf(catalog, row('gpt-6.1-sol').id), 'adapter_bound', 'another bound row carries no token');
+  const named = {...catalog, routing_intent_v2: {version: 'r10_joint_selection_v2', allowed_surfaces: [], exact_model: 'gpt-6.2-astra',
+    model_family: null, effort: null, require_native_ceiling: false, quality_target: null, state: 'resolved'}};
+  assert.equal(reasonOf(named, row('gpt-6.2-astra').id), 'adapter_bound', 'an exactly named successor runs as itself');
+  const dormant = tierCatalog(request, {codex: R9_CODEX, claude: []});
+  assert.equal(reasonOf(dormant, row('gpt-6.2-astra').id), 'adapter_bound', 'no field, no stand-in');
+});

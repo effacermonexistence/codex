@@ -141,17 +141,41 @@ public enum ClaudeCLI {
         do { pins = try parsePins(pinsData, pinsDirectory: pinsDirectory) } catch PinError.malformed(let why) {
             return Resolution(primary: nil, secondaries: [], diagnostics: ["claude pins: \(why) (base lookup)"])
         } catch { return Resolution(primary: nil, secondaries: [], diagnostics: ["claude pins: unreadable (base lookup)"]) }
+        return assemble(pins: pins, outcomes: pins.map { check($0, measure: measure) })
+    }
+    /// Fix G3: what happened to one pin in one measurement.
+    public enum PinOutcome: Equatable, Sendable {
+        case verified(Binary)
+        /// Its own verification failed now (the reason).
+        case failed(String)
+        /// Not measured: still in its own retry backoff (the reason and retry time).
+        case skipped(String)
+    }
+    /// One pin, in fix F4's order: stops at the first failure, so a file whose
+    /// path, hash or signature does not verify is never run.
+    public static func check(_ pin: Pin, measure: Measurer) -> PinOutcome {
+        if let why = measure.skip(pin.path) { return .skipped(why) }
+        guard measure.pathAllowed(pin.path) else { return .failed("path outside OS-1's cli/claude folder") }
+        guard let hash = measure.sha256(pin.path) else { return .failed("file missing") }
+        guard hash == pin.sha256 else { return .failed("sha256 mismatch") }
+        guard measure.signatureVerified(pin.path) else { return .failed("signature or Team ID not verified") }
+        guard measure.version(pin.path) == pin.version else { return .failed("version not verified") }
+        return .verified(Binary(path: pin.path, version: pin.version, sha256: pin.sha256, primary: pin.primary))
+    }
+    /// B8 from per-pin outcomes: without a verified primary no secondary runs;
+    /// a secondary that verified is then named as unused, never as failed (G3).
+    public static func assemble(pins: [Pin], outcomes: [PinOutcome]) -> Resolution {
         var verified: [Binary] = [], diagnostics: [String] = []
-        for pin in pins {
-            if let why = measure.skip(pin.path) { diagnostics.append("claude pin \(pin.version): \(why)"); continue }
-            guard measure.pathAllowed(pin.path) else { diagnostics.append("claude pin \(pin.version): path outside OS-1's cli/claude folder"); continue }
-            guard let hash = measure.sha256(pin.path) else { diagnostics.append("claude pin \(pin.version): file missing"); continue }
-            guard hash == pin.sha256 else { diagnostics.append("claude pin \(pin.version): sha256 mismatch"); continue }
-            guard measure.signatureVerified(pin.path) else { diagnostics.append("claude pin \(pin.version): signature or Team ID not verified"); continue }
-            guard measure.version(pin.path) == pin.version else { diagnostics.append("claude pin \(pin.version): version not verified"); continue }
-            verified.append(Binary(path: pin.path, version: pin.version, sha256: pin.sha256, primary: pin.primary))
+        for (pin, outcome) in zip(pins, outcomes) {
+            switch outcome {
+            case .verified(let binary): verified.append(binary)
+            case .failed(let why), .skipped(let why): diagnostics.append("claude pin \(pin.version): \(why)")
+            }
         }
         guard let primary = verified.first(where: \.primary) else {
+            for binary in verified where !binary.primary {
+                diagnostics.append("claude pin \(binary.version): verified; unused until the primary verifies")
+            }
             diagnostics.append("claude pins: primary not verified (base lookup)")
             return Resolution(primary: nil, secondaries: [], diagnostics: diagnostics)
         }
@@ -334,6 +358,21 @@ public enum ClaudeCLI {
     /// the session's CLI version is the lookup's current version
     /// (`lookupVersion`, nil = unknown: resumed, as before); a session the
     /// base lookup recorded resumes on a pinned binary of the same version.
+    /// Fix G5 (REVIEW-FIX1 N3): the base lookup's binary one dispatch needs,
+    /// read at most once: for the resume decision on the early row and for
+    /// the dispatched (re-read) row whenever that row has no pinned binary.
+    public struct DispatchLookup {
+        private let read: () -> Binary?
+        private var value: Binary??
+        public init(read: @escaping () -> Binary?) { self.read = read }
+        /// The lookup binary for a row of `binary` (nil: a base-lookup row); nil for a pinned row.
+        public mutating func binary(forRow binary: Binary?) -> Binary? {
+            guard binary == nil else { return nil }
+            if value == nil { value = .some(read()) }
+            return value ?? nil
+        }
+    }
+
     public static func mayResume(sessionBinary: Binary?, rowBinary: Binary?, lookupVersion: String? = nil) -> Bool {
         guard let rowBinary else {
             guard let sessionBinary, let lookupVersion else { return true }
@@ -397,4 +436,48 @@ public enum ClaudeCLI {
         }
         return record
     }
+}
+
+/// Process-local, short-lived: the native Claude inventory probed for this
+/// run. Never persisted, never shared across runs; an entry is used only for
+/// its own workspace. Release 3c fix G6 (REVIEW-FIX1 N4): one entry per
+/// workspace (at most `maximumEntries`, the oldest dropped), so the dispatch's
+/// probe in its execution workspace no longer evicts the run's own entry and
+/// the escalation fallback finds the raw list under either key. Moved here
+/// from the OS1 target so it is fixture-tested.
+public final class ClaudeInventoryCache: @unchecked Sendable {
+    public static let shared = ClaudeInventoryCache()
+    public static let maximumEntries = 4
+    public init() {}
+    private struct Entry { let at: Date; let models: [ClaudeNativeRow]; let primaryListed: [String]? }
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:] // guarded by lock
+    private var order: [String] = [] // guarded by lock; oldest first
+    public func models(workspace: String, maxAge: TimeInterval, now: Date = Date()) -> [ClaudeNativeRow]? {
+        fresh(workspace: workspace, maxAge: maxAge, now: now)?.models
+    }
+    /// Fix F13 (decision 23): the same probe's verified primary pin's raw
+    /// listed ids (`ClaudeCLI.listedIDs`), under the same freshness rule; nil
+    /// without a verified primary or when its list is unknown.
+    public func primaryListed(workspace: String, maxAge: TimeInterval, now: Date = Date()) -> [String]? {
+        fresh(workspace: workspace, maxAge: maxAge, now: now)?.primaryListed
+    }
+    /// Fix G6: the first of `workspaces` with a fresh entry gives the list (its nil included).
+    public func primaryListed(workspaces: [String], maxAge: TimeInterval, now: Date = Date()) -> [String]? {
+        for workspace in workspaces { if let entry = fresh(workspace: workspace, maxAge: maxAge, now: now) { return entry.primaryListed } }
+        return nil
+    }
+    private func fresh(workspace: String, maxAge: TimeInterval, now: Date) -> Entry? {
+        lock.lock(); defer { lock.unlock() }
+        guard let entry = entries[workspace], maxAge > 0,
+              now.timeIntervalSince(entry.at) >= 0, now.timeIntervalSince(entry.at) <= maxAge else { return nil }
+        return entry
+    }
+    public func store(_ models: [ClaudeNativeRow], workspace: String, at: Date = Date(), primaryListed: [String]? = nil) {
+        lock.lock(); defer { lock.unlock() }
+        entries[workspace] = Entry(at: at, models: models, primaryListed: primaryListed)
+        order.removeAll { $0 == workspace }; order.append(workspace)
+        while order.count > Self.maximumEntries { entries[order.removeFirst()] = nil }
+    }
+    public func clear() { lock.lock(); entries = [:]; order = []; lock.unlock() }
 }

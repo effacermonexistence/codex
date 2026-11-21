@@ -13,15 +13,16 @@
 // sha256 (and the expected one, if given), then the code signature against the
 // anchored requirement (Apple anchor, leaf OU = Team ID Q6L2SF6YDW: `codesign
 // --verify --strict [--deep] -R=...`, nothing read from text), and only then
-// `--version`, run with the auto-updater off (fix F6: DISABLE_AUTOUPDATER=1).
+// `--version`, run with the auto-updater off (fix F6: DISABLE_AUTOUPDATER=1) and an empty temporary config
+// directory of its own (fix G9, decision 31: CLAUDE_CONFIG_DIR, never the owner's ~/.claude), removed afterwards.
 // The pins file is written only when every pin verifies; an existing pinned
 // copy of the same version is kept when it is byte-identical, else the run
 // stops. --dest is resolved to an absolute path; the App only accepts pins
 // inside its own cli/claude folder, which is the default.
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, chmodSync} from 'node:fs';
-import {homedir} from 'node:os';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, chmodSync} from 'node:fs';
+import {homedir, tmpdir} from 'node:os';
 import {basename, join, resolve} from 'node:path';
 
 export const TEAM_ID = 'Q6L2SF6YDW';
@@ -59,9 +60,15 @@ export function verify(path, version, expected, run = execFileSync, hash = sha25
   const bundle = path.includes('.app/Contents/MacOS/') ? path.slice(0, path.indexOf('.app/') + 4) : null;
   try { run('/usr/bin/codesign', ['--verify', '--strict', ...(bundle ? ['--deep'] : []), '-R=' + REQUIREMENT, bundle ?? path], {encoding: 'utf8'}); }
   catch { throw Error(`${version}: the code signature does not satisfy ${REQUIREMENT}`); }
-  // Fix F6: a pinned copy never updates itself, not even while it is verified.
-  const reported = String(run(path, ['--version'], {encoding: 'utf8', timeout: 20_000,
-    env: {PATH: '/usr/bin:/bin', HOME: homedir(), DISABLE_AUTOUPDATER: '1'}})).trim();
+  // Fix F6: a pinned copy never updates itself, not even while it is verified. Fix G9: it reads no config but an
+  // empty one of its own.
+  const configDir = mkdtempSync(join(tmpdir(), 'os1-pin-version-'));
+  let reported;
+  try {
+    chmodSync(configDir, 0o700);
+    reported = String(run(path, ['--version'], {encoding: 'utf8', timeout: 20_000,
+      env: {PATH: '/usr/bin:/bin', HOME: homedir(), DISABLE_AUTOUPDATER: '1', CLAUDE_CONFIG_DIR: configDir}})).trim();
+  } finally { rmSync(configDir, {recursive: true, force: true}); }
   if (!reported.startsWith(version + ' ') && reported !== version) throw Error(`${version}: --version reported ${reported}`);
   return sha;
 }

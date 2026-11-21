@@ -1,0 +1,286 @@
+import Foundation
+import CryptoKit
+import Darwin
+
+/// Release 3c fix round 2 (FIX-BRIEF-3C-2 G2-G4, G9, G11; REVIEW-FIX1 S2-S4,
+/// N1, N9): every state transition of the pinned Claude CLI verification, with
+/// the file system and every process run injected, so each rule is
+/// fixture-tested. `ClaudeCLIHost` (the OS1 target) only wires real I/O here.
+///
+/// The rules: a measurement is published under a stamp (the pins file's bytes
+/// and each pinned file's lstat stamp) and reused while the stamp is unchanged
+/// and no pin's retry backoff has passed (F3, G11). While one caller measures,
+/// another never waits: it reuses the published measurement of the same files
+/// only, else the base lookup (F3, G4). Each pin is measured in fix F4's order
+/// (resolved path inside the pins folder, sha256, anchored signature, and only
+/// then `--version`), a pin whose stamp matches its verified entry is not
+/// measured again, a pin in its own backoff is skipped, and every pin keeps its
+/// own outcome (G3): a pin that verified is never recorded failed because
+/// another pin failed or was skipped. B8 is unchanged: without a verified
+/// primary no secondary runs.
+public enum ClaudePinVerifier {
+    // MARK: persisted state (`cli/claude/verify-state.json`, schema 1, unchanged from fix round 1)
+
+    /// A fully verified pin, reused while its file's stamp is unchanged.
+    public struct Verified: Codable, Equatable, Sendable {
+        public let stamp: String
+        public let sha256: String
+        public let version: String
+        public init(stamp: String, sha256: String, version: String) { self.stamp = stamp; self.sha256 = sha256; self.version = version }
+    }
+    /// A pin's own failed verification and its retry backoff (fix F3).
+    public struct Failure: Codable, Equatable, Sendable {
+        public let stamp: String
+        public let failures: Int
+        public let retryAt: Date
+        public let reason: String
+        public init(stamp: String, failures: Int, retryAt: Date, reason: String) {
+            self.stamp = stamp; self.failures = failures; self.retryAt = retryAt; self.reason = reason
+        }
+    }
+    public struct State: Codable, Equatable, Sendable {
+        public var schema = 1
+        public var verified: [String: Verified] = [:]
+        public var failed: [String: Failure] = [:]
+        public init() {}
+    }
+
+    /// Retry backoff after the n-th consecutive failure of the same file: 60 s doubling, at most 1 h.
+    public static func retryDelay(failures: Int) -> TimeInterval { min(3_600, 60 * pow(2, Double(max(0, min(failures, 16) - 1)))) }
+
+    /// What measuring reads and runs (fix F4 order, all injected).
+    public struct IO {
+        /// The file's own (device, inode, size, mtime, ctime) stamp; nil unless a regular file.
+        public var stamp: (String) -> String?
+        /// The resolved path lies inside the pins folder (`pathInside`).
+        public var pathAllowed: (String) -> Bool
+        public var sha256: (String) -> String?
+        /// The anchored code requirement (`codesign --verify -R`); never runs the file.
+        public var signatureVerified: (String) -> Bool
+        /// Runs the file's `--version`: asked only after its hash and signature verified.
+        public var version: (String) -> String?
+        public init(stamp: @escaping (String) -> String?, pathAllowed: @escaping (String) -> Bool,
+                    sha256: @escaping (String) -> String?, signatureVerified: @escaping (String) -> Bool,
+                    version: @escaping (String) -> String?) {
+            self.stamp = stamp; self.pathAllowed = pathAllowed; self.sha256 = sha256
+            self.signatureVerified = signatureVerified; self.version = version
+        }
+    }
+
+    /// The key a measurement is published under: the pins file's bytes and each
+    /// pinned file's stamp. A replaced, touched or removed file, or an edited
+    /// pins file, is a new key.
+    public static func stamp(pinsData: Data, pinsDirectory: String, fileStamp: (String) -> String?) -> String {
+        let pins = (try? ClaudeCLI.parsePins(pinsData, pinsDirectory: pinsDirectory)) ?? []
+        return RCCRuntimeContract.digest(pinsData) + "|" + pins.map { fileStamp($0.path) ?? "missing" }.joined(separator: "|")
+    }
+
+    // MARK: F3 / G4 / G11 — reuse, measure, or the base lookup
+
+    /// What one caller does with the published measurement.
+    public enum Step: Equatable, Sendable { case reuse, measure, baseLookup }
+    /// Reuse the published measurement while its stamp is the current one and
+    /// no pin's backoff has passed (G11: a long-lived process re-measures after
+    /// the retry time); else measure, unless another caller is measuring: then
+    /// never wait (F3) and reuse only a measurement of the same files, else the
+    /// base lookup (G4: a replaced file is never run before its hash is compared).
+    public static func step(publishedStamp: String?, validUntil: Date?, stamp: String, measuring: Bool, now: Date) -> Step {
+        let same = publishedStamp == stamp
+        if same, validUntil.map({ now < $0 }) ?? true { return .reuse }
+        guard measuring else { return .measure }
+        return same ? .reuse : .baseLookup
+    }
+    /// The resolution a caller gets while another caller verifies changed pins
+    /// (G11: also written to `status.json` while a measurement does real work).
+    public static let inProgress = ClaudeCLI.Resolution(primary: nil, secondaries: [],
+        diagnostics: ["claude pins: verification in progress (base lookup)"])
+
+    // MARK: F3 / F4 / G3 — one measurement
+
+    public struct Measurement: Equatable {
+        public let resolution: ClaudeCLI.Resolution
+        public let state: State
+        /// Fix G11: the earliest retry time of a pin in its backoff (failed now
+        /// or skipped); the measurement is not reused after it. Nil: reused
+        /// until the stamp changes.
+        public let validUntil: Date?
+    }
+
+    /// Whether `pin` is still in its own retry backoff (same file, retry time ahead).
+    static func backoff(_ pin: ClaudeCLI.Pin, state: State, stamp: String?, now: Date) -> Failure? {
+        guard let failure = state.failed[pin.path], failure.stamp == stamp, failure.retryAt > now else { return nil }
+        return failure
+    }
+    static func reusable(_ pin: ClaudeCLI.Pin, state: State, stamp: String?) -> Verified? {
+        guard let entry = state.verified[pin.path], entry.stamp == stamp, entry.sha256 == pin.sha256, entry.version == pin.version else { return nil }
+        return entry
+    }
+
+    /// The versions a measurement must really verify now (hash, signature,
+    /// run): not reusable from a verified entry, not in a backoff. Empty: the
+    /// measurement only reads state (the host then writes no in-progress status).
+    public static func pending(pinsData: Data, pinsDirectory: String, state: State, now: Date, stamp: (String) -> String?) -> [String] {
+        let pins = (try? ClaudeCLI.parsePins(pinsData, pinsDirectory: pinsDirectory)) ?? []
+        return pins.filter { pin in
+            // A missing file costs nothing to measure; only a file on disk is hashed, checked and run.
+            guard let current = stamp(pin.path) else { return false }
+            return backoff(pin, state: state, stamp: current, now: now) == nil && reusable(pin, state: state, stamp: current) == nil
+        }.map(\.version)
+    }
+
+    public static func measure(pinsData: Data, pinsDirectory: String, state previous: State, now: Date, io: IO) -> Measurement {
+        var state = previous
+        guard let pins = try? ClaudeCLI.parsePins(pinsData, pinsDirectory: pinsDirectory) else {
+            // A malformed file pins nothing: no entry is kept, nothing is measured.
+            return Measurement(resolution: ClaudeCLI.resolve(pinsData: pinsData, pinsDirectory: pinsDirectory, measure: refusing),
+                               state: State(), validUntil: nil)
+        }
+        var outcomes: [ClaudeCLI.PinOutcome] = []
+        for pin in pins {
+            let current = io.stamp(pin.path)
+            if let failure = backoff(pin, state: state, stamp: current, now: now) {
+                outcomes.append(.skipped("\(failure.reason); retried after \(ISO8601DateFormatter().string(from: failure.retryAt))"))
+                continue
+            }
+            // A verified entry of the same file stands for its hash, signature and version (no re-measure).
+            let entry = reusable(pin, state: state, stamp: current)
+            let outcome = ClaudeCLI.check(pin, measure: ClaudeCLI.Measurer(pathAllowed: io.pathAllowed,
+                sha256: { entry?.sha256 ?? io.sha256($0) },
+                signatureVerified: { entry != nil || io.signatureVerified($0) },
+                version: { entry?.version ?? io.version($0) }))
+            outcomes.append(outcome)
+            let key = current ?? "missing"
+            switch outcome {
+            case .verified:
+                state.verified[pin.path] = Verified(stamp: key, sha256: pin.sha256, version: pin.version)
+                state.failed[pin.path] = nil
+            case .failed(let reason):
+                // G3: only this pin's own failure; another pin keeps its entry.
+                let failures = (state.failed[pin.path].map { $0.stamp == key ? $0.failures : 0 } ?? 0) + 1
+                state.failed[pin.path] = Failure(stamp: key, failures: failures,
+                    retryAt: now.addingTimeInterval(retryDelay(failures: failures)), reason: reason)
+                state.verified[pin.path] = nil
+            case .skipped: break
+            }
+        }
+        for path in Set(state.verified.keys).union(state.failed.keys) where !pins.contains(where: { $0.path == path }) {
+            state.verified[path] = nil; state.failed[path] = nil
+        }
+        let waiting = zip(pins, outcomes).compactMap { pin, outcome -> Date? in
+            if case .verified = outcome { return nil }
+            return state.failed[pin.path]?.retryAt
+        }
+        return Measurement(resolution: ClaudeCLI.assemble(pins: pins, outcomes: outcomes), state: state, validUntil: waiting.min())
+    }
+    /// The measurer for "no pins": nothing is allowed, read or run.
+    public static var refusing: ClaudeCLI.Measurer {
+        ClaudeCLI.Measurer(pathAllowed: { _ in false }, sha256: { _ in nil }, signatureVerified: { _ in false }, version: { _ in nil })
+    }
+
+    // MARK: F4 — the resolved path
+
+    /// Fix F4: the path lies inside the pins folder lexically, names a regular
+    /// file (not a symlink), and its resolved path lies inside the folder's
+    /// resolved path (no symlink in or below the folder escapes it).
+    public static func pathInside(_ path: String, directory: String,
+                                  isRegularFile: (String) -> Bool = ClaudePinVerifier.isRegularFile,
+                                  realPath: (String) -> String? = ClaudePinVerifier.realPath) -> Bool {
+        guard ClaudeCLI.pinPathInside(path, directory: directory), isRegularFile(path),
+              let real = realPath(path), let folder = realPath(directory) else { return false }
+        return real.hasPrefix(folder + "/")
+    }
+
+    // MARK: F6 / G9 — environments
+
+    /// Fix F6: a launch of a binary inside OS-1's `cli/claude` folder carries
+    /// `DISABLE_AUTOUPDATER=1` (a pinned copy never updates itself); the owner's
+    /// own lookup is launched exactly as the base build launched it.
+    public static func launchEnvironment(executable: String, base: [String: String], pinsDirectory: String) -> [String: String] {
+        ClaudeCLI.pinPathInside(executable, directory: pinsDirectory)
+            ? base.merging(["DISABLE_AUTOUPDATER": "1"]) { _, pinned in pinned } : base
+    }
+    /// Fix G9 (decision 31): every `--version` run of a Claude CLI copy (a pin
+    /// being verified, the base lookup's version) runs with the auto-updater off
+    /// and OS-1's own empty config directory, never the owner's `~/.claude`.
+    public static func versionEnvironment(versionHome: String) -> [String: String] {
+        ["DISABLE_AUTOUPDATER": "1", "CLAUDE_CONFIG_DIR": versionHome]
+    }
+    /// `cli/claude/version-home`, created 0700 when missing. Nil when it cannot
+    /// be made or is not a real directory (a symlink): then no version run happens.
+    public static func versionHome(pinsDirectory: String) -> String? {
+        let path = (pinsDirectory.hasSuffix("/") ? String(pinsDirectory.dropLast()) : pinsDirectory) + "/version-home"
+        try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var value = stat()
+        guard lstat(path, &value) == 0, (value.st_mode & S_IFMT) == S_IFDIR, value.st_uid == getuid() else { return nil }
+        return path
+    }
+    /// The CLI version a file reports (`<version> (Claude Code)`): its first
+    /// word. `run(path, arguments, environment)` is the process runner.
+    public static func reportedVersion(_ path: String, versionHome: String?,
+                                       run: (String, [String], [String: String]) -> (Int32, Data)?) -> String? {
+        guard let versionHome, let output = run(path, ["--version"], versionEnvironment(versionHome: versionHome)),
+              output.0 == 0 else { return nil }
+        return String(decoding: output.1, as: UTF8.self).split(whereSeparator: { $0 == " " || $0.isNewline }).first
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+    }
+
+    // MARK: F7 — the base lookup's version (no pins)
+
+    public static func isVersion(_ text: String) -> Bool {
+        text.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil && !text.contains(where: \.isNewline)
+    }
+    /// The installer's version-named file (`~/.local/share/claude/versions/2.1.290`): its name.
+    public static func versionFromName(_ path: String) -> String? {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        return isVersion(name) ? name : nil
+    }
+    /// `cli/claude/lookup-version.json`.
+    public struct LookupVersion: Codable, Equatable, Sendable {
+        public let path: String
+        public let size: Int64
+        public let mtime: Double
+        public let version: String
+        public init(path: String, size: Int64, mtime: Double, version: String) {
+            self.path = path; self.size = size; self.mtime = mtime; self.version = version
+        }
+    }
+    /// Fix F7: the base lookup's CLI version, cached by resolved path, size and
+    /// mtime: a matching record is reused (nothing runs); else the version-named
+    /// file names it; else `run` (its `--version`). Not dotted numbers: nil.
+    /// `store` is the record to write (nil when the cached one was reused).
+    public static func lookupVersion(path: String, size: Int64, mtime: Double, cached: LookupVersion?,
+                                     run: () -> String?) -> (version: String, store: LookupVersion?)? {
+        if let cached, cached.path == path, cached.size == size, cached.mtime == mtime, isVersion(cached.version) {
+            return (cached.version, nil)
+        }
+        guard let version = versionFromName(path) ?? run(), isVersion(version) else { return nil }
+        return (version, LookupVersion(path: path, size: size, mtime: mtime, version: version))
+    }
+
+    // MARK: real file access (default I/O)
+
+    /// (device, inode, size, mtime, ctime) of the file itself (lstat): a copy
+    /// with a forged mtime still changes inode or ctime. Nil unless a regular file.
+    public static func fileStamp(_ path: String) -> String? {
+        var value = stat()
+        guard lstat(path, &value) == 0, (value.st_mode & S_IFMT) == S_IFREG else { return nil }
+        return "\(value.st_dev):\(value.st_ino):\(value.st_size):\(value.st_mtimespec.tv_sec).\(value.st_mtimespec.tv_nsec):" +
+            "\(value.st_ctimespec.tv_sec).\(value.st_ctimespec.tv_nsec)"
+    }
+    public static func isRegularFile(_ path: String) -> Bool {
+        var value = stat()
+        return lstat(path, &value) == 0 && (value.st_mode & S_IFMT) == S_IFREG
+    }
+    public static func realPath(_ path: String) -> String? {
+        guard let resolved = Darwin.realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+    public static func hashFile(_ path: String) -> String? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try? handle.read(upToCount: 4 << 20), !chunk.isEmpty { hasher.update(data: chunk) }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}

@@ -201,34 +201,7 @@ struct ClaudeModelCapability: Codable, Equatable {
     }
 }
 
-/// Process-local, short-lived: the native Claude inventory probed for this
-/// run. Never persisted, never shared across runs or workspaces.
-final class ClaudeInventoryCache: @unchecked Sendable {
-    static let shared = ClaudeInventoryCache()
-    private let lock = NSLock()
-    private var entry: (workspace: String, at: Date, models: [NativeClaudeModel], primaryListed: [String]?)?
-    func models(workspace: String, maxAge: TimeInterval, now: Date = Date()) -> [NativeClaudeModel]? {
-        fresh(workspace: workspace, maxAge: maxAge, now: now)?.models
-    }
-    /// Fix F13 (decision 23): the same probe's verified primary pin's raw
-    /// listed ids (`ClaudeCLI.listedIDs`), under the same freshness rule; nil
-    /// without a verified primary or when its list is unknown.
-    func primaryListed(workspace: String, maxAge: TimeInterval, now: Date = Date()) -> [String]? {
-        fresh(workspace: workspace, maxAge: maxAge, now: now)?.primaryListed
-    }
-    private func fresh(workspace: String, maxAge: TimeInterval, now: Date)
-        -> (workspace: String, at: Date, models: [NativeClaudeModel], primaryListed: [String]?)? {
-        lock.lock(); defer { lock.unlock() }
-        guard let entry, entry.workspace == workspace, maxAge > 0,
-              now.timeIntervalSince(entry.at) >= 0, now.timeIntervalSince(entry.at) <= maxAge else { return nil }
-        return entry
-    }
-    func store(_ models: [NativeClaudeModel], workspace: String, at: Date = Date(), primaryListed: [String]? = nil) {
-        lock.lock(); defer { lock.unlock() }
-        entry = (workspace, at, models, primaryListed)
-    }
-    func clear() { lock.lock(); entry = nil; lock.unlock() }
-}
+// The per-run Claude inventory cache (`ClaudeInventoryCache`) lives in OS1Context (fix G6).
 
 /// Release 3c: the row type lives in OS1Context (`ClaudeNativeRow`) so the
 /// alias guard and the two-binary union are fixture-tested there; a row now

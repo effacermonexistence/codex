@@ -2679,6 +2679,11 @@ public enum RCCRuntimeContract {
     }
     public static func decodeRequest(_ data: Data) throws -> Request { let x = try decode(Request.self, data: data, shape: requestShape); try validate(x); return x }
     public static func decodeCatalog(_ data: Data, request: Request? = nil) throws -> Catalog {
+        // Fix G7 (REVIEW-FIX1 N5): the size and duplicate-key gates run on the
+        // bytes as received; dropping a malformed field re-serializes, which
+        // would otherwise collapse a duplicate key elsewhere into one value.
+        guard !data.isEmpty && data.count <= maximumWireBytes else { throw Rejection.oversized }
+        var scanner = DuplicateKeyScanner(bytes: Array(data)); try scanner.scan()
         var x = try decode(Catalog.self, data: droppingMalformedReferenceSuccession(data), shape: catalogShape)
         // Fix F14 (decision 25): an invalid reference_succession never rejects
         // a catalog: it is dropped with a diagnostic (R9 dormant), as Core does.

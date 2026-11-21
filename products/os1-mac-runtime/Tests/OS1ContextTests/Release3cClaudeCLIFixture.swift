@@ -179,6 +179,210 @@ func runRelease3cClaudeCLIFixtures() throws {
               "F3: a pin in its retry backoff is skipped with its reason")
     backoff = [:]
 
+    // Fix G2-G4, G11 (REVIEW-FIX1 S2-S4, N1): ClaudePinVerifier, the state machine ClaudeCLIHost only wires.
+    // In-memory files: stamp, sha256, signature, version; every hash, signature check and run is logged.
+    let t0 = ISO8601DateFormatter().date(from: "2026-11-18T03:00:00Z")!
+    var files: [String: (stamp: String, sha: String, signed: Bool, version: String)] = [
+        p290.path: ("s290-1", p290.sha256, true, "2.1.290"), s325.path: ("s325-1", s325.sha256, true, "2.1.325")]
+    var ioCalls: [String] = []
+    func pinIO() -> ClaudePinVerifier.IO {
+        ClaudePinVerifier.IO(stamp: { files[$0]?.stamp },
+                             pathAllowed: { ClaudeCLI.pinPathInside($0, directory: "/pins") && files[$0] != nil },
+                             sha256: { ioCalls.append("sha " + $0); return files[$0]?.sha },
+                             signatureVerified: { ioCalls.append("sig " + $0); return files[$0]?.signed ?? false },
+                             version: { ioCalls.append("run " + $0); return files[$0]?.version })
+    }
+    func measured(_ path: String) -> [String] { ["sha", "sig", "run"].map { $0 + " " + path } }
+    let bothPins = pins([pin290, pin325])
+    func verify(_ state: ClaudePinVerifier.State, at: Date, _ data: Data? = nil) -> ClaudePinVerifier.Measurement {
+        ioCalls = []
+        return ClaudePinVerifier.measure(pinsData: data ?? bothPins, pinsDirectory: "/pins", state: state, now: at, io: pinIO())
+    }
+    var pinState = ClaudePinVerifier.State()
+    var measurement = verify(pinState, at: t0)
+    try check(measurement.resolution.primary == p290 && measurement.resolution.secondaries == [s325] && measurement.validUntil == nil &&
+              Set(measurement.state.verified.keys) == [p290.path, s325.path] && measurement.state.failed.isEmpty &&
+              ioCalls == measured(p290.path) + measured(s325.path), "G2: both pins measured once each in F4 order, both recorded")
+    pinState = measurement.state
+    measurement = verify(pinState, at: t0.addingTimeInterval(10))
+    try check(measurement.resolution.primary == p290 && measurement.resolution.secondaries == [s325] && ioCalls.isEmpty,
+              "F3: an unchanged file is reused from its verified entry: nothing hashed, checked or run")
+    // The primary is replaced by a different file: only it fails; the verified secondary is neither failed, backed off nor blamed.
+    files[p290.path] = ("s290-2", String(repeating: "d", count: 64), true, "2.1.290")
+    measurement = verify(pinState, at: t0.addingTimeInterval(20))
+    try check(measurement.resolution.fallback && measurement.resolution.secondaries.isEmpty, "B8: no verified primary, no secondary")
+    try check(measurement.state.verified[s325.path] != nil && measurement.state.failed[s325.path] == nil &&
+              measurement.state.verified[p290.path] == nil && measurement.state.failed[p290.path]?.failures == 1 &&
+              measurement.state.failed[p290.path]?.retryAt == t0.addingTimeInterval(80),
+              "G3: only the pin that failed is recorded failed, with its own 60 s backoff")
+    try check(measurement.resolution.diagnostics == ["claude pin 2.1.290: sha256 mismatch",
+                                                     "claude pin 2.1.325: verified; unused until the primary verifies",
+                                                     "claude pins: primary not verified (base lookup)"],
+              "G3: status.json / os1 doctor never blame the secondary: \(measurement.resolution.diagnostics)")
+    try check(ioCalls == ["sha " + p290.path], "F4: the replaced primary is hashed and never run; the secondary is not re-measured")
+    try check(measurement.validUntil == t0.addingTimeInterval(80), "G11: the measurement is valid until the primary's retry time")
+    pinState = measurement.state
+    measurement = verify(pinState, at: t0.addingTimeInterval(30))
+    try check(ioCalls.isEmpty && measurement.resolution.fallback && measurement.state.failed[p290.path]?.failures == 1 &&
+              measurement.state.verified[s325.path] != nil && measurement.validUntil == t0.addingTimeInterval(80) &&
+              measurement.resolution.diagnostics.first?.hasPrefix("claude pin 2.1.290: sha256 mismatch; retried after ") == true &&
+              !measurement.resolution.diagnostics.contains { $0.hasPrefix("claude pin 2.1.325:") && !$0.hasSuffix("unused until the primary verifies") },
+              "F3: in its backoff the primary is skipped, not measured; the secondary stays verified and unblamed")
+    measurement = verify(pinState, at: t0.addingTimeInterval(81))
+    try check(ioCalls == ["sha " + p290.path] && measurement.state.failed[p290.path]?.failures == 2 &&
+              measurement.state.failed[p290.path]?.retryAt == t0.addingTimeInterval(81 + 120), "F3: after its backoff the same bad file is measured again; 120 s")
+    pinState = measurement.state
+    // The primary is restored: it verifies, and the secondary is usable at once from its verified entry.
+    files[p290.path] = ("s290-3", p290.sha256, true, "2.1.290")
+    measurement = verify(pinState, at: t0.addingTimeInterval(90))
+    try check(measurement.resolution.primary == p290 && measurement.resolution.secondaries == [s325] && measurement.resolution.diagnostics.isEmpty &&
+              measurement.state.failed.isEmpty && measurement.validUntil == nil && ioCalls == measured(p290.path),
+              "G3: a recovered primary makes the verified secondary usable at once (no re-measure)")
+    pinState = measurement.state
+    // A secondary replaced by a bad file fails alone; the primary keeps its entry.
+    files[s325.path] = ("s325-2", s325.sha256, false, "2.1.325")
+    measurement = verify(pinState, at: t0.addingTimeInterval(100))
+    try check(measurement.resolution.primary == p290 && measurement.resolution.secondaries.isEmpty && measurement.state.verified[p290.path] != nil &&
+              measurement.state.failed[s325.path]?.failures == 1 && !ioCalls.contains("run " + s325.path),
+              "G3: a failed secondary never costs the primary its entry; an unsigned file is never run")
+    files[s325.path] = ("s325-1", s325.sha256, true, "2.1.325")
+    measurement = verify(measurement.state, at: t0.addingTimeInterval(110), pins([pin290]))
+    try check(measurement.state.verified.keys.sorted() == [p290.path] && measurement.state.failed.isEmpty, "entries of paths no longer pinned are dropped")
+    try check(ClaudePinVerifier.measure(pinsData: Data("{".utf8), pinsDirectory: "/pins", state: pinState, now: t0, io: pinIO()).state ==
+              ClaudePinVerifier.State(), "a malformed pins file keeps no entry")
+    try check([1, 2, 3, 6, 7, 40].map(ClaudePinVerifier.retryDelay) == [60, 120, 240, 1_920, 3_600, 3_600], "F3: 60 s doubling, at most 1 h")
+    // F3 / G4 / G11: reuse, measure, or the base lookup.
+    try check(ClaudePinVerifier.step(publishedStamp: "a", validUntil: nil, stamp: "a", measuring: false, now: t0) == .reuse &&
+              ClaudePinVerifier.step(publishedStamp: "a", validUntil: nil, stamp: "b", measuring: false, now: t0) == .measure &&
+              ClaudePinVerifier.step(publishedStamp: nil, validUntil: nil, stamp: "a", measuring: false, now: t0) == .measure,
+              "F3: a measurement is reused only for the same pins file and files")
+    try check(ClaudePinVerifier.step(publishedStamp: "a", validUntil: nil, stamp: "b", measuring: true, now: t0) == .baseLookup &&
+              ClaudePinVerifier.step(publishedStamp: nil, validUntil: nil, stamp: "b", measuring: true, now: t0) == .baseLookup &&
+              ClaudePinVerifier.step(publishedStamp: "b", validUntil: t0.addingTimeInterval(-1), stamp: "b", measuring: true, now: t0) == .reuse &&
+              ClaudePinVerifier.inProgress.primary == nil && ClaudePinVerifier.inProgress.secondaries.isEmpty,
+              "G4: while another caller measures, changed files get the base lookup (never run before their hash), the same files the published one")
+    try check(ClaudePinVerifier.step(publishedStamp: "a", validUntil: t0.addingTimeInterval(60), stamp: "a", measuring: false, now: t0.addingTimeInterval(59)) == .reuse &&
+              ClaudePinVerifier.step(publishedStamp: "a", validUntil: t0.addingTimeInterval(60), stamp: "a", measuring: false, now: t0.addingTimeInterval(60)) == .measure,
+              "G11: a long-lived process measures again once a pin's backoff has passed")
+    let stampBefore = ClaudePinVerifier.stamp(pinsData: bothPins, pinsDirectory: "/pins", fileStamp: { files[$0]?.stamp })
+    files[s325.path] = ("s325-touched", s325.sha256, true, "2.1.325")
+    try check(stampBefore != ClaudePinVerifier.stamp(pinsData: bothPins, pinsDirectory: "/pins", fileStamp: { files[$0]?.stamp }) &&
+              stampBefore != ClaudePinVerifier.stamp(pinsData: pins([pin290]), pinsDirectory: "/pins", fileStamp: { files[$0]?.stamp }),
+              "F3: a touched file or an edited pins file is a new stamp")
+    try check(ClaudePinVerifier.pending(pinsData: bothPins, pinsDirectory: "/pins", state: pinState, now: t0, stamp: { files[$0]?.stamp }) == ["2.1.325"] &&
+              ClaudePinVerifier.pending(pinsData: bothPins, pinsDirectory: "/pins", state: ClaudePinVerifier.State(), now: t0,
+                                        stamp: { $0 == p290.path ? nil : files[$0]?.stamp }) == ["2.1.325"],
+              "G11: 'in progress' is written only when a file on disk must really be verified")
+    files[s325.path] = ("s325-1", s325.sha256, true, "2.1.325")
+
+    // F4 (G2): the resolved-path rule on a real folder: a regular file inside, no symlink, no symlinked folder escaping.
+    let fsRoot = FileManager.default.temporaryDirectory.appendingPathComponent("os1-3c-pins-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: fsRoot) }
+    let pinsFolder = fsRoot.appendingPathComponent("cli/claude").path, outsideFolder = fsRoot.appendingPathComponent("outside").path
+    try FileManager.default.createDirectory(atPath: pinsFolder + "/2.1.290", withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(atPath: outsideFolder, withIntermediateDirectories: true)
+    try Data("pinned".utf8).write(to: URL(fileURLWithPath: pinsFolder + "/2.1.290/claude"))
+    try Data("other".utf8).write(to: URL(fileURLWithPath: outsideFolder + "/claude"))
+    try FileManager.default.createSymbolicLink(atPath: pinsFolder + "/2.1.290/alias", withDestinationPath: pinsFolder + "/2.1.290/claude")
+    try FileManager.default.createSymbolicLink(atPath: pinsFolder + "/2.1.290/link", withDestinationPath: outsideFolder + "/claude")
+    try FileManager.default.createSymbolicLink(atPath: pinsFolder + "/escape", withDestinationPath: outsideFolder)
+    try check(ClaudePinVerifier.pathInside(pinsFolder + "/2.1.290/claude", directory: pinsFolder), "F4: a regular file inside the folder")
+    try check(!ClaudePinVerifier.pathInside(pinsFolder + "/2.1.290/alias", directory: pinsFolder) &&
+              !ClaudePinVerifier.pathInside(pinsFolder + "/2.1.290/link", directory: pinsFolder),
+              "F4: a symlink is never a pinned file, also when it points inside")
+    try check(!ClaudePinVerifier.pathInside(pinsFolder + "/escape/claude", directory: pinsFolder), "F4: a symlinked folder cannot escape the pins folder")
+    try check(!ClaudePinVerifier.pathInside(pinsFolder + "/2.1.290/missing", directory: pinsFolder) &&
+              !ClaudePinVerifier.pathInside(outsideFolder + "/claude", directory: pinsFolder), "F4: a missing file, a file outside")
+    try check(ClaudePinVerifier.fileStamp(pinsFolder + "/2.1.290/claude") != nil && ClaudePinVerifier.fileStamp(pinsFolder + "/2.1.290/alias") == nil &&
+              ClaudePinVerifier.hashFile(pinsFolder + "/2.1.290/claude") == RCCRuntimeContract.digest(Data("pinned".utf8)),
+              "the stamp is the file's own (lstat, regular files only); sha256 of the bytes")
+
+    // F6 (G2): the launch environment of a pinned path; G9: every --version run's environment.
+    try check(ClaudePinVerifier.launchEnvironment(executable: "/pins/2.1.290/claude", base: ["CLAUDE_CONFIG_DIR": "/acct", "DISABLE_AUTOUPDATER": "0"],
+                                                  pinsDirectory: "/pins") == ["CLAUDE_CONFIG_DIR": "/acct", "DISABLE_AUTOUPDATER": "1"] &&
+              ClaudePinVerifier.launchEnvironment(executable: "/Users/someone/.local/bin/claude", base: ["CLAUDE_CONFIG_DIR": "/acct"],
+                                                  pinsDirectory: "/pins") == ["CLAUDE_CONFIG_DIR": "/acct"],
+              "F6: a pinned copy runs with its auto-updater off; the owner's lookup exactly as before")
+    var versionRuns: [(String, [String], [String: String])] = []
+    let reportedVersion = ClaudePinVerifier.reportedVersion("/pins/2.1.290/claude", versionHome: "/pins/version-home") { path, arguments, environment in
+        versionRuns.append((path, arguments, environment)); return (0, Data("2.1.290 (Claude Code)\n".utf8)) }
+    try check(reportedVersion == "2.1.290" && versionRuns.count == 1 && versionRuns[0].1 == ["--version"] &&
+              versionRuns[0].2 == ["DISABLE_AUTOUPDATER": "1", "CLAUDE_CONFIG_DIR": "/pins/version-home"],
+              "G9: a --version run carries OS-1's own config directory and the auto-updater off")
+    try check(ClaudePinVerifier.reportedVersion("/pins/2.1.290/claude", versionHome: nil) { _, _, _ in
+                  versionRuns.append(("", [], [:])); return (0, Data("2.1.290".utf8)) } == nil && versionRuns.count == 1,
+              "G9: without OS-1's version home nothing runs")
+    let versionHome = ClaudePinVerifier.versionHome(pinsDirectory: pinsFolder)
+    let homeMode = versionHome.flatMap { try? FileManager.default.attributesOfItem(atPath: $0)[.posixPermissions] as? Int }
+    try check(versionHome == pinsFolder + "/version-home" && homeMode == 0o700 &&
+              (try? FileManager.default.contentsOfDirectory(atPath: pinsFolder + "/version-home"))?.isEmpty == true,
+              "G9: the version home is an empty 0700 directory inside OS-1's folder")
+    try FileManager.default.createDirectory(atPath: fsRoot.path + "/other-pins", withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(atPath: fsRoot.path + "/other-pins/version-home", withDestinationPath: outsideFolder)
+    try check(ClaudePinVerifier.versionHome(pinsDirectory: fsRoot.path + "/other-pins") == nil, "G9: a symlinked version home is refused")
+
+    // F7 (G2): version from the installer's file name, and the lookup-version cache decision.
+    try check(ClaudePinVerifier.versionFromName("/Users/someone/.local/share/claude/versions/2.1.290") == "2.1.290" &&
+              ClaudePinVerifier.versionFromName("/opt/homebrew/bin/claude") == nil && ClaudePinVerifier.versionFromName("/x/2.1") == nil,
+              "F7: the version-named file names its version")
+    var lookupRuns = 0
+    let lookupRecord = ClaudePinVerifier.LookupVersion(path: "/x/claude", size: 10, mtime: 5, version: "2.1.300")
+    let lookupHit = ClaudePinVerifier.lookupVersion(path: "/x/claude", size: 10, mtime: 5, cached: lookupRecord) { lookupRuns += 1; return "2.1.999" }
+    try check(lookupHit?.version == "2.1.300" && lookupHit?.store == nil && lookupRuns == 0, "F7: a matching record is reused; nothing runs")
+    let lookupMoved = ClaudePinVerifier.lookupVersion(path: "/x/claude", size: 11, mtime: 5, cached: lookupRecord) { lookupRuns += 1; return "2.1.310" }
+    try check(lookupMoved?.version == "2.1.310" && lookupMoved?.store == .init(path: "/x/claude", size: 11, mtime: 5, version: "2.1.310") &&
+              lookupRuns == 1, "F7: another size (or mtime, or path) runs --version and stores the new record")
+    let lookupNamed = ClaudePinVerifier.lookupVersion(path: "/v/versions/2.1.290", size: 1, mtime: 1, cached: nil) { lookupRuns += 1; return nil }
+    try check(lookupNamed?.version == "2.1.290" && lookupRuns == 1 &&
+              ClaudePinVerifier.lookupVersion(path: "/x/claude", size: 1, mtime: 1, cached: nil) { "unknown" } == nil,
+              "F7: a version-named file is never run; a reported word that is not a version is unknown")
+
+    // F5 / F6 (G2): every account, existence and launch site of a Claude binary, each named (a source check: these
+    // sites start processes, so no fixture runs them). A site that loses its rule, or a new site, fails here.
+    let hostSources = root.appendingPathComponent("Sources/OS1")
+    func hostSource(_ name: String) throws -> String { try String(contentsOf: hostSources.appendingPathComponent(name), encoding: .utf8) }
+    let launchSites: [(file: String, text: String, count: Int)] = [
+        // F5: the verified primary, else the base lookup, at every account, login, status, usage and existence site.
+        ("BackendAccountCommands.swift", #"provider == "claude" ? ClaudeCLIHost.primaryExecutable() : (try? findExecutable(provider))"#, 1),
+        ("BackendAccountCommands.swift", #"(provider == "claude" ? ClaudeCLIHost.primaryExecutable() : nil) ?? findExecutable(provider)"#, 1),
+        ("Fleet.swift", "claudeExecutable: ClaudeCLIHost.primaryExecutable() != nil", 1),
+        ("ModelAvailability.swift", "guard let executable = ClaudeCLIHost.primaryExecutable() else { return (.executableMissing, nil) }", 1),
+        ("ModelAvailability.swift", "guard let executable = ClaudeCLIHost.primaryExecutable() else { return .missing }", 1),
+        ("main.swift", "guard let executable = ClaudeCLIHost.primaryExecutable(),", 1),
+        ("main.swift", #"let claude = try ClaudeCLIHost.primaryExecutable() ?? findExecutable("claude")"#, 2),
+        ("main.swift", "guard let lookedUpClaude = ClaudeCLIHost.primaryExecutable() else {", 1),
+        ("main.swift", #"guard ClaudeCLIHost.primaryExecutable() != nil else { throw OS1Error.message("claude executable missing") }"#, 1),
+        // The two base-lookup sites: a base-lookup row dispatches on the lookup (F3), the fallback inventory probes it.
+        ("main.swift", #"let claude = nativeModel.binary?.path ?? (try? findExecutable("claude")) ?? lookedUpClaude"#, 1),
+        ("ModelAvailability.swift", #"probeClaudeModels(workspace: workspace, executable: try findExecutable("claude"), binary: nil, checkAuth: true)"#, 1),
+        // F6: every launch of a Claude binary carries the pinned-path environment.
+        ("BackendAccountCommands.swift", "environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, environment)", 2),
+        ("ModelAvailability.swift", "environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, environment),", 1),
+        ("ModelAvailability.swift", #"environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, backendAccountEnvironment("claude"))"#, 1),
+        ("ModelAvailability.swift", "environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, accountEnvironment)", 2),
+        ("main.swift", "environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, overrides)", 1),
+        ("main.swift", "environmentOverrides: ClaudeCLIHost.launchEnvironment(claude, environment)", 1),
+        ("main.swift", ".merging(ClaudeCLIHost.launchEnvironment(claude)) { _, pinned in pinned }", 1),
+        ("main.swift", #"ClaudeCLIHost.isPinnedPath(claude) ? "pinned" : """#, 1),
+        ("main.swift", #"[[ "${3:-}" == pinned ]] && export DISABLE_AUTOUPDATER=1"#, 1),
+    ]
+    var siteTotals: [String: Int] = [:]
+    for site in launchSites {
+        let found = try hostSource(site.file).components(separatedBy: site.text).count - 1
+        try check(found == site.count, "F5/F6: \(site.file) has \(found) of \(site.count) × \(site.text)")
+        for token in ["ClaudeCLIHost.primaryExecutable()", "ClaudeCLIHost.launchEnvironment("] where site.text.contains(token) {
+            siteTotals[token, default: 0] += site.count
+        }
+    }
+    for token in ["ClaudeCLIHost.primaryExecutable()", "ClaudeCLIHost.launchEnvironment("] {
+        let all = try ["BackendAccountCommands.swift", "Fleet.swift", "ModelAvailability.swift", "main.swift"]
+            .map { try hostSource($0).components(separatedBy: token).count - 1 }.reduce(0, +)
+        try check(all == siteTotals[token], "F5/F6: every \(token) site is named (\(all) found, \(siteTotals[token] ?? 0) named)")
+    }
+    let unpinnedLookups = try ["BackendAccountCommands.swift", "Fleet.swift", "ModelAvailability.swift", "main.swift"]
+        .map { try hostSource($0).components(separatedBy: #"findExecutable("claude")"#).count - 1 }
+    try check(unpinnedLookups == [0, 0, 1, 3], "F5: the base lookup appears only as the named fallbacks: \(unpinnedLookups)")
+
     // B4: resume across binaries.
     let moved = ClaudeCLI.Binary(path: "/elsewhere/claude", version: "2.1.290", sha256: p290.sha256, primary: true)
     try check(!ClaudeCLI.mayResume(sessionBinary: p290, rowBinary: s325) && !ClaudeCLI.mayResume(sessionBinary: s325, rowBinary: p290),
@@ -199,6 +403,38 @@ func runRelease3cClaudeCLIFixtures() throws {
               "F7: a base-lookup session resumes on a pinned binary of the same version only")
     let decodedLegacy = try JSONDecoder().decode(ClaudeCLI.Binary.self, from: Data(#"{"path":"/pins/2.1.290/claude","version":"2.1.290","sha256":"\#(p290.sha256)","primary":true}"#.utf8))
     try check(decodedLegacy == p290 && decodedLegacy.lookup == nil, "a pre-F7 session record decodes unchanged")
+    // Fix G5 (REVIEW-FIX1 N3): the early row was pinned, the re-read row is the base lookup's (the inventory changed in
+    // between): the lookup is read for the dispatched row, so the resume check sees its version and the new session
+    // records it; read at most once.
+    let lookup330 = ClaudeCLI.Binary(path: "/Users/someone/.local/share/claude/versions/2.1.330", version: "2.1.330", sha256: "",
+                                     primary: false, lookup: true)
+    var lookupReads = 0
+    var dispatchLookup = ClaudeCLI.DispatchLookup(read: { lookupReads += 1; return lookup330 })
+    try check(dispatchLookup.binary(forRow: p290) == nil && lookupReads == 0, "G5: a pinned early row reads no lookup")
+    try check(dispatchLookup.binary(forRow: nil) == lookup330 &&
+              !ClaudeCLI.mayResume(sessionBinary: lookup290, rowBinary: nil, lookupVersion: dispatchLookup.binary(forRow: nil)?.version) &&
+              lookupReads == 1, "G5: the re-read base-lookup row gets the lookup's version (no resume across versions), read once")
+    var earlyLookup = ClaudeCLI.DispatchLookup(read: { lookupReads += 1; return lookup330 })
+    try check(earlyLookup.binary(forRow: nil) == lookup330 && earlyLookup.binary(forRow: p290) == nil &&
+              earlyLookup.binary(forRow: nil) == lookup330 && lookupReads == 2, "G5: a base-lookup early row reads it once for both")
+    // Fix G6 (REVIEW-FIX1 N4): the catalog probe (canonical workspace) and the dispatch probe (execution workspace)
+    // differ; the escalation fallback still finds the raw primary list.
+    let inventory = ClaudeInventoryCache(), probedAt = Date(timeIntervalSince1970: 1_790_000_000)
+    inventory.store(primaryRows, workspace: "/project", at: probedAt, primaryListed: ["claude-opus-5-5", "claude-fable-5-2"])
+    inventory.store(primaryRows, workspace: "/source-answer", at: probedAt.addingTimeInterval(5), primaryListed: ["claude-fable-5-2"])
+    let later = probedAt.addingTimeInterval(30)
+    try check(inventory.primaryListed(workspace: "/project", maxAge: 600, now: later) == ["claude-opus-5-5", "claude-fable-5-2"] &&
+              inventory.primaryListed(workspace: "/source-answer", maxAge: 600, now: later) == ["claude-fable-5-2"],
+              "G6: a dispatch probe in another workspace keeps the run's own entry")
+    try check(inventory.primaryListed(workspaces: ["/source-answer", "/project"], maxAge: 600, now: later) == ["claude-fable-5-2"] &&
+              inventory.primaryListed(workspaces: ["/elsewhere", "/project"], maxAge: 600, now: later) == ["claude-opus-5-5", "claude-fable-5-2"] &&
+              inventory.primaryListed(workspaces: ["/elsewhere"], maxAge: 600, now: later) == nil &&
+              inventory.models(workspace: "/elsewhere", maxAge: 600, now: later) == nil &&
+              inventory.primaryListed(workspace: "/project", maxAge: 600, now: probedAt.addingTimeInterval(601)) == nil,
+              "G6: first fresh workspace wins; never another workspace's entry; freshness unchanged")
+    for index in 0..<ClaudeInventoryCache.maximumEntries { inventory.store([], workspace: "/w\(index)", at: later) }
+    try check(inventory.models(workspace: "/project", maxAge: 600, now: later) == nil &&
+              inventory.models(workspace: "/w0", maxAge: 600, now: later) == [], "G6: at most \(ClaudeInventoryCache.maximumEntries) entries, oldest dropped")
 
     // B5: reported ids, substitution, record-only identity.
     try check(ClaudeCLI.reportedModels(["modelUsage": [String: Any]()]) == nil && ClaudeCLI.reportedModels([:]) == nil, "empty usage is unknown")
@@ -290,6 +526,38 @@ func runRelease3cClaudeCLIFixtures() throws {
     try check(ClaudeQuotaBackoff.quotaGroup(model: "fable") == "fable" && ClaudeQuotaBackoff.quotaGroup(model: "claude-fable-5-2[1m]") == "fable" &&
               ClaudeQuotaBackoff.quotaGroup(model: "claude-haiku-5-5") == "standard" && ClaudeQuotaBackoff.quotaGroup(model: "sonnet") == "standard",
               "F2: quota groups (routing-law-policy model_groups.anthropic_shared)")
+    // Fix G10 (REVIEW-FIX1 N7): when model limits alone empty the catalog, a group receipt's stated reset is named
+    // (both languages); a family limited only by a per-model receipt keeps the hourly recheck note.
+    let pacific = TimeZone(identifier: "America/Los_Angeles")!
+    let healthDir = FileManager.default.temporaryDirectory.appendingPathComponent("os1-3c-health-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: healthDir) }
+    let standardReset = ClaudeQuotaBackoff.statedReset(in: "You've hit your weekly limit · resets Nov 23 at 9am (America/Los_Angeles)", now: now)!
+    try ClaudeQuotaBackoff.record(group: "fable", account: mine, resetsAt: reset!, directory: healthDir, now: now)
+    let fableOnly = ClaudeQuotaBackoff.limitedOnlyDetail(account: mine, directory: healthDir, now: hour, timeZone: pacific)
+    try check(fableOnly?.english == "No runnable Claude model under model limits (fable) · recovery time stated by the CLI: fable Nov 22, 16:00 PST" &&
+              fableOnly?.korean.hasPrefix("모델별 한도(fable)로 실행 가능한 Claude 모델 없음 · CLI가 알린 복구 시각: fable 11월 22일 16:00") == true &&
+              fableOnly?.korean.contains("1시간") == false,
+              "G10: a group receipt names its stated reset: \(fableOnly.map { "\($0)" } ?? "nil")")
+    try ClaudeQuotaBackoff.record(group: "standard", account: mine, resetsAt: standardReset, directory: healthDir, now: now)
+    let both = ClaudeQuotaBackoff.limitedOnlyDetail(account: mine, directory: healthDir, now: hour, timeZone: pacific)
+    try check(both?.english == "No runnable Claude model under model limits (fable, haiku, opus, sonnet) · recovery time stated by the CLI: " +
+                "fable Nov 22, 16:00 PST; haiku, opus, sonnet Nov 23, 09:00 PST" &&
+              both?.korean.contains("haiku, opus, sonnet 11월 23일 09:00") == true,
+              "G10: both groups, each with its own stated reset: \(both.map { "\($0)" } ?? "nil")")
+    try check(ClaudeQuotaBackoff.limitedOnlyDetail(account: other, directory: healthDir, now: hour, timeZone: pacific) == nil,
+              "G10: another account's receipts name nothing here")
+    let modelOnlyDir = healthDir.appendingPathComponent("model-only")
+    try ClaudeQuotaBackoff.record(model: "opus", directory: modelOnlyDir, now: now)
+    let modelOnly = ClaudeQuotaBackoff.limitedOnlyDetail(account: mine, directory: modelOnlyDir, now: now.addingTimeInterval(60), timeZone: pacific)
+    try check(modelOnly?.korean == "모델별 한도(opus)로 실행 가능한 Claude 모델 없음 · 1시간 재확인, 실제 복구 시각은 미확인" &&
+              modelOnly?.english == "No runnable Claude model under model limits (opus) · rechecking in 1 hour; actual recovery time unconfirmed",
+              "G10: a per-model receipt alone keeps the previous wording exactly")
+    try ClaudeQuotaBackoff.record(group: "fable", account: mine, resetsAt: reset!, directory: modelOnlyDir, now: now)
+    let mixed = ClaudeQuotaBackoff.limitedOnlyDetail(account: mine, directory: modelOnlyDir, now: now.addingTimeInterval(60), timeZone: pacific)
+    try check(mixed?.english == "No runnable Claude model under model limits (fable, opus) · recovery time stated by the CLI: fable Nov 22, 16:00 PST" +
+                " · opus: rechecking in 1 hour; actual recovery time unconfirmed" &&
+              mixed?.korean.hasSuffix(" · opus: 1시간 재확인, 실제 복구 시각은 미확인") == true,
+              "G10: a stated reset and a per-model receipt side by side: \(mixed.map { "\($0)" } ?? "nil")")
 
     // Fix F11: the minimum CLI version per model (code.claude.com model-config, 2026-11-17).
     try check(ClaudeCLI.versionAtLeast("2.1.325", "2.1.321") && !ClaudeCLI.versionAtLeast("2.1.290", "2.1.321") &&

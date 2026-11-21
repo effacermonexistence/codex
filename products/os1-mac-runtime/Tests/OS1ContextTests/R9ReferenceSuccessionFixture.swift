@@ -171,6 +171,24 @@ func runR9ReferenceSuccessionFixtures() throws {
     try check(keptRow != nil && keptRow?.referenceSuccession == nil &&
               keptRow?.candidates.contains { $0.model == "claude-fable-5-1" && $0.quotaPool.rawValue == "anthropic_shared" } == true,
               "F14: a field beside a row of the outgoing id is dropped; the reference row stays")
+    // Fix G7 (REVIEW-FIX1 N5): the duplicate-key gate runs on the bytes as received, before a malformed field is dropped
+    // (dropping it re-serializes, which would collapse a duplicate key elsewhere into one value).
+    var malformed = flipWire; malformed["reference_succession"] = "delisted"
+    let malformedText = String(decoding: try JSONSerialization.data(withJSONObject: malformed, options: [.sortedKeys]), as: UTF8.self)
+    try check((try? C.decodeCatalog(Data(malformedText.utf8))) != nil, "G7: the malformed field alone is still dropped, not a rejection")
+    func duplicating(_ text: String, _ needle: String) -> Data? {
+        guard let range = text.range(of: needle) else { return nil }
+        return Data(text.replacingCharacters(in: range, with: needle + "," + needle).utf8)
+    }
+    for (label, needle) in [("a candidate's model key", "\"model\":\"claude-fable-5-2\""),
+                            ("the field's own key", "\"reference_succession\":\"delisted\"")] {
+        let bytes = duplicating(malformedText, needle)
+        try check(bytes != nil, "G7: the fixture catalog carries \(label)")
+        var rejection: Error?
+        do { _ = try C.decodeCatalog(bytes ?? Data()) } catch { rejection = error }
+        try check((rejection as? C.Rejection) == .unsupportedField,
+                  "G7: a duplicate key (\(label)) beside a malformed field is rejected: \(rejection.map { "\($0)" } ?? "accepted")")
+    }
     // The family word alone binds the successor while succession is active; the exact ids bind exactly.
     let flipFable = try B.build(input(fableWord, claude: flipRows, primary: defaultHome290))
     try check(flipFable.intent.modelFamily == "fable" && !models(flipFable).isEmpty && models(flipFable).allSatisfy { $0 == "claude-fable-5-2" },

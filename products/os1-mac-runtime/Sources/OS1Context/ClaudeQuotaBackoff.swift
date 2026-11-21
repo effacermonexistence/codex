@@ -92,6 +92,39 @@ public struct ClaudeQuotaBackoff: Codable, Equatable {
         let grouped = activeGroups(account: account, directory: directory, now: now).flatMap { quotaGroups[$0] ?? [] }
         return Array(Set(activeModels(directory: directory, now: now) + grouped)).sorted()
     }
+    /// Fix G10 (REVIEW-FIX1 N7): the health detail, Korean and English, when
+    /// model limits alone emptied the Claude catalog. The families of the
+    /// account's backed-off groups name the reset the CLI stated for that
+    /// group; families limited only by a per-model receipt (which states no
+    /// reset) keep the hourly recheck note. Nil when no family is limited.
+    public static func limitedOnlyDetail(account: String? = nil, directory: URL = defaultDirectory, now: Date = Date(),
+                                         timeZone: TimeZone = .current) -> (korean: String, english: String)? {
+        let account = account ?? BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id
+        let families = limitedFamilies(account: account, directory: directory, now: now)
+        guard !families.isEmpty else { return nil }
+        var korean = "모델별 한도(\(families.joined(separator: ", ")))로 실행 가능한 Claude 모델 없음"
+        var english = "No runnable Claude model under model limits (\(families.joined(separator: ", ")))"
+        var stated: [(korean: String, english: String)] = [], named = Set<String>()
+        for group in quotaGroups.keys.sorted() {
+            guard let reset = active(group: group, account: account, directory: directory, now: now)?.resetsAt else { continue }
+            let names = (quotaGroups[group] ?? []).filter(families.contains).joined(separator: ", ")
+            guard !names.isEmpty else { continue }
+            named.formUnion(quotaGroups[group] ?? [])
+            stated.append(("\(names) \(BackendHealth.describe(reset, korean: true, timeZone: timeZone))",
+                           "\(names) \(BackendHealth.describe(reset, korean: false, timeZone: timeZone))"))
+        }
+        if !stated.isEmpty {
+            korean += " · CLI가 알린 복구 시각: " + stated.map(\.korean).joined(separator: "; ")
+            english += " · recovery time stated by the CLI: " + stated.map(\.english).joined(separator: "; ")
+        }
+        let unstated = families.filter { !named.contains($0) }.joined(separator: ", ")
+        if !unstated.isEmpty {
+            let prefix = stated.isEmpty ? "" : unstated + ": "
+            korean += " · \(prefix)1시간 재확인, 실제 복구 시각은 미확인"
+            english += " · \(prefix)rechecking in 1 hour; actual recovery time unconfirmed"
+        }
+        return (korean, english)
+    }
     /// B6: the reset time a Claude limit sentence states, as the CLI prints it:
     /// "resets Nov 22 at 4pm (America/Los_Angeles)", "resets 7pm (…)",
     /// "resets 4:30pm (…)". The next such instant after `now` in that time

@@ -493,9 +493,14 @@ public struct BackendHealth: Codable, Equatable, Sendable {
     // MARK: public wording
 
     public static func describe(_ date: Date) -> String {
+        describe(date, korean: OS1Localization.interfaceLanguage == "ko")
+    }
+    /// One language's wording of `describe` (fix G10 builds both texts at once).
+    public static func describe(_ date: Date, korean: Bool, timeZone: TimeZone = .current) -> String {
         let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: os1Tr("ko_KR", "en_US"))
-        formatter.dateFormat = os1Tr("M월 d일 HH:mm zzz", "MMM d, HH:mm zzz")
+        formatter.locale = Locale(identifier: korean ? "ko_KR" : "en_US")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = korean ? "M월 d일 HH:mm zzz" : "MMM d, HH:mm zzz"
         return formatter.string(from: date)
     }
 

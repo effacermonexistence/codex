@@ -205,10 +205,9 @@ func observedBackendHealth(claudeCatalog: [ClaudeModelCapability], codexCatalog:
         claude = BackendHealth.Backend(state: .usable,
             detail: modelLimited.isEmpty ? nil : os1Tr("모델별 한도로 \(modelLimited) 제외 · 나머지 Claude 모델 사용 가능",
                                                        "\(modelLimited) excluded by model limits · other Claude models available"))
-    } else if claudeLimitedOnly, !modelLimited.isEmpty {
-        claude = BackendHealth.Backend(state: .quotaExhausted,
-            detail: os1Tr("모델별 한도(\(modelLimited))로 실행 가능한 Claude 모델 없음 · 1시간 재확인, 실제 복구 시각은 미확인",
-                          "No runnable Claude model under model limits (\(modelLimited)) · rechecking in 1 hour; actual recovery time unconfirmed"))
+    } else if claudeLimitedOnly, let detail = ClaudeQuotaBackoff.limitedOnlyDetail(directory: receipts, now: now) {
+        // Fix G10: a group receipt names the reset the CLI stated for it.
+        claude = BackendHealth.Backend(state: .quotaExhausted, detail: os1Tr(detail.korean, detail.english))
     } else {
         switch (authProbe ?? ModelAvailability.claudeAuthProbe)(workspace) {
         case .loggedIn: claude = BackendHealth.Backend(state: .probeFailed, detail: os1Tr("로그인은 유효하지만 사용 가능한 모델 목록을 받지 못함",
@@ -10148,10 +10147,11 @@ private func execute(
             ModelAvailability.nativeClaudeRowAdmits($0, model: model, effort: effort) }
         // Fix F7: without pins the base lookup's version (cached by path, size
         // and mtime) decides; a session made by another CLI version starts fresh.
-        let lookupBinary = earlyRow?.binary == nil ? ClaudeCLIHost.lookupBinary() : nil
+        // Fix G5: read for whichever row has no pin, the dispatched one too.
+        var lookup = ClaudeCLI.DispatchLookup(read: { ClaudeCLIHost.lookupBinary() })
         let crossBinary = previousSessionID != nil &&
             !ClaudeCLI.mayResume(sessionBinary: ClaudeCLIHost.sessionBinary(previousSessionID), rowBinary: earlyRow?.binary,
-                                 lookupVersion: lookupBinary?.version)
+                                 lookupVersion: lookup.binary(forRow: earlyRow?.binary)?.version)
         let contextBudget = try memoryTurn.map { try pagingBudget(manifest: $0, provider: "claude", model: model,
             previousID: previousSessionID, prompt: prompt, instructions: instructions,
             forceFresh: manuallyFresh || sourceOnly || chatLane || crossBinary || previousSessionID == nil || previousMeasured == nil) }
@@ -10221,14 +10221,14 @@ private func execute(
         // inventory changed in between) is refused, never run cross-binary.
         guard !(previousSessionID != nil && !startsNewSession &&
                 !ClaudeCLI.mayResume(sessionBinary: ClaudeCLIHost.sessionBinary(previousSessionID), rowBinary: nativeModel.binary,
-                                     lookupVersion: nativeModel.binary == nil ? lookupBinary?.version : nil)) else {
+                                     lookupVersion: lookup.binary(forRow: nativeModel.binary)?.version)) else {
             throw OS1Error.backendBlocked(.capabilityUnavailable)
         }
         // Fix F3: a row the base lookup listed runs on the base lookup itself
         // (the inventory may have been taken while a pin was being verified).
         let claude = nativeModel.binary?.path ?? (try? findExecutable("claude")) ?? lookedUpClaude
         // Fix F7: a base-lookup session records the lookup's CLI version.
-        ClaudeCLIHost.recordSession(activeSessionID, binary: nativeModel.binary ?? lookupBinary)
+        ClaudeCLIHost.recordSession(activeSessionID, binary: nativeModel.binary ?? lookup.binary(forRow: nil))
         // Live steering: with an owning OS-1 submission, the run reads
         // stream-json user messages from stdin so the owner's corrections
         // join this same session mid-run — Codex parity. Source-only answers
@@ -14930,8 +14930,9 @@ the actual completed work and remaining limits. Do not repeat the prior answer's
                 RoutingLaw.escalationReference(codex: codexCatalog.models.map { ($0.slug, $0.supportedEfforts) },
                                                claude: claudeCatalog.map { ($0.model, $0.supportedEfforts) },
                                                raw: ["codex": codexListedModelIDs,
-                                                     "claude": claudeInventoryDeferred ? nil :
-                                                        ClaudeInventoryCache.shared.primaryListed(workspace: canonicalWorkspace, maxAge: 600)]) : nil
+                                                     // Fix G6: the dispatch stores its probe under the execution workspace.
+                                                     "claude": claudeInventoryDeferred ? nil : ClaudeInventoryCache.shared.primaryListed(
+                                                        workspaces: [observedWorkspace, canonicalWorkspace], maxAge: 600)]) : nil
             let correction = TaskQualityCorrection.decide(contract: witness.contract, receipt: witness.receipt,
                 artifact: witness.artifact, evaluation: taskQuality,
                 boundary: .init(ownerObjective: objectiveRequest, workspace: observedWorkspace, scope: resolvedScope,

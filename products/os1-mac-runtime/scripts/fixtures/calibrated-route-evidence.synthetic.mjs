@@ -20,11 +20,16 @@ function config(model, effort) {
     quota_pool: 'openai_codex', allowed_paths: [],
     configuration_sha256: H(`${model}:${effort}:config`)};
 }
-const referenceConfig = config('SYNTHETIC-reference', 'ultra');
+// Release 3c fix G1: the reference model is a parameter of writeCalibratedRouteFixture
+// (an R9 case names the stand-in); every other caller keeps SYNTHETIC-reference.
+let referenceConfig = config('SYNTHETIC-reference', 'ultra');
+/** The catalog candidate id of a synthetic model (Core ids allow [A-Za-z0-9_-] only; an R9 model id has a dot).
+ * The identity for every SYNTHETIC-* name, so all other fixtures are byte-identical. */
+export const syntheticCandidateID = model => model.replace(/[^A-Za-z0-9_-]/g, '_');
 let routedConfig = config('SYNTHETIC-routed', 'low');
 let epochOffset=0,variantTag='',variantSerial=0,poolOverride=null;
 function arm(c) {
-  return {candidate_id: c.model, configuration_sha256: c.configuration_sha256,
+  return {candidate_id: syntheticCandidateID(c.model), configuration_sha256: c.configuration_sha256,
     config_sha256: digest(c), surface: c.surface, transport: c.transport, account_id: c.account_id,
     model: c.model, effort: c.effort, tools_sha256: digest(c.tools), instructions_sha256: H(`${c.model}:instructions`)};
 }
@@ -40,7 +45,7 @@ function usage(n, total = 0) {
 function outcome(c, rawConfig, n, total, observedAt) {
   const attempt = UUID(n);
   const source = {schema: 1, origin: 'actual_execution', identity: {task_id: c.task_id, node_id: c.node_id,
-    attempt_id: attempt, candidate_id: rawConfig.model, request_sha256: c.request_sha256,
+    attempt_id: attempt, candidate_id: syntheticCandidateID(rawConfig.model), request_sha256: c.request_sha256,
     source_fingerprint: c.source_fingerprint, policy_sha256: policy,
     configuration_sha256: rawConfig.configuration_sha256, quality_contract_sha256: contract},
   provenance: {source_kind: 'core_settled_attempt', source_sha256: H(`receipt:${n}`), host_validated: true,
@@ -74,7 +79,7 @@ function build(specs, {proofMode = 'candidate_goldblind', rights = 'cleared', li
     template_sha256: H(`${prefix}-template-${i}`), project_sha256: H(`${prefix}-project-${i}`)}));
   const card = {schema: 1, id: `SYNTHETIC-${prefix}`, source_commit: 'a'.repeat(40), frozen_at_ms: frozenAt,
     proof_mode: proofMode, policy_sha256: policy, quality_contract_sha256: contract,
-    reference_policy_sha256: H('reference-policy'), candidate_pool_sha256: poolOverride??candidatePoolFingerprint([{id:referenceConfig.model,config:referenceConfig},{id:routedConfig.model,config:routedConfig}]),
+    reference_policy_sha256: H('reference-policy'), candidate_pool_sha256: poolOverride??candidatePoolFingerprint([{id:syntheticCandidateID(referenceConfig.model),config:referenceConfig},{id:syntheticCandidateID(routedConfig.model),config:routedConfig}]),
     feature_schema_version: 'host_preoutcome_counts_v1', arms: {reference: arm(referenceConfig), routed: arm(routedConfig)},
     case_manifest, calibration: calibrated ? {status: 'externally_verified', artifact_sha256: H('calibration-artifact'), frozen_at_ms: calibrationFreeze??(1500+epochOffset)} :
       {status: 'unmeasured', artifact_sha256: null, frozen_at_ms: null},
@@ -110,7 +115,7 @@ function build(specs, {proofMode = 'candidate_goldblind', rights = 'cleared', li
 }
 
 export function syntheticInput({n = 6, trainCases = n, calibrationCases = n, trainSuccess = true, calSuccess = true, calMatch = true, calReferenceSuccess = calSuccess, policyOverrides = {}, invalidCalibrationSettlement = false, calibrationCaptureOffset = 50, skipFitLock = false, now_ms=2300, variant='', routedModel='SYNTHETIC-routed', routedEffort='low', poolConfigs=null, routedTokens=20, policy_text=null} = {}) {
-  epochOffset=now_ms-2300;variantTag=variant;variantSerial=variant?1:0;routedConfig=config(routedModel,routedEffort);poolOverride=poolConfigs?candidatePoolFingerprint(poolConfigs.map(c=>({id:c.model,config:c}))):null;
+  epochOffset=now_ms-2300;variantTag=variant;variantSerial=variant?1:0;routedConfig=config(routedModel,routedEffort);poolOverride=poolConfigs?candidatePoolFingerprint(poolConfigs.map(c=>({id:syntheticCandidateID(c.model),config:c}))):null;
   blobs.clear();policy=policy_text===null?H('policy'):blob(policy_text);
   const train = build(Array.from({length:trainCases}, (_,i) => ({split:'development', ref:true, route:Array.isArray(trainSuccess)?trainSuccess[i]:trainSuccess,routeTokens:routedTokens})),
     {proofMode:'internal_dev', prefix:'train', frozenAt:1000+epochOffset});
@@ -187,7 +192,11 @@ import {join,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {loadHostCalibratedRouteRegistration,loadCalibratedRouteEvidence,readCalibratedRouteEvidence} from '../../Resources/openclaw-os1-bridge/calibrated-route-evidence.mjs';
 import {RESOURCE_COMPONENTS} from '../../Resources/openclaw-os1-bridge/joint-route-selector.mjs';
-export function writeCalibratedRouteFixture({stateDir,now_ms=Date.now(),prepareRecords=()=>[],three_configs=false,p7_options={},policy_text=null}={}) {
+export function writeCalibratedRouteFixture(options={}) {
+  const saved=referenceConfig;referenceConfig=config(options.referenceModel??'SYNTHETIC-reference','ultra');
+  try { return writeFixture(options); } finally { referenceConfig=saved; }
+}
+function writeFixture({stateDir,now_ms=Date.now(),prepareRecords=()=>[],three_configs=false,p7_options={},policy_text=null}={}) {
   mkdirSync(stateDir,{recursive:true,mode:0o700});chmodSync(stateDir,0o700);stateDir=realpathSync(stateDir);
   const pool=[referenceConfig,config('SYNTHETIC-routed','low'),...(three_configs?[config('SYNTHETIC-floor','low')]:[])];
   const x=syntheticInput({...p7_options,policy_text,now_ms,poolConfigs:pool,policyOverrides:{valid_until_ms:now_ms+3600000,...p7_options.policyOverrides}});
@@ -242,7 +251,7 @@ export function writeCalibratedRouteFixture({stateDir,now_ms=Date.now(),prepareR
   // Construct new original SYNTHETIC heldout cards, not relabelled real data.
   const p8={schema:1,evidence:[],execution_windows:[],case_bindings:[],sources:[]};
   for(let index=0;index<(three_configs?2:1);index++){
-    variantTag=`heldout-${index}-`;variantSerial=10+index;routedConfig=pool[index+1];poolOverride=candidatePoolFingerprint(pool.map(c=>({id:c.model,config:c})));
+    variantTag=`heldout-${index}-`;variantSerial=10+index;routedConfig=pool[index+1];poolOverride=candidatePoolFingerprint(pool.map(c=>({id:syntheticCandidateID(c.model),config:c})));
     const e=build(Array.from({length:2},()=>({split:'heldout',ref:true,route:true})),{prefix:'case',frozenAt:now_ms-500,calibrated:true,calibrationFreeze:now_ms-80,lockOffset:460,settlementOffset:450});
     e.run_card.calibration.artifact_sha256=assessed.artifact_sha256;e.run_card_sha256=digest(e.run_card);
     for(const row of e.results){const l=row.final_lock;l.final_lock_sha256=digest({run_card_sha256:e.run_card_sha256,case_id:row.case_id,choice:l.choice,adoption_reason:l.adoption_reason,chosen_outcome_id:l.chosen_outcome_id,chosen_artifact_sha256:l.chosen_artifact_sha256,locked_at_ms:l.locked_at_ms});row.grade.final_lock_sha256=l.final_lock_sha256;
@@ -253,7 +262,7 @@ export function writeCalibratedRouteFixture({stateDir,now_ms=Date.now(),prepareR
   for(const s of blobs.values())all.set(s.sha256,s);p8.sources=[...all.values()];
   const native=new Map();for(const s of x.samples)for(const h of Object.values(s.native_harness))native.set(h.config_sha256,h);
   const quality_reference=JSON.parse(all.get(x.policy.reference_descriptor_sha256).utf8),features=x.samples[0].projection.features;
-  const bindings={rcc_source_sha256:x.samples[0].regime.rcc_source_sha256,policy_sha256:x.samples[0].regime.policy_sha256,environment_sha256:x.samples[0].regime.environment_sha256,verifier_sha256:x.samples[0].regime.verifier_sha256,reference_descriptor_sha256:x.policy.reference_descriptor_sha256,candidate_pool_sha256:candidatePoolFingerprint(pool.map(c=>({id:c.model,config:c}))),coverage_discriminator_sha256:H('coverage-discriminator'),projection_instructions_sha256:x.samples[0].projection.task.instructions_sha256,workload_class:features.semantic_family_id,feature_schema_version:x.policy.feature_schema_version,scope:'read_only',native_harnesses:[...native.values()].sort((a,b)=>a.config_sha256.localeCompare(b.config_sha256))};
+  const bindings={rcc_source_sha256:x.samples[0].regime.rcc_source_sha256,policy_sha256:x.samples[0].regime.policy_sha256,environment_sha256:x.samples[0].regime.environment_sha256,verifier_sha256:x.samples[0].regime.verifier_sha256,reference_descriptor_sha256:x.policy.reference_descriptor_sha256,candidate_pool_sha256:candidatePoolFingerprint(pool.map(c=>({id:syntheticCandidateID(c.model),config:c}))),coverage_discriminator_sha256:H('coverage-discriminator'),projection_instructions_sha256:x.samples[0].projection.task.instructions_sha256,workload_class:features.semantic_family_id,feature_schema_version:x.policy.feature_schema_version,scope:'read_only',native_harnesses:[...native.values()].sort((a,b)=>a.config_sha256.localeCompare(b.config_sha256))};
   const projection_policy={point:'training_mle_v1',lower:'minimum_training_point_and_calibration_bound_v1',coverage_policy_sha256:H('frozen-coverage-policy'),uncertainty_policy_sha256:H('frozen-uncertainty-policy'),ood_policy_sha256:H('frozen-ood-policy')};
   const encode=v=>Buffer.from(stableJSON(v)),resourcesSHA=createHash('sha256').update(encode(packet)).digest('hex');
   const resource_partitions=[];
