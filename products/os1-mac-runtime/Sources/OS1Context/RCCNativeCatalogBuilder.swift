@@ -285,6 +285,33 @@ public enum RCCNativeCatalogBuilder {
         public var explicitRouteIntents: [RoutingIntent]? = nil
         /// Build 407 admission facts (see `admissionFacts`); nil before 407.
         public var admission: AdmissionFacts? = nil
+        /// R9: each pool's stated reference succession (catalog
+        /// `reference_succession`); empty while R9 is dormant.
+        public var referenceSuccession: [RoutingLaw.Succession] = []
+    }
+
+    /// R9 (17a): the active reference successions of this build, keyed by
+    /// provider (`RoutingLaw.succession`). The quota state that holds R9 is
+    /// the provider's: an exhausted or cooled model (Codex), an account or
+    /// family cooldown (Claude), or a profile whose observed quota is zero.
+    public static func successions(_ input: Input, ceiling: (String, String) -> String?) -> [String: RoutingLaw.Succession] {
+        var out: [String: RoutingLaw.Succession] = [:]
+        for provider in ["codex", "claude"] {
+            let names = provider == "codex" ? input.codexModels.map(\.slug) : input.claudeModels.map(\.model)
+            let quota = provider == "codex" ? input.codexQuota : input.claudeQuota
+            let account = input.accountIDs[provider] ?? ""
+            let quotaZero = input.profiles.contains { $0.provider == provider &&
+                quota?.estimate(accountID: account, model: $0.model, now: input.now)?.remainingPercent == 0 }
+            let held = quotaZero || (provider == "codex"
+                ? !input.codexQuotaExhaustedModels.isEmpty || !input.codexQuotaBackoffModels.isEmpty
+                : input.claudeAccountQuotaBackoff || !input.claudeQuotaBackoffFamilies.isEmpty)
+            out[provider] = RoutingLaw.succession(provider: provider, names: names, quotaHeld: held,
+                ceiling: { ceiling(provider, $0) },
+                signed: { model, effort in input.auth[provider] == .subscription &&
+                    !ModelTiers.isPendingRouteCore(model, in: input.pendingRouteCore) &&
+                    input.profiles.contains { $0.provider == provider && $0.model == model && $0.effort == effort } })
+        }
+        return out
     }
     /// Build 407: what the Core admission law reads besides the rows. Facts
     /// only: no row is added, removed or reordered by them.
@@ -390,7 +417,8 @@ public enum RCCNativeCatalogBuilder {
     /// cooldown do not change WHICH model is the top one, only whether it can
     /// run now.
     static func staticAdmission(_ profile: Profile, _ input: Input, _ intent: RoutingIntent,
-                                reference: Bool = false, v2: RCCRuntimeContract.RoutingIntentV2? = nil) -> Admission {
+                                reference: Bool = false, v2: RCCRuntimeContract.RoutingIntentV2? = nil,
+                                standIns: Set<String> = []) -> Admission {
         guard ["codex", "claude"].contains(profile.provider) else { return .skip }
         // Lead decision D-C (2026-11-17): a model pending route-core
         // deployment is offered in no catalog, Auto or named, exactly as if it
@@ -414,13 +442,17 @@ public enum RCCNativeCatalogBuilder {
             if let family = v2.modelFamily, !RoutingIntent.model(profile.model, belongsTo: family) { return .intentFiltered }
             // Review fix 1 (D3): a family word never selects a model held
             // named-only for stage 3b while the family has a tiered model.
-            if let family = v2.modelFamily, ModelTiers.heldFromFamilyWord(profile.model, family: family) { return .intentFiltered }
+            // R9 (17): while it stands in for its pool reference, the family
+            // word alone binds the successor.
+            if let family = v2.modelFamily, ModelTiers.heldFromFamilyWord(profile.model, family: family),
+               !standIns.contains(profile.model) { return .intentFiltered }
             if !reference, let effort = v2.effort, effort != profile.effort { return .intentFiltered }
         }
         guard effortOrder.contains(profile.effort) else { return .excluded("model_unavailable") }
         let constraint = reference ? RoutingIntent(modelFamily: intent.modelFamily) : intent
         if !constraint.admits(model: profile.model, effort: profile.effort) { return .intentFiltered }
-        if let family = constraint.modelFamily, ModelTiers.heldFromFamilyWord(profile.model, family: family) { return .intentFiltered }
+        if let family = constraint.modelFamily, ModelTiers.heldFromFamilyWord(profile.model, family: family),
+           !standIns.contains(profile.model) { return .intentFiltered }
         if normalizedPreference(input.providerPreference) == "claude-chat", !(input.chatLaneEligible && !input.hasMaterialRefs) {
             return .excluded("chat_gate_refused")
         }
@@ -697,17 +729,24 @@ public enum RCCNativeCatalogBuilder {
             let supported = nativeEfforts(provider, model)
             return effortOrder.last(where: supported.contains)
         }
+        // R9 (LEAD-DECISION-3B decisions 17, 17a-17c, 18): a pool whose
+        // provider no longer lists the reference id (delisted; never quota
+        // exhaustion or a cooldown) while a declared successor has a native row
+        // and a signed row at its native ceiling. Decided from the inventory,
+        // the signed profiles and the quota state, before any owner word.
+        let successions = Self.successions(input, ceiling: nativeMaximum)
+        let standIns = Set(successions.values.map(\.successor))
         // Each pool's reference profiles (see the type comment): its
         // frontier-tier profiles this request may use at all, decided before
         // quota, cooldowns and an effort word.
         var referenceProfiles: [String: Int] = [:]
         for profile in input.profiles where ModelTiers.tier(of: profile.model) == .frontier &&
-            staticAdmission(profile, input, intent, reference: true, v2: v2) == .admitted &&
+            staticAdmission(profile, input, intent, reference: true, v2: v2, standIns: standIns) == .admitted &&
             input.auth[profile.provider] == .subscription && nativelyAvailable(profile) {
             referenceProfiles[profile.provider, default: 0] += 1
         }
         for profile in input.profiles.sorted(by: { $0.action < $1.action }) {
-            switch staticAdmission(profile, input, intent, v2: v2) {
+            switch staticAdmission(profile, input, intent, v2: v2, standIns: standIns) {
             case .skip: continue
             case .excluded(let reason): exclude(profile.provider, reason); continue
             case .intentFiltered: intentFiltered[profile.provider, default: 0] += 1; continue
@@ -796,6 +835,12 @@ public enum RCCNativeCatalogBuilder {
         // Claude model, so any observed name can supply that same ceiling.
         // Explicit effort remains exact and is not raised to the Auto ceiling.
         func referenceAvailable(_ provider: String) -> Bool {
+            // R9: the successor's row at its reference effort is the pool's reference row.
+            if let succession = successions[provider] {
+                guard let ceiling = v2?.effort ?? intent.effort ?? Optional(succession.ceiling),
+                      nativeEfforts(provider, succession.successor).contains(ceiling) else { return false }
+                return rows.contains { $0.provider == provider && $0.model == succession.successor && $0.effort == ceiling }
+            }
             let inventory: [(model: String, efforts: [String], rank: Int)] = provider == "codex"
                 ? input.codexModels.map { ($0.slug, $0.supportedEfforts, $0.priority) }
                 : input.claudeModels.enumerated().map { ($0.element.model, $0.element.supportedEfforts, $0.element.nativeRank ?? $0.offset) }
@@ -856,6 +901,9 @@ public enum RCCNativeCatalogBuilder {
             return offered.max() ?? -1
         }
         func modelKeyLess(_ a: Row, _ b: Row) -> Bool {
+            // R9: the stand-in sorts first in its pool (it is the pool's reference).
+            let aStandIn = successions[a.provider]?.successor == a.model, bStandIn = successions[b.provider]?.successor == b.model
+            if aStandIn != bStandIn { return aStandIn }
             if tierRank(a) != tierRank(b) { return tierRank(a) < tierRank(b) }
             if modelRank(a) != modelRank(b) { return modelRank(a) < modelRank(b) }
             let aCeiling = nativeMaximum(a.provider, a.model).flatMap { effortOrder.firstIndex(of: $0) } ?? -1
@@ -920,6 +968,15 @@ public enum RCCNativeCatalogBuilder {
         // reference_unavailable.
         var references: [String: RCCClassMeasurement.Reference] = [:]
         for provider in ["codex", "claude"] where excluded[provider]?["reference_unavailable"] == nil {
+            // R9 (17c): the successor's row at its ceiling is the reference row;
+            // a class certificate stays keyed to the OUTGOING model (the bar).
+            if let succession = successions[provider] {
+                if rows.contains(where: { $0.provider == provider && $0.model == succession.successor && $0.effort == succession.ceiling }) {
+                    references[provider] = .init(provider: provider, model: succession.outgoing, effort: succession.ceiling,
+                                                 servedBy: succession.successor)
+                }
+                continue
+            }
             guard let frontier = rows.first(where: { $0.provider == provider && ModelTiers.tier(of: $0.model) == .frontier }),
                   let ceiling = nativeMaximum(provider, frontier.model),
                   rows.contains(where: { $0.provider == provider && $0.model == frontier.model && $0.effort == ceiling })
@@ -992,7 +1049,8 @@ public enum RCCNativeCatalogBuilder {
         return Output(candidates: rows.map(\.fields) + local, exclusions: exclusions, pools: rankings, intent: intent, intentV2: v2,
                       modelTiers: tiers, quotaScores: quotaScores, nativeReferenceEfforts: nativeReferenceEfforts,
                       explicitRouteIntents: routeIntents,
-                      admission: admissionFacts(input, references: references))
+                      admission: admissionFacts(input, references: references),
+                      referenceSuccession: ["codex", "claude"].compactMap { successions[$0] })
     }
 
     /// Build 441 part 2: one row's estimated USD for a typical call, or null.
@@ -1106,6 +1164,13 @@ public enum RCCNativeCatalogBuilder {
         // rows, including named-family and fan-out routes. Older stored
         // catalogs remain valid without this optional field.
         object["native_reference_efforts"] = output.nativeReferenceEfforts
+        // R9: present only while a pool's reference is delisted and a declared
+        // successor stands in (Core keys on this field, never on row absence).
+        if !output.referenceSuccession.isEmpty {
+            object["reference_succession"] = output.referenceSuccession.map {
+                ["pool": $0.pool, "outgoing": $0.outgoing, "successor": $0.successor, "reason": "delisted"]
+            }
+        }
         // Build 378, both optional: per-model pool scores (known quota only),
         // and an explicit route test's own per-route words (only when some
         // route carries one; aligned with the original route list).

@@ -310,7 +310,7 @@ export function priceRoute(result, catalog, shape, table = routingLawTable(), fa
   const out = {pool: 'none', q: 0, start: zero(), draw: zero(), law_model: zero(), unpriced: false, p_fail: 0};
   if (!result.candidate) return out;
   const c = result.candidate, rates = ratesOf(catalog, table);
-  const usdOf = (row, sh) => lawQuota(table, row, sh)?.usd ?? null;
+  const usdOf = (row, sh) => lawQuota(table, row, sh, catalog)?.usd ?? null;
   const rateOf = row => rates.rows[row.id];
   const weekOf = row => {
     const rate = rateOf(row);
@@ -457,8 +457,12 @@ export function constraintOf(result, labeled, table = routingLawTable()) {
   // Owner order 2026-11-04: a liveness check is answered by the local check-in.
   if (labeled.kind === 'check_in') return {ok: result.kind === 'check_in', why: result.kind === 'check_in' ? 'check_in' : 'not_check_in:' + route};
   if (labeled.kind === 'calculator' && result.kind === 'calculator') return {ok: true, why: 'calculator'};
+  // R9 (17c): a declared successor standing in for its pool reference (its
+  // route receipt says reference_served_by_...) is the bar, as Core treats it.
+  const standIn = model => /(^|;)reference_served_by_/.test(result?.reason ?? '') &&
+    Object.values(table.reference_succession ?? {}).some(e => (e.successors ?? []).some(x => x.model === model));
   const reference = (model, effort) => Object.entries(table.references).some(([pool, ref]) =>
-    ref === model && (table.reference_efforts?.[pool] ?? []).includes(effort));
+    (ref === model || standIn(model)) && (table.reference_efforts?.[pool] ?? []).includes(effort));
   const split = key => {
     const at = key.lastIndexOf('@'), colon = key.indexOf(':');
     return colon < 0 || at < colon ? null : {surface: key.slice(0, colon), model: key.slice(colon + 1, at), effort: key.slice(at + 1)};

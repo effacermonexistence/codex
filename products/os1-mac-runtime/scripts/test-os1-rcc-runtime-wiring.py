@@ -710,7 +710,10 @@ check("RCCClassMeasurement.verified(signed, requestClass: requestClass," in admi
       "references: [String: RCCClassMeasurement.Reference] = [:]" in admission and
       "input.classTable.certificate(for: requestClass)" in admission and BUILDER.count("classTable.certificate(for:") == 1,
       "admissionFacts carries a table certificate only after its measurement artifact verifies (K11)")
-check("admission: admissionFacts(input, references: references))" in BUILDER and
+# Release 3c Part C: the Output call now also carries referenceSuccession (R9),
+# and an active succession keys the K11 reference to the OUTGOING model (17c).
+check("admission: admissionFacts(input, references: references)," in BUILDER and
+      "references[provider] = .init(provider: provider, model: succession.outgoing, effort: succession.ceiling," in BUILDER and
       'excluded[provider]?["reference_unavailable"] == nil' in BUILDER and
       "references[provider] = .init(provider: provider, model: frontier.model, effort: ceiling)" in BUILDER,
       "build computes each pool's current frontier-ceiling reference once and passes it to admissionFacts (K11)")
@@ -1136,7 +1139,7 @@ check("const local = profile.classifier.startsWith('local_llm:');" in capability
       "return profile.difficulty === 'deep' || designOrWrite ? routes.category : null;" in capability_admission and
       "{class: 'capability', source: CAPABILITY_SOURCE, certificate_id: null, category}" in RUNTIME and
       "capability:(?:knowledge|science|math|coding|writing|tool_use|broad)" in RUNTIME and
-      "'request_profile', 'capability_routes', 'routing_law'];" in RUNTIME and "kind: 'capability'" in RUNTIME and
+      "'request_profile', 'capability_routes', 'routing_law', 'reference_succession'];" in RUNTIME and "kind: 'capability'" in RUNTIME and
       "routeClass: CAPABILITY_CLASS" in RUNTIME and "const cheaper = typeof cheapUSD === 'number' && typeof referenceUSD === 'number' && cheapUSD < referenceUSD;" in RUNTIME and
       "const ladder = writer ? null : {source: 'tier', admitted_by: CAPABILITY_SOURCE, category," in RUNTIME and
       'node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-capability-routes.test.mjs"' in RELEASE and
@@ -1583,7 +1586,7 @@ check("snapshot.result = {output, execution_verified: !askBack, task_verified: !
       "'owner_order'" not in RUNTIME.replace(section(RUNTIME, "const ROUTING_LAW_TABLE_TEXT = ", "export const ROUTING_LAW_TABLE_SHA256"), "") and
       "export function lawLocalEvidence(table, model, family, task = undefined, catalog = undefined, learned = null) {" in RUNTIME and
       "lawLocalEvidence(table, candidate.model, family, task, catalog, learned) ?? {form: 'v', tiers: []}" in RUNTIME and
-      "lawQuota(table, other.candidate, 'verify')" in RUNTIME and "lawQuota(table, other.candidate, 'repair')" in RUNTIME and
+      "lawQuota(table, other.candidate, 'verify', catalog)" in RUNTIME and "lawQuota(table, other.candidate, 'repair', catalog)" in RUNTIME and
       "export function revasCheckInstruction(instruction, draft) {" in RUNTIME and
       "export function revasRepairInstruction(instruction, draft, findings) {" in RUNTIME and
       "export function revasVerdict(output) {" in RUNTIME and

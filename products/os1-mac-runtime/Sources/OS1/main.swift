@@ -14216,6 +14216,9 @@ the actual completed work and remaining limits. Do not repeat the prior answer's
     var qualityCorrectionPrepared: PreparedTaskQuality?
     var qualityCorrectionPrompt: String?
     var quotaUnavailableProviders = Set<String>()
+    // R9 (17a): a provider that rejected a dispatch for quota in this run; its
+    // reference may be missing from the filtered catalog, never delisted.
+    var quotaRejectedProviders = Set<String>()
     var lastLocalFailure: String?
     var sourceBackendSwitched = false
     var continuation: BackendContinuation?
@@ -14566,6 +14569,7 @@ the actual completed work and remaining limits. Do not repeat the prior answer's
                     }
                     guard step < attemptLimit,
                           BackendRecovery.permitsAutomaticReplay(permission: ticket.permissionProfile, stage: dispatchStage) else { throw error }
+                    quotaRejectedProviders.insert(ticket.provider)
                     if ticket.provider == "codex" {
                         codexCatalog = ActiveCodexCatalog(models: codexCatalog.models.filter { $0.slug != model }, source: codexCatalog.source)
                         if codexCatalog.models.isEmpty { quotaUnavailableProviders.insert("codex") }
@@ -14897,11 +14901,15 @@ the actual completed work and remaining limits. Do not repeat the prior answer's
            terminalPermissionFailure == nil, sourceRecoveryProvider == nil,
            step < config.maximumSteps {
             // Delegated workers escalate through parent integration, preserving owner constraints.
+            // R9: the pool reference, else (only while the reference id is not
+            // listed and the provider shows no quota rejection or cooldown, 17a)
+            // its active successor at the same effort.
+            let held: Set<String> = quotaRejectedProviders.union(quotaUnavailableProviders)
+                .union(CodexQuotaBackoff.activeModels().isEmpty ? [] : ["codex"])
+                .union(ClaudeQuotaBackoff.active() == nil && ClaudeQuotaBackoff.activeModels().isEmpty ? [] : ["claude"])
             let reference = providerPreference == "auto" && request.executionContext?.governedDelegation == nil ?
-                (codexCatalog.models.first(where: { $0.slug == "gpt-6-astra" && $0.supportedEfforts.contains("ultra") }) != nil ?
-                    ("codex", "gpt-6-astra", "ultra") :
-                    (claudeCatalog.contains(where: { $0.model == "claude-fable-5-1" && $0.supportedEfforts.contains("max") }) ?
-                        ("claude", "claude-fable-5-1", "max") : nil)) : nil
+                RoutingLaw.escalationReference(codex: codexCatalog.models.map { ($0.slug, $0.supportedEfforts) },
+                                               claude: claudeCatalog.map { ($0.model, $0.supportedEfforts) }, held: held) : nil
             let correction = TaskQualityCorrection.decide(contract: witness.contract, receipt: witness.receipt,
                 artifact: witness.artifact, evaluation: taskQuality,
                 boundary: .init(ownerObjective: objectiveRequest, workspace: observedWorkspace, scope: resolvedScope,
@@ -23128,6 +23136,12 @@ func runOpenClawRCCTask(prompt: String, workspace: String, context: String?, sur
     if let review = RCCRuntimeContract.referenceReviewNotice(result) {
         RuntimeActivity.emit(.routing, publicText: review)
         routingNotices.append(review)
+    }
+    // R9: an answer whose model stood in for its delisted pool reference names
+    // the model that ran and the bar's model.
+    if let standIn = RCCRuntimeContract.referenceSuccessionNotice(result) {
+        RuntimeActivity.emit(.routing, publicText: standIn)
+        routingNotices.append(standIn)
     }
     var steps: [RunStepSummary] = []
     for serialized in result.result?.nativeSummaries ?? [] {

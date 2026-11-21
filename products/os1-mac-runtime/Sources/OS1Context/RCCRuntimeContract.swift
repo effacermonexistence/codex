@@ -835,6 +835,10 @@ public enum RCCRuntimeContract {
         /// Optional (build 447), beside the admission facts only: the routing
         /// law's switch and local reading (`RoutingLaw`). Absent = build 446.
         public var routingLaw: RoutingLaw?
+        /// Optional (R9, release 3c): the host builder's statement that a
+        /// pool's reference id is delisted and a declared successor stands
+        /// in as its reference row (`RoutingLaw.succession`). Absent = dormant.
+        public var referenceSuccession: [ReferenceSuccession]? = nil
         public init(schema: Int = 1, taskID: String, requestSHA256: String, candidates: [Candidate],
                     exclusions: [Exclusion]? = nil, routingIntent: RoutingIntentConstraint? = nil,
                     modelTiers: [String: String]? = nil, explicitRouteIntents: [RoutingIntentConstraint?]? = nil,
@@ -863,6 +867,7 @@ public enum RCCRuntimeContract {
             case taskContract = "task_contract", classCertificates = "class_certificates"
             case classProviderPins = "class_provider_pins", requestProfile = "request_profile"
             case capabilityRoutes = "capability_routes", routingLaw = "routing_law"
+            case referenceSuccession = "reference_succession"
         }
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -889,6 +894,17 @@ public enum RCCRuntimeContract {
             requestProfile = try c.decodeIfPresent(RequestProfile.self, forKey: .requestProfile)
             capabilityRoutes = try c.decodeIfPresent(CapabilityRoutes.self, forKey: .capabilityRoutes)
             routingLaw = try c.decodeIfPresent(RoutingLaw.self, forKey: .routingLaw)
+            referenceSuccession = try c.decodeIfPresent([ReferenceSuccession].self, forKey: .referenceSuccession)
+        }
+    }
+    /// R9: one entry of a catalog's `reference_succession`.
+    public struct ReferenceSuccession: Codable, Equatable, Sendable {
+        public var pool: String
+        public var outgoing: String
+        public var successor: String
+        public var reason: String
+        public init(pool: String, outgoing: String, successor: String, reason: String = "delisted") {
+            self.pool = pool; self.outgoing = outgoing; self.successor = successor; self.reason = reason
         }
     }
     public struct PlanNode: Codable, Equatable, Sendable {
@@ -1851,6 +1867,19 @@ public enum RCCRuntimeContract {
                 }) else { throw Rejection.invalidObservation }
             }
         }
+        // R9: at most one entry per provider pool; the outgoing id is that
+        // pool's reference and offers no row (delisted); the successor is
+        // declared for it; the only reason is `delisted`.
+        if let successions = value.referenceSuccession {
+            let providers = ["openai_codex": "codex", "anthropic_shared": "claude"]
+            guard (1...2).contains(successions.count), Set(successions.map(\.pool)).count == successions.count,
+                  successions.allSatisfy({ entry in
+                      guard let provider = providers[entry.pool] else { return false }
+                      return entry.reason == "delisted" && OS1Context.RoutingLaw.references[provider] == entry.outgoing &&
+                          OS1Context.RoutingLaw.referenceSuccessors[provider]?.contains(entry.successor) == true &&
+                          !value.candidates.contains(where: { $0.quotaPool.rawValue == entry.pool && $0.model == entry.outgoing })
+                  }) else { throw Rejection.invalidObservation }
+        }
         if let native = value.nativeReferenceEfforts {
             let efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "ultracode"]
             var represented: [String: Set<String>] = [:]
@@ -2415,6 +2444,40 @@ public enum RCCRuntimeContract {
         return os1Tr("분류되지 않은 새 모델이 있어 레퍼런스는 기존 분류 모델로 유지됩니다 · 레퍼런스 검토 필요(ModelTiers 갱신 시 해소)",
                      "An unclassified new model is offered; the reference stays the existing classified model · reference review required (cleared by updating ModelTiers)")
     }
+    /// R9: the (successor, bar) a routing reason's `reference_served_by_<successor>_bar_<outgoing>`
+    /// token names (Core `lawStandInToken`), matched against the declared pairs only.
+    public static func referenceSuccession(reason: String) -> (successor: String, bar: String)? {
+        let tokens = Set(reason.split(separator: ";").map(String.init))
+        func t(_ model: String) -> String { String(model.map { $0.isLetter && $0.isLowercase || $0.isNumber ? $0 : "_" }) }
+        for (provider, successors) in OS1Context.RoutingLaw.referenceSuccessors {
+            guard let bar = OS1Context.RoutingLaw.references[provider] else { continue }
+            for successor in successors where tokens.contains("reference_served_by_" + t(successor) + "_bar_" + t(bar)) {
+                return (successor, bar)
+            }
+        }
+        return nil
+    }
+    /// R9: one routing notice per delivered answer whose model ran as a
+    /// stand-in for its delisted pool reference: it names the model that ran,
+    /// its reasoning and the bar's model ("claude-fable-5-2 · max (stand-in for
+    /// claude-fable-5-1 · bar claude-fable-5-1)"). Nil otherwise.
+    public static func referenceSuccessionNotice(_ snapshot: Snapshot) -> String? {
+        let delivered: (ChildSnapshot) -> Bool
+        if let partial = snapshot.result?.partial {
+            let carried = Set(partial.nodes.map(\.nodeID))
+            delivered = { carried.contains($0.id) }
+        } else if [.completed, .returnedUnverified, .awaitingInstall].contains(snapshot.state) {
+            delivered = { $0.state == .completed || $0.state == .succeeded }
+        } else { return nil }
+        let lines = snapshot.children.compactMap { child -> String? in
+            guard delivered(child), let config = child.selectedConfig, config.transport != .local,
+                  let pair = child.routingDecision.flatMap({ referenceSuccession(reason: $0.reason) }),
+                  config.model == pair.successor else { return nil }
+            return os1Tr("\(pair.successor) · \(config.effort.rawValue) (\(pair.bar) 대신 실행 · 기준 \(pair.bar))",
+                         "\(pair.successor) · \(config.effort.rawValue) (stand-in for \(pair.bar) · bar \(pair.bar))")
+        }
+        return lines.isEmpty ? nil : Array(NSOrderedSet(array: lines)).compactMap { $0 as? String }.joined(separator: "\n")
+    }
     /// K12b negotiation: a typed partial answers only a request that asked for
     /// result contract v2. A host that did not treats one as a contract breach.
     public static func negotiated(_ snapshot: Snapshot, resultContractVersion version: Int?) -> Bool {
@@ -2496,6 +2559,7 @@ public enum RCCRuntimeContract {
     private static let coreRoutingShape = Shape.object(["schema", "original_source_fingerprint", "original_mode", "original_provider_preference", "original_require_read_only", "resolution_sha256", "model_answer"])
     private static let requestShape = Shape.object(["schema", "task_id", "request", "request_sha256", "objective", "policy_sha256", "source_fingerprint", "mode", "material_refs", "budget", "context", "workspace", "native_sessions", "provider_preference", "policy", "host_context", "core_routing", "routing_intent_policy_version", "result_contract_version"], ["budget": budgetShape, "policy": policyShape, "host_context": hostShape, "core_routing": coreRoutingShape])
     private static let exclusionShape = Shape.object(["provider", "reason", "count", "models"])
+    private static let referenceSuccessionShape = Shape.object(["pool", "outgoing", "successor", "reason"])
     private static let routingIntentV2Shape = Shape.object(["version", "allowed_surfaces", "exact_model", "model_family", "effort", "require_native_ceiling", "quality_target", "state"])
     private static let routingIntentShape = Shape.object(["effort", "model_family"])
     private static let collectionObligationShape = Shape.object(["id", "instruction", "request_utf8_start", "request_utf8_end", "source_paths", "source_sha256s", "contract_sha256", "verifier_sha256", "required_check_ids", "valid_until_ms"])
@@ -2506,7 +2570,7 @@ public enum RCCRuntimeContract {
     private static let capabilityRoutesShape = Shape.object(["schema", "policy", "table_sha256", "category", "choice", "marker", "pools", "broad", "references", "price_basis"], ["pools": .map(.array(.object(["model", "effort"]))), "broad": .map(.array(.object(["model", "effort"]))), "references": .map(.leaf), "price_basis": .object(["table", "active", "compiled"])])
     private static let routingLawPoolShape = Shape.object(["observed_at_ms", "valid_until_ms", "windows", "plan", "plan_source", "plan_label", "account_label", "ordinary_usage_allowed"], ["windows": .array(.object(["used_percent", "resets_at_ms", "window_minutes", "bucket", "applies_to", "scope_label", "share_of_weekly"]))])
     private static let routingLawShape = Shape.object(["schema", "policy", "table_sha256", "reader", "reading", "reference_request", "pools"], ["reading": .object(["task_type", "difficulty", "needs_tools", "domain", "intent", "skills"]), "pools": .map(routingLawPoolShape)])
-    private static let catalogShape = Shape.object(["schema", "task_id", "request_sha256", "candidates", "exclusions", "routing_intent", "routing_intent_v2", "model_tiers", "explicit_route_intents", "quota_scores", "native_reference_efforts", "owner_scope", "chat_lane_eligible", "request_class", "task_contract", "class_certificates", "class_provider_pins", "request_profile", "capability_routes", "routing_law"], ["routing_law": routingLawShape, "candidates": .array(candidateShape), "exclusions": .array(exclusionShape), "routing_intent": routingIntentShape, "routing_intent_v2": routingIntentV2Shape, "explicit_route_intents": .array(routingIntentShape), "task_contract": taskContractShape, "class_certificates": .map(classCertificateShape), "request_profile": requestProfileShape, "capability_routes": capabilityRoutesShape])
+    private static let catalogShape = Shape.object(["schema", "task_id", "request_sha256", "candidates", "exclusions", "routing_intent", "routing_intent_v2", "model_tiers", "explicit_route_intents", "quota_scores", "native_reference_efforts", "owner_scope", "chat_lane_eligible", "request_class", "task_contract", "class_certificates", "class_provider_pins", "request_profile", "capability_routes", "routing_law", "reference_succession"], ["reference_succession": .array(referenceSuccessionShape), "routing_law": routingLawShape, "candidates": .array(candidateShape), "exclusions": .array(exclusionShape), "routing_intent": routingIntentShape, "routing_intent_v2": routingIntentV2Shape, "explicit_route_intents": .array(routingIntentShape), "task_contract": taskContractShape, "class_certificates": .map(classCertificateShape), "request_profile": requestProfileShape, "capability_routes": capabilityRoutesShape])
     private static let nodeShape = Shape.object(["id", "instruction", "dependencies", "kind", "candidate_id", "scope", "owned_paths", "context_refs"])
     private static let planShape = Shape.object(["schema", "task_id", "request_sha256", "nodes", "final_node_id"], ["nodes": .array(nodeShape)])
     private static let handbackShape = Shape.object(["kind", "native_session_id", "protected_root", "source_head", "protected_source_sha256", "source_fingerprint", "request_sha256", "parent_attempt_id", "exit_code", "cancelled", "adoption"])

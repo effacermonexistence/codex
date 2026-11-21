@@ -39,8 +39,12 @@ public enum RCCClassMeasurement {
         public var provider: String
         public var model: String
         public var effort: String
-        public init(provider: String, model: String, effort: String) {
-            self.provider = provider; self.model = model; self.effort = effort
+        /// R9 (17c): the successor whose row serves as this reference while
+        /// the reference model (`model`, the bar) is delisted; nil otherwise.
+        /// A class certificate stays keyed to `model`.
+        public var servedBy: String? = nil
+        public init(provider: String, model: String, effort: String, servedBy: String? = nil) {
+            self.provider = provider; self.model = model; self.effort = effort; self.servedBy = servedBy
         }
     }
 

@@ -179,7 +179,7 @@ public enum ModelTiers {
     }
 
     /// "name[suffix]" -> "name"; nil for any other shape.
-    private static func suffixBase(_ model: String) -> String? {
+    static func suffixBase(_ model: String) -> String? {
         guard model.hasSuffix("]"), let bracket = model.firstIndex(of: "["), bracket > model.startIndex else { return nil }
         return String(model[..<bracket])
     }

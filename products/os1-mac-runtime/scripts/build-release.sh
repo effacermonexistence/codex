@@ -173,6 +173,9 @@ node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-capability-
 # (admissibility, tau, E[Q], argmin, headroom, rollback, the owner questions).
 node "$script_dir/routing-law-table.mjs" check
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-routing-law.test.mjs"
+# R9 reference succession (release 3c Part C): Core keys on the builder's explicit
+# reference_succession field; dormant, Claude flip and Codex hypothetical routes.
+node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-routing-law-r9.test.mjs"
 # Lead correction 3 (2026-10-29): value of information per (cell, family) and
 # the REVAS paired-audit harness (frozen local checklists, local grading, the
 # weekly cap, paid runs refused without explicit confirmation); zero quota.

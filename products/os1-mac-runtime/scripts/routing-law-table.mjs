@@ -1823,6 +1823,27 @@ export function compileKappa(input, policy) {
     allowance_multiples: policy.plan_allowance, allowance_sources: policy.plan_allowance_sources};
 }
 
+/** R9 (LEAD-DECISION-3B decisions 17, 17b): per pool {outgoing, successors:
+ * [{model, price_ratio, basis}]}; price_ratio = min(1, list output price of the
+ * successor / of the outgoing reference) from the price table ($/Mtok). A
+ * successor without both list prices, or a pool without a string reference, is
+ * a compile error. */
+export function compileSuccession(policy, prices) {
+  const out = {};
+  for (const [pool, list] of Object.entries(policy.reference_successors ?? {})) {
+    const outgoing = policy.references?.[pool];
+    if (typeof outgoing !== 'string' || !Array.isArray(list) || !list.length || new Set(list).size !== list.length ||
+        list.some(m => typeof m !== 'string' || m === outgoing)) throw new Error('bad reference_successors ' + pool);
+    const priceOf = model => prices.models?.[model]?.output;
+    out[pool] = {outgoing, successors: list.map(model => {
+      const a = priceOf(model), b = priceOf(outgoing);
+      if (!(Number.isFinite(a) && Number.isFinite(b) && a > 0 && b > 0)) throw new Error('reference successor without list prices: ' + model);
+      return {model, price_ratio: round(Math.min(1, a / b), 6), basis: `min(1, ${a} / ${b}) list output USD per 1M`};
+    })};
+  }
+  return out;
+}
+
 export function compileTable(bytes) {
   const json = name => JSON.parse(bytes[name].toString('utf8'));
   const evidence = json('evidence'), quota = json('quota'), ledger = json('ledger'), policy = json('policy');
@@ -1838,7 +1859,12 @@ export function compileTable(bytes) {
       throw new Error('bad reference_efforts ' + pool);
   return {schema: 3, model_groups: policy.model_groups, quota_kappa: compileKappa(json('kappa'), policy), policy: 'routing_law_447', design: 'DESIGN-9', objective: policy.objective, constraint: policy.constraint,
     inputs: Object.fromEntries(Object.entries(bytes).map(([name, value]) => [name, sha(value)])),
-    references: policy.references, reference_efforts: policy.reference_efforts, pool_units: policy.pool_units, exchange: policy.exchange,
+    references: policy.references, reference_efforts: policy.reference_efforts,
+    // R9 (LEAD-DECISION-3B decisions 17, 17b, 18): each pool reference's ordered
+    // successors and their stand-in price ratios; absent without the policy key.
+    ...(policy.reference_successors ? {reference_successors: policy.reference_successors,
+      reference_succession: compileSuccession(policy, prices)} : {}),
+    pool_units: policy.pool_units, exchange: policy.exchange,
     p_fail_inheritance: policy.p_fail_inheritance, value_of_information: policy.value_of_information,
     audits: compileAudits(audits, auditContext),
     local_start: (() => {

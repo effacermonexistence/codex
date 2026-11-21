@@ -26,7 +26,65 @@ import Foundation
 /// catalog then carries no `routing_law` and Core keeps build 446's routes.
 public enum RoutingLaw {
     /// SHA-256 of `Resources/routing-law-table.json` (the compiled table).
-    public static let tableSHA256 = "7834e372025d9a19c139c29949ea238ce93e3e5053c946c32ed57ed07c0478e2"
+    public static let tableSHA256 = "cef1a7cdc4430edeca8982181379605af45c8b970e09e2b16e6469c83ea14119"
+
+    /// R9 (LEAD-DECISION-3B decisions 17, 17a-17c, 18): each pool's reference
+    /// id and its ordered successors, as compiled into the table
+    /// (`references`, `reference_successors`; OS1ContextTests compares them
+    /// with `Resources/routing-law-table.json`). Keyed by provider.
+    public static let references: [String: String] = ["codex": "gpt-6-astra", "claude": "claude-fable-5-1"]
+    public static let referenceSuccessors: [String: [String]] = ["codex": ["gpt-6.2-astra"], "claude": ["claude-fable-5-2"]]
+
+    /// R9: one pool's reference succession, as the catalog states it.
+    public struct Succession: Equatable, Sendable {
+        public var provider: String
+        public var outgoing: String
+        public var successor: String
+        /// The successor's native ceiling (its reference effort in Auto).
+        public var ceiling: String
+        public var pool: String { provider == "codex" ? "openai_codex" : "anthropic_shared" }
+        public init(provider: String, outgoing: String, successor: String, ceiling: String) {
+            self.provider = provider; self.outgoing = outgoing; self.successor = successor; self.ceiling = ceiling
+        }
+    }
+
+    /// R9 (17a): whether the provider's native inventory no longer lists the
+    /// pool reference id (`names`: every native name after the alias guard; a
+    /// family alias never counts, a `[...]` context suffix names the same id),
+    /// and the provider carries no quota exhaustion or cooldown (`quotaHeld`):
+    /// exhaustion and cooldown never fire R9. Then the first listed successor
+    /// with a native row and a signed row at its native ceiling (`ceiling`,
+    /// `signed`) stands in. Nil otherwise (R9 dormant).
+    public static func succession(provider: String, names: [String], quotaHeld: Bool,
+                                  ceiling: (String) -> String?, signed: (String, String) -> Bool) -> Succession? {
+        guard let reference = references[provider], !quotaHeld else { return nil }
+        let base = { (name: String) -> String in ModelTiers.suffixBase(name) ?? name }
+        let listed = Set(names.map(base))
+        guard !listed.contains(reference) else { return nil }
+        for successor in referenceSuccessors[provider] ?? [] where listed.contains(successor) {
+            guard let top = ceiling(successor), signed(successor, top) else { continue }
+            return Succession(provider: provider, outgoing: reference, successor: successor, ceiling: top)
+        }
+        return nil
+    }
+
+    /// R9: the REVAS reference-escalation target of the host's quality loop:
+    /// the pool reference at its effort, else, only while the reference id is
+    /// not listed at all, its first listed successor at the same effort.
+    public static func escalationReference(codex: [(model: String, efforts: [String])],
+                                           claude: [(model: String, efforts: [String])],
+                                           held: Set<String> = []) -> (String, String, String)? {
+        for (provider, effort, inventory) in [("codex", "ultra", codex), ("claude", "max", claude)] {
+            guard let reference = references[provider] else { continue }
+            if inventory.contains(where: { $0.model == reference && $0.efforts.contains(effort) }) { return (provider, reference, effort) }
+            if held.contains(provider) || inventory.contains(where: { (ModelTiers.suffixBase($0.model) ?? $0.model) == reference }) { continue }
+            for successor in referenceSuccessors[provider] ?? []
+            where inventory.contains(where: { $0.model == successor && $0.efforts.contains(effort) }) {
+                return (provider, successor, effort)
+            }
+        }
+        return nil
+    }
 
     public enum Policy: String, Codable, Sendable, CaseIterable {
         case law446 = "law_446", law447 = "law_447"
