@@ -97,10 +97,13 @@ public struct ClaudeQuotaBackoff: Codable, Equatable {
     /// account's backed-off groups name the reset the CLI stated for that
     /// group; families limited only by a per-model receipt (which states no
     /// reset) keep the hourly recheck note. Nil when no family is limited.
+    /// Stage 5 fix round 1 (F5): `dispatchActiveID` set (several accounts
+    /// dispatch) reads that account's own receipts (`activeLimitedFamilies`).
     public static func limitedOnlyDetail(account: String? = nil, directory: URL = defaultDirectory, now: Date = Date(),
-                                         timeZone: TimeZone = .current) -> (korean: String, english: String)? {
-        let account = account ?? BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id
-        let families = limitedFamilies(account: account, directory: directory, now: now)
+                                         timeZone: TimeZone = .current, dispatchActiveID: String? = nil) -> (korean: String, english: String)? {
+        let account = dispatchActiveID ?? account ?? BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id
+        let families = dispatchActiveID == nil ? limitedFamilies(account: account, directory: directory, now: now) :
+            activeLimitedFamilies(dispatchActiveID: dispatchActiveID, directory: directory, now: now)
         guard !families.isEmpty else { return nil }
         var korean = "모델별 한도(\(families.joined(separator: ", ")))로 실행 가능한 Claude 모델 없음"
         var english = "No runnable Claude model under model limits (\(families.joined(separator: ", ")))"
@@ -215,6 +218,19 @@ public struct ClaudeQuotaBackoff: Codable, Equatable {
     public static func modelURL(_ family: String, account: String, activeID: String, directory: URL = defaultDirectory) -> URL? {
         guard validFamily(family) else { return nil }
         if account == activeID { return modelURL(family, directory: directory) }
+        return keyedModelURL(family, account: account, directory: directory)
+    }
+    /// Stage 5 fix round 1 (F5): an account's own keyed files, computed
+    /// without the active shortcut. Writes keep the shortcut (the active
+    /// account writes the legacy files, so an older reader finds them); every
+    /// read takes the keyed file AND the legacy file, each filtered by `owns`,
+    /// so after the owner switches the active account each account still
+    /// reads its own receipts and never another account's.
+    private static func keyedAccountURL(account: String, directory: URL) -> URL? {
+        accountKey(account).map { directory.appendingPathComponent("claude-quota-backoff.account-" + $0 + ".json") }
+    }
+    private static func keyedModelURL(_ family: String, account: String, directory: URL) -> URL? {
+        guard validFamily(family) else { return nil }
         return accountKey(account).map { directory.appendingPathComponent(modelPrefix + family + "." + $0 + ".json") }
     }
     /// The account-wide 300 s receipt of `account`.
@@ -223,7 +239,7 @@ public struct ClaudeQuotaBackoff: Codable, Equatable {
         try write(Self(observedAt: now, retryAfter: now.addingTimeInterval(cooldown), account: account), to: url)
     }
     private static func accountReceipts(account: String, activeID: String, directory: URL) -> [Self] {
-        let urls = [accountURL(account: account, activeID: activeID, directory: directory),
+        let urls = [keyedAccountURL(account: account, directory: directory),
                     directory.appendingPathComponent(defaultURL.lastPathComponent)].compactMap { $0 }
         return Array(Set(urls)).compactMap(read).filter { $0.model == nil && $0.group == nil && owns($0, account: account, activeID: activeID) }
     }
@@ -245,7 +261,7 @@ public struct ClaudeQuotaBackoff: Codable, Equatable {
     }
     public static func active(model family: String, account: String, activeID: String, directory: URL = defaultDirectory,
                               now: Date = Date()) -> Self? {
-        let urls = [modelURL(family, account: account, activeID: activeID, directory: directory), modelURL(family, directory: directory)]
+        let urls = [keyedModelURL(family, account: account, directory: directory), modelURL(family, directory: directory)]
         return Array(Set(urls.compactMap { $0 })).compactMap(read).first {
             $0.model == family && owns($0, account: account, activeID: activeID) && $0.observedAt <= now &&
                 $0.retryAfter > now && $0.retryAfter.timeIntervalSince($0.observedAt) == modelCooldown
@@ -267,6 +283,28 @@ public struct ClaudeQuotaBackoff: Codable, Equatable {
         let models = Set(names).filter { active(model: $0, account: account, activeID: activeID, directory: directory, now: now) != nil }
         let grouped = activeGroups(account: account, directory: directory, now: now).flatMap { quotaGroups[$0] ?? [] }
         return Array(models.union(grouped)).sorted()
+    }
+
+    // MARK: Stage 5 fix round 1 (F5) — the active account's view for readers of "the" Claude account
+
+    /// The health record, the legacy run path and the App read the active
+    /// Claude account. While several accounts dispatch (`dispatchActiveID`,
+    /// `BackendAccounts.claudeReceiptActiveID`) they read its receipts with the
+    /// account-keyed API, so another account's receipts are never applied to
+    /// it; with one account (nil) the legacy files exactly as before.
+    public static func activeAccountWide(dispatchActiveID: String?, directory: URL = defaultDirectory, now: Date = Date()) -> Self? {
+        guard let id = dispatchActiveID else { return active(at: directory.appendingPathComponent(defaultURL.lastPathComponent), now: now) }
+        return active(account: id, activeID: id, directory: directory, now: now)
+    }
+    public static func activeLimitedFamilies(dispatchActiveID: String?, directory: URL = defaultDirectory, now: Date = Date()) -> [String] {
+        guard let id = dispatchActiveID else { return limitedFamilies(directory: directory, now: now) }
+        return limitedFamilies(dispatchAccount: id, activeID: id, directory: directory, now: now)
+    }
+    public static func activeLastAccountRejection(dispatchActiveID: String?, directory: URL = defaultDirectory, now: Date = Date()) -> Date? {
+        guard let id = dispatchActiveID else {
+            return lastAccountRejection(at: directory.appendingPathComponent(defaultURL.lastPathComponent), now: now)
+        }
+        return lastAccountRejection(account: id, activeID: id, directory: directory, now: now)
     }
 
     private static func write(_ value: Self, to url: URL) throws {

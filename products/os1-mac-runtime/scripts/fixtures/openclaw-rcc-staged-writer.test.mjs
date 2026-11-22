@@ -33,3 +33,16 @@ test('413 discarded writer escalates once with fresh session and unchanged stagi
 test('413 unsafe/unproven staged outcomes are held and never replayed',async t=>{for(const label of ['changed','binding','hash','missing','held','running','effects','unverified_apply','body_running','body_failed','parent_symlink']){const x=await setup(t);let calls=0;const {out}=await run(t,x,async ticket=>{calls++;const r=await result(x,ticket,label==='held'?'held':label==='unverified_apply'?'applied':'discarded',label==='changed'?{original_unchanged:false}:label==='binding'?{base_sha256:sha('wrong')}:{});if(label==='parent_symlink'){const old=join(x.dir,'staged-writer-receipts');await rename(old,old+'-foreign');await symlink(old+'-foreign',old);}
 if(label==='body_running'||label==='body_failed'){const bodyPatch=label==='body_running'?{native_turn_terminated:false}:{checks_passed:false};const replacement=await result(x,ticket,'applied',bodyPatch);return replacement;}
 if(label==='hash')r.staged_writer.receipt_sha256=sha('wrong');if(label==='missing')delete r.staged_writer;if(label==='running')r.native_turn_terminated=false;if(label==='effects')r.side_effects='possible';if(label==='unverified_apply'){r.task_verified=false;r.task_quality='unverified';delete r.operational_quality;}return r;});assert.notEqual(out.state,'completed',label);assert.equal(calls,1,label);}});
+// Part W (stage 5 fix round 1): a provider refusal before any work whose stage was discarded unapplied is a verified
+// not-dispatched attempt (the receipt proves the original unchanged), never a staged hold; the node re-resolves away
+// from the refused Codex instance, and with no other instance a staged writer holds with nothing replayed. The same
+// reason claimed over a stage that was not discarded stays refused.
+test('W staged: a pre-execution refusal over a discarded stage re-resolves; over a held stage it stays refused',async t=>{
+ const refusal={status:'failed',dispatch_stage:'not_dispatched',output:null,execution_verified:false,task_verified:false,task_quality:'unverified',acknowledged_config:null,error:'provider_quota_rejected_before_execution',write_refusal:{schema:1,basis:'staged_copy_discarded',workspace_before_sha256:sha('stage'),workspace_after_sha256:sha('stage')},operational_quality:null};
+ {const x=await setup(t);let calls=0;const {rt,out}=await run(t,x,async ticket=>{calls++;const r=await result(x,ticket,'discarded',{},refusal);delete r.operational_quality;return r;});
+  assert.equal(calls,1);assert.equal(out.state,'held');assert.match(out.error,/^no_dispatchable_candidate/);
+  // One dispatch only: the other Codex row (astra) is the same refused instance, so it is never tried.
+  const child=rt._load(x.q.task_id).children[0];assert.equal(child.attempt_history[0].state,'verified_not_dispatched');}
+ {const x=await setup(t);let calls=0;const {out}=await run(t,x,async ticket=>{calls++;const r=await result(x,ticket,'held',{},refusal);delete r.operational_quality;return r;});
+  assert.equal(calls,1);assert.equal(out.state,'effects_uncertain');assert.equal(out.error,'execution_receipt_invalid');}
+});

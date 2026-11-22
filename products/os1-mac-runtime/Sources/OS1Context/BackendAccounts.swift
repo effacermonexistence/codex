@@ -215,13 +215,135 @@ public enum BackendAccounts {
     /// account when two or more are signed in (book order: the default
     /// first, then as added); otherwise the active account alone, exactly as
     /// before. Codex keeps its one active account.
-    public static func dispatchAccounts(provider: String, in book: BackendAccountBook) -> [BackendAccount] {
+    /// Stage 5 fix round 1 (lead decision S5-D4): `claude.default` (the
+    /// owner's own `~/.claude`) is dispatched only while it is the active
+    /// account, and two dispatch accounts that are one Anthropic account (the
+    /// same non-secret `accountUuid`, `identity`) dispatch once: the active
+    /// one, else the first in book order. `identity` reads only the homes of
+    /// accounts that may dispatch (never the owner's home while
+    /// `claude.default` is not active); a home it cannot read is its own.
+    public static func dispatchAccounts(provider: String, in book: BackendAccountBook,
+                                        identity: (BackendAccount) -> String? = claudeAccountIdentity) -> [BackendAccount] {
         let normalizedBook = normalized(book)
+        let activeAccount = active(provider: provider, in: normalizedBook)
         if provider == "claude" {
-            let signedIn = normalizedBook.accounts.filter { $0.provider == provider && $0.signedIn }
-            if signedIn.count >= 2 { return signedIn }
+            let signedIn = normalizedBook.accounts.filter { $0.provider == provider && $0.signedIn &&
+                (!$0.isDefault || $0.id == activeAccount.id) }
+            if signedIn.count >= 2 {
+                var unique: [BackendAccount] = [], position: [String: Int] = [:]
+                for account in signedIn {
+                    guard let key = identity(account) else { unique.append(account); continue }
+                    if let index = position[key] {
+                        if account.id == activeAccount.id { unique[index] = account }
+                    } else { position[key] = unique.count; unique.append(account) }
+                }
+                if unique.count >= 2 { return unique }
+            }
         }
-        return [active(provider: provider, in: normalizedBook)]
+        return [activeAccount]
+    }
+
+    /// S5-D4: one Claude account's non-secret Anthropic identity, a digest of
+    /// the `accountUuid` its home's `.claude.json` states (`ClaudePlanTier`,
+    /// the plan-tier carve-out; never a credential, never printed), cached per
+    /// file size and modification time. Nil when unreadable.
+    public static func claudeAccountIdentity(_ account: BackendAccount) -> String? {
+        let directory = account.homePath
+        let path = directory.map { URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent(".claude.json").path }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude.json").path
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+              let size = (attributes[.size] as? NSNumber)?.int64Value,
+              let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 else { return nil }
+        let key = path + "\u{0}\(size)\u{0}\(modified)"
+        if let cached = IdentityCache.shared.value(key) { return cached.identity }
+        let identity = ClaudePlanTier.read(configDirectory: directory)?.accountKey
+        IdentityCache.shared.store(key, identity)
+        return identity
+    }
+    private final class IdentityCache: @unchecked Sendable {
+        static let shared = IdentityCache()
+        private let lock = NSLock()
+        private var values: [String: (identity: String?, at: Date)] = [:]
+        func value(_ key: String) -> (identity: String?, at: Date)? { lock.lock(); defer { lock.unlock() }; return values[key] }
+        func store(_ key: String, _ identity: String?) {
+            lock.lock(); defer { lock.unlock() }
+            if values.count >= 32 { values.removeAll() }
+            values[key] = (identity, Date())
+        }
+    }
+
+    /// Stage 5 fix round 1 (lead decision S5-D3): `active` stays on a signed-in
+    /// account. When the active Claude account is not signed in (logged out,
+    /// re-probed signed out, or forgotten), it moves to the first signed-in
+    /// Claude account other than `claude.default`, in book order; unchanged
+    /// when there is none. It never moves to `claude.default` on its own.
+    public static func keepingActiveClaudeSignedIn(_ book: BackendAccountBook) -> BackendAccountBook {
+        let current = book.active["claude"] ?? defaultID(provider: "claude")
+        guard !book.accounts.contains(where: { $0.provider == "claude" && $0.id == current && $0.signedIn }),
+              let next = normalized(book).accounts.first(where: { $0.provider == "claude" && $0.signedIn &&
+                !$0.isDefault && $0.id != current }) else { return book }
+        var updated = book
+        updated.active["claude"] = next.id
+        return updated
+    }
+
+    /// Stage 5 fix round 1 (F5): the active Claude account's id while several
+    /// Claude accounts dispatch: the readers of "the" Claude account (health,
+    /// the legacy run path) then read its receipts with the account-keyed API.
+    /// Nil with one dispatch account: the legacy files, as before.
+    public static func claudeReceiptActiveID(in book: BackendAccountBook) -> String? {
+        multipleDispatch(provider: "claude", in: book) ? active(provider: "claude", in: book).id : nil
+    }
+    public static func claudeReceiptActiveID() -> String? { claudeReceiptActiveID(in: load()) }
+
+    /// Stage 5 fix round 1 (F8): the child environment of a Claude launch: the
+    /// bound dispatch account's own home while several accounts dispatch (an
+    /// adapter-bound row), else the active account's (`active`), as before.
+    public static func claudeLaunchEnvironment(bound: BackendAccount?, active: () -> [String: String]) -> [String: String] {
+        bound.map(environment(for:)) ?? active()
+    }
+    /// Stage 5 fix round 1 (F8): the account a Claude refusal receipt is keyed
+    /// by: while several accounts dispatch (an adapter-bound row, `bound`),
+    /// the active account's id (`ClaudeQuotaBackoff` then keys every receipt by
+    /// the refused row's account); nil with one account (the legacy files).
+    public static func claudeReceiptActiveID(bound: BackendAccount?, in book: @autoclosure () -> BackendAccountBook = load()) -> String? {
+        bound == nil ? nil : active(provider: "claude", in: book()).id
+    }
+
+    /// Stage 5 (F8 moved here from main.swift): while several Claude accounts
+    /// dispatch, the label of a signed-in dispatch account other than the
+    /// active one that may run now: no account-wide refusal of its own and no
+    /// stored usage reading at zero (local files only, no provider call). Nil
+    /// with one account. Never an email (`ProviderPlan.displayLabel`).
+    public static func claudeOtherRunnableAccount(book: BackendAccountBook, receipts: URL = ClaudeQuotaBackoff.defaultDirectory,
+                                                  stores: URL? = nil, now: Date = Date()) -> String? {
+        let accounts = dispatchAccounts(provider: "claude", in: book)
+        guard accounts.count >= 2 else { return nil }
+        let activeID = active(provider: "claude", in: book).id
+        let shared = stores.map { $0.appendingPathComponent(ClaudeQuotaStore.defaultURL.lastPathComponent) } ?? ClaudeQuotaStore.defaultURL
+        let other = accounts.first { account in
+            guard account.id != activeID,
+                  ClaudeQuotaBackoff.active(account: account.id, activeID: activeID, directory: receipts, now: now) == nil else { return false }
+            let store = ClaudeQuotaStore.merged(ClaudeQuotaStore.load(from: ClaudeQuotaStore.accountURL(accountID: account.id, directory: stores)),
+                                                ClaudeQuotaStore.load(from: shared), accountID: account.id)
+            let estimate = store?.accountID == account.id ? store?.snapshot?.estimate(accountID: account.id, now: now) : nil
+            return estimate.map { $0.remainingPercent > 0 } ?? true
+        }
+        return other.map { ProviderPlan.displayLabel($0.label, limit: 48) ?? "Claude" }
+    }
+
+    /// Stage 5 fix round 1 (F3): whether `--resume <sessionID>` may run under
+    /// one home: the session's transcript exists, non-empty, under that home's
+    /// projects root (`<root>/<project>/<id>.jsonl`). Only that root is read.
+    /// Otherwise the turn continues in a fresh session with the memory handoff.
+    public static func claudeResumeAllowed(sessionID: String, projectsRoot: URL) -> Bool {
+        guard UUID(uuidString: sessionID)?.uuidString.lowercased() == sessionID.lowercased(),
+              let projects = try? FileManager.default.contentsOfDirectory(at: projectsRoot, includingPropertiesForKeys: nil,
+                                                                          options: [.skipsHiddenFiles]) else { return false }
+        return projects.prefix(4_096).contains { project in
+            ((try? FileManager.default.attributesOfItem(atPath: project.appendingPathComponent(sessionID + ".jsonl").path))?[.size]
+                as? NSNumber).map { $0.intValue > 0 } == true
+        }
     }
 
     /// Whether `provider` dispatches more than one account (pool instances).

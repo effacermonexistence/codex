@@ -11,8 +11,15 @@ public enum RCCRuntimeContract {
     /// The one typed execution-record reason that lets Core move a node to
     /// another pool after the backend process started: the provider's own
     /// stream proved a quota rejection before any work, on a read-only attempt
-    /// with an unchanged workspace. Valid only on that no-effect report.
+    /// with an unchanged workspace. Valid only on that no-effect report; on a
+    /// workspace_write record (Part W, stage 5 fix round 1) only with the
+    /// host's workspace attestation (`ExecutionRecord.writeRefusal`).
     public static let providerQuotaRejectedBeforeExecution = "provider_quota_rejected_before_execution"
+    /// Stage 5 fix round 1 (F4): before any launch the adapter found the bound
+    /// row's account is no longer a dispatch account (signed out, forgotten, or
+    /// not among the dispatched accounts). Nothing ran, in either scope. Valid
+    /// only on a not-dispatched, no-effect report with a receipt.
+    public static let nativeAccountUnavailable = "native_account_unavailable"
     /// The routing server refused to authorize this exact (provider, model,
     /// effort) before any ticket, lease or backend process existed (its opaque
     /// HTTP 400 from /v1/execution-authorizations). Nothing ran, in either
@@ -1317,6 +1324,29 @@ public enum RCCRuntimeContract {
             case state, receiptPath = "receipt_path", receiptSHA256 = "receipt_sha256"
         }
     }
+    /// Part W (stage 5 fix round 1): the host's attestation that a
+    /// workspace_write attempt the provider refused before any work left its
+    /// workspace unchanged. `workspaceUnchanged`: the execution workspace's
+    /// hash after equals its hash before (Core adds its own check that no
+    /// other writer's claim overlapped the attempt). `stagedCopyDiscarded`:
+    /// the attempt ran in a staged copy, discarded unapplied (the staged
+    /// writer's receipt proves the original unchanged).
+    public struct WriteRefusal: Codable, Equatable, Sendable {
+        public enum Basis: String, Codable, Sendable {
+            case workspaceUnchanged = "workspace_unchanged", stagedCopyDiscarded = "staged_copy_discarded"
+        }
+        public var schema: Int
+        public var basis: Basis
+        public var workspaceBeforeSHA256: String
+        public var workspaceAfterSHA256: String
+        public init(schema: Int = 1, basis: Basis, workspaceBeforeSHA256: String, workspaceAfterSHA256: String) {
+            self.schema = schema; self.basis = basis
+            self.workspaceBeforeSHA256 = workspaceBeforeSHA256; self.workspaceAfterSHA256 = workspaceAfterSHA256
+        }
+        enum CodingKeys: String, CodingKey {
+            case schema, basis, workspaceBeforeSHA256 = "workspace_before_sha256", workspaceAfterSHA256 = "workspace_after_sha256"
+        }
+    }
     public struct ExecutionRecord: Codable, Equatable, Sendable {
         public var schema: Int
         public var taskID: String
@@ -1357,6 +1387,9 @@ public enum RCCRuntimeContract {
         /// Release 3c (B5, record-only): the Claude CLI binary an attempt ran
         /// on and the model ids its result reported. Never gates delivery.
         public var cliIdentity: CLIIdentity? = nil
+        /// Part W: the host's workspace attestation of a write refused before
+        /// any work (provider_quota_rejected_before_execution); nil otherwise.
+        public var writeRefusal: WriteRefusal? = nil
         public init(schema: Int = 1, taskID: String, nodeID: String, attemptID: String, candidateID: String,
                     configurationSHA256: String, selectedConfig: ExactConfig, acknowledgedConfig: ExactConfig?,
                     observedConfig: ExactConfig?, status: ExecutionStatus, output: String?, executionVerified: Bool,
@@ -1389,6 +1422,7 @@ public enum RCCRuntimeContract {
             case dispatchStage = "dispatch_stage", nativeSummary = "native_summary"
             case configuredInputObservation = "configured_input_observation"
             case cliIdentity = "cli_identity"
+            case writeRefusal = "write_refusal"
         }
     }
     /// Why the OpenClaw Core host bound this exact row (2026-10-13). The local
@@ -2284,8 +2318,11 @@ public enum RCCRuntimeContract {
                 guard value.executionVerified, value.nativeTurnTerminated == true, value.taskVerified,
                       value.operationalQuality?.coverage == .full else { throw Rejection.invalidExecutionRecord }
             } else if staged.state == .discarded {
+                // Part W: a provider refusal before any work may also discard the stage.
                 guard value.nativeTurnTerminated == true, value.sideEffects == .none, !value.taskVerified,
-                      value.error == "native_staged_writer_discarded" else { throw Rejection.invalidExecutionRecord }
+                      value.error == "native_staged_writer_discarded" ||
+                        (value.error == providerQuotaRejectedBeforeExecution && value.writeRefusal?.basis == .stagedCopyDiscarded)
+                else { throw Rejection.invalidExecutionRecord }
             }
             if let ticket { guard ticket.stagedWriterEnvelopeSHA256 != nil else { throw Rejection.invalidExecutionRecord } }
         } else if let ticket, ticket.stagedWriterEnvelopeSHA256 != nil, value.dispatchStage == .dispatched {
@@ -2327,10 +2364,23 @@ public enum RCCRuntimeContract {
         }
         if value.dispatchStage == .notDispatched && value.sideEffects != .none { throw Rejection.invalidExecutionRecord }
         if value.status == .effectsUncertain && value.sideEffects == .none { throw Rejection.invalidExecutionRecord }
+        // A write is never re-dispatched on a provider's word alone (Part W):
+        // the reason on a workspace_write record needs the host's attestation.
         if value.error == providerQuotaRejectedBeforeExecution {
             guard value.status == .failed, value.dispatchStage == .notDispatched, value.sideEffects == .none,
-                  !value.executionVerified, value.nativeReceipt != nil,
-                  value.selectedConfig.scope == .readOnly else { throw Rejection.invalidExecutionRecord }
+                  !value.executionVerified, value.nativeReceipt != nil else { throw Rejection.invalidExecutionRecord }
+            switch value.selectedConfig.scope {
+            case .readOnly: guard value.writeRefusal == nil else { throw Rejection.invalidExecutionRecord }
+            case .workspaceWrite:
+                guard let refusal = value.writeRefusal, refusal.schema == 1, isHash(refusal.workspaceBeforeSHA256),
+                      refusal.workspaceAfterSHA256 == refusal.workspaceBeforeSHA256,
+                      refusal.basis == .stagedCopyDiscarded ? value.stagedWriter?.state == .discarded : value.stagedWriter == nil
+                else { throw Rejection.invalidExecutionRecord }
+            }
+        } else if value.writeRefusal != nil { throw Rejection.invalidExecutionRecord }
+        if value.error == nativeAccountUnavailable {
+            guard value.status == .failed, value.dispatchStage == .notDispatched, value.sideEffects == .none,
+                  !value.executionVerified, value.nativeReceipt != nil, value.stagedWriter == nil else { throw Rejection.invalidExecutionRecord }
         }
         if value.error == nativeAuthorizationRefused {
             guard value.status == .failed, value.dispatchStage == .notDispatched, value.sideEffects == .none,

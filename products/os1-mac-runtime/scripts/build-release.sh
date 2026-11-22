@@ -137,6 +137,9 @@ node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-ready-wave.
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-bind-catalog-reuse.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-bind-time-quota.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-two-claude-accounts.test.mjs"
+node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-write-fallback.test.mjs"
+# Part W (stage 5 fix round 1): a pre-execution write refusal over a discarded stage re-resolves.
+node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-staged-writer.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-capacity-receipts.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-partial-failure.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-partial-contract.test.mjs"

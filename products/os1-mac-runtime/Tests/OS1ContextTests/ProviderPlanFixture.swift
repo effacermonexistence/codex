@@ -66,7 +66,15 @@ func runProviderPlanFixtures() throws {
     var decoys = allowed; decoys["emailAddress"] = "fixture@invalid"; decoys["accountUuid"] = "not-an-id"
     try JSONSerialization.data(withJSONObject: ["oauthAccount": decoys, "primaryApiKey":"DECOY-NOT-A-KEY", "projects":["fixture":["history":["DECOY"]]]]).write(to: file)
     let tier = try require(ClaudePlanTier.read(configDirectory: root.path), "allowlisted fixture must read")
-    try check(Set(Mirror(reflecting: tier).children.compactMap(\.label)) == Set(ClaudePlanTier.allowedKeys), "exact seven-field projection")
+    // Stage 5 fix round 1 (S5-D4): accountUuid is read only to keep its digest (accountKey); a malformed one is none.
+    try check(Set(Mirror(reflecting: tier).children.compactMap(\.label)) ==
+              Set(ClaudePlanTier.allowedKeys.map { $0 == "accountUuid" ? "accountKey" : $0 }), "exact eight-field projection")
+    try check(tier.accountKey == nil, "a malformed accountUuid gives no identity")
+    var identified = allowed; identified["accountUuid"] = "6A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"
+    try JSONSerialization.data(withJSONObject: ["oauthAccount": identified]).write(to: file)
+    let key = try require(ClaudePlanTier.read(configDirectory: root.path)?.accountKey, "a valid accountUuid gives its digest")
+    try check(RCCRuntimeContract.isHash(key) && !key.contains("6a1b2c3d"), "only a digest of the identifier is kept")
+    try JSONSerialization.data(withJSONObject: ["oauthAccount": decoys, "primaryApiKey":"DECOY-NOT-A-KEY", "projects":["fixture":["history":["DECOY"]]]]).write(to: file)
     try check(tier.organizationRateLimitTier == "default_claude_max_20x" && tier.hasExtraUsageEnabled == false, "allowlisted values")
     try check(ProviderPlan.claude(subscriptionType: "max", tier: tier, windows: [weekly, session])?.mismatch == "session_window_present", "20x with session mismatch")
     try FileManager.default.removeItem(at: file)

@@ -886,8 +886,12 @@ public enum RCCNativeCatalogBuilder {
                     if let v2, !v2.allowedSurfaces.isEmpty, !v2.allowedSurfaces.contains(surface) { continue }
                     if surface == "claude-chat", !chatAllowed { continue }
                     let tools = surface.hasSuffix("-chat") ? [] : scope == "read_only" ? ["read", "execute"] : ["read", "write", "execute"]
-                    let tuple = [surface, profile.provider, account, profile.model, profile.effort, scope,
-                                 input.executorContractSHA256].joined(separator: "\n")
+                    // Stage 5 fix round 1 (S5-D2): an instance row's id also hashes its
+                    // pool, so a row renamed between one and several dispatch accounts
+                    // vanishes (Core re-resolves it, candidate_missing) instead of changing
+                    // its exact configuration under the same id. One account: as before.
+                    let tuple = ([surface, profile.provider, account, profile.model, profile.effort, scope,
+                                 input.executorContractSHA256] + (unit.instance ? [unit.pool] : [])).joined(separator: "\n")
                     let digest = RCCRuntimeContract.digest(Data(tuple.utf8))
                     let id = "cfg-" + String(digest.prefix(32))
                     guard seen.insert(id).inserted else { continue }

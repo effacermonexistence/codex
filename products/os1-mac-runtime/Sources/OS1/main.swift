@@ -193,11 +193,15 @@ func observedBackendHealth(claudeCatalog: [ClaudeModelCapability], codexCatalog:
                            claudeQuotaProbe: BackendHealth.QuotaProbe? = nil,
                            receipts: URL = ClaudeQuotaBackoff.defaultDirectory,
                            authProbe: ((String) -> ModelAvailability.ClaudeAuthProbe)? = nil,
+                           claudeReceiptActiveID: String? = BackendAccounts.claudeReceiptActiveID(),
                            now: Date = Date()) -> BackendHealth {
     var claude: BackendHealth.Backend
     // Fix F2: per-model receipts plus the active account's backed-off quota groups.
-    let modelLimited = ClaudeQuotaBackoff.limitedFamilies(directory: receipts, now: now).joined(separator: ", ")
-    if ClaudeQuotaBackoff.active(at: receipts.appendingPathComponent(ClaudeQuotaBackoff.defaultURL.lastPathComponent), now: now) != nil {
+    // Stage 5 fix round 1 (F5): while several accounts dispatch, only the
+    // active account's own receipts (another account's never apply to it).
+    let modelLimited = ClaudeQuotaBackoff.activeLimitedFamilies(dispatchActiveID: claudeReceiptActiveID, directory: receipts,
+                                                                now: now).joined(separator: ", ")
+    if ClaudeQuotaBackoff.activeAccountWide(dispatchActiveID: claudeReceiptActiveID, directory: receipts, now: now) != nil {
         claude = BackendHealth.Backend(state: .quotaExhausted,
             detail: os1Tr("최근 실행에서 한도 거절됨 · 5분 재시도 간격 적용, 실제 한도 복구 시각은 미확인",
                           "Refused by the usage limit in a recent run · 5-minute retry interval applied; actual limit recovery time unconfirmed"))
@@ -205,7 +209,8 @@ func observedBackendHealth(claudeCatalog: [ClaudeModelCapability], codexCatalog:
         claude = BackendHealth.Backend(state: .usable,
             detail: modelLimited.isEmpty ? nil : os1Tr("모델별 한도로 \(modelLimited) 제외 · 나머지 Claude 모델 사용 가능",
                                                        "\(modelLimited) excluded by model limits · other Claude models available"))
-    } else if claudeLimitedOnly, let detail = ClaudeQuotaBackoff.limitedOnlyDetail(directory: receipts, now: now) {
+    } else if claudeLimitedOnly, let detail = ClaudeQuotaBackoff.limitedOnlyDetail(directory: receipts, now: now,
+                                                                                    dispatchActiveID: claudeReceiptActiveID) {
         // Fix G10: a group receipt names the reset the CLI stated for it.
         claude = BackendHealth.Backend(state: .quotaExhausted, detail: os1Tr(detail.korean, detail.english))
     } else {
@@ -332,6 +337,9 @@ func probeBackendHealth(workspace: String, config: RuntimeConfig) -> BackendHeal
         : ActiveCodexCatalog(models: [], source: BackendHealth.disabledCatalogSource)
     let claude = (try? ModelAvailability.claudeCatalogs(workspace: workspace, config: config)) ?? (configured: [], routable: [])
     let claudeQuota = ModelAvailability.claudeQuotaObservation(workspace: workspace)
+    // Stage 5 fix round 1 (F6): at most one extra reading per poll, the
+    // stalest other dispatch account's, so catalog builds rarely fetch.
+    ModelAvailability.refreshStalestOtherClaudeAccount(workspace: workspace)
     var health = observedBackendHealth(claudeCatalog: claude.routable, codexCatalog: codex, workspace: workspace,
                                        claudeLimitedOnly: !claude.configured.isEmpty && claude.routable.isEmpty,
                                        claudeQuota: claudeQuota.snapshot, claudeQuotaProbe: claudeQuota.probe)
@@ -353,18 +361,7 @@ func probeBackendHealth(workspace: String, config: RuntimeConfig) -> BackendHeal
 /// provider call). Nil with one account. Never an email.
 func claudeOtherRunnableAccount(book: BackendAccountBook = BackendAccounts.load(),
                                 receipts: URL = ClaudeQuotaBackoff.defaultDirectory, now: Date = Date()) -> String? {
-    let accounts = BackendAccounts.dispatchAccounts(provider: "claude", in: book)
-    guard accounts.count >= 2 else { return nil }
-    let activeID = BackendAccounts.active(provider: "claude", in: book).id
-    let other = accounts.first { account in
-        guard account.id != activeID,
-              ClaudeQuotaBackoff.active(account: account.id, activeID: activeID, directory: receipts, now: now) == nil else { return false }
-        let store = ClaudeQuotaStore.merged(ClaudeQuotaStore.load(from: ClaudeQuotaStore.accountURL(accountID: account.id)),
-                                            ClaudeQuotaStore.load(from: ClaudeQuotaStore.defaultURL), accountID: account.id)
-        let estimate = store?.accountID == account.id ? store?.snapshot?.estimate(accountID: account.id, now: now) : nil
-        return estimate.map { $0.remainingPercent > 0 } ?? true
-    }
-    return other.map { ProviderPlan.displayLabel($0.label, limit: 48) ?? "Claude" }
+    BackendAccounts.claudeOtherRunnableAccount(book: book, receipts: receipts, now: now)
 }
 
 /// Every backend-health writer saves through here: a record whose probe
@@ -381,8 +378,9 @@ func persistBackendHealth(_ health: BackendHealth, url: URL = BackendHealth.defa
     let accounts = Dictionary(uniqueKeysWithValues: ["claude", "codex"].map { ($0, BackendAccounts.active(provider: $0, in: book).id) })
     let previous = BackendHealth.load(from: url, maxAge: BackendHealth.QuotaSnapshot.retainedMaximumAge + 60, now: now,
                                       invalidateReset: false)
-    let rejection = ClaudeQuotaBackoff.lastAccountRejection(
-        at: receipts.appendingPathComponent(ClaudeQuotaBackoff.defaultURL.lastPathComponent), now: now)
+    // Stage 5 fix round 1 (F5): the active account's own refusal while several accounts dispatch.
+    let rejection = ClaudeQuotaBackoff.activeLastAccountRejection(dispatchActiveID: BackendAccounts.claudeReceiptActiveID(in: book),
+                                                                  directory: receipts, now: now)
     let merged = health.retainingQuota(from: previous, accountIDs: accounts,
                                        supersededAt: rejection.map { ["claude": $0] } ?? [:], now: now)
     try? merged.save(to: url)
@@ -473,7 +471,8 @@ private func claudeActiveUnavailableDescription(workspace: String) -> String? {
     case .missing:
         return os1Tr("claude 실행 파일이 없습니다", "the claude executable is missing")
     case .loggedIn:
-        let limited = ClaudeQuotaBackoff.limitedFamilies().joined(separator: ", ")
+        // Stage 5 fix round 1 (F5): the active account's own receipts.
+        let limited = ClaudeQuotaBackoff.activeLimitedFamilies(dispatchActiveID: BackendAccounts.claudeReceiptActiveID()).joined(separator: ", ")
         return limited.isEmpty ? nil : os1Tr("모델별 한도: \(limited)", "model limits: \(limited)")
     case .failed(let detail):
         return detail
@@ -1511,6 +1510,14 @@ struct RejectedProviderExecution: Error, CustomStringConvertible {
     let execution: ProviderExecution
     let cause: Error
     var quotaRejectedBeforeExecution: Bool = false
+    /// Part W (stage 5 fix round 1): the provider's own stream proved the quota
+    /// rejection came before any model or tool work, in either scope (Claude's
+    /// stream attestation; Codex's writer evidence,
+    /// `codexProviderRejectedBeforeWork`). Only the RCC adapter reads it, and
+    /// for a write only with the host's workspace attestation
+    /// (`RCCNativeAttemptOutcome.writeRefusal`); the legacy runner reads
+    /// `quotaRejectedBeforeExecution`, which stays read-only for Codex.
+    var providerRejectedBeforeWork: Bool = false
     /// Scope of a Claude quota rejection; nil when unclassified (treated as account-wide).
     var quotaScope: ClaudeQuotaScope? = nil
     /// Release 3c (B6): the reset a Claude limit sentence states, if any.
@@ -1533,10 +1540,18 @@ struct RejectedProviderExecution: Error, CustomStringConvertible {
 /// evidence places before any model or tool work, carried only by a
 /// read-only attempt: the legacy runner replays a rejected-before-execution
 /// stage automatically (`BackendRecovery.permitsAutomaticReplay`), and a write
-/// is never re-dispatched on a provider's word, so a Codex write keeps its
-/// dispatched stage.
+/// is never re-dispatched on a provider's word alone, so a Codex write keeps
+/// its dispatched stage there.
 func codexQuotaRejectedBeforeExecution(blocker: BackendBlocker?, writerEvidence: Bool, permissionProfile: String) -> Bool {
-    blocker == .quotaExhausted && writerEvidence && permissionProfile == "read_only"
+    codexProviderRejectedBeforeWork(blocker: blocker, writerEvidence: writerEvidence) && permissionProfile == "read_only"
+}
+
+/// Part W: the same writer evidence in either scope
+/// (`RejectedProviderExecution.providerRejectedBeforeWork`). A write uses it
+/// only in the RCC adapter, beside the host's workspace attestation and Core's
+/// check that no other writer's claim overlapped the attempt.
+func codexProviderRejectedBeforeWork(blocker: BackendBlocker?, writerEvidence: Bool) -> Bool {
+    blocker == .quotaExhausted && writerEvidence
 }
 
 /// The dispatch stage the legacy runner records for a quota failure: before
@@ -10020,10 +10035,15 @@ private func execute(
             // transport's polled snapshots): a rate/usage-limit rejection
             // with no model or tool work, like Claude's pre-execution quota
             // rejection (RCCNativeAttemptOutcome.failure adds scope and
-            // workspace evidence). Read-only only: a write keeps its
-            // dispatched stage (never replayed on a provider's word).
+            // workspace evidence). Read-only only for the legacy runner: a
+            // write keeps its dispatched stage (never replayed on a provider's
+            // word alone).
             rejection.quotaRejectedBeforeExecution = codexQuotaRejectedBeforeExecution(blocker: backendBlocker(error),
                 writerEvidence: appServer.lastTurnQuotaRejectedBeforeExecution, permissionProfile: ticket.permissionProfile)
+            // Part W: the same evidence in either scope, read by the RCC
+            // adapter only (a write also needs the host's attestation).
+            rejection.providerRejectedBeforeWork = codexProviderRejectedBeforeWork(blocker: backendBlocker(error),
+                writerEvidence: appServer.lastTurnQuotaRejectedBeforeExecution)
             rejection.quotaRetryAfter = appServer.lastTurnRetryAfter
             rejection.causeDetail = appServer.lastTurnFailureDetail
             // The turn ended only when OS-1 owned its writer (this function's
@@ -10201,7 +10221,8 @@ private func execute(
                                  lookupVersion: lookup.binary(forRow: earlyRow?.binary)?.version) ||
             // Stage 5: a session another account holds is never resumed here;
             // it continues in a fresh session with the memory handoff.
-            previousSessionID.map { id in claudeAccount != nil && claudeTranscriptPath(sessionID: id, projectsRoot: claudeProjects) == nil } == true
+            // Fix round 1 (F3): in every mode, read only the bound dispatch home.
+            previousSessionID.map { !BackendAccounts.claudeResumeAllowed(sessionID: $0, projectsRoot: claudeProjects ?? claudeProjectsRoot()) } == true
         let contextBudget = try memoryTurn.map { try pagingBudget(manifest: $0, provider: "claude", model: model,
             previousID: previousSessionID, prompt: prompt, instructions: instructions,
             forceFresh: manuallyFresh || sourceOnly || chatLane || crossBinary || previousSessionID == nil || previousMeasured == nil) }
@@ -10372,7 +10393,7 @@ private func execute(
             currentDirectory: executionWorkspace,
             isProvider: true,
             // Stage 5: the bound row's account home, never the global active one.
-            environmentOverrides: (claudeAccount.map(BackendAccounts.environment(for:)) ?? backendAccountEnvironment("claude"))
+            environmentOverrides: BackendAccounts.claudeLaunchEnvironment(bound: claudeAccount, active: { backendAccountEnvironment("claude") })
                 .merging(claudeLeanEnvironment()) { _, lean in lean }
                 // Fix F6: a pinned copy runs with its auto-updater off.
                 .merging(ClaudeCLIHost.launchEnvironment(claude)) { _, pinned in pinned }
@@ -10479,6 +10500,7 @@ private func execute(
                 preDispatchGovernanceReceipt: preDispatchGovernanceReceipt)
             rejection.quotaRejectedBeforeExecution = backendBlocker(error) == .quotaExhausted &&
                 stream.claudeQuotaRejectedBeforeExecution(sessionID: activeSessionID)
+            rejection.providerRejectedBeforeWork = rejection.quotaRejectedBeforeExecution
             // The CLI already exited: this is its own result being parsed.
             rejection.nativeTurnTerminated = true
             if backendBlocker(error) == .quotaExhausted, var scoped = object {
@@ -17140,12 +17162,15 @@ func selfTest() throws {
     // The same writer evidence on a Codex WRITE carries no pre-execution
     // rejection: the legacy runner keeps its dispatched stage and never
     // replays it automatically (a read-only attempt moves on).
+    // Part W: the RCC adapter's own proof holds in either scope (a write still
+    // needs the host's attestation there); the legacy stage is unchanged.
     for (permission, stage) in [("read_only", BackendDispatchStage.rejectedBeforeExecution), ("workspace_write", .dispatched)] {
         var rejection = limitedRejection
         rejection.quotaRejectedBeforeExecution = codexQuotaRejectedBeforeExecution(blocker: .quotaExhausted,
             writerEvidence: true, permissionProfile: permission)
+        rejection.providerRejectedBeforeWork = codexProviderRejectedBeforeWork(blocker: .quotaExhausted, writerEvidence: true)
         let recorded = quotaRejectionDispatchStage(.dispatched, rejection: rejection, workspaceUnchanged: true)
-        guard recorded == stage,
+        guard recorded == stage, rejection.providerRejectedBeforeWork,
               BackendRecovery.permitsAutomaticReplay(permission: permission, stage: recorded) == (permission == "read_only") else {
             throw OS1Error.message("A Codex \(permission) 429 rejection recorded the wrong legacy stage: \(recorded)")
         }
@@ -17153,6 +17178,8 @@ func selfTest() throws {
     }
     guard !codexQuotaRejectedBeforeExecution(blocker: .quotaExhausted, writerEvidence: false, permissionProfile: "read_only"),
           !codexQuotaRejectedBeforeExecution(blocker: .effectsUncertain, writerEvidence: true, permissionProfile: "read_only"),
+          !codexProviderRejectedBeforeWork(blocker: .quotaExhausted, writerEvidence: false),
+          !codexProviderRejectedBeforeWork(blocker: .effectsUncertain, writerEvidence: true),
           quotaRejectionDispatchStage(.dispatched, rejection: limitedRejection, workspaceUnchanged: false) == .dispatched else {
         throw OS1Error.message("A Codex limit rejection without the writer's evidence must keep its stage")
     }
@@ -21176,14 +21203,17 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         (provider, Task.detached { observeNativeSurfaceAuth(provider: provider, workspace: host.workspace, book: book) })
     }
     // Stage 5: each Claude account's inventory and sign-in under its own home
-    // (in parallel: metadata only); its usage readings one after another (the
-    // endpoint allows one fetch per sign-in every ~2 minutes; one shared lock).
+    // (in parallel: metadata only). Fix round 1 (F6): at most one usage
+    // reading per catalog, the stalest due account's (the endpoint allows one
+    // fetch per sign-in every ~2 minutes); every other account binds its
+    // retained observation, and no request waits on another account's reading.
     let accountProbes = probe.contains("claude") && multiClaude ? claudeDispatch.map { account in
         (inventory: Task.detached { (try? ModelAvailability.claudeCatalogs(workspace: host.workspace, config: config, account: account))?.configured ?? [] },
          auth: Task.detached { observeNativeSurfaceAuth(provider: "claude", workspace: host.workspace, book: book, account: account) })
     } : []
     let accountQuotaProbe = probe.contains("claude") && multiClaude ? Task.detached {
-        claudeDispatch.map { ModelAvailability.claudeQuotaObservation(workspace: host.workspace, account: $0) }
+        let observations = ModelAvailability.claudeQuotaObservations(workspace: host.workspace, accounts: claudeDispatch)
+        return claudeDispatch.map { observations[$0.id] ?? ClaudeQuotaStore.Observation(snapshot: nil, probe: nil, probed: false) }
     } : nil
     // Mark completion even while readsFirst awaits the reader. Waiting to
     // mark it below that await would incorrectly spend the full 30 seconds.
@@ -21811,8 +21841,7 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
     let dispatchBook = BackendAccounts.load()
     let boundAccount = BackendAccounts.dispatchAccount(id: t.selectedConfig.accountID, provider: provider, in: dispatchBook)
     let claudeAccount = provider == "claude" && BackendAccounts.multipleDispatch(provider: "claude", in: dispatchBook) ? boundAccount : nil
-    guard boundAccount != nil,
-          (config.executionProfiles ?? [:]).values.contains(where: { $0.provider == provider && $0.model == t.selectedConfig.model && $0.effort == t.selectedConfig.effort.rawValue }) else {
+    guard (config.executionProfiles ?? [:]).values.contains(where: { $0.provider == provider && $0.model == t.selectedConfig.model && $0.effort == t.selectedConfig.effort.rawValue }) else {
         throw OS1Error.message("RCC selected account/config no longer authorized")
     }
     var dispatched = false
@@ -21837,9 +21866,22 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         acknowledgedConfig: nil, observedConfig: nil, status: .failed, output: nil,
         executionVerified: false, taskVerified: false, taskQuality: .unverified, parityState: .unverified,
         nativeReceipt: receipt.path, sideEffects: .none, usage: nil, dispatchStage: .notDispatched)
+    // Stage 5 fix round 1 (F4): a row whose account is no longer a dispatch
+    // account (signed out, forgotten, no longer among the dispatched ones) is
+    // a typed record before any launch, never a thrown error (which Core can
+    // only read as effects uncertain): failed, not dispatched, no side effects.
+    // Core re-resolves the node away from that pool instance, uncharged.
+    if boundAccount == nil {
+        record.error = RCCRuntimeContract.nativeAccountUnavailable
+        record.nativeTurnTerminated = RCCNativeAttemptOutcome.turnTerminated(dispatched: false, transportAttested: false)
+        return try rccPersistNativeRecord(record, to: receipt)
+    }
     let timing = try RCCNativePreparationTiming(taskID: t.taskID, nodeID: t.nodeID, attemptID: t.attemptID,
         configurationSHA256: t.configurationSHA256, sourceFingerprint: t.sourceFingerprint, provider: provider)
     var stagedTransaction: RCCStagedWriterTransaction.Transaction?
+    /// Part W: the attempt's local-effects profile, read again after a write
+    /// the provider refused before any work (its stage may then be discarded).
+    var attemptLocalQualityProfile: RCCNativeLocalQualityProfile?
     /// A read-only Claude agent child moved out of HOME (rccIsolatesReadOnlyClaudeHome).
     var isolatedHome = false
     var receiptPersisted = false
@@ -22045,6 +22087,7 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
             nativeResume: t.nativeResumeSessionID != nil, permissionContinuation: t.continuation != nil) {
             localQualityProfile = try RCCNativeLocalQualityProfile(ticket: t, workspace: workspace, boundary: ownerLocalBoundary)
         } else { localQualityProfile = nil }
+        attemptLocalQualityProfile = localQualityProfile
         // A declared job boundary is mandatory from the FIRST dispatch,
         // including unsupported providers/source custody/resumed sessions.
         // Existing failure normalization holds native_pre_dispatch_failed;
@@ -22422,7 +22465,7 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
             // Stage 5: with several dispatch accounts, every receipt names its account.
             try? RCCNativeAttemptOutcome.recordClaudeBackoff(cooldown, resetsAt: rejected?.quotaResetsAt,
                 account: t.selectedConfig.accountID, model: t.selectedConfig.model,
-                activeID: claudeAccount.map { _ in BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id })
+                activeID: BackendAccounts.claudeReceiptActiveID(bound: claudeAccount))
         }
         // A classified Codex rate/usage-limit rejection cools that model for a
         // bounded time (its retry hint, at most ten minutes), so the next
@@ -22435,24 +22478,49 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         // (Claude's stream attestation; Codex's turn items and notification
         // stream: a rate/usage-limit failure with no agent message, reasoning
         // or tool call), on a read-only attempt, is a verified no-effect
-        // attempt Core may move to the other pool. Writes keep the
-        // effects-uncertain report. The
+        // attempt Core may move to the other pool. A write keeps the
+        // effects-uncertain report unless Part W below attests it. The
         // workspace hash is evidence only for an isolated (chat-lane)
         // workspace: a writer running beside this read-only attempt in the
         // shared workspace changes that hash without this attempt doing
         // anything, and must not turn the move into effects_uncertain.
-        let beforeExecution = quotaExhausted && rejected?.quotaRejectedBeforeExecution == true &&
-            t.selectedConfig.scope == .readOnly
+        let rejectedBeforeWork = quotaExhausted && rejected?.quotaRejectedBeforeExecution == true
+        let beforeExecution = rejectedBeforeWork && t.selectedConfig.scope == .readOnly
         let isolated = executionWorkspace != h.workspace
         let unchanged = beforeExecution && executionWorkspace != nil &&
             RCCNativeAttemptOutcome.workspaceEvidenceHolds(isolatedWorkspace: isolated, before: executionWorkspaceBefore,
                 after: isolated ? executionWorkspace.map(workspaceHash) : nil)
+        // Part W (stage 5 fix round 1, the owner's ranked fallback for writes):
+        // a write the provider's own stream refused before any work, with no
+        // finished candidate, whose staged copy is discarded unapplied or whose
+        // execution workspace hashes as before, carries the host's attestation;
+        // Core adds that no other writer's claim overlapped it. Anything less
+        // keeps the effects-uncertain report.
+        // The proof that the refusal came before any work, in either scope
+        // (`providerRejectedBeforeWork`: Codex's writer evidence too).
+        var stagedDiscarded = false
+        let writeRejectedBeforeWork = quotaExhausted && rejected?.providerRejectedBeforeWork == true
+        let writeRefused = writeRejectedBeforeWork && t.selectedConfig.scope == .workspaceWrite && !knownFinishedCandidate
+        if writeRefused, let transaction = stagedTransaction, dispatched, transaction.unchanged(), !transaction.swapped {
+            let ended = rejected?.nativeTurnTerminated == true
+            attemptLocalQualityProfile?.finishObservation()
+            transaction.observeNative(terminated: ended, localOnlyVerified: attemptLocalQualityProfile?.localOnlyVerified == true,
+                profileSHA256: attemptLocalQualityProfile?.receiptSHA256)
+            if let discarded = try? transaction.settle(.discarded, terminated: ended) {
+                record.stagedWriter = discarded; stagedDiscarded = true
+            }
+        }
+        let writeRefusal = RCCNativeAttemptOutcome.writeRefusal(scope: t.selectedConfig.scope,
+            quotaRejectedBeforeExecution: writeRejectedBeforeWork, knownFinishedCandidate: knownFinishedCandidate,
+            staged: stagedTransaction != nil, stagedDiscarded: stagedDiscarded, before: executionWorkspaceBefore,
+            after: writeRefused ? executionWorkspace.map(workspaceHash) : nil)
         // Native execution success and answer adoption are independent. A
         // known finished candidate may be rejected without becoming an
         // invented lost/uncertain execution, or being erased by strict decode.
         let observedReport = RCCNativeAttemptOutcome.failure(knownFinishedCandidate: knownFinishedCandidate,
             dispatched: dispatched, scope: t.selectedConfig.scope,
-            quotaRejectedBeforeExecution: beforeExecution, workspaceUnchanged: unchanged)
+            quotaRejectedBeforeExecution: beforeExecution || writeRefusal != nil, workspaceUnchanged: unchanged,
+            writeRefusal: writeRefusal)
         let report = RCCNativePreparation.preserveFailureBoundary(observedReport,
             knownFinishedCandidate: knownFinishedCandidate, dispatched: dispatched,
             catalogProvedUnavailable: catalogProvedUnavailable)
@@ -22460,6 +22528,8 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         record.dispatchStage = report.dispatchStage
         record.sideEffects = report.sideEffects
         record.error = report.error
+        if report.error == RCCNativeAttemptOutcome.providerQuotaRejectedBeforeExecution,
+           t.selectedConfig.scope == .workspaceWrite { record.writeRefusal = writeRefusal }
         if !dispatched, let protectionError = error as? OS1SourceConfinement.ReadOnlyProtectionError {
             switch protectionError {
             case .providerStateCollision: record.error = "read_only_provider_state_collision"
@@ -22479,7 +22549,7 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         // (A failure after execute returned keeps that attestation.)
         record.nativeTurnTerminated = record.nativeTurnTerminated == true || RCCNativeAttemptOutcome.turnTerminated(
             dispatched: dispatched, transportAttested: rejected?.nativeTurnTerminated == true)
-        if let transaction = stagedTransaction, dispatched {
+        if let transaction = stagedTransaction, dispatched, !stagedDiscarded {
             transaction.observeNative(terminated: record.nativeTurnTerminated == true,
                 localOnlyVerified: false, profileSHA256: nil)
             record.stagedWriter = try transaction.settle(.held, terminated: record.nativeTurnTerminated == true)
@@ -22530,6 +22600,15 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
             finalOutputSHA256: record.output.map { RCCRuntimeContract.digest(Data($0.utf8)) })
     }
     timing.mark(.receiptPersisted)
+    return data
+}
+
+/// Writes one native execution record as its private receipt (0600) and
+/// returns its exact bytes after reading them back.
+private func rccPersistNativeRecord(_ record: RCCRuntimeContract.ExecutionRecord, to receipt: URL) throws -> Data {
+    let data = try RCCRuntimeContract.encode(record)
+    try data.write(to: receipt, options: [.atomic]); try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: receipt.path)
+    guard try Data(contentsOf: receipt) == data else { throw OS1Error.message("RCC native receipt readback failed") }
     return data
 }
 

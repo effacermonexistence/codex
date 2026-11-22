@@ -13,8 +13,11 @@ import Foundation
 /// could have happened, so the attempt is reported `not_dispatched` with side
 /// effects `none` and the typed reason `provider_quota_rejected_before_execution`.
 /// OpenClaw Core then treats it as a pre-dispatch failure and re-resolves the
-/// node to the other quota pool. A write attempt keeps the existing report
-/// (effects uncertain): a write is never re-dispatched on a provider's word.
+/// node to the other quota pool. A write attempt (Part W, stage 5 fix round 1)
+/// gets the same report only with the host's workspace attestation
+/// (`writeRefusal`: its execution workspace's hash unchanged, or its staged
+/// copy discarded unapplied); without it, it keeps the existing report
+/// (effects uncertain): a write is never re-dispatched on a provider's word alone.
 public enum RCCNativeAttemptOutcome {
     public static let providerQuotaRejectedBeforeExecution = RCCRuntimeContract.providerQuotaRejectedBeforeExecution
     public static let outcomeUncertain = "native_outcome_uncertain_preserved"
@@ -76,10 +79,17 @@ public enum RCCNativeAttemptOutcome {
     ///   This preserves the historical wire label, not proof of a model-specific
     ///   cause or authority to choose another candidate. Current adapter/
     ///   Core classification holds opaque authentication/authorization failures.
+    /// - writeRefusal: Part W, the workspace attestation of a write
+    ///   (`writeRefusal(...)`); nil for a read-only attempt.
     public static func failure(knownFinishedCandidate: Bool, dispatched: Bool, scope: RCCRuntimeContract.Scope,
                                quotaRejectedBeforeExecution: Bool, workspaceUnchanged: Bool,
-                               authorizationRefused: Bool = false) -> Report {
+                               authorizationRefused: Bool = false,
+                               writeRefusal: RCCRuntimeContract.WriteRefusal? = nil) -> Report {
         if quotaRejectedBeforeExecution, !knownFinishedCandidate, scope == .readOnly, workspaceUnchanged {
+            return .init(status: .failed, dispatchStage: .notDispatched, sideEffects: .none,
+                         error: providerQuotaRejectedBeforeExecution)
+        }
+        if quotaRejectedBeforeExecution, !knownFinishedCandidate, scope == .workspaceWrite, writeRefusal != nil {
             return .init(status: .failed, dispatchStage: .notDispatched, sideEffects: .none,
                          error: providerQuotaRejectedBeforeExecution)
         }
@@ -150,6 +160,30 @@ public enum RCCNativeAttemptOutcome {
     /// under the read-only permission profile, which `failure` requires.
     public static func workspaceEvidenceHolds(isolatedWorkspace: Bool, before: String?, after: String?) -> Bool {
         !isolatedWorkspace || (before != nil && before == after)
+    }
+
+    /// Part W (stage 5 fix round 1, the owner's ranked fallback for writes):
+    /// the host's attestation that a workspace_write attempt the provider
+    /// refused before any model or tool work (its own stream's proof) left
+    /// the workspace unchanged, or nil (the attempt keeps the
+    /// effects-uncertain report). With a staged writer: only its stage,
+    /// discarded unapplied (`stagedDiscarded`: the transaction settled
+    /// `discarded`, which proves the original unchanged). Otherwise: the
+    /// execution workspace's hash after equals its hash before. That a
+    /// concurrent writer could not have changed it is Core's own check (its
+    /// write claims), so a refusal with this attestation may still stay
+    /// effects uncertain there. A finished candidate is never relabelled.
+    public static func writeRefusal(scope: RCCRuntimeContract.Scope, quotaRejectedBeforeExecution: Bool,
+                                    knownFinishedCandidate: Bool, staged: Bool, stagedDiscarded: Bool,
+                                    before: String?, after: String?) -> RCCRuntimeContract.WriteRefusal? {
+        // The empty digest is a failed observation (workspaceHash), never evidence.
+        guard scope == .workspaceWrite, quotaRejectedBeforeExecution, !knownFinishedCandidate,
+              let before, RCCRuntimeContract.isHash(before), before != RCCRuntimeContract.digest(Data()),
+              after == before else { return nil }
+        if staged {
+            return stagedDiscarded ? .init(basis: .stagedCopyDiscarded, workspaceBeforeSHA256: before, workspaceAfterSHA256: before) : nil
+        }
+        return .init(basis: .workspaceUnchanged, workspaceBeforeSHA256: before, workspaceAfterSHA256: before)
     }
 
     /// The Claude cooldown a classified quota failure leaves for the next

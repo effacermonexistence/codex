@@ -1535,8 +1535,11 @@ check("export const ROUTING_POLICIES = Object.freeze(['law_446', 'law_447']);" i
       "certifiedTupleRuns" not in RUNTIME and
       'node "$script_dir/routing-law-replay.mjs" --owner-gate "$script_dir/fixtures/routing-law-owner-questions.json"' in RELEASE and
       # Ship round of 449 (round 5, D1): every hypothesis of the reading is weighed in expectation (lawReadEvidence),
-      # a tool-less surface's tool-need hypotheses as total failures.
-      "family === 'P' ? null : family, learned, {toolless: surfaceKind(candidate.surface) !== 'agent'}), candidate,\n            listedReferenceOf(option.pool.pool)?.candidate ?? null);" in RUNTIME and
+      # a tool-less surface's tool-need hypotheses as total failures. Stage 5 fix round 1 (F11): the ledger
+      # correction takes the pool's own listed reference, else its family's (an instance whose reference row its
+      # own quota removed); one account: its own listed reference, as before.
+      "family === 'P' ? null : family, learned, {toolless: surfaceKind(candidate.surface) !== 'agent'}), candidate,\n            familyListedReferenceOf(option.pool.pool)?.candidate ?? null);" in RUNTIME and
+      "const familyListedReferenceOf = pool => listedReferenceOf(pool) ??\n      pools.filter(entry => entry.pool !== pool && poolFamily(entry.pool) === poolFamily(pool))\n        .map(entry => listedReferenceOf(entry.pool)).find(row => row !== null) ?? null;" in RUNTIME and
       "headroom_threshold" not in RUNTIME.replace(section(RUNTIME, "const ROUTING_LAW_TABLE_TEXT = ", "export const ROUTING_LAW_TABLE_SHA256"), "") and
       "|| lawAnswersLocally(node, task, catalog, learned)), 'local_agent_node_not_explicit');" in RUNTIME and
       "law.reference_request === true;" in RUNTIME and

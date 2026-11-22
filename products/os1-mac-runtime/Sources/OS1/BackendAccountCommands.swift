@@ -195,7 +195,9 @@ enum BackendAccountCommands {
     }
 
     private static func list(json: Bool) throws {
-        let book = refreshed(BackendAccounts.load())
+        // Stage 5 fix round 1 (S5-D3): a re-probe that finds the active Claude
+        // account signed out moves `active` to a signed-in account.
+        let book = BackendAccounts.keepingActiveClaudeSignedIn(refreshed(BackendAccounts.load()))
         try BackendAccounts.save(book)
         if json {
             let encoder = JSONEncoder()
@@ -244,7 +246,13 @@ enum BackendAccountCommands {
             try? FileManager.default.removeItem(atPath: home)
         }
         book.accounts.removeAll { $0.id == id }
-        if book.active[provider] == id { book.active[provider] = BackendAccounts.defaultID(provider: provider) }
+        if book.active[provider] == id {
+            // Stage 5 fix round 1 (S5-D3): the active Claude account moves to a
+            // signed-in account other than claude.default; with none, the
+            // forgotten id cannot stay and the default takes it, as before.
+            book = provider == "claude" ? BackendAccounts.keepingActiveClaudeSignedIn(book) : book
+            if book.active[provider] == id { book.active[provider] = BackendAccounts.defaultID(provider: provider) }
+        }
         try BackendAccounts.save(book)
         BackendAccountState.shared.invalidate()
         print("OS1_ACCOUNT_FORGOTTEN \(provider) \(id)")
@@ -261,7 +269,9 @@ enum BackendAccountCommands {
         let result = try signOut(provider: provider, home: home, isDefault: book.accounts[position].isDefault)
         // A provider may hold one credential for every account on this Mac.
         // Re-probe the others instead of reporting a sign-out that also took them.
-        let refreshedBook = refreshed(BackendAccounts.load())
+        // Stage 5 fix round 1 (S5-D3): signing the active Claude account out
+        // moves `active` to a signed-in account (never claude.default on its own).
+        let refreshedBook = BackendAccounts.keepingActiveClaudeSignedIn(refreshed(BackendAccounts.load()))
         try BackendAccounts.save(refreshedBook)
         BackendAccountState.shared.invalidate()
         let alsoSignedOut = others.filter { other in

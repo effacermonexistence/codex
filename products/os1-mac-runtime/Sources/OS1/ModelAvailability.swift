@@ -237,26 +237,61 @@ enum ModelAvailability {
                                        invalidateReset: false)?.claude.quota
         // A real account-wide quota refusal supersedes any earlier observation,
         // including one retained past the refusal's 300 s cooldown.
-        return ClaudeQuotaStore.observe(accountID: accountID, other: other,
-                                        rejectedAt: ClaudeQuotaBackoff.lastAccountRejection()) {
+        // Stage 5 fix round 1 (F12): after a two-account period the remaining
+        // account's own store is read beside the shared file, so its 125 s
+        // spacing and retained observation carry over.
+        return ClaudeQuotaStore.observe(accountID: accountID, alternateURL: ClaudeQuotaStore.accountURL(accountID: accountID),
+                                        other: other, rejectedAt: ClaudeQuotaBackoff.lastAccountRejection()) {
             probeClaudeQuota(workspace: workspace, accountID: accountID, environment: environment)
         }
     }
     /// Stage 5: one dispatch account's observation while more than one
     /// dispatches: its own store (`ClaudeQuotaStore.accountURL`, the active
-    /// account's mirrored to the shared file), the one shared lock (never two
-    /// fetches at once; 125 s per account), its own refusals.
-    static func claudeQuotaObservation(workspace: String, account: BackendAccount) -> ClaudeQuotaStore.Observation {
+    /// account's mirrored to the shared file), its own refusals, 125 s per
+    /// account. Fix round 1 (F6): its own fetch lock plus the shared stagger
+    /// (`ClaudeQuotaStore.lockURL`, `staggerURL`): never two fetches at once,
+    /// and never a wait on another account's reading. `fetch` false binds the
+    /// stored observation only.
+    static func claudeQuotaObservation(workspace: String, account: BackendAccount, fetch: Bool = true) -> ClaudeQuotaStore.Observation {
         let activeID = BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id
         let active = account.id == activeID
         let other = active ? BackendHealth.load(maxAge: BackendHealth.QuotaSnapshot.retainedMaximumAge + 60,
                                                 invalidateReset: false)?.claude.quota : nil
         let environment = BackendAccounts.environment(for: account)
         return ClaudeQuotaStore.observe(accountID: account.id, storeURL: ClaudeQuotaStore.accountURL(accountID: account.id),
-            alternateURL: ClaudeQuotaStore.defaultURL, mirrorURL: active ? ClaudeQuotaStore.defaultURL : nil, other: other,
+            lockURL: ClaudeQuotaStore.lockURL(accountID: account.id),
+            alternateURL: ClaudeQuotaStore.defaultURL, mirrorURL: active ? ClaudeQuotaStore.defaultURL : nil,
+            staggerURL: ClaudeQuotaStore.defaultLockURL, fetch: fetch, other: other,
             rejectedAt: ClaudeQuotaBackoff.lastAccountRejection(account: account.id, activeID: activeID)) {
             probeClaudeQuota(workspace: workspace, accountID: account.id, environment: environment, dispatchAccount: account)
         }
+    }
+    /// Stage 5 fix round 1 (F6): every dispatch account's observation for one
+    /// catalog, fetching at most one (the stalest due, `ClaudeQuotaStore.stalestDue`);
+    /// the others bind their retained observations (fresh up to 120 s,
+    /// retained up to 600 s: the builder's and Core's rules).
+    static func claudeQuotaObservations(workspace: String, accounts: [BackendAccount]) -> [String: ClaudeQuotaStore.Observation] {
+        let stores = accounts.map { account in
+            (id: account.id, store: ClaudeQuotaStore.merged(ClaudeQuotaStore.load(from: ClaudeQuotaStore.accountURL(accountID: account.id)),
+                ClaudeQuotaStore.load(from: ClaudeQuotaStore.defaultURL), accountID: account.id)) }
+        let due = ClaudeQuotaStore.stalestDue(stores, now: Date())
+        return Dictionary(accounts.map { account in
+            (account.id, claudeQuotaObservation(workspace: workspace, account: account, fetch: account.id == due)) },
+            uniquingKeysWith: { first, _ in first })
+    }
+    /// Stage 5 fix round 1 (F6): the background health refresh, after the
+    /// active account, reads the stalest non-active dispatch account (at most
+    /// one extra reading per poll), so catalog builds rarely fetch at all.
+    static func refreshStalestOtherClaudeAccount(workspace: String) {
+        let book = BackendAccounts.load()
+        let activeID = BackendAccounts.active(provider: "claude", in: book).id
+        let others = BackendAccounts.dispatchAccounts(provider: "claude", in: book).filter { $0.id != activeID }
+        guard others.count >= 1, BackendAccounts.multipleDispatch(provider: "claude", in: book) else { return }
+        let stores = others.map { account in
+            (id: account.id, store: ClaudeQuotaStore.merged(ClaudeQuotaStore.load(from: ClaudeQuotaStore.accountURL(accountID: account.id)),
+                ClaudeQuotaStore.load(from: ClaudeQuotaStore.defaultURL), accountID: account.id)) }
+        guard let due = ClaudeQuotaStore.stalestDue(stores, now: Date()), let account = others.first(where: { $0.id == due }) else { return }
+        _ = claudeQuotaObservation(workspace: workspace, account: account)
     }
     /// One native get_usage round trip, classified. A reply that arrived is
     /// judged on its body even if the CLI's exit was not clean afterwards.
@@ -708,6 +743,15 @@ enum ModelAvailability {
     /// catalog caused by model limits rather than a failed inventory probe.
     static func claudeCatalogs(workspace: String, config: RuntimeConfig) throws
         -> (configured: [ClaudeModelCapability], routable: [ClaudeModelCapability]) {
+        // Stage 5 fix round 1 (F5): while several accounts dispatch, the active
+        // account's catalog reads its own receipts (the account-keyed API),
+        // never another account's.
+        let book = BackendAccounts.load()
+        if BackendAccounts.claudeReceiptActiveID(in: book) != nil,
+           let active = BackendAccounts.dispatchAccount(id: BackendAccounts.active(provider: "claude", in: book).id,
+                                                        provider: "claude", in: book) {
+            return try claudeCatalogs(workspace: workspace, config: config, account: active)
+        }
         guard ClaudeQuotaBackoff.active() == nil else { return ([], []) }
         let configured = configuredClaude(try claudeModels(workspace: workspace), config: config)
         // Fix F2: per-model receipts plus the active account's backed-off quota groups.

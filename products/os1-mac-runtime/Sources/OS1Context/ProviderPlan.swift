@@ -85,7 +85,7 @@ public struct ProviderPlan: Codable, Equatable, Sendable {
     }
 }
 
-/// Narrow metadata carve-out: read only these seven oauthAccount keys, never retain the parsed object.
+/// Narrow metadata carve-out: read only these oauthAccount keys, never retain the parsed object.
 public struct ClaudePlanTier: Equatable, Sendable {
     public var organizationRateLimitTier: String?
     public var userRateLimitTier: String?
@@ -94,8 +94,12 @@ public struct ClaudePlanTier: Equatable, Sendable {
     public var organizationType: String?
     public var billingType: String?
     public var hasExtraUsageEnabled: Bool?
+    /// Stage 5 fix round 1 (S5-D4): a digest of the non-secret `accountUuid`
+    /// (the same Anthropic account signed in under two homes dispatches once).
+    /// The identifier itself is never kept, shown or written.
+    public var accountKey: String? = nil
     public static let allowedKeys = ["organizationRateLimitTier", "userRateLimitTier", "seatTier", "planDisplayName",
-                                     "organizationType", "billingType", "hasExtraUsageEnabled"]
+                                     "organizationType", "billingType", "hasExtraUsageEnabled", "accountUuid"]
     public static func read(configDirectory: String?) -> Self? {
         // Claude's default config is ~/.claude.json; an isolated CLAUDE_CONFIG_DIR uses <dir>/.claude.json.
         let url = configDirectory.map { URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent(".claude.json") }
@@ -117,8 +121,10 @@ public struct ClaudePlanTier: Equatable, Sendable {
               let account = object["oauthAccount"] as? [String: Any] else { return nil }
         func text(_ key: String) -> String? { ProviderPlan.displayLabel(account[key] as? String, limit: key == "planDisplayName" ? 32 : 64) }
         let flag = account["hasExtraUsageEnabled"] as? NSNumber
+        let uuid = (account["accountUuid"] as? String).flatMap { UUID(uuidString: $0)?.uuidString.lowercased() }
         return Self(organizationRateLimitTier: text("organizationRateLimitTier"), userRateLimitTier: text("userRateLimitTier"),
             seatTier: text("seatTier"), planDisplayName: text("planDisplayName"), organizationType: text("organizationType"),
-            billingType: text("billingType"), hasExtraUsageEnabled: flag.flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? $0.boolValue : nil })
+            billingType: text("billingType"), hasExtraUsageEnabled: flag.flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? $0.boolValue : nil },
+            accountKey: uuid.map { RCCRuntimeContract.digest(Data(("claude-account\u{0}" + $0).utf8)) })
     }
 }

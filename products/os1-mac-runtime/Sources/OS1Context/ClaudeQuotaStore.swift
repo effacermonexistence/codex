@@ -53,6 +53,34 @@ public struct ClaudeQuotaStore: Codable, Equatable, Sendable {
         let key = RCCRuntimeContract.digest(Data(accountID.utf8)).prefix(16)
         return base.appendingPathComponent("claude-quota.account-" + key + ".json")
     }
+    /// Stage 5 fix round 1 (F6): while several accounts dispatch, each account
+    /// fetches under its own lock (a caller waits only on its own account's
+    /// reading, then reads that result, as one account always did), and every
+    /// fetch also holds the shared `defaultLockURL` as a stagger: taken without
+    /// waiting longer than `staggerWait`, so two fetches never run at the same
+    /// moment and a caller never waits on ANOTHER account's reading; when it is
+    /// held, the caller binds its account's retained observation and fetches
+    /// later. One account keeps `defaultLockURL` alone with its 12 s wait.
+    public static func lockURL(accountID: String, directory: URL? = nil) -> URL {
+        let base = directory ?? defaultLockURL.deletingLastPathComponent()
+        let key = RCCRuntimeContract.digest(Data(accountID.utf8)).prefix(16)
+        return base.appendingPathComponent("claude-quota.account-" + key + ".lock")
+    }
+    /// Just over a request's tolerance for another account's reading.
+    public static let staggerWait: TimeInterval = 0.1
+    /// F6: the dispatch account a request's catalog fetches now, at most one:
+    /// the due account (125 s since its last attempt) whose last attempt is
+    /// the oldest (none at all first); the others bind their retained
+    /// observations. Nil when none is due.
+    public static func stalestDue(_ accounts: [(id: String, store: ClaudeQuotaStore?)], now: Date) -> String? {
+        let due = accounts.filter { needsProbe($0.store, accountID: $0.id, other: nil, now: now) }
+        return due.min { a, b in
+            let x = lastAttempt(a.store, accountID: a.id, other: nil, now: now) ?? .distantPast
+            let y = lastAttempt(b.store, accountID: b.id, other: nil, now: now) ?? .distantPast
+            return x < y
+        }?.id
+    }
+
     /// One account's view of two stores: the newer retainable observation and
     /// the later attempt; a store of another account contributes nothing.
     public static func merged(_ first: ClaudeQuotaStore?, _ second: ClaudeQuotaStore?, accountID: String) -> ClaudeQuotaStore? {
@@ -180,9 +208,13 @@ public struct ClaudeQuotaStore: Codable, Equatable, Sendable {
     /// and only this account's store in it counts; a probe's result is also
     /// written to `mirrorURL` (the active account's mirror). Both nil: the
     /// single-account store as before.
+    /// Stage 5 fix round 1 (F6): `staggerURL` (several dispatch accounts: the
+    /// shared lock) is held, without waiting past `staggerWait`, for the
+    /// fetch itself; `fetch` false binds the stored observation only (no probe).
     public static func observe(accountID: String, storeURL: URL = defaultURL, lockURL: URL = defaultLockURL,
-                               alternateURL: URL? = nil, mirrorURL: URL? = nil,
+                               alternateURL: URL? = nil, mirrorURL: URL? = nil, staggerURL: URL? = nil, fetch: Bool = true,
                                other: BackendHealth.QuotaSnapshot? = nil, lockWait: TimeInterval = lockWait,
+                               staggerWait: TimeInterval = staggerWait,
                                rejectedAt: Date? = nil, now: () -> Date = Date.init,
                                probe: () -> (outcome: BackendHealth.QuotaProbe.Outcome, snapshot: BackendHealth.QuotaSnapshot?))
         -> Observation {
@@ -192,7 +224,7 @@ public struct ClaudeQuotaStore: Codable, Equatable, Sendable {
             return merged(primary, ClaudeQuotaStore.load(from: alternateURL), accountID: accountID)
         }
         let before = load(from: storeURL)
-        guard needsProbe(before, accountID: accountID, other: other, now: now()) else {
+        guard fetch, needsProbe(before, accountID: accountID, other: other, now: now()) else {
             // Keep another writer's newer observation, but only while holding
             // the lock: an unlocked write could overwrite a probe's record.
             if adopting(before, other: other, accountID: accountID, now: now()) != nil {
@@ -209,14 +241,20 @@ public struct ClaudeQuotaStore: Codable, Equatable, Sendable {
             guard needsProbe(current, accountID: accountID, other: other, now: started) else {
                 return view(current, accountID: accountID, other: other, now: started, probed: false, rejectedAt: rejectedAt)
             }
-            let result = probe()
-            let received = now()
-            let own = current?.accountID == accountID ? current! : ClaudeQuotaStore(accountID: accountID)
-            let base = adopting(own, other: other, accountID: accountID, now: received) ?? own
-            let next = base.recording(result.outcome, snapshot: result.snapshot, attemptedAt: started, receivedAt: received)
-            try? next.save(to: storeURL)
-            if let mirrorURL { try? next.save(to: mirrorURL) }
-            return view(next, accountID: accountID, other: other, now: now(), probed: true, rejectedAt: rejectedAt)
+            func fetchAndRecord() -> Observation {
+                let result = probe()
+                let received = now()
+                let own = current?.accountID == accountID ? current! : ClaudeQuotaStore(accountID: accountID)
+                let base = adopting(own, other: other, accountID: accountID, now: received) ?? own
+                let next = base.recording(result.outcome, snapshot: result.snapshot, attemptedAt: started, receivedAt: received)
+                try? next.save(to: storeURL)
+                if let mirrorURL { try? next.save(to: mirrorURL) }
+                return view(next, accountID: accountID, other: other, now: now(), probed: true, rejectedAt: rejectedAt)
+            }
+            // F6: another account's reading in progress: bind the retained one now.
+            guard let staggerURL else { return fetchAndRecord() }
+            return withExclusiveLock(staggerURL, wait: staggerWait) { fetchAndRecord() } ??
+                view(current, accountID: accountID, other: other, now: started, probed: false, rejectedAt: rejectedAt)
         }
         return locked ?? view(load(from: storeURL) ?? before, accountID: accountID, other: other, now: now(), probed: false,
                               rejectedAt: rejectedAt)

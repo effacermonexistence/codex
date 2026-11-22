@@ -94,8 +94,27 @@ const NATIVE_AUTHORIZATION_REFUSED = 'native_authorization_refused';
 // Only the native catalog's explicit unsupported tuple observation emits
 // this code. It is not the legacy mixed configuration/authentication error.
 const NATIVE_CONFIGURATION_UNAVAILABLE = 'native_configuration_unavailable';
+// Stage 5 fix round 1 (F4): the adapter found, before any launch, that the
+// bound row's account is no longer a dispatch account (signed out, forgotten,
+// or no longer one of the dispatched accounts). Nothing ran, in either scope:
+// uncharged, and the node re-resolves away from that pool instance.
+const NATIVE_ACCOUNT_UNAVAILABLE = 'native_account_unavailable';
 const UNCHARGED_PRE_EXECUTION_ERRORS = new Set([PROVIDER_QUOTA_REJECTED_BEFORE_EXECUTION,
-  NATIVE_CONFIGURATION_UNAVAILABLE]);
+  NATIVE_CONFIGURATION_UNAVAILABLE, NATIVE_ACCOUNT_UNAVAILABLE]);
+/** Part W (owner's ranked fallback for writes, stage 5 fix round 1): the
+ * host's workspace attestation a workspace_write record must carry to claim
+ * provider_quota_rejected_before_execution. `workspace_unchanged`: the
+ * execution workspace's hash after equals its hash before (Core adds its own
+ * check that no other writer's claim overlapped the attempt);
+ * `staged_copy_discarded`: the attempt ran in a staged copy, discarded
+ * unapplied (its staged-writer receipt proves the original unchanged). */
+const WRITE_REFUSAL_BASES = new Set(['workspace_unchanged', 'staged_copy_discarded']);
+function validWriteRefusal(value, result) {
+  return keys(value, ['schema', 'basis', 'workspace_before_sha256', 'workspace_after_sha256']) && value.schema === 1 &&
+    WRITE_REFUSAL_BASES.has(value.basis) && HASH.test(value.workspace_before_sha256 ?? '') &&
+    value.workspace_after_sha256 === value.workspace_before_sha256 &&
+    (value.basis === 'workspace_unchanged' ? result.staged_writer == null : result.staged_writer?.state === 'discarded');
+}
 const TRANSPORTS = new Set(['local', 'codex_app_server', 'claude_cli', 'chatgpt_service', 'claude_service']);
 const SCOPES = new Set(['read_only', 'workspace_write']);
 // Build 407: the host's deterministic request classes (catalog request_class).
@@ -1515,6 +1534,11 @@ export function lawDeterministicVerifier(table, family) {
 }
 /** The law's key of a row: surface:model@effort. */
 export function lawKey(candidate) { return `${candidate.surface}:${candidate.model}@${candidate.effort}`; }
+/** Stage 5 fix round 1 (F10): the law receipt's key of a row: its lawKey, and
+ * for a pool instance `lawKey|family@account` (one account: the lawKey). */
+export function lawReceiptKey(candidate) {
+  return poolAccount(candidate.quota_pool) === null ? lawKey(candidate) : lawKey(candidate) + '|' + candidate.quota_pool;
+}
 /** DESIGN-9 section 4.1 (step 1, Read): the skills of a reading, each with
  * the variant that selects its tiers by band, from the table's skill rules
  * (data, `spec`: the compiled table's `skills`, or a policy-shaped
@@ -4450,6 +4474,13 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
       const listed = pools.find(entry => entry.pool === pool);
       return listed ? referenceOf(listed).filter(surfaceAllowed).sort(order)[0] ?? null : null;
     };
+    // Stage 5 fix round 1 (F11): an instance without its own reference row (its
+    // reference removed by its own quota) takes its family's listed reference
+    // for the ledger correction: the reference's p_fail is the family's. One
+    // account: its own listed reference, as before.
+    const familyListedReferenceOf = pool => listedReferenceOf(pool) ??
+      pools.filter(entry => entry.pool !== pool && poolFamily(entry.pool) === poolFamily(pool))
+        .map(entry => listedReferenceOf(entry.pool)).find(row => row !== null) ?? null;
     const options = [];
     pools.forEach((pool, position) => {
       const referenceIDs = new Set(referenceOf(pool).map(row => row.candidate.id));
@@ -4561,7 +4592,7 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
           // are total failures in its expectation (lawReadEvidence).
           lawCorrectedEvidence(lawReadEvidence(table, judged, option.pool.pool, candidate.model, candidate.effort,
             family === 'P' ? null : family, learned, {toolless: surfaceKind(candidate.surface) !== 'agent'}), candidate,
-            listedReferenceOf(option.pool.pool)?.candidate ?? null);
+            familyListedReferenceOf(option.pool.pool)?.candidate ?? null);
       const quota = quotaOf(candidate);
       const price = priceOf(candidate);
       if (evidence.form === 'v') {
@@ -4695,7 +4726,28 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
       (effortRank(a) - effortRank(b)) ||
       (r11Of(a.option).map((v, i) => v - r11Of(b.option)[i]).find(d => d !== 0) ?? 0) ||
       (a.option.position - b.option.position) || order(a.option.row, b.option.row));
-    const pick = ranked[0] ?? null;
+    // Stage 5 fix round 1 (lead decision S5-D1): session continuity beats
+    // account price, never the law's choice. The law still picks surface,
+    // model, effort and provider. When its argmin is a Claude pool instance
+    // and the conversation's session lives on another dispatch instance
+    // (claude_session_account_id) that offers an admissible, finitely priced
+    // row of the same lawKey and scope, that row binds if its E[Q] is no worse
+    // than the best admissible row outside the lawKey; otherwise the argmin
+    // binds (a fresh session with the memory handoff). The bound row is priced
+    // and receipted as itself. One account: no instance, nothing changes.
+    const sessionAccount = task.host_context?.claude_session_id != null &&
+      typeof catalog.claude_session_account_id === 'string' ? catalog.claude_session_account_id : null;
+    const sessionKept = (() => {
+      const argmin = ranked[0];
+      if (!argmin || sessionAccount === null || poolFamily(argmin.candidate.quota_pool) !== 'anthropic_shared' ||
+          poolAccount(argmin.candidate.quota_pool) === null || argmin.candidate.account_id === sessionAccount) return null;
+      const kept = ranked.find(item => item.key === argmin.key && item.candidate.scope === argmin.candidate.scope &&
+        item.candidate.quota_pool === 'anthropic_shared@' + sessionAccount && item.candidate.account_id === sessionAccount);
+      if (!kept) return null;
+      const outside = ranked.find(item => item.key !== argmin.key);
+      return outside === undefined || kept.eq <= outside.eq + 1e-12 ? kept : null;
+    })();
+    const pick = sessionKept ?? ranked[0] ?? null;
     const round6 = value => value === null || value === undefined ? null : Math.round(value * 1e6) / 1e6;
     // DESIGN-9: each tier's state and its binding benchmark's deficit
     // ('*': the value is inferred; '<-X': the tier is judged on X).
@@ -4766,8 +4818,8 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
         [pool, [...new Set(catalog.candidates.filter(c => c.quota_pool === pool && c.quota_evidence !== undefined)
           .map(c => quotaAt(c, now).basis))].sort()])),
       quota_exclusions: Object.fromEntries(evaluated.filter(item => item.excluded === 'unpriced')
-        .map(item => [item.key, rateOf(item.candidate).basis])),
-      argmin: pick?.key ?? null, argmin_quota: argminQuota, eq: round6(pick?.eq ?? null), rates: receiptRates,
+        .map(item => [lawReceiptKey(item.candidate), rateOf(item.candidate).basis])),
+      argmin: pick ? lawReceiptKey(pick.candidate) : null, argmin_quota: argminQuota, eq: round6(pick?.eq ?? null), rates: receiptRates,
       // Review 1 of round 5 (D5): the argmin's structural-screen escalation
       // probability, its prior mean from its evidenced expected failure and
       // the screened attempts that moved it (the gate prices from it).
@@ -4778,7 +4830,7 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
           return {runs: (cell?.runs ?? 0) + (live?.runs ?? 0), failures: (cell?.failures ?? 0) + (live?.failures ?? 0)}; })()}} : {}),
       ...(anchorsUsed && Object.keys(anchorsUsed).length ? {anchors: anchorsUsed} : {}),
       ...(pick?.evidence.inferred === true ? {inferred: true} : {}), ...(ownerJudged ? {owner_judged: true} : {}),
-      candidates: evaluated.map(item => [item.key,
+      candidates: evaluated.map(item => [lawReceiptKey(item.candidate),
         item.evidence.form === 'b' ? 'b:' + tierStates(item) :
           item.evidence.form === 'c' ? 'c:' + item.evidence.audit :
             item.evidence.form === 'a' ? 'a:' + item.evidence.verifier :
@@ -4833,6 +4885,8 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
       ...ratePools.map(pool => 'law_rate_' + lawPoolTag(pool, receiptRates[pool].plan) + '_' +
         (typeof receiptRates[pool].pi === 'number' ? receiptRates[pool].pi.toFixed(4) : 'exhausted')),
       'law_table_' + ROUTING_LAW_TABLE_SHA256.slice(0, 12)];
+    // S5-D1: said first, so the bounded reason always keeps it.
+    const keptToken = sessionKept ? ['claude_account_kept_for_session'] : [];
     if (pick && pick.option.reference) {
       // The argmin is a pool reference: it binds as the reference (no ladder).
       const chosen = pick.candidate, pool = pick.option.pool;
@@ -4843,6 +4897,7 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
       const widened = writer && !coversOwnedPaths(chosen, node.owned_paths);
       if (widened) why.push('owned_paths_workspace');
       { const standIn = lawStandInToken(catalog, chosen); if (standIn) why.unshift(standIn); }
+      why.unshift(...keptToken);
       return {candidate: chosen, why: boundedLawReason(why), widened, kind: 'reference', tier: tierOf(catalog, chosen.model),
         routeClass: 'deep', referenceEffort: chosen.effort, ladder: null, law: receipt};
     }
@@ -4887,6 +4942,7 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
       const widened = writer && !coversOwnedPaths(chosen, node.owned_paths);
       if (widened) why.push('owned_paths_workspace');
       { const standIn = local ? null : lawStandInToken(catalog, chosen); if (standIn) why.unshift(standIn); }
+      why.unshift(...keptToken);
       return {candidate: chosen, why: boundedLawReason(why), widened, kind: 'law', tier: local ? null : tierOf(catalog, chosen.model),
         routeClass: LAW_CLASS, referenceEffort: target ? target.candidate.effort : chosen.effort, ladder, law: receipt};
     }
@@ -5776,10 +5832,14 @@ function writeLawSide(stateDir, law) {
   }
   return {sha256: hash, bytes: bytes.length, file: LAW_SIDE_DIRECTORY + '/' + hash + '.json'};
 }
+// Stage 5 fix round 1 (F10): an instance row's receipt key carries its pool
+// after '|' (lawReceiptKey), so two instances never collapse into one entry.
 const lawCandidateParts = row => {
-  const key = row[0], colon = key.indexOf(':'), at = key.lastIndexOf('@');
+  const full = row[0], bar = full.lastIndexOf('|');
+  const instance = bar >= 0 && poolAccount(full.slice(bar + 1)) !== null ? full.slice(bar + 1) : null;
+  const key = instance === null ? full : full.slice(0, bar), colon = key.indexOf(':'), at = key.lastIndexOf('@');
   const surface = key.slice(0, colon);
-  return {pool: surface === 'codex' ? 'openai_codex' : surface.startsWith('claude') ? 'anthropic_shared' : 'none',
+  return {pool: instance ?? (surface === 'codex' ? 'openai_codex' : surface.startsWith('claude') ? 'anthropic_shared' : 'none'),
     model: key.slice(colon + 1, at), effort: key.slice(at + 1)};
 };
 /** Counts are complete even for adversarial model IDs. Large model-name
@@ -9977,7 +10037,16 @@ class RCCRuntime {
       snapshot.catalog.candidates.find(c => c.id === node.candidate_id);
     const decided = child.routing_decision.resolved_candidate_id === node.candidate_id ?
       child.routing_decision.quota_pool : null;
-    const avoidIDs = [...new Set([...(child.avoided_candidate_ids ?? []), node.candidate_id])];
+    // Stage 5 fix round 1: an account no longer dispatchable (F4, either
+    // scope) and a write refused before execution (Part W, W3) avoid every row
+    // of that pool instance (the same model on the other account is the next
+    // natural candidate); F4 prefers the same family. A read-only refusal keeps
+    // its narrower avoidance (the row; its refused group leaves the catalog).
+    const instanceAvoided = failed && (failure === NATIVE_ACCOUNT_UNAVAILABLE ||
+      (failure === PROVIDER_QUOTA_REJECTED_BEFORE_EXECUTION && node.scope === 'workspace_write'));
+    const instanceIDs = instanceAvoided ? fresh.candidates.filter(c => c.quota_pool === failed.quota_pool &&
+      c.account_id === failed.account_id).map(c => c.id) : [];
+    const avoidIDs = [...new Set([...(child.avoided_candidate_ids ?? []), node.candidate_id, ...instanceIDs])];
     // An escalated tier route stays at the reference wherever it moves; any
     // other node is admitted again by the same law (R0) against the fresh rows.
     // A child an older build bound as 'execution_only' (no check) moves to
@@ -9990,6 +10059,7 @@ class RCCRuntime {
     const escalated = (child.ladder?.source === 'tier' && child.ladder.escalated === true) || revasCheck;
     const choice = selectRouteCandidate(node, executionTask(snapshot), fresh, Date.now(),
       {avoidPool: failed?.quota_pool ?? decided ?? null, avoidIDs,
+        preferPool: failure === NATIVE_ACCOUNT_UNAVAILABLE ? failed?.quota_pool ?? decided ?? null : null,
         referenceOnly: escalated || child.route_kind === 'execution_only', verifierRegistry: this.verifierRegistry,
         descentPolicy: this.descentPolicy, planNodes: snapshot.plan.nodes.length, lawLearned: this.lawLearned,
         headroom: {attempts: chargedAttempts(child, true), native_dispatches: nativeDispatchCount(snapshot)}});
@@ -10416,6 +10486,13 @@ class RCCRuntime {
     if (workspaceKey) this.activeWriteWorkspaces.add(workspaceKey);
     const reservation = {poolKey, workspaceKey, taskID: task.task_id, nodeID, claimID: claim.claimID ?? null, isolation: claim.info.isolation, binding: claim.info.binding,
       workspace: claim.info.workspace, mode: claim.info.mode};
+    // Part W: two write claims on overlapping roots active at once mark each
+    // other: neither attempt's unchanged-workspace hash then proves that
+    // nothing changed it (a provider refusal of it is never re-dispatched).
+    if (reservation.mode === 'write') for (const other of this.claimReservations.values())
+      if (other.mode === 'write' && this._rootsOverlap(other.workspace, reservation.workspace)) {
+        other.writeOverlap = true; reservation.writeOverlap = true;
+      }
     if (reservation.claimID) this.claimReservations.set(reservation.claimID, reservation);
     return reservation;
   }
@@ -10911,7 +10988,7 @@ class RCCRuntime {
       'execution_verified', 'task_verified', 'task_quality', 'parity_state'];
     const optional = ['acknowledged_config', 'observed_config', 'output', 'native_receipt',
       'usage', 'error', 'native_summary', 'handback', 'repair_source', 'native_turn_terminated', 'operational_quality', 'staged_writer', 'configured_input_observation',
-      'cli_identity'];
+      'cli_identity', 'write_refusal'];
     assert(plain(result) && required.every(key => Object.hasOwn(result, key)) &&
       Object.keys(result).every(key => required.includes(key) || optional.includes(key)) &&
       result.schema === 1 &&
@@ -10938,12 +11015,25 @@ class RCCRuntime {
       validateConfiguredInputObservation(result.configured_input_observation, {identity: ticket, selectedConfig: ticket.selected_config});
     if (result.status === 'succeeded' && result.task_verified)
       assert(boundedText(result.output, MAX_OUTPUT_BYTES), 'verified_empty_output');
-    // A write is never re-dispatched on a provider's word: the reason is valid
-    // only on a read-only, not-dispatched, no-effect report with a receipt.
+    // A write is never re-dispatched on a provider's word alone: the reason is
+    // valid on a read-only, not-dispatched, no-effect report with a receipt,
+    // and (Part W, stage 5 fix round 1) on a workspace_write one only with the
+    // host's workspace attestation (write_refusal: the execution workspace's
+    // hash unchanged, or its staged copy discarded unapplied). Without it the
+    // record is refused. Any other record carries no attestation.
     if (result.error === PROVIDER_QUOTA_REJECTED_BEFORE_EXECUTION)
       assert(result.status === 'failed' && result.dispatch_stage === 'not_dispatched' &&
         result.side_effects === 'none' && !result.execution_verified && result.native_receipt != null &&
-        ticket.selected_config.scope === 'read_only', 'execution_receipt_invalid');
+        (ticket.selected_config.scope === 'read_only' ? result.write_refusal == null :
+          ticket.selected_config.scope === 'workspace_write' && validWriteRefusal(result.write_refusal, result)),
+        'execution_receipt_invalid');
+    else assert(result.write_refusal == null, 'execution_receipt_invalid');
+    // F4: an account no longer dispatchable, found before any launch: either
+    // scope, no dispatch or effects, an exact native receipt.
+    if (result.error === NATIVE_ACCOUNT_UNAVAILABLE)
+      assert(result.status === 'failed' && result.dispatch_stage === 'not_dispatched' &&
+        result.side_effects === 'none' && !result.execution_verified && result.native_receipt != null &&
+        result.staged_writer == null, 'execution_receipt_invalid');
     // Only an actual native catalog negative permits configuration repair in
     // either scope, with no dispatch/effects and an exact native receipt.
     if (result.error === NATIVE_CONFIGURATION_UNAVAILABLE)
@@ -11007,7 +11097,8 @@ class RCCRuntime {
           'staged_writer_local_effects_unproven');
         if (st.state === 'discarded') assert(receipt.original_unchanged === true && receipt.native_turn_terminated === true &&
           result.side_effects === 'none' && result.native_turn_terminated === true && !result.task_verified &&
-          result.error === 'native_staged_writer_discarded', 'staged_writer_discard_unproven');
+          (result.error === 'native_staged_writer_discarded' || (result.error === PROVIDER_QUOTA_REJECTED_BEFORE_EXECUTION &&
+            result.write_refusal?.basis === 'staged_copy_discarded')), 'staged_writer_discard_unproven');
         if (st.state === 'applied') assert(receipt.native_turn_terminated === true && receipt.checks_passed === true &&
           receipt.original_contract_sha256 === result.operational_quality?.contract_sha256 &&
           receipt.mapped_final_artifact_sha256 === result.operational_quality?.artifact_sha256 &&
@@ -12226,7 +12317,11 @@ class RCCRuntime {
         }
         const descent = pendingEscalation(recorded);
         const mismatch = result.operational_quality?.assessment_state === 'mismatch';
-        if (result.staged_writer && result.staged_writer.state !== 'applied') {
+        // Part W: a provider refusal before execution whose stage was discarded
+        // unapplied is the not-dispatched re-resolution below, not a hold.
+        const stagedRefusal = result.error === PROVIDER_QUOTA_REJECTED_BEFORE_EXECUTION &&
+          result.write_refusal?.basis === 'staged_copy_discarded' && result.staged_writer?.state === 'discarded';
+        if (result.staged_writer && result.staged_writer.state !== 'applied' && !stagedRefusal) {
           const safe = stagedWriterDiscarded(result);
           verifierOutcome = safe ? 'fail' : 'not_returned';
           this._update(taskID, 'staged_writer_not_applied', snapshot => {
@@ -12488,6 +12583,28 @@ class RCCRuntime {
           verifierOutcome = route.verifier ? 'not_dispatched' : 'not_registered';
           const typedError = typeof result.error === 'string' && /^[a-z0-9_]{1,64}$/.test(result.error) ?
             result.error : null;
+          // Part W: the host attested an unchanged shared workspace; Core adds
+          // that no other writer could have changed it during the attempt: this
+          // attempt held its own exclusive write claim and no other write claim
+          // on an overlapping root was active beside it (writeOverlap). Else
+          // the evidence does not hold and nothing is re-dispatched.
+          if (typedError === PROVIDER_QUOTA_REJECTED_BEFORE_EXECUTION && candidate.scope === 'workspace_write' &&
+              result.write_refusal?.basis === 'workspace_unchanged') {
+            const own = [...this.claimReservations.values()].find(r => r.taskID === executionTask(current).task_id && r.nodeID === node.id);
+            if (!own || own.mode !== 'write' || own.isolation || own.writeOverlap === true) {
+              attemptState = 'effects_uncertain';
+              this._update(taskID, 'write_refusal_concurrent_writer_possible', snapshot => {
+                const child = snapshot.children.find(c => c.id === node.id);
+                child.state = 'effects_uncertain'; child.attempt_history.at(-1).state = 'effects_uncertain';
+                child.attempt_history.at(-1).native_receipt = result.native_receipt;
+                child.usage = result.usage ?? null; child.attempt_history.at(-1).usage = result.usage ?? null;
+                child.finished_at_ms = Date.now();
+                if (siblingRunning(snapshot, node.id)) { child.uncertain_error = 'write_refusal_concurrent_writer_possible'; return; }
+                snapshot.state = 'effects_uncertain'; snapshot.error = 'write_refusal_concurrent_writer_possible';
+              });
+              return;
+            }
+          }
           if (HELD_PRE_DISPATCH_ERRORS.has(typedError)) {
             this._update(taskID, 'child_pre_dispatch_held', snapshot => {
               const child = snapshot.children.find(c => c.id === node.id);
