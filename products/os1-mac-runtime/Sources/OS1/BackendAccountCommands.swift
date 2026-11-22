@@ -170,7 +170,9 @@ enum BackendAccountCommands {
         let checks = collected.values()
         let latest = BackendAccounts.load()
         let stillActive = checks.filter { latest.active[$0.provider] == $0.accountID }
-        let book = BackendSetup.applying(stillActive, to: latest)
+        // Stage 5 fix round 2 (G8): a re-probe that finds the active Claude
+        // account signed out moves `active` to a signed-in account (S5-D3).
+        let book = BackendSetup.applyingDiscovery(stillActive, to: latest)
         if book != latest { try BackendAccounts.save(book); BackendAccountState.shared.invalidate() }
         let providers = BackendAccounts.providers.compactMap { provider -> BackendSetupProvider? in
             guard let checked = checks.first(where: { $0.provider == provider }) else { return nil }

@@ -115,6 +115,14 @@ public enum BackendSetup {
         return updated
     }
 
+    /// Stage 5 fix round 2 (G8, lead decision S5-D3): what `os1 accounts
+    /// discover` saves (the App runs it at launch and on every account change):
+    /// the probes' sign-in states, with `active` kept on a signed-in Claude
+    /// account (`BackendAccounts.keepingActiveClaudeSignedIn`).
+    public static func applyingDiscovery(_ checks: [BackendSetupProvider], to book: BackendAccountBook) -> BackendAccountBook {
+        BackendAccounts.keepingActiveClaudeSignedIn(applying(checks, to: book))
+    }
+
     /// GUI applications may live in either the system or per-user Applications
     /// folder. Detect their officially bundled CLI before asking for an install.
     public static func providerExecutableCandidates(provider: String, homePath: String) -> [String] {

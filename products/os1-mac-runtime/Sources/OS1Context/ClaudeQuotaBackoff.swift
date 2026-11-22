@@ -233,10 +233,15 @@ public struct ClaudeQuotaBackoff: Codable, Equatable {
         guard validFamily(family) else { return nil }
         return accountKey(account).map { directory.appendingPathComponent(modelPrefix + family + "." + $0 + ".json") }
     }
-    /// The account-wide 300 s receipt of `account`.
+    /// The account-wide 300 s receipt of `account`. Fix round 2 (G9): the
+    /// active account also writes its own keyed file beside the legacy one, so
+    /// after the owner switches the active account and the new one is refused
+    /// (overwriting the legacy file) this receipt still reads (reads merge both).
     public static func record(account: String, activeID: String, directory: URL = defaultDirectory, now: Date = Date()) throws {
+        let receipt = Self(observedAt: now, retryAfter: now.addingTimeInterval(cooldown), account: account)
+        if account == activeID, let keyed = keyedAccountURL(account: account, directory: directory) { try write(receipt, to: keyed) }
         guard let url = accountURL(account: account, activeID: activeID, directory: directory) else { return }
-        try write(Self(observedAt: now, retryAfter: now.addingTimeInterval(cooldown), account: account), to: url)
+        try write(receipt, to: url)
     }
     private static func accountReceipts(account: String, activeID: String, directory: URL) -> [Self] {
         let urls = [keyedAccountURL(account: account, directory: directory),
@@ -256,8 +261,11 @@ public struct ClaudeQuotaBackoff: Codable, Equatable {
     /// The per-model receipt of `family` on `account`.
     public static func record(model family: String, account: String, activeID: String, directory: URL = defaultDirectory,
                               now: Date = Date()) throws {
+        let receipt = Self(observedAt: now, retryAfter: now.addingTimeInterval(modelCooldown), model: family, account: account)
+        // Fix round 2 (G9): the active account's own keyed file too.
+        if account == activeID, let keyed = keyedModelURL(family, account: account, directory: directory) { try write(receipt, to: keyed) }
         guard let url = modelURL(family, account: account, activeID: activeID, directory: directory) else { return }
-        try write(Self(observedAt: now, retryAfter: now.addingTimeInterval(modelCooldown), model: family, account: account), to: url)
+        try write(receipt, to: url)
     }
     public static func active(model family: String, account: String, activeID: String, directory: URL = defaultDirectory,
                               now: Date = Date()) -> Self? {

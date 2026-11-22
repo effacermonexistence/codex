@@ -59,6 +59,20 @@ public final class ExecutionStream {
     private let streamID = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(12))
     public private(set) var progress: NativeExecutionProgress?
 
+    /// Stage 5 fix round 2 (G6): the owner's hooks run in Claude writers. The
+    /// pinned CLIs (2.1.290, 2.1.325) always report SessionStart and Setup
+    /// hook runs in stream-json (`system` hook_started, hook_progress,
+    /// hook_response); every other hook event, UserPromptSubmit included, only
+    /// with `--include-hook-events`, which OS-1 does not pass (the argv is part
+    /// of the pinned H2 harness rendering). A reported hook run is work the
+    /// stream proof cannot rule out.
+    public private(set) var claudeHookRunObserved = false
+    /// Part W: the provider's own proof that a quota refusal came before any
+    /// model, tool or reported hook work (a SessionStart/Setup hook that ran
+    /// leaves the write attempt unattested: effects uncertain).
+    public func claudeRejectedBeforeAnyWork(sessionID: String) -> Bool {
+        !claudeHookRunObserved && claudeQuotaRejectedBeforeExecution(sessionID: sessionID)
+    }
     /// Protocol attestation, not an inference from empty UI output or unchanged files.
     public func claudeQuotaRejectedBeforeExecution(sessionID: String) -> Bool {
         guard !claudeExecutionObserved, !claudeStreamDamaged, resultCount == 1,
@@ -505,6 +519,7 @@ public final class ExecutionStream {
             return
         }
         if type == "system", let subtype = o["subtype"] as? String {
+            if ["hook_started", "hook_progress", "hook_response"].contains(subtype) { claudeHookRunObserved = true }
             if subtype == "init" { observeOnce("claude:" + scope + ":init", kind: .ready, scope: scope) }
             if ["task_started", "task_progress"].contains(subtype) { claudeTaskEvent(o, subtype: subtype) }
             if scope == "main", subtype == "status" {

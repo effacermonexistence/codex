@@ -109,11 +109,37 @@ const UNCHARGED_PRE_EXECUTION_ERRORS = new Set([PROVIDER_QUOTA_REJECTED_BEFORE_E
  * `staged_copy_discarded`: the attempt ran in a staged copy, discarded
  * unapplied (its staged-writer receipt proves the original unchanged). */
 const WRITE_REFUSAL_BASES = new Set(['workspace_unchanged', 'staged_copy_discarded']);
-function validWriteRefusal(value, result) {
+// Fix round 2 (G3): the empty input's digest is a failed observation (the
+// host's workspace hash when git cannot read the tree), never evidence.
+const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+function validWriteRefusal(value, result, ticket = null) {
   return keys(value, ['schema', 'basis', 'workspace_before_sha256', 'workspace_after_sha256']) && value.schema === 1 &&
     WRITE_REFUSAL_BASES.has(value.basis) && HASH.test(value.workspace_before_sha256 ?? '') &&
-    value.workspace_after_sha256 === value.workspace_before_sha256 &&
+    value.workspace_before_sha256 !== EMPTY_SHA256 && value.workspace_after_sha256 === value.workspace_before_sha256 &&
+    // Fix round 2 (G5): a staged ticket attests only its stage, discarded unapplied.
+    (ticket?.staged_writer_envelope_sha256 == null || value.basis === 'staged_copy_discarded') &&
     (value.basis === 'workspace_unchanged' ? result.staged_writer == null : result.staged_writer?.state === 'discarded');
+}
+/** Fix round 2 (G1): attempts after which a write node may still be re-dispatched
+ * to another row: each was verified not dispatched, or ran in a stage discarded
+ * unapplied. Any other attempt (one that ran, a quality correction's parent, a
+ * continuation) may have changed the workspace. */
+function untouchedByAttempts(entries) {
+  return (entries ?? []).every(entry => entry.state === 'verified_not_dispatched' ||
+    (entry.state === 'ladder_verifier_failed' && entry.staged_writer?.state === 'discarded'));
+}
+/** The rows a pre-dispatch repair avoids, the same for the host's
+ * re-resolution and the planner's repair (fix round 2, S5-D6): the rows
+ * avoided before and the row that did not dispatch. A provider refusal avoids
+ * nothing more in either scope: its scope is the refreshed catalog's (a
+ * refusal of one quota group drops that group on the refused instance, an
+ * account-wide one the instance), so with Fable refused on an account, Opus on
+ * the same account stays a candidate. An account that is no longer
+ * dispatchable (F4) avoids every row of its pool instance. */
+function repairAvoidance(child, node, fresh, failed, failure) {
+  const instanceIDs = failed && failure === NATIVE_ACCOUNT_UNAVAILABLE ? fresh.candidates.filter(c =>
+    c.quota_pool === failed.quota_pool && c.account_id === failed.account_id).map(c => c.id) : [];
+  return [...new Set([...(child.avoided_candidate_ids ?? []), node.candidate_id, ...instanceIDs])];
 }
 const TRANSPORTS = new Set(['local', 'codex_app_server', 'claude_cli', 'chatgpt_service', 'claude_service']);
 const SCOPES = new Set(['read_only', 'workspace_write']);
@@ -417,7 +443,10 @@ const UNSETTLED_ATTEMPT_STATES = new Set(['dispatch_started', 'continuation_disp
 const UNSETTLED_DISPATCH_STATES = new Set(['dispatch_started', 'continuation_dispatch_started', 'quality_dispatch_started']);
 // Separate from the attempt budget: how often one node's host-resolved row may
 // be replaced after a pre-dispatch failure, always within the same scope.
-const MAX_RE_RESOLUTIONS = 2;
+// Stage 5 fix round 2 (lead decision S5-D7): the owner ranked four candidates
+// ("1등 2등 3등 4등"), so a node may reach the fourth when the first three were
+// verified not dispatched. The free (uncharged) attempts stay capped by it.
+const MAX_RE_RESOLUTIONS = 3;
 // Authentication, transport and opaque pre-dispatch refusals do not prove
 // that another model/account is an authorized or working alternative. The
 // legacy spelling stays fail-closed for an already persisted native record.
@@ -4468,6 +4497,27 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
     // instance: its own), else the cheapest of any pool.
     const targetOf = pool => runnableReferences.find(row => poolFamily(row.candidate.quota_pool) === poolFamily(pool)) ??
       runnableReferences[0] ?? null;
+    // The conversation's Claude session account, when the host states one (two
+    // or more dispatch accounts) and the task carries the session.
+    const sessionAccount = task.host_context?.claude_session_id != null &&
+      typeof catalog.claude_session_account_id === 'string' ? catalog.claude_session_account_id : null;
+    // Fix round 2 (S5-D1 amended): a laddered row's escalation prefers the
+    // session account's instance of its reference, when that instance offers
+    // the same reference (model, effort, scope) as a Claude agent row that can
+    // run and is finitely priced, so the escalated attempt resumes the session;
+    // otherwise the cheapest instance, as before. The law prices the escalation
+    // at the cheapest instance (the law's choice is unchanged); a judge (a REVAS
+    // check) is never moved.
+    const escalationOf = target => {
+      if (!target || sessionAccount === null || planNodes !== 1 || node.kind !== 'agent' ||
+          target.candidate.surface !== 'claude' || poolFamily(target.candidate.quota_pool) !== 'anthropic_shared' ||
+          poolAccount(target.candidate.quota_pool) === null || target.candidate.account_id === sessionAccount) return target;
+      const entry = pools.find(pool => pool.pool === 'anthropic_shared@' + sessionAccount);
+      return (entry ? referenceOf(entry).filter(surfaceAllowed).filter(usable).find(row =>
+        row.candidate.account_id === sessionAccount && row.candidate.surface === 'claude' &&
+        row.candidate.model === target.candidate.model && row.candidate.effort === target.candidate.effort &&
+        row.candidate.scope === target.candidate.scope && pricedCost(row.candidate) !== null) : null) ?? target;
+    };
     // A pool's listed reference row (runnable or not): the reference whose
     // result a row of that pool has evidence of, so whose p_fail it inherits.
     const listedReferenceOf = pool => {
@@ -4735,15 +4785,21 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
     // than the best admissible row outside the lawKey; otherwise the argmin
     // binds (a fresh session with the memory handoff). The bound row is priced
     // and receipted as itself. One account: no instance, nothing changes.
-    const sessionAccount = task.host_context?.claude_session_id != null &&
-      typeof catalog.claude_session_account_id === 'string' ? catalog.claude_session_account_id : null;
+    // Fix round 2 (S5-D1 amended): only for the attempt that can resume, the
+    // runtime's own predicate (_executeNode): the plan's single agent node
+    // bound to a Claude agent row without a ladder (a reference, or a writer).
+    // A laddered row binds the argmin (its first attempt never resumes); its
+    // escalation prefers the session account's reference (escalationOf
+    // below). Multi-node plans, chat-lane rows and judges are never kept.
+    const resumable = item => sessionAccount !== null && planNodes === 1 && node.kind === 'agent' &&
+      item.candidate.surface === 'claude' && (item.option.reference || writer);
     const sessionKept = (() => {
       const argmin = ranked[0];
       if (!argmin || sessionAccount === null || poolFamily(argmin.candidate.quota_pool) !== 'anthropic_shared' ||
           poolAccount(argmin.candidate.quota_pool) === null || argmin.candidate.account_id === sessionAccount) return null;
       const kept = ranked.find(item => item.key === argmin.key && item.candidate.scope === argmin.candidate.scope &&
         item.candidate.quota_pool === 'anthropic_shared@' + sessionAccount && item.candidate.account_id === sessionAccount);
-      if (!kept) return null;
+      if (!kept || !resumable(kept)) return null;
       const outside = ranked.find(item => item.key !== argmin.key);
       return outside === undefined || kept.eq <= outside.eq + 1e-12 ? kept : null;
     })();
@@ -4903,7 +4959,9 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
     }
     if (pick) {
       const chosen = pick.candidate, home = pick.option.pool, local = pick.option.local;
-      const target = pick.target;
+      // S5-D1 amended: the escalation's row (never a judge's).
+      const target = writer || pick.evidence.form === 'v' ? pick.target : escalationOf(pick.target);
+      const sessionEscalation = target !== pick.target;
       const ladder = writer ? null : {source: 'tier', admitted_by: LAW_SOURCE, family, certificate_id: null,
         format_check: null, cheap_model: chosen.model, cheap_effort: chosen.effort,
         // Round 2 of the 448 review (B): a row admitted by its deterministic
@@ -4942,7 +5000,7 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
       const widened = writer && !coversOwnedPaths(chosen, node.owned_paths);
       if (widened) why.push('owned_paths_workspace');
       { const standIn = local ? null : lawStandInToken(catalog, chosen); if (standIn) why.unshift(standIn); }
-      why.unshift(...keptToken);
+      why.unshift(...keptToken, ...(sessionEscalation ? ['claude_escalation_on_session_account'] : []));
       return {candidate: chosen, why: boundedLawReason(why), widened, kind: 'law', tier: local ? null : tierOf(catalog, chosen.model),
         routeClass: LAW_CLASS, referenceEffort: target ? target.candidate.effort : chosen.effort, ladder, law: receipt};
     }
@@ -10026,8 +10084,11 @@ class RCCRuntime {
     const snapshot = this._load(taskID);
     const child = this._resolverNode(snapshot, nodeID);
     const node = snapshot.plan.nodes.find(n => n.id === nodeID);
+    // Fix round 2 (G1): never a quality correction, and a write node only while
+    // none of its attempts may have changed the workspace (untouchedByAttempts).
     assert(child && node && child.state === 'queued' && child.continuation == null &&
-      child.stage == null, 're_resolution_unavailable');
+      child.stage == null && child.quality_continuation == null &&
+      (node.scope !== 'workspace_write' || untouchedByAttempts(child.attempt_history)), 're_resolution_unavailable');
     assert((child.re_resolutions ?? 0) < MAX_RE_RESOLUTIONS, 're_resolution_exhausted');
     // The refresh has already replaced snapshot.catalog, and a cooled or
     // vanished row is absent from it; the child's own routing decision still
@@ -10037,16 +10098,7 @@ class RCCRuntime {
       snapshot.catalog.candidates.find(c => c.id === node.candidate_id);
     const decided = child.routing_decision.resolved_candidate_id === node.candidate_id ?
       child.routing_decision.quota_pool : null;
-    // Stage 5 fix round 1: an account no longer dispatchable (F4, either
-    // scope) and a write refused before execution (Part W, W3) avoid every row
-    // of that pool instance (the same model on the other account is the next
-    // natural candidate); F4 prefers the same family. A read-only refusal keeps
-    // its narrower avoidance (the row; its refused group leaves the catalog).
-    const instanceAvoided = failed && (failure === NATIVE_ACCOUNT_UNAVAILABLE ||
-      (failure === PROVIDER_QUOTA_REJECTED_BEFORE_EXECUTION && node.scope === 'workspace_write'));
-    const instanceIDs = instanceAvoided ? fresh.candidates.filter(c => c.quota_pool === failed.quota_pool &&
-      c.account_id === failed.account_id).map(c => c.id) : [];
-    const avoidIDs = [...new Set([...(child.avoided_candidate_ids ?? []), node.candidate_id, ...instanceIDs])];
+    const avoidIDs = repairAvoidance(child, node, fresh, failed, failure);
     // An escalated tier route stays at the reference wherever it moves; any
     // other node is admitted again by the same law (R0) against the fresh rows.
     // A child an older build bound as 'execution_only' (no check) moves to
@@ -10489,10 +10541,18 @@ class RCCRuntime {
     // Part W: two write claims on overlapping roots active at once mark each
     // other: neither attempt's unchanged-workspace hash then proves that
     // nothing changed it (a provider refusal of it is never re-dispatched).
-    if (reservation.mode === 'write') for (const other of this.claimReservations.values())
-      if (other.mode === 'write' && this._rootsOverlap(other.workspace, reservation.workspace)) {
-        other.writeOverlap = true; reservation.writeOverlap = true;
-      }
+    // Fix round 2 (G4): so does another task's durable write lease on an
+    // overlapping root (a writer whose record already came back, for example
+    // effects_uncertain, while its turn may still run elsewhere).
+    if (reservation.mode === 'write') {
+      for (const other of this.claimReservations.values())
+        if (other.mode === 'write' && this._rootsOverlap(other.workspace, reservation.workspace)) {
+          other.writeOverlap = true; reservation.writeOverlap = true;
+        }
+      for (const lease of this.db.prepare('SELECT workspace, task_id FROM write_leases').all())
+        if (lease.task_id !== task.task_id && this._rootsOverlap(lease.workspace, reservation.workspace))
+          reservation.writeOverlap = true;
+    }
     if (reservation.claimID) this.claimReservations.set(reservation.claimID, reservation);
     return reservation;
   }
@@ -10555,6 +10615,20 @@ class RCCRuntime {
       });
       return;
     }
+    // Fix round 2 (G1): a quality correction that did not dispatch is never
+    // repaired by another row, whatever the error (the workspace holds the
+    // changes of the attempt it corrects), and a write node only while none of
+    // its attempts may have changed the workspace (untouchedByAttempts). Both
+    // repair paths below are closed to it: the child is held for the owner.
+    const correction = child.quality_continuation != null;
+    if (correction || (oldNode.scope === 'workspace_write' && !untouchedByAttempts(child.attempt_history))) {
+      const reason = correction ? 'quality_correction_not_dispatched' : 'write_not_repaired_after_earlier_attempt';
+      this._update(taskID, 'child_repair_held', state => {
+        const target = state.children.find(c => c.id === childID);
+        target.state = 'held'; target.hold_reason = reason; target.repair_needed = false;
+      });
+      return;
+    }
     if (chargedAttempts(child, Boolean(this._resolverNode(snapshot, childID))) >= executionTask(snapshot).budget.max_attempts) {
       this._update(taskID, 'safe_retry_budget_exhausted', state => {
         const target = state.children.find(c => c.id === childID);
@@ -10588,7 +10662,7 @@ class RCCRuntime {
       }
       return;
     }
-    let proposed;
+    let proposed, avoidIDs;
     try {
       // Validate against the refreshed catalog: an alternate row that became
       // available only after the failure is a valid repair candidate.
@@ -10621,6 +10695,11 @@ class RCCRuntime {
       assert(alternate && alternate.scope === failed.scope &&
         alternate.permission_profile === failed.permission_profile &&
         alternate.tools.every(tool => failed.tools.includes(tool)), 'repair_authority_broadened');
+      // Fix round 2 (S5-D6): the planner's repair avoids what the host's
+      // re-resolution avoids (repairAvoidance).
+      avoidIDs = repairAvoidance(child, oldNode, fresh, failed,
+        typeof priorError === 'string' && /^[a-z0-9_]{1,64}$/.test(priorError) ? priorError : 'verified_not_dispatched');
+      assert(!avoidIDs.includes(alternate.id), 'repair_candidate_avoided');
       this._candidate(executionTask(snapshot), fresh, proposed.nodes.find(n => n.id === childID));
     } catch (error) {
       this._hold(taskID, error instanceof RCCRuntimeError ? error.code : 'subset_replan_unavailable');
@@ -10633,6 +10712,7 @@ class RCCRuntime {
       const target = state.children.find(c => c.id === childID);
       target.candidate_id = node.candidate_id; target.repair_needed = false;
       target.attempt_id = null; target.selected_config = null;
+      target.avoided_candidate_ids = avoidIDs;
       // Fix F12: a replanned row that is the stand-in carries its token.
       const bound = fresh.candidates.find(c => c.id === node.candidate_id), standIn = lawStandInToken(fresh, bound);
       if (target.routing_decision) target.routing_decision = withInstructionLock(target, routingDecision(null,
@@ -11025,7 +11105,7 @@ class RCCRuntime {
       assert(result.status === 'failed' && result.dispatch_stage === 'not_dispatched' &&
         result.side_effects === 'none' && !result.execution_verified && result.native_receipt != null &&
         (ticket.selected_config.scope === 'read_only' ? result.write_refusal == null :
-          ticket.selected_config.scope === 'workspace_write' && validWriteRefusal(result.write_refusal, result)),
+          ticket.selected_config.scope === 'workspace_write' && validWriteRefusal(result.write_refusal, result, ticket)),
         'execution_receipt_invalid');
     else assert(result.write_refusal == null, 'execution_receipt_invalid');
     // F4: an account no longer dispatchable, found before any launch: either
@@ -12583,27 +12663,40 @@ class RCCRuntime {
           verifierOutcome = route.verifier ? 'not_dispatched' : 'not_registered';
           const typedError = typeof result.error === 'string' && /^[a-z0-9_]{1,64}$/.test(result.error) ?
             result.error : null;
-          // Part W: the host attested an unchanged shared workspace; Core adds
-          // that no other writer could have changed it during the attempt: this
-          // attempt held its own exclusive write claim and no other write claim
-          // on an overlapping root was active beside it (writeOverlap). Else
-          // the evidence does not hold and nothing is re-dispatched.
-          if (typedError === PROVIDER_QUOTA_REJECTED_BEFORE_EXECUTION && candidate.scope === 'workspace_write' &&
-              result.write_refusal?.basis === 'workspace_unchanged') {
-            const own = [...this.claimReservations.values()].find(r => r.taskID === executionTask(current).task_id && r.nodeID === node.id);
-            if (!own || own.mode !== 'write' || own.isolation || own.writeOverlap === true) {
-              attemptState = 'effects_uncertain';
-              this._update(taskID, 'write_refusal_concurrent_writer_possible', snapshot => {
-                const child = snapshot.children.find(c => c.id === node.id);
-                child.state = 'effects_uncertain'; child.attempt_history.at(-1).state = 'effects_uncertain';
-                child.attempt_history.at(-1).native_receipt = result.native_receipt;
-                child.usage = result.usage ?? null; child.attempt_history.at(-1).usage = result.usage ?? null;
-                child.finished_at_ms = Date.now();
-                if (siblingRunning(snapshot, node.id)) { child.uncertain_error = 'write_refusal_concurrent_writer_possible'; return; }
-                snapshot.state = 'effects_uncertain'; snapshot.error = 'write_refusal_concurrent_writer_possible';
-              });
-              return;
+          // Part W: a write refusal is accepted only for a node nothing has
+          // written yet (fix round 2, G1): never on a quality correction's or
+          // a continuation's ticket, and only when every earlier attempt of the
+          // child was verified not dispatched or ran in a stage discarded
+          // unapplied. Then, for the host's unchanged-shared-workspace
+          // attestation, Core adds that no other writer could have changed it
+          // during the attempt: this attempt held its own exclusive write claim
+          // and no other write claim on an overlapping root (this owner's, or
+          // another task's durable write lease, G4) was active beside it
+          // (writeOverlap). Else the evidence does not hold: effects_uncertain,
+          // and nothing is re-dispatched.
+          let unattested = null;
+          if (typedError === PROVIDER_QUOTA_REJECTED_BEFORE_EXECUTION && candidate.scope === 'workspace_write') {
+            const earlier = current.children.find(c => c.id === node.id)?.attempt_history.slice(0, -1);
+            if (ticket.quality_continuation != null || ticket.continuation != null || !untouchedByAttempts(earlier))
+              unattested = 'write_refusal_after_earlier_attempt';
+            else if (result.write_refusal?.basis === 'workspace_unchanged') {
+              const own = [...this.claimReservations.values()].find(r => r.taskID === executionTask(current).task_id && r.nodeID === node.id);
+              if (!own || own.mode !== 'write' || own.isolation || own.writeOverlap === true)
+                unattested = 'write_refusal_concurrent_writer_possible';
             }
+          }
+          if (unattested !== null) {
+            attemptState = 'effects_uncertain';
+            this._update(taskID, unattested, snapshot => {
+              const child = snapshot.children.find(c => c.id === node.id);
+              child.state = 'effects_uncertain'; child.attempt_history.at(-1).state = 'effects_uncertain';
+              child.attempt_history.at(-1).native_receipt = result.native_receipt;
+              child.usage = result.usage ?? null; child.attempt_history.at(-1).usage = result.usage ?? null;
+              child.finished_at_ms = Date.now();
+              if (siblingRunning(snapshot, node.id)) { child.uncertain_error = unattested; return; }
+              snapshot.state = 'effects_uncertain'; snapshot.error = unattested;
+            });
+            return;
           }
           if (HELD_PRE_DISPATCH_ERRORS.has(typedError)) {
             this._update(taskID, 'child_pre_dispatch_held', snapshot => {

@@ -66,14 +66,29 @@ func runProviderPlanFixtures() throws {
     var decoys = allowed; decoys["emailAddress"] = "fixture@invalid"; decoys["accountUuid"] = "not-an-id"
     try JSONSerialization.data(withJSONObject: ["oauthAccount": decoys, "primaryApiKey":"DECOY-NOT-A-KEY", "projects":["fixture":["history":["DECOY"]]]]).write(to: file)
     let tier = try require(ClaudePlanTier.read(configDirectory: root.path), "allowlisted fixture must read")
-    // Stage 5 fix round 1 (S5-D4): accountUuid is read only to keep its digest (accountKey); a malformed one is none.
+    // Stage 5 fix rounds 1 and 2 (S5-D4, S5-D8): accountUuid and organizationUuid are read only to keep one
+    // digest of both (accountKey); a malformed account id is none.
     try check(Set(Mirror(reflecting: tier).children.compactMap(\.label)) ==
-              Set(ClaudePlanTier.allowedKeys.map { $0 == "accountUuid" ? "accountKey" : $0 }), "exact eight-field projection")
+              Set(ClaudePlanTier.allowedKeys.map { ["accountUuid", "organizationUuid"].contains($0) ? "accountKey" : $0 }),
+              "exact eight-field projection")
     try check(tier.accountKey == nil, "a malformed accountUuid gives no identity")
     var identified = allowed; identified["accountUuid"] = "6A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"
     try JSONSerialization.data(withJSONObject: ["oauthAccount": identified]).write(to: file)
     let key = try require(ClaudePlanTier.read(configDirectory: root.path)?.accountKey, "a valid accountUuid gives its digest")
     try check(RCCRuntimeContract.isHash(key) && !key.contains("6a1b2c3d"), "only a digest of the identifier is kept")
+    // S5-D8: one person in two organizations is two identities; the same organization is one.
+    var personal = identified; personal["organizationUuid"] = "11111111-2222-4333-8444-555555555555"
+    var team = identified; team["organizationUuid"] = "66666666-7777-4888-9999-AAAAAAAAAAAA"
+    func identity(_ fields: [String: Any]) throws -> String? {
+        try JSONSerialization.data(withJSONObject: ["oauthAccount": fields]).write(to: file)
+        return ClaudePlanTier.read(configDirectory: root.path)?.accountKey
+    }
+    let personalKey = try identity(personal), teamKey = try identity(team)
+    try check(personalKey != nil && teamKey != nil && personalKey != teamKey && personalKey != key,
+              "S5-D8: two subscriptions of one person are two identities")
+    var teamAgain = team; teamAgain["organizationUuid"] = "66666666-7777-4888-9999-aaaaaaaaaaaa"
+    let teamAgainKey = try identity(teamAgain)
+    try check(teamAgainKey == teamKey, "S5-D8: one organization of one person is one identity (case-insensitive)")
     try JSONSerialization.data(withJSONObject: ["oauthAccount": decoys, "primaryApiKey":"DECOY-NOT-A-KEY", "projects":["fixture":["history":["DECOY"]]]]).write(to: file)
     try check(tier.organizationRateLimitTier == "default_claude_max_20x" && tier.hasExtraUsageEnabled == false, "allowlisted values")
     try check(ProviderPlan.claude(subscriptionType: "max", tier: tier, windows: [weekly, session])?.mismatch == "session_window_present", "20x with session mismatch")

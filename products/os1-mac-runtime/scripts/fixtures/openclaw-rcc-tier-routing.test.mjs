@@ -855,11 +855,12 @@ test('verified native catalog unsupported tuples cost no budget: bounded same-sc
   assert.deepEqual(history.map(entry => [entry.state, entry.error ?? null]),
     [['verified_not_dispatched', 'native_configuration_unavailable'], ['completed', null]]);
   // Still bounded: a catalog that reports every tuple unsupported stops after
-  // MAX_RE_RESOLUTIONS moves, never an unbounded walk of the catalog.
+  // MAX_RE_RESOLUTIONS moves (three since stage 5 fix round 2, S5-D7: four
+  // candidates), never an unbounded walk of the catalog.
   const all = await run(t, dir, 'skew refuses all', {execute: refused, catalog: {codex: []}});
   assert.equal(all.done.state, 'failed');
   assert.equal(all.done.error, 'verified_not_dispatched_re_resolution_exhausted');
-  assert.equal(all.tickets.length, 3);
+  assert.equal(all.tickets.length, 4);
   // A refusal is valid only on a not-dispatched, no-effect report.
   const laundered = await run(t, dir, 'skew dispatched refusal', {certified: false, catalog: {codex: []},
     execute: ticket => execution(ticket, {status: 'failed', dispatch_stage: 'dispatched', side_effects: 'none',

@@ -7404,6 +7404,9 @@ final class CodexAppServerClient: @unchecked Sendable {
     /// work (`CodexTurnRejection.rejectedBeforeExecution`), and its retry hint.
     private(set) var lastTurnFailureDetail: String?
     private(set) var lastTurnQuotaRejectedBeforeExecution = false
+    /// Stage 5 fix round 2 (G6): the last waited turn ran one of the owner's
+    /// hooks (`CodexTurnRejection.hookRan`); Part W then attests no write.
+    private(set) var lastTurnHookRun = false
     private(set) var lastTurnRetryAfter: TimeInterval?
     /// Each thread's total token count before its next turn: a resumed
     /// thread's last persisted usage, then every usage update this connection
@@ -8007,6 +8010,7 @@ final class CodexAppServerClient: @unchecked Sendable {
         interruptedPublicProgress = ""
         lastTurnToolBreakdowns = 0
         lastTurnFailureDetail = nil; lastTurnQuotaRejectedBeforeExecution = false; lastTurnRetryAfter = nil
+        lastTurnHookRun = false
         defer { interruptedPublicProgress = stream.text; lastTurnToolBreakdowns = stream.mainToolBreakdownsUnrecovered }
         // Every message of this turn, server requests included, is evidence
         // of whether any model or tool work ran before a failure; usage is
@@ -8056,6 +8060,7 @@ final class CodexAppServerClient: @unchecked Sendable {
             if turn["status"] as? String != "completed" {
                 lastTurnFailureDetail = CodexTurnRejection.failureSummary(turn: turn)
                 lastTurnQuotaRejectedBeforeExecution = CodexTurnRejection.rejectedBeforeExecution(turn: turn, evidence: work)
+                lastTurnHookRun = CodexTurnRejection.hookRan(turn: turn, evidence: work)
                 lastTurnRetryAfter = (turn["error"] as? [String: Any]).flatMap(CodexTurnRejection.retryAfter(error:))
             }
             if let blocker = codexTurnBlocker(turn, approvalRejected: rejectedApprovalTurns.remove(turnID) != nil) {
@@ -10041,9 +10046,10 @@ private func execute(
             rejection.quotaRejectedBeforeExecution = codexQuotaRejectedBeforeExecution(blocker: backendBlocker(error),
                 writerEvidence: appServer.lastTurnQuotaRejectedBeforeExecution, permissionProfile: ticket.permissionProfile)
             // Part W: the same evidence in either scope, read by the RCC
-            // adapter only (a write also needs the host's attestation).
+            // adapter only (a write also needs the host's attestation), and
+            // (fix round 2, G6) no hook of the owner's ran in the turn.
             rejection.providerRejectedBeforeWork = codexProviderRejectedBeforeWork(blocker: backendBlocker(error),
-                writerEvidence: appServer.lastTurnQuotaRejectedBeforeExecution)
+                writerEvidence: appServer.lastTurnQuotaRejectedBeforeExecution && !appServer.lastTurnHookRun)
             rejection.quotaRetryAfter = appServer.lastTurnRetryAfter
             rejection.causeDetail = appServer.lastTurnFailureDetail
             // The turn ended only when OS-1 owned its writer (this function's
@@ -10500,7 +10506,11 @@ private func execute(
                 preDispatchGovernanceReceipt: preDispatchGovernanceReceipt)
             rejection.quotaRejectedBeforeExecution = backendBlocker(error) == .quotaExhausted &&
                 stream.claudeQuotaRejectedBeforeExecution(sessionID: activeSessionID)
-            rejection.providerRejectedBeforeWork = rejection.quotaRejectedBeforeExecution
+            // Part W (fix round 2, G6): also no hook run the stream reported
+            // (SessionStart/Setup; other hooks are not reported without
+            // --include-hook-events, which OS-1 does not pass).
+            rejection.providerRejectedBeforeWork = backendBlocker(error) == .quotaExhausted &&
+                stream.claudeRejectedBeforeAnyWork(sessionID: activeSessionID)
             // The CLI already exited: this is its own result being parsed.
             rejection.nativeTurnTerminated = true
             if backendBlocker(error) == .quotaExhausted, var scoped = object {
@@ -21932,8 +21942,13 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
                 ?? ModelAvailability.claudeCatalogs(workspace: h.workspace, config: config)
             // Empty configured rows can also be the pre-probe account
             // cooldown shortcut; absence alone cannot certify incompatibility.
+            // Fix round 2 (G7): while several accounts dispatch, the stored
+            // observation binds (no fetch on the request path): Core priced the
+            // row from that evidence, and the authorization takes a fresh one
+            // (120 s) as its quota row or none (providerQuotaContext; the
+            // route core treats the context as optional). One account: as before.
             return (models: catalogs.routable,
-                    quota: claudeAccount.map { ModelAvailability.claudeQuotaObservation(workspace: h.workspace, account: $0).snapshot }
+                    quota: claudeAccount.map { ModelAvailability.claudeQuotaObservation(workspace: h.workspace, account: $0, fetch: false).snapshot }
                         ?? ModelAvailability.claudeQuota(workspace: h.workspace),
                     inventoryObserved: !catalogs.configured.isEmpty)
         })
@@ -22495,12 +22510,23 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         // finished candidate, whose staged copy is discarded unapplied or whose
         // execution workspace hashes as before, carries the host's attestation;
         // Core adds that no other writer's claim overlapped it. Anything less
-        // keeps the effects-uncertain report.
+        // keeps the effects-uncertain report. Hooks (fix round 2, G6): writers
+        // run the owner's hooks. A hook run the provider reports leaves the
+        // attempt unattested: Claude's SessionStart and Setup hook events, and
+        // a Codex turn's hook/started, hook/completed or hookPrompt item. The
+        // pinned Claude CLIs report no other hook (UserPromptSubmit included)
+        // without --include-hook-events, which OS-1 does not pass, and the
+        // workspace hash covers neither ignored files nor .git beyond HEAD, so
+        // such a hook's effects there are not seen.
         // The proof that the refusal came before any work, in either scope
         // (`providerRejectedBeforeWork`: Codex's writer evidence too).
         var stagedDiscarded = false
         let writeRejectedBeforeWork = quotaExhausted && rejected?.providerRejectedBeforeWork == true
-        let writeRefused = writeRejectedBeforeWork && t.selectedConfig.scope == .workspaceWrite && !knownFinishedCandidate
+        // Fix round 2 (G1): never for a continuation (a quality correction, a
+        // permission or source continuation): the node's earlier attempt may
+        // have written the workspace this attempt's own hashes start from.
+        let writeRefused = writeRejectedBeforeWork && t.selectedConfig.scope == .workspaceWrite && !knownFinishedCandidate &&
+            t.qualityContinuation == nil && t.continuation == nil
         if writeRefused, let transaction = stagedTransaction, dispatched, transaction.unchanged(), !transaction.swapped {
             let ended = rejected?.nativeTurnTerminated == true
             attemptLocalQualityProfile?.finishObservation()

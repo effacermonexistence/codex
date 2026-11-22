@@ -351,6 +351,16 @@ public enum BackendAccounts {
         dispatchAccounts(provider: provider, in: book).count >= 2
     }
 
+    /// Stage 5 fix round 2 (G10): the Claude accounts a status view lists, one
+    /// row each, while several dispatch; empty with one. It reads each dispatch
+    /// home's `.claude.json` (the S5-D4/S5-D8 identity, cached per size and
+    /// modification time, at most 4 MiB), so the App runs it off the main actor.
+    public static func claudeStatusAccounts(in book: BackendAccountBook,
+                                            identity: (BackendAccount) -> String? = claudeAccountIdentity) -> [BackendAccount] {
+        let accounts = dispatchAccounts(provider: "claude", in: book, identity: identity)
+        return accounts.count >= 2 ? accounts : []
+    }
+
     public static func account(id: String, provider: String, in book: BackendAccountBook) -> BackendAccount? {
         normalized(book).accounts.first { $0.id == id && $0.provider == provider }
     }

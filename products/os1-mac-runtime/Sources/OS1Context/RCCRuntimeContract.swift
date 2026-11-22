@@ -2372,9 +2372,15 @@ public enum RCCRuntimeContract {
             switch value.selectedConfig.scope {
             case .readOnly: guard value.writeRefusal == nil else { throw Rejection.invalidExecutionRecord }
             case .workspaceWrite:
+                // Fix round 2: never the empty input's digest (G3); a staged ticket
+                // attests only its discarded stage (G5); never a quality correction's
+                // or a continuation's ticket (G1: an earlier attempt may have written).
                 guard let refusal = value.writeRefusal, refusal.schema == 1, isHash(refusal.workspaceBeforeSHA256),
+                      refusal.workspaceBeforeSHA256 != digest(Data()),
                       refusal.workspaceAfterSHA256 == refusal.workspaceBeforeSHA256,
-                      refusal.basis == .stagedCopyDiscarded ? value.stagedWriter?.state == .discarded : value.stagedWriter == nil
+                      refusal.basis == .stagedCopyDiscarded ? value.stagedWriter?.state == .discarded : value.stagedWriter == nil,
+                      ticket.map({ $0.stagedWriterEnvelopeSHA256 == nil || refusal.basis == .stagedCopyDiscarded }) ?? true,
+                      ticket.map({ $0.qualityContinuation == nil && $0.continuation == nil }) ?? true
                 else { throw Rejection.invalidExecutionRecord }
             }
         } else if value.writeRefusal != nil { throw Rejection.invalidExecutionRecord }
@@ -2749,7 +2755,9 @@ public enum RCCRuntimeContract {
     private static let stagedWriterShape = Shape.object(["state", "receipt_path", "receipt_sha256"])
     private static let configuredBytesShape = Shape.object(["sha256", "utf8_bytes"])
     private static let configuredInputShape = Shape.object(["schema", "kind", "task_id", "node_id", "attempt_id", "candidate_id", "request_sha256", "source_fingerprint", "original_source_fingerprint", "policy_sha256", "policy_source_sha256", "configuration_sha256", "selected_config_sha256", "renderer_id", "harness_sha256", "launch_entry_sha256", "native_binary_sha256", "native_binary_basis", "catalog_sha256", "catalog_observed_at_ms", "prepared_at_ms", "catalog_basis", "channel", "session_state", "delegated_input", "provider_input", "instructions", "base_instructions", "execution_configuration_sha256", "execution_configuration_basis", "input_coverage", "capture_state", "backend_inclusion_verified", "quality_certified", "execution_authorized", "tokenizer_id", "input_tokens", "context_window_tokens", "family", "capacity_upper_bound"], ["delegated_input": configuredBytesShape, "provider_input": configuredBytesShape, "instructions": configuredBytesShape, "base_instructions": configuredBytesShape])
-    private static let recordShape = Shape.object(["schema", "task_id", "node_id", "attempt_id", "candidate_id", "configuration_sha256", "selected_config", "acknowledged_config", "observed_config", "status", "output", "execution_verified", "task_verified", "task_quality", "parity_state", "native_receipt", "side_effects", "usage", "error", "dispatch_stage", "native_summary", "handback", "repair_source", "native_turn_terminated", "operational_quality", "staged_writer", "configured_input_observation", "cli_identity"], ["selected_config": configShape, "acknowledged_config": configShape, "observed_config": configShape, "usage": usageShape, "handback": handbackShape, "repair_source": repairSourceShape, "operational_quality": operationalQualityShape, "staged_writer": stagedWriterShape, "configured_input_observation": configuredInputShape, "cli_identity": .object(["claude_cli_version", "claude_cli_sha256", "requested_model", "reported", "reported_models", "model_substituted"])])
+    private static let recordShape = Shape.object(["schema", "task_id", "node_id", "attempt_id", "candidate_id", "configuration_sha256", "selected_config", "acknowledged_config", "observed_config", "status", "output", "execution_verified", "task_verified", "task_quality", "parity_state", "native_receipt", "side_effects", "usage", "error", "dispatch_stage", "native_summary", "handback", "repair_source", "native_turn_terminated", "operational_quality", "staged_writer", "configured_input_observation", "cli_identity", "write_refusal"], ["selected_config": configShape, "acknowledged_config": configShape, "observed_config": configShape, "usage": usageShape, "handback": handbackShape, "repair_source": repairSourceShape, "operational_quality": operationalQualityShape, "staged_writer": stagedWriterShape, "configured_input_observation": configuredInputShape, "cli_identity": .object(["claude_cli_version", "claude_cli_sha256", "requested_model", "reported", "reported_models", "model_substituted"]),
+        // Fix round 2 (G2): Part W's attestation, decoded as strictly as the rest.
+        "write_refusal": .object(["schema", "basis", "workspace_before_sha256", "workspace_after_sha256"])])
     private static let partialShape = Shape.object(["coverage", "parent", "nodes"], ["coverage": .object(["completed_node_ids", "unresolved_node_ids"]), "parent": .object(["task_id", "request_sha256", "revision"]), "nodes": .array(.object(["node_id", "attempt_id", "output_sha256", "native_receipt_sha256"]))])
     private static let resultShape = Shape.object(["output", "execution_verified", "task_verified", "task_quality", "parity_state", "native_receipt", "native_summary", "native_summaries", "partial"], ["partial": partialShape])
     private static let ladderShape = Shape.object(["cheap_effort", "reference_effort", "cheap_model", "reference_model"])

@@ -299,15 +299,17 @@ function lawBind(c, request, session) {
 const keyOf = row => `${row.surface}:${row.model}@${row.effort}`;
 const eqOf = (law, row) => law.candidates.find(([key]) => key === lawReceiptKey(row))?.[3];
 
-test('S5-D1: a session on the dearer instance keeps its account when that row is still the cheapest lawKey', () => {
-  for (const n of [2, 6]) {
+test('S5-D1 (amended): a resumable bind on the dearer session instance keeps its account while it is the cheapest lawKey', () => {
+  // A reference (#6 writes, #9 reads) and a writer's law row (#22) bind as the
+  // only node without a ladder: the attempt that can resume.
+  for (const n of [6, 9, 22]) {
     const {q, c} = sessionCatalog(n, 50.0, 50.2, B);
     const kept = lawBind(c, q.request, SESSION);
     const free = lawBind({...c, claude_session_account_id: undefined}, q.request, null);
     assert.equal(free.row.account_id, A, `#${n}: without a session the cheaper instance is the argmin`);
     assert.equal(kept.row.account_id, B, `#${n}: ${kept.decision.reason}`);
+    assert.equal(kept.route.ladder, null, `#${n}: no ladder`);
     assert.equal(keyOf(kept.row), keyOf(free.row), 'the law still chose surface, model and effort');
-    assert.equal(claudeSessionHome(c, kept.row), true, 'the bound row resumes the session');
     assert.match(kept.decision.reason, /(^|;)claude_account_kept_for_session;/);
     // Priced and receipted as itself: the receipt's argmin names B's instance and its own E[Q].
     assert.equal(kept.route.law.argmin, lawReceiptKey(kept.row));
@@ -316,6 +318,14 @@ test('S5-D1: a session on the dearer instance keeps its account when that row is
     const outside = kept.route.law.candidates.filter(([key, , , eq, excluded]) => excluded === null &&
       !key.startsWith(keyOf(kept.row))).map(([, , , eq]) => eq);
     assert.ok(outside.every(eq => eq >= kept.route.law.eq - 1e-12), 'no other lawKey is cheaper than the kept row');
+  }
+  // A laddered law row (#2, #10) never resumes on its first attempt: the argmin binds.
+  for (const n of [2, 10]) {
+    const {q, c} = sessionCatalog(n, 50.0, 50.2, B);
+    const bound = lawBind(c, q.request, SESSION);
+    assert.ok(bound.route.ladder, `#${n}: a laddered row`);
+    assert.equal(bound.row.account_id, A, `#${n}: ${bound.decision.reason}`);
+    assert.ok(!bound.decision.reason.includes('claude_account_kept_for_session'), bound.decision.reason);
   }
 });
 
@@ -344,31 +354,179 @@ test('S5-D1: a session on the cheaper instance is unchanged; one account never t
   assert.ok(!one.decision.reason.includes('claude_account_kept_for_session'));
 });
 
-test('S5-D1: escalations and judges are not moved to the session account (the cheapest instance of the reference)', () => {
-  // Question 2 binds a laddered law row: its escalation target stays the
-  // cheapest Fable instance (A) while the cheap row is kept on B for the session.
-  const {q, c, now} = sessionCatalog(2, 50.0, 50.2, B);
-  c.routing_law.pools[`anthropic_shared@${A}`] = week3(now, 20);
-  c.routing_law.pools[`anthropic_shared@${B}`] = week3(now, 20.05);
-  const bound = lawBind(c, q.request, SESSION);
-  assert.equal(bound.row.account_id, B, bound.decision.reason);
-  assert.ok(bound.route.ladder?.reference_candidate_id, 'a laddered law row');
-  const target = c.candidates.find(r => r.id === bound.route.ladder.reference_candidate_id);
-  assert.equal(target.model, 'claude-fable-5-1');
-  assert.equal(target.account_id, A, 'the escalation binds the cheapest instance of the reference');
+test("S5-D1 (amended): a laddered row's escalation prefers the session account's reference; otherwise the cheapest", () => {
+  const targetOf = (c, bound) => c.candidates.find(r => r.id === bound.route.ladder?.reference_candidate_id);
+  // #10: a laddered Sonnet row on A (the argmin); its Fable reference moves to B, the session's account.
+  {
+    const {q, c} = sessionCatalog(10, 50.0, 50.2, B);
+    const bound = lawBind(c, q.request, SESSION);
+    assert.equal(bound.row.account_id, A, bound.decision.reason);
+    const target = targetOf(c, bound);
+    assert.equal(target.account_id, B); assert.equal(target.surface, 'claude'); assert.equal(target.model, 'claude-fable-5-1');
+    assert.match(bound.decision.reason, /(^|;)claude_escalation_on_session_account;/);
+    // The law priced the escalation at the cheapest instance: the same E[Q] as with no session.
+    const free = lawBind({...c, claude_session_account_id: undefined}, q.request, null);
+    assert.equal(targetOf(c, free).account_id, A);
+    assert.equal(bound.route.law.eq, free.route.law.eq);
+    assert.equal(bound.row.id, free.row.id);
+  }
+  // A session account without that reference row (B's Fable rows gone): the cheapest instance.
+  {
+    const {q, c} = sessionCatalog(10, 50.0, 50.2, B);
+    c.candidates = c.candidates.filter(r => !(r.account_id === B && r.model === 'claude-fable-5-1'));
+    const bound = lawBind(c, q.request, SESSION);
+    assert.equal(targetOf(c, bound).account_id, A);
+    assert.ok(!bound.decision.reason.includes('claude_escalation_on_session_account'));
+  }
+  // The session account's reference row cannot run now (B's Fable rows unavailable): the cheapest instance.
+  {
+    const {q, c} = sessionCatalog(10, 50.0, 50.2, B);
+    for (const r of c.candidates) if (r.account_id === B && r.model === 'claude-fable-5-1') r.availability = 'unavailable';
+    const bound = lawBind(c, q.request, SESSION);
+    assert.equal(bound.row.account_id, A);
+    assert.equal(targetOf(c, bound).account_id, A);
+    assert.ok(!bound.decision.reason.includes('claude_escalation_on_session_account'));
+  }
+  // The session account's week is used up (its reference is not finitely priced): the cheapest instance.
+  {
+    const {q, c} = sessionCatalog(10, 50.0, 100, B);
+    const bound = lawBind(c, q.request, SESSION);
+    assert.equal(bound.row.account_id, A);
+    assert.equal(targetOf(c, bound).account_id, A);
+    assert.ok(!bound.decision.reason.includes('claude_escalation_on_session_account'));
+  }
+  // A chat-lane escalation (#2: claude-chat Fable) never resumes: not moved.
+  {
+    const {q, c} = sessionCatalog(2, 50.0, 50.2, B);
+    const bound = lawBind(c, q.request, SESSION);
+    assert.equal(targetOf(c, bound).surface, 'claude-chat');
+    assert.equal(targetOf(c, bound).account_id, A);
+    assert.ok(!bound.decision.reason.includes('claude_escalation_on_session_account'));
+  }
+  // Two nodes: no node can resume, nothing is kept or moved.
+  {
+    const {q, c} = sessionCatalog(10, 50.0, 50.2, B);
+    const task = taskOf(c, q.request, SESSION);
+    const one = hostPlan(task, c);
+    const two = {...one, nodes: [one.nodes[0], {...one.nodes[0], id: one.nodes[0].id + '_b'}]};
+    const {decisions, routes} = resolveRoutePlan(two, task, c, clockOf(c));
+    for (const node of two.nodes) {
+      assert.equal(c.candidates.find(r => r.id === decisions[node.id].resolved_candidate_id).account_id, A);
+      const target = routes[node.id].ladder?.reference_candidate_id;
+      if (target) assert.equal(c.candidates.find(r => r.id === target).account_id, A);
+      assert.ok(!/claude_account_kept_for_session|claude_escalation_on_session_account/.test(decisions[node.id].reason));
+    }
+    const {q: q9, c: c9} = sessionCatalog(9, 50.0, 50.2, B);
+    const task9 = taskOf(c9, q9.request, SESSION), one9 = hostPlan(task9, c9);
+    const two9 = {...one9, nodes: [one9.nodes[0], {...one9.nodes[0], id: one9.nodes[0].id + '_b'}]};
+    const bound9 = resolveRoutePlan(two9, task9, c9, clockOf(c9)).decisions;
+    for (const node of two9.nodes) {
+      assert.equal(c9.candidates.find(r => r.id === bound9[node.id].resolved_candidate_id).account_id, A, 'a reference node of two');
+      assert.ok(!bound9[node.id].reason.includes('claude_account_kept_for_session'));
+    }
+  }
 });
 
-test('S5-D1: Reviewer A\'s ten-turn conversation (50.0% / 50.2%) resumes on every follow-up', () => {
-  for (const [n, step] of [[2, .5], [6, .5], [2, .05], [6, .05]]) {
-    let usedA = 50.0, usedB = 50.2, owner = null, resumed = 0, fresh = 0;
-    for (let turn = 1; turn <= 10; turn++) {
-      const {q, c} = sessionCatalog(n, usedA, usedB, owner);
-      const {row} = lawBind(c, q.request, owner === null ? null : SESSION);
-      if (owner !== null) claudeSessionHome(c, row) ? resumed++ : fresh++;
-      owner = row.account_id;
+/** Fix round 2 (S5-D1 amended): an owner question's law catalog through a
+ * real durable Core at the current time, with a fake executor, read on the
+ * tickets (`native_resume_session_id`), never on claudeSessionHome alone.
+ * `failFirst`: the first attempt runs and fails with no effects (a laddered
+ * descent then escalates to its reference). */
+function shifted(value, delta) {
+  if (Array.isArray(value)) return value.map(v => shifted(v, delta));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, v]) =>
+    [key, key.endsWith('_ms') && typeof v === 'number' && v > 1e12 ? v + delta : shifted(v, delta)]));
+  return value;
+}
+async function lawConversation(t, n, turns) {
+  const dir = await mkdtemp(join(tmpdir(), 'os1-rcc-two-accounts-law-'));
+  await chmod(dir, 0o700);
+  t.after(async () => { await rm(dir, {recursive: true, force: true}); });
+  const q = question(n), state = {};
+  const catalogNow = () => {
+    const {c} = sessionCatalog(n, state.usedA, state.usedB, state.owner);
+    return shifted(c, Date.now() - clockOf(c));
+  };
+  const tickets = [];
+  const runtime = await createRCCRuntime({stateDir: join(dir, 'state'), maximumWorkers: 2, maximumReadWorkersPerPool: 2,
+    hostAutoPlan: true,
+    catalog: async value => ({...catalogNow(), task_id: value.task_id, request_sha256: value.request_sha256}),
+    execute: async ticket => { tickets.push(ticket);
+      return state.failFirst && state.attempts++ === 0 ? {...recordOf(ticket), acknowledged_config: ticket.selected_config,
+        status: 'failed', dispatch_stage: 'dispatched', side_effects: 'none', output: null, execution_verified: false,
+        task_verified: false, task_quality: 'unverified', parity_state: 'unverified', error: 'native_outcome_uncertain',
+        native_summary: null, native_turn_terminated: true} : answered(ticket); },
+    verifyTask: ({task: value}) => ({schema: 1, task_id: value.task_id, task_verified: false, output: null,
+      parity_state: 'unverified', reason: 'fixture_no_parent_checker'})});
+  t.after(async () => { await runtime.close(); });
+  const results = [];
+  for (const turn of turns) {
+    Object.assign(state, {failFirst: false, attempts: 0}, turn);
+    const policyText = 'fixture policy';
+    const scope = catalogNow().owner_scope;
+    const host = {workspace: dir, context: null, provider_preference: 'auto', codex_session_id: null,
+      claude_session_id: state.owner ? SESSION : null, require_read_only: scope !== 'workspace_write', owner_policy: null};
+    const c = catalogNow();
+    const value = {schema: 1, task_id: 'task-' + randomUUID(), request: q.request, request_sha256: sha(q.request), objective: q.request,
+      policy_sha256: sha(policyText), source_fingerprint: hostContextFingerprint(host), mode: 'auto', material_refs: [],
+      budget: {max_attempts: 2, max_parallel: 4, max_cost_units: null, max_duration_ms: 60_000}, host_context: host,
+      policy: {source_sha256: sha('fixture source'), projection_sha256: sha(policyText), text: policyText},
+      ...(c.routing_intent_v2 === undefined ? {} : {routing_intent_policy_version: c.routing_intent_v2.version})};
+    const first = tickets.length;
+    await runtime.submit(value);
+    const done = await runtime.wait({schema: 1, task_id: value.task_id}, {timeoutMs: 20_000});
+    results.push({done, tickets: tickets.slice(first).map(ticket => ({account: ticket.selected_config.account_id,
+      surface: ticket.selected_config.surface, resume: ticket.native_resume_session_id ?? null})),
+      reason: done.children[0]?.routing_decision?.reason ?? ''});
+  }
+  return results;
+}
+
+test('S5-D1 (amended, runtime): the kept reference resumes; a laddered descent runs fresh on the argmin and its escalation resumes', async t => {
+  // #9 (reference, read) and #22 (writer): bound on the session account B, the ticket resumes.
+  for (const n of [9, 22]) {
+    const [run] = await lawConversation(t, n, [{usedA: 50.0, usedB: 50.2, owner: B}]);
+    assert.equal(run.done.state, 'returned_unverified', run.done.error);
+    assert.deepEqual(run.tickets.map(x => [x.account, x.resume]), [[B, SESSION]], `#${n}`);
+  }
+  // #10 (laddered): the descent on A (the argmin) runs fresh; it fails with no
+  // effects, so the node escalates to B's reference, which resumes.
+  {
+    const [run] = await lawConversation(t, 10, [{usedA: 50.0, usedB: 50.2, owner: B, failFirst: true}]);
+    assert.equal(run.done.state, 'returned_unverified', run.done.error);
+    assert.deepEqual(run.tickets.map(x => [x.account, x.surface, x.resume]), [[A, 'claude', null], [B, 'claude', SESSION]]);
+  }
+  // The session on A, the cheaper account: descent and escalation on A, the escalation resumes.
+  {
+    const [run] = await lawConversation(t, 10, [{usedA: 50.0, usedB: 50.2, owner: A, failFirst: true}]);
+    assert.deepEqual(run.tickets.map(x => [x.account, x.resume]), [[A, null], [A, SESSION]]);
+  }
+  // A laddered row that succeeds: one fresh attempt on A, nothing kept.
+  {
+    const [run] = await lawConversation(t, 10, [{usedA: 50.0, usedB: 50.2, owner: B}]);
+    assert.deepEqual(run.tickets.map(x => [x.account, x.resume]), [[A, null]]);
+    assert.ok(!run.reason.includes('claude_account_kept_for_session'), run.reason);
+  }
+});
+
+test("S5-D1 (amended, runtime): Reviewer A's ten-turn conversation, read on the tickets", async t => {
+  // #6 (a reference writer) and #10 (a laddered read), from a first turn with no session.
+  for (const [n, step] of [[6, .5], [6, .05], [10, .5], [10, .05]]) {
+    let usedA = 50.0, usedB = 50.2, owner = null;
+    const turns = [];
+    for (let turn = 0; turn < 10; turn++) {
+      const [run] = await lawConversation(t, n, [{usedA, usedB, owner}]);
+      assert.equal(run.done.state, 'returned_unverified', run.done.error);
+      assert.equal(run.tickets.length, 1);
+      turns.push(run.tickets[0]);
+      owner = run.tickets[0].account;
       if (owner === A) usedA += step; else usedB += step;
     }
-    assert.deepEqual([resumed, fresh], [9, 0], `#${n} at ${step} points a turn`);
+    const followUps = turns.slice(1);
+    if (n === 6) assert.ok(followUps.every(x => x.resume === SESSION), `#6 at ${step}: every follow-up resumes`);
+    // A laddered row's first attempt never resumes, on any account: it binds the
+    // argmin (the cheaper account each turn), never the dearer one for nothing.
+    else assert.ok(followUps.every(x => x.resume === null), `#10 at ${step}`);
   }
 });
 

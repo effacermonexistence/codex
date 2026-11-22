@@ -83,6 +83,11 @@ public enum CodexTurnRejection {
     /// thread- or account-level notifications, are not about this turn.
     public struct WorkEvidence: Equatable, Sendable {
         public private(set) var observed = false
+        /// Stage 5 fix round 2 (G6): this turn reported a hook the owner
+        /// configured (`hook/started`, `hook/completed`). Not model or tool
+        /// work, but a command that ran before the refusal: a write's
+        /// pre-execution refusal is then not attested (`hookRan`).
+        public private(set) var hookRun = false
         /// The thread's total token count before this turn started (a
         /// resumed thread's last persisted usage, `rolloutTotalTokens`, or
         /// the last update seen on the same connection); nil when unknown.
@@ -95,6 +100,7 @@ public enum CodexTurnRejection {
             // elicitation) means the model proposed work.
             if message["id"] != nil { observed = true; return }
             let method = message["method"] as? String ?? ""
+            if method == "hook/started" || method == "hook/completed" { hookRun = true }
             if CodexTurnRejection.quietMethods.contains(method) { return }
             switch method {
             case "item/started", "item/completed":
@@ -134,6 +140,14 @@ public enum CodexTurnRejection {
               (turn["itemsView"] as? String).map({ $0 == "full" }) ?? true,
               let items = turn["items"] as? [[String: Any]] else { return false }
         return items.allSatisfy { inputItemTypes.contains($0["type"] as? String ?? "") }
+    }
+
+    /// Stage 5 fix round 2 (G6): whether this turn ran one of the owner's
+    /// hooks: a `hook/*` notification of the turn, or a `hookPrompt` input
+    /// item (a prompt a hook added). Part W reads it for writes only; the
+    /// read-only no-work proof (`rejectedBeforeExecution`) is unchanged.
+    public static func hookRan(turn: [String: Any], evidence: WorkEvidence) -> Bool {
+        evidence.hookRun || (turn["items"] as? [[String: Any]] ?? []).contains { $0["type"] as? String == "hookPrompt" }
     }
 
     /// A resumed thread's total token count before its next turn: the last

@@ -19991,6 +19991,7 @@ private struct ProviderStatusView: View {
     /// in, each with its own saved observation; empty with one account.
     @State private var claudeAccounts: [BackendAccount] = []
     @State private var claudeStores: [String: ClaudeQuotaStore] = [:]
+    @State private var claudeAccountsRead = 0
 
     private func loadCachedObservations() {
         let now = Date(), accounts = BackendAccounts.load()
@@ -19999,14 +20000,32 @@ private struct ProviderStatusView: View {
         })
         health = BackendHealth.load(maxAge: BackendHealth.QuotaSnapshot.retainedMaximumAge,
                                     now: now, invalidateReset: false)
-        claudeStore = ClaudeQuotaStore.load(from: ClaudeQuotaStore.defaultURL)
-        claudeAccounts = BackendAccounts.multipleDispatch(provider: "claude", in: accounts)
-            ? BackendAccounts.dispatchAccounts(provider: "claude", in: accounts) : []
-        claudeStores = Dictionary(uniqueKeysWithValues: claudeAccounts.compactMap { account in
-            ClaudeQuotaStore.merged(ClaudeQuotaStore.load(from: ClaudeQuotaStore.accountURL(accountID: account.id)), claudeStore,
-                                    accountID: account.id).map { (account.id, $0) }
-        })
+        let shared = ClaudeQuotaStore.load(from: ClaudeQuotaStore.defaultURL)
+        claudeStore = shared
         loadedAt = now
+        // Stage 5 fix round 2 (G10): the dispatch set reads every dispatch
+        // home's `.claude.json` (the accountUuid/organization identity, cached,
+        // at most 4 MiB), never on the main actor. Until it is read the view
+        // keeps only rows whose account is still a signed-in Claude account;
+        // a later reload's result replaces an earlier one's.
+        claudeAccounts = claudeAccounts.filter { row in
+            accounts.accounts.contains { $0.id == row.id && $0.provider == "claude" && $0.signedIn }
+        }
+        if claudeAccounts.count < 2 { claudeAccounts = [] }
+        claudeAccountsRead &+= 1
+        let read = claudeAccountsRead
+        Task {
+            let loaded = await Task.detached(priority: .userInitiated) {
+                let rows = BackendAccounts.claudeStatusAccounts(in: accounts)
+                return (rows, Dictionary(uniqueKeysWithValues: rows.compactMap { account in
+                    ClaudeQuotaStore.merged(ClaudeQuotaStore.load(from: ClaudeQuotaStore.accountURL(accountID: account.id)), shared,
+                                            accountID: account.id).map { (account.id, $0) }
+                }))
+            }.value
+            guard read == claudeAccountsRead else { return }
+            claudeAccounts = loaded.0
+            claudeStores = loaded.1
+        }
     }
 
     private func quota(_ provider: String, now: Date, claudeAccount: String? = nil) -> RuntimeResourcePresentation.Quota {

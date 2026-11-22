@@ -96,10 +96,12 @@ public struct ClaudePlanTier: Equatable, Sendable {
     public var hasExtraUsageEnabled: Bool?
     /// Stage 5 fix round 1 (S5-D4): a digest of the non-secret `accountUuid`
     /// (the same Anthropic account signed in under two homes dispatches once).
-    /// The identifier itself is never kept, shown or written.
+    /// Fix round 2 (S5-D8): keyed on (accountUuid, organizationUuid), so one
+    /// person with two subscriptions (a personal plan and a team seat) is two
+    /// pools. The identifiers themselves are never kept, shown or written.
     public var accountKey: String? = nil
     public static let allowedKeys = ["organizationRateLimitTier", "userRateLimitTier", "seatTier", "planDisplayName",
-                                     "organizationType", "billingType", "hasExtraUsageEnabled", "accountUuid"]
+                                     "organizationType", "billingType", "hasExtraUsageEnabled", "accountUuid", "organizationUuid"]
     public static func read(configDirectory: String?) -> Self? {
         // Claude's default config is ~/.claude.json; an isolated CLAUDE_CONFIG_DIR uses <dir>/.claude.json.
         let url = configDirectory.map { URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent(".claude.json") }
@@ -122,9 +124,11 @@ public struct ClaudePlanTier: Equatable, Sendable {
         func text(_ key: String) -> String? { ProviderPlan.displayLabel(account[key] as? String, limit: key == "planDisplayName" ? 32 : 64) }
         let flag = account["hasExtraUsageEnabled"] as? NSNumber
         let uuid = (account["accountUuid"] as? String).flatMap { UUID(uuidString: $0)?.uuidString.lowercased() }
+        // An organization that is absent or malformed keys as none (never another one's).
+        let organization = (account["organizationUuid"] as? String).flatMap { UUID(uuidString: $0)?.uuidString.lowercased() } ?? ""
         return Self(organizationRateLimitTier: text("organizationRateLimitTier"), userRateLimitTier: text("userRateLimitTier"),
             seatTier: text("seatTier"), planDisplayName: text("planDisplayName"), organizationType: text("organizationType"),
             billingType: text("billingType"), hasExtraUsageEnabled: flag.flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? $0.boolValue : nil },
-            accountKey: uuid.map { RCCRuntimeContract.digest(Data(("claude-account\u{0}" + $0).utf8)) })
+            accountKey: uuid.map { RCCRuntimeContract.digest(Data(("claude-account\u{0}" + $0 + "\u{0}" + organization).utf8)) })
     }
 }

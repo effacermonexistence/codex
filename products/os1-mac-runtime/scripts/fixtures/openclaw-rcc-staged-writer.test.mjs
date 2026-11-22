@@ -39,10 +39,41 @@ if(label==='hash')r.staged_writer.receipt_sha256=sha('wrong');if(label==='missin
 // reason claimed over a stage that was not discarded stays refused.
 test('W staged: a pre-execution refusal over a discarded stage re-resolves; over a held stage it stays refused',async t=>{
  const refusal={status:'failed',dispatch_stage:'not_dispatched',output:null,execution_verified:false,task_verified:false,task_quality:'unverified',acknowledged_config:null,error:'provider_quota_rejected_before_execution',write_refusal:{schema:1,basis:'staged_copy_discarded',workspace_before_sha256:sha('stage'),workspace_after_sha256:sha('stage')},operational_quality:null};
- {const x=await setup(t);let calls=0;const {rt,out}=await run(t,x,async ticket=>{calls++;const r=await result(x,ticket,'discarded',{},refusal);delete r.operational_quality;return r;});
-  assert.equal(calls,1);assert.equal(out.state,'held');assert.match(out.error,/^no_dispatchable_candidate/);
-  // One dispatch only: the other Codex row (astra) is the same refused instance, so it is never tried.
-  const child=rt._load(x.q.task_id).children[0];assert.equal(child.attempt_history[0].state,'verified_not_dispatched');}
+ {const x=await setup(t);const tickets=[];const {rt,out}=await run(t,x,async ticket=>{tickets.push(ticket);if(tickets.length===1){const r=await result(x,ticket,'discarded',{},refusal);delete r.operational_quality;return r;}return result(x,ticket,'applied');});
+  // Fix round 2 (S5-D6): the refusal avoids its row, nothing more (the
+  // refreshed catalog drops what the host's receipt cools), so the other Codex
+  // row runs next, in a fresh stage with the same staging authority.
+  assert.equal(out.state,'completed',JSON.stringify(out));assert.equal(tickets.length,2);
+  assert.notEqual(tickets[1].selected_config.model,tickets[0].selected_config.model);
+  assert.equal(tickets[1].staged_writer_envelope_sha256,tickets[0].staged_writer_envelope_sha256);
+  const child=rt._load(x.q.task_id).children[0];assert.equal(child.attempt_history[0].state,'verified_not_dispatched');
+  assert.deepEqual(child.avoided_candidate_ids,[tickets[0].candidate_id]);}
  {const x=await setup(t);let calls=0;const {out}=await run(t,x,async ticket=>{calls++;const r=await result(x,ticket,'held',{},refusal);delete r.operational_quality;return r;});
   assert.equal(calls,1);assert.equal(out.state,'effects_uncertain');assert.equal(out.error,'execution_receipt_invalid');}
+ // Fix round 2 (G5): a staged ticket attests only its discarded stage: an
+ // unchanged-workspace basis with no staged writer is refused, never re-resolved.
+ {const x=await setup(t);let calls=0;const {out}=await run(t,x,async ticket=>{calls++;
+   return{schema:1,task_id:ticket.task_id,node_id:ticket.node_id,attempt_id:ticket.attempt_id,candidate_id:ticket.candidate_id,configuration_sha256:ticket.configuration_sha256,selected_config:ticket.selected_config,acknowledged_config:null,observed_config:null,native_receipt:join(x.dir,'native-'+ticket.attempt_id),usage:{input_tokens:0,output_tokens:0},native_summary:null,
+     status:'failed',dispatch_stage:'not_dispatched',side_effects:'none',output:null,execution_verified:false,task_verified:false,task_quality:'unverified',parity_state:'unverified',error:'provider_quota_rejected_before_execution',
+     write_refusal:{schema:1,basis:'workspace_unchanged',workspace_before_sha256:sha('tree'),workspace_after_sha256:sha('tree')}};});
+  assert.equal(calls,1);assert.equal(out.state,'effects_uncertain');assert.equal(out.error,'execution_receipt_invalid');}
+});
+// Fix round 2 (G1): a write is re-dispatched after a refusal only while no
+// earlier attempt of the node may have changed the workspace. A descent that
+// ran in a stage discarded unapplied did not (its receipt proves the original
+// unchanged), so its escalation's refusal before execution re-resolves.
+test('G1 staged: after a discarded stage, a refused escalation re-resolves (the stage never touched the workspace)',async t=>{
+ const refusal={status:'failed',dispatch_stage:'not_dispatched',output:null,execution_verified:false,task_verified:false,task_quality:'unverified',acknowledged_config:null,error:'provider_quota_rejected_before_execution',write_refusal:{schema:1,basis:'staged_copy_discarded',workspace_before_sha256:sha('stage'),workspace_after_sha256:sha('stage')},operational_quality:null};
+ const x=await setup(t);const astra=x.c.candidates.find(r=>r.id==='astra');
+ x.c.candidates.push({...astra,id:'astra-b',configuration_sha256:sha('astra-b')});
+ const tickets=[];const {rt,out}=await run(t,x,async ticket=>{tickets.push(ticket);
+  if(tickets.length===1)return result(x,ticket,'discarded');
+  if(tickets.length===2){const r=await result(x,ticket,'discarded',{},refusal);delete r.operational_quality;return r;}
+  return result(x,ticket,'applied');});
+ assert.equal(out.state,'completed',JSON.stringify(out));
+ assert.deepEqual(tickets.map(t=>[t.selected_config.model,t.selected_config.effort]),[['gpt-6-luna','low'],['gpt-6-astra','ultra'],['gpt-6-astra','ultra']]);
+ assert.notEqual(tickets[2].candidate_id,tickets[1].candidate_id);
+ const child=rt._load(x.q.task_id).children[0];
+ assert.deepEqual(child.attempt_history.slice(0,2).map(e=>e.state),['ladder_verifier_failed','verified_not_dispatched']);
+ assert.equal(child.attempt_history[0].staged_writer.state,'discarded');
 });

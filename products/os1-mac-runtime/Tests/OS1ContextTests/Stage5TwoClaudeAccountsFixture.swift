@@ -289,6 +289,7 @@ func runStage5TwoClaudeAccountsFixtures() throws {
     try check(C.claudeAccountNotice(snapshot(config), labels: [two: "claude-2"]) == nil, "one account names no account")
     try runStage5FixRound1Fixtures(check: check, now: now, root: root, claude: claude, input: input, account: account,
                                    request: request, lua: lua, two: two)
+    try runStage5FixRound2Fixtures(check: check, now: now, root: root, lua: lua, two: two)
     print("Stage 5 two Claude accounts: \(checks) checks OK; model calls 0")
 }
 
@@ -452,7 +453,8 @@ func runStage5FixRound1Fixtures(check: (Bool, String) throws -> Void, now: Date,
         nested = read(two, at: now)
         nestedElapsed = Date().timeIntervalSince(started)
     }
-    try check(fetches == [lua] && nested?.probed == false && nestedElapsed < 0.5,
+    // Fix round 2 (G11): 0.25 s catches a stagger wait of 0.3 s.
+    try check(fetches == [lua] && nested?.probed == false && nestedElapsed < 0.25,
               "F6: two fetches never run at once; another account's reading costs a request under ~100 ms (\(nestedElapsed) s)")
     _ = read(two, at: now.addingTimeInterval(1))
     try check(fetches == [lua, two], "F6: claude-2 fetches on its own turn")
@@ -610,8 +612,10 @@ func runStage5FixRound1Fixtures(check: (Bool, String) throws -> Void, now: Date,
         ("main.swift", "quotaRejectedBeforeExecution: beforeExecution || writeRefusal != nil, workspaceUnchanged: unchanged,"),
         // Part W, W1: the provider's own pre-work proof reaches a write in either scope (Codex's writer evidence too);
         // the legacy runner's read-only field is unchanged.
-        ("main.swift", "rejection.providerRejectedBeforeWork = codexProviderRejectedBeforeWork(blocker: backendBlocker(error),\n                writerEvidence: appServer.lastTurnQuotaRejectedBeforeExecution)"),
-        ("main.swift", "rejection.providerRejectedBeforeWork = rejection.quotaRejectedBeforeExecution"),
+        // Fix round 2 (G6): and no hook of the owner's ran in the Codex turn.
+        ("main.swift", "rejection.providerRejectedBeforeWork = codexProviderRejectedBeforeWork(blocker: backendBlocker(error),\n                writerEvidence: appServer.lastTurnQuotaRejectedBeforeExecution && !appServer.lastTurnHookRun)"),
+        // Fix round 2 (G6): the Claude stream proof also rules out a reported hook run.
+        ("main.swift", "rejection.providerRejectedBeforeWork = backendBlocker(error) == .quotaExhausted &&\n                stream.claudeRejectedBeforeAnyWork(sessionID: activeSessionID)"),
         ("main.swift", "let writeRejectedBeforeWork = quotaExhausted && rejected?.providerRejectedBeforeWork == true"),
         ("main.swift", "let writeRefused = writeRejectedBeforeWork && t.selectedConfig.scope == .workspaceWrite && !knownFinishedCandidate"),
         ("main.swift", "quotaRejectedBeforeExecution: writeRejectedBeforeWork, knownFinishedCandidate: knownFinishedCandidate,"),

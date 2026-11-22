@@ -2013,17 +2013,21 @@ test('graded plan is resolved by the host and its routing decision is public', a
     'quota_remaining_fraction', 'reason', 'resolved_candidate_id', 'route_class', 'surface']);
 });
 
-test('pre-dispatch failure re-resolves to another pool, at most twice, never for explicit or bound nodes', async t => {
+test('pre-dispatch failure re-resolves to another pool, at most three times, never for explicit or bound nodes', async t => {
   const dir = await fixture(t);
-  // Refresh N makes every row before index N-2 unavailable: each chosen row
-  // vanishes once, so the bound of two re-resolutions is what stops the node.
-  // Only reference routes are candidates: Codex's top model m (a1), and
-  // Anthropic's top model m as its chat row (b1) and agent row (b2). The
-  // lower models a2/a3 are never bound.
+  // Each refresh removes the row chosen last, so the bound of three
+  // re-resolutions (stage 5 fix round 2, lead decision S5-D7: the owner's
+  // four ranked candidates) is what stops the node. Only reference routes are
+  // candidates: Codex's top model m (a1, and a second row of it, a4, not yet
+  // available at the second move, so that move stays in Anthropic's pool) and
+  // Anthropic's top model m as its chat row (b1) and agent row (b2). The lower
+  // models a2/a3 are never bound.
   const rows = [row('a1', 'openai_codex', 'm', 'medium'),
     row('b1', 'anthropic_shared', 'm', 'medium', {surface: 'claude-chat'}), row('b2', 'anthropic_shared', 'm', 'medium'),
+    row('a4', 'openai_codex', 'm', 'medium', {tools: ['read']}),
     row('a2', 'openai_codex', 'm2', 'medium'), row('a3', 'openai_codex', 'm3', 'medium')];
-  const progressive = calls => rows.map((value, index) => index < calls - 1 ?
+  const gone = [[], ['a1'], ['a1', 'b1', 'a4'], ['a1', 'b1', 'b2'], ['a1', 'b1', 'b2', 'a4']];
+  const progressive = calls => rows.map(value => gone[Math.min(calls - 1, gone.length - 1)].includes(value.id) ?
     {...value, availability: 'unavailable'} : value);
   const request = task(dir, 'Explain one function');
   let calls = 0, executed = 0;
@@ -2035,11 +2039,11 @@ test('pre-dispatch failure re-resolves to another pool, at most twice, never for
   await runtime.submit(request);
   const held = await wait(runtime, request);
   assert.equal(held.state, 'held'); assert.equal(held.error, 'candidate_unavailable');
-  assert.equal(executed, 0);
+  assert.equal(executed, 0); assert.equal(calls, 5);
   const events = runtime.events({schema: 1, task_id: request.task_id});
   const resolved = events.filter(x => x.kind === 'candidate_re_resolved');
-  assert.equal(resolved.length, 2);
-  assert.deepEqual(resolved.map(x => x.snapshot.children[0].candidate_id), ['b1', 'b2']);
+  assert.equal(resolved.length, 3);
+  assert.deepEqual(resolved.map(x => x.snapshot.children[0].candidate_id), ['b1', 'b2', 'a4']);
   assert.equal(resolved[0].snapshot.children[0].routing_decision.reason,
     // The single node runs the owner's request; every rebuilt decision says so.
     're_resolved_after:candidate_unavailable;other_pool;route_reference;pool_rank_1;effort_medium;chat_lane_same_route;' +
@@ -2047,6 +2051,9 @@ test('pre-dispatch failure re-resolves to another pool, at most twice, never for
   assert.equal(resolved[1].snapshot.children[0].routing_decision.reason,
     're_resolved_after:candidate_unavailable;same_pool_only;route_reference;pool_rank_1;' +
     'skipped_pool_rank_0_reference_undispatchable;effort_medium;agent_surface;instruction_host_locked');
+  assert.equal(resolved[2].snapshot.children[0].routing_decision.reason,
+    're_resolved_after:candidate_unavailable;other_pool;route_reference;pool_rank_0;effort_medium;agent_surface;' +
+    'instruction_host_locked');
 
   // One re-resolution that succeeds: exhausted Codex quota moves to Claude.
   const moved = task(dir, 'Explain another function');
@@ -2500,14 +2507,17 @@ test('a repaired node validates against fresh rows while siblings keep the rows 
 
 test('pre-execution quota rejections are not charged to the attempt budget, and stay bounded', async t => {
   const dir = await fixture(t);
-  // Three reference routes: Anthropic's top model as its chat row and its
-  // agent row (same model and effort), and Codex's top model.
+  // Four reference routes: Anthropic's top model as its chat row and its
+  // agent row (same model and effort), and Codex's top model twice. Stage 5
+  // fix round 2 (S5-D7): a node reaches its fourth candidate, never a fifth.
   const rows = [row('claude-opus-chat', 'anthropic_shared', 'claude-opus-5-5', 'medium', {surface: 'claude-chat'}),
     row('claude-opus-medium', 'anthropic_shared', 'claude-opus-5-5', 'medium'),
-    row('codex-sol-medium', 'openai_codex', 'gpt-5.7-sol', 'medium')];
+    row('codex-sol-medium', 'openai_codex', 'gpt-5.7-sol', 'medium'),
+    row('codex-sol-medium-read', 'openai_codex', 'gpt-5.7-sol', 'medium', {tools: ['read']})];
   for (const [name, rejections, state, error, count] of [
     ['two then success', 2, 'completed', null, 3],
-    ['always rejected', 9, 'failed', 'verified_not_dispatched_re_resolution_exhausted', 3]]) {
+    ['three then success', 3, 'completed', null, 4],
+    ['always rejected', 9, 'failed', 'verified_not_dispatched_re_resolution_exhausted', 4]]) {
     const request = task(dir, 'Explain one function ' + name);
     const dispatched = [];
     const runtime = await createRCCRuntime({stateDir: join(dir, name.replace(/ /g, '-')),
