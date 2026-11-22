@@ -816,9 +816,9 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         try check(ModelTiers.classification(of: model) == .unclassified && ModelTiers.tier(of: model) == nil,
                   "a model in neither table is unclassified: \(model)")
     }
-    try check(ModelTiers.knownUntiered.isDisjoint(with: ModelTiers.table.keys) && ModelTiers.knownUntiered.count == 14 &&
+    try check(ModelTiers.knownUntiered.isDisjoint(with: ModelTiers.table.keys) && ModelTiers.knownUntiered.count == 17 &&
               ModelTiers.table.count == 11,
-              "the known untiered set and the tier table are disjoint; the table is unchanged in size (2026-11-16: gpt-6.1-terra known untiered; stage 3a 2026-11-17: + gpt-6.2-astra, gpt-6.2-sol, claude-fable-5-2, claude-haiku-5-5)")
+              "the known untiered set and the tier table are disjoint; the table is unchanged in size (2026-11-16: gpt-6.1-terra known untiered; stage 3a 2026-11-17: + gpt-6.2-astra, gpt-6.2-sol, claude-fable-5-2, claude-haiku-5-5; stage 6 2026-11-22: + the claude-mythos-5, -5-1, -5-2 guard)")
     func offering(_ base: B.Input, _ provider: String, _ model: String, _ efforts: [String], rank: Int) -> B.Input {
         var value = base
         for effort in efforts {
@@ -993,10 +993,12 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         try check(named.intent.modelFamily == "terra" && models == ["gpt-6.1-terra"] && reasons(named).isEmpty &&
                   bound.hasPrefix("openai_codex/gpt-6.1-terra/"),
                   "3a: \"\(request)\" binds gpt-6.1-terra, never a hold: \(reasons(named)) \(bound)")
+        // Stage 6 (S6-3, 2026-11-22): a family word alone never selects the legacy gpt-5.6-terra
+        // (3a kept both Terra models here); only its exact id or "5.6 테라" binds it.
         let both = try B.build(withTerra(referenceInput(request)))
-        try check(Set(both.candidates.map { $0["model"] as? String ?? "" }) == ["gpt-6.1-terra", "gpt-5.6-terra"] &&
-                  reasons(both).isEmpty && (try route(both)).contains("terra"),
-                  "3a: \"\(request)\" with both Terra models offered keeps both and binds a Terra row: \(reasons(both))")
+        try check(Set(both.candidates.map { $0["model"] as? String ?? "" }) == ["gpt-6.1-terra"] &&
+                  reasons(both).isEmpty && (try route(both)).hasPrefix("openai_codex/gpt-6.1-terra/"),
+                  "S6-3: \"\(request)\" with both Terra models offered keeps gpt-6.1-terra only and binds it: \(reasons(both))")
     }
     try check(B.providersToProbe(withTerra(referenceInput("테라로 돌려"), olderNative: false)) == ["codex"],
               "3a: a request naming Terra probes only Codex: \(B.providersToProbe(withTerra(referenceInput("테라로 돌려"), olderNative: false)))")
@@ -1072,6 +1074,121 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     try check((try route(B.build(v2Input("테라로 돌려")))).hasPrefix("openai_codex/gpt-6.1-terra/"),
               "D3: terra has no tiered model, so \"테라로 돌려\" binds gpt-6.1-terra")
 
+    // ---- Stage 6 (S6-3, 2026-11-22): a family word alone never binds a legacy model -----
+    // gpt-6-sol and the 5.6 family (STAGE6-PLAN S6-1) are offered beside the current models; "sol", "luna",
+    // "terra" and their Korean words never select one of them, tiered or not; the exact id or a
+    // version-qualified name binds exactly that model.
+    let legacyCodex = ["gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]
+    for model in legacyCodex + ["gpt-5.6-sol[1m]"] {
+        let family = ["sol", "luna", "terra"].first { RoutingIntent.model(model, belongsTo: $0) }!
+        try check(ModelTiers.legacyFromFamilyWord(model, family: family) && !ModelTiers.legacyFromFamilyWord(model, family: "astra"),
+                  "S6-3: \(model) is legacy for its family word \(family) only")
+    }
+    for (model, family) in [("gpt-6.1-sol", "sol"), ("gpt-6.1-terra", "terra"), ("gpt-6-luna", "luna"),
+                            ("claude-haiku-4-5-20251001", "haiku"), ("gpt-daybreak-blue-latest", "daybreak"), ("claude-opus-5-5", "opus")] {
+        try check(!ModelTiers.legacyFromFamilyWord(model, family: family), "S6-3: \(model) keeps its family word \(family)")
+    }
+    try check(ModelTiers.legacyFromFamilyWords.isSuperset(of: legacyCodex) &&
+              !ModelTiers.legacyFromFamilyWords.contains("claude-haiku-4-5-20251001") &&
+              !ModelTiers.legacyFromFamilyWords.contains("gpt-daybreak-blue-latest") &&
+              ModelTiers.legacyFromFamilyWords.allSatisfy { ModelTiers.claudeAliasPins.values.contains($0) == false },
+              "S6-3: the set holds the legacy models, never an alias pin or Daybreak")
+    func legacyInput(_ request: String, v2 enabled: Bool = true) -> B.Input {
+        var value = offering(offering(offering(offering(lineupInput(request), "codex", "gpt-5.6-sol", terraEfforts, rank: 9),
+                                               "codex", "gpt-5.6-terra", terraEfforts, rank: 10),
+                                      "codex", "gpt-5.6-luna", ["low", "medium", "high", "xhigh", "max"], rank: 11),
+                             "codex", "gpt-daybreak-blue-latest", terraEfforts, rank: 12)
+        if enabled { value.routingIntentPolicyVersion = C.RoutingIntentV2.version; value.enableRoutingIntentV2 = true }
+        return value
+    }
+    let legacyAuto = try B.build(legacyInput("Explain the login function", v2: false))
+    try check(legacyCodex.allSatisfy { untieredOffer(legacyAuto, $0) } && untieredOffer(legacyAuto, "gpt-daybreak-blue-latest") &&
+              (try routes(legacyAuto)) == baseRoutes,
+              "S6-3: an Auto catalog offers every legacy row untiered and binds what it bound without them")
+    // The legacy reading (persisted tasks) reads fewer family phrases than v2 ("솔 써줘", "sol로 돌려" and
+    // "luna로 설명해줘" name no family there, unchanged since d01fffc4): such a request is Auto in that reading,
+    // which offers the legacy rows untiered as above; every phrase it does read as a family word gets the filter.
+    var legacyReadingFamilies: [String] = []
+    for (request, family) in [("솔 써줘", "sol"), ("sol로 돌려", "sol"), ("루나로 돌려", "luna"), ("luna로 설명해줘", "luna"),
+                              ("테라로 돌려", "terra"), ("use terra for this", "terra")] {
+        for enabled in [true, false] {
+            let out = try B.build(legacyInput(request, v2: enabled))
+            let offered = out.candidates.compactMap { $0["model"] as? String }
+            let reading = enabled ? out.intentV2?.modelFamily : RoutingIntent.parse(request).modelFamily
+            if !enabled, reading == nil {
+                try check(legacyCodex.allSatisfy { untieredOffer(out, $0) } && (try routes(out)) == (try routes(B.build(lineupInput(request)))),
+                          "S6-3: \"\(request)\" names no family in the legacy reading, so it is Auto there: \(Set(offered).sorted())")
+                continue
+            }
+            if !enabled { legacyReadingFamilies.append(request) }
+            try check(reading == family && !offered.contains { ModelTiers.legacyFromFamilyWords.contains($0) } &&
+                      offered.allSatisfy { RoutingIntent.model($0, belongsTo: family) },
+                      "S6-3: \"\(request)\" (\(enabled ? "v2" : "legacy") reading) never offers a legacy model: \(Set(offered).sorted())")
+        }
+    }
+    try check(legacyReadingFamilies == ["루나로 돌려", "테라로 돌려", "use terra for this"],
+              "S6-3: the legacy reading's family phrases are the ones it has always read: \(legacyReadingFamilies)")
+    // The legacy reading has no exact ids: a version-qualified legacy name reads as its family word there and gets
+    // the family's current model, as a held model's did under D3; v2 binds the exact legacy id (below).
+    let versionedLegacyReading = try B.build(legacyInput("5.6 루나로 돌려", v2: false))
+    try check(RoutingIntent.parse("5.6 루나로 돌려").modelFamily == "luna" &&
+              !versionedLegacyReading.candidates.contains { $0["model"] as? String == "gpt-5.6-luna" } &&
+              versionedLegacyReading.candidates.contains { $0["model"] as? String == "gpt-6-luna" },
+              "S6-3 residual: the legacy reading of \"5.6 루나로 돌려\" is the family word luna: \(reasons(versionedLegacyReading))")
+    // With the family's current model cooling, the family word holds; it never falls to a legacy sibling.
+    var solCooling = legacyInput("솔 써줘"); solCooling.codexQuotaBackoffModels = ["gpt-6.1-sol"]
+    let solCoolingOut = try B.build(solCooling)
+    try check(solCoolingOut.candidates.isEmpty && reasons(solCoolingOut).contains { $0.contains("explicit_constraint_unavailable") } &&
+              (try route(solCoolingOut)).hasPrefix("error:"),
+              "S6-3: \"솔 써줘\" with gpt-6.1-sol cooling holds, never gpt-6-sol or gpt-5.6-sol: \(reasons(solCoolingOut))")
+    var lunaCooling = legacyInput("루나로 돌려"); lunaCooling.codexQuotaBackoffModels = ["gpt-6-luna"]
+    try check((try B.build(lunaCooling)).candidates.isEmpty, "S6-3: \"루나로 돌려\" with gpt-6-luna cooling holds, never gpt-5.6-luna")
+    // The exact id and a version-qualified name bind exactly the legacy model.
+    for (request, model) in [("use gpt-5.6-sol", "gpt-5.6-sol"), ("gpt-5.6-terra로 돌려", "gpt-5.6-terra"), ("use gpt-6-sol reasoning:max", "gpt-6-sol"),
+                             ("5.6 sol로 돌려", "gpt-5.6-sol"), ("5.6 루나로 돌려", "gpt-5.6-luna"), ("5.6 테라로 돌려", "gpt-5.6-terra"),
+                             ("gpt 6 sol로 돌려", "gpt-6-sol"), ("use gpt 5.6 luna for this", "gpt-5.6-luna")] {
+        var named = legacyInput(request); named.codexQuotaBackoffModels = ["gpt-6.1-sol", "gpt-6-luna"]
+        let out = try B.build(named)
+        try check(out.intentV2?.exactModel == model && (try route(out)).hasPrefix("openai_codex/\(model)/"),
+                  "S6-3: \"\(request)\" binds \(model): \(out.intentV2?.exactModel ?? "none")")
+    }
+
+    // ---- Stage 6 (S6-4, 2026-11-22): the pool reference is the routing-law reference -----
+    // Never "the first frontier model in native order": the policy reference's row (its id, a native suffix,
+    // or the Claude alias pinned to it) or R9's stand-in; without its row the pool records reference_unavailable.
+    for (provider, model, names) in [("codex", "gpt-6-astra", true), ("codex", "gpt-6-astra[1m]", true), ("claude", "claude-fable-5-1", true),
+                                     ("claude", "claude-fable-5-1[1m]", true), ("claude", "fable", true), ("codex", "gpt-6.2-astra", false),
+                                     ("claude", "claude-fable-5-2", false), ("codex", "gpt-6.1-sol", false), ("claude", "claude-opus-5-5", false),
+                                     ("codex", "fable", false), ("claude", "gpt-6-astra", false)] {
+        try check(B.namesPolicyReference(provider: provider, model: model) == names,
+                  "S6-4: \(model) \(names ? "names" : "does not name") the \(provider) routing-law reference")
+    }
+    try check(RoutingLaw.references == ["codex": "gpt-6-astra", "claude": "claude-fable-5-1"] &&
+              B.Input(taskID: "t", requestSHA256: C.digest(Data("t".utf8)), request: "t", providerPreference: "auto",
+                      requireReadOnly: true, hasMaterialRefs: false, capacityPlan: nil, executorContractSHA256: String(repeating: "c", count: 64),
+                      now: now, showCodex: true, chatLaneEligible: false, profiles: []).policyReferences == RoutingLaw.references,
+              "S6-4: production reads RoutingLaw.references")
+    // A frontier-tiered model that is not the policy reference never serves: the pool is reference_unavailable.
+    var otherReference = referenceInput(); otherReference.policyReferences = ["codex": "gpt-7-astra", "claude": "claude-fable-5-1"]
+    let otherReferenceOut = try B.build(otherReference)
+    try check(reasons(otherReferenceOut) == ["codex:reference_unavailable:1"] && (try routes(otherReferenceOut)) == baseRoutes &&
+              otherReferenceOut.candidates.contains { $0["model"] as? String == "gpt-6-astra" },
+              "S6-4: gpt-6-astra (frontier) is offered but never stands in for another policy reference: \(reasons(otherReferenceOut))")
+    var noClaudeReference = referenceInput(); noClaudeReference.policyReferences = ["codex": "gpt-6-astra", "claude": "claude-fable-9"]
+    let noClaudeReferenceOut = try B.build(noClaudeReference)
+    try check(reasons(noClaudeReferenceOut) == ["claude:reference_unavailable:1"] &&
+              (try route(noClaudeReferenceOut)).hasPrefix("openai_codex/gpt-6-astra/max/route_reference"),
+              "S6-4: a Claude pool without its policy reference holds; the Codex reference serves: \(reasons(noClaudeReferenceOut)) \((try? route(noClaudeReferenceOut)) ?? "")")
+    // The Claude alias pinned to the reference names it: a native list with only the "fable" row serves.
+    var aliasOnly = referenceInput()
+    aliasOnly.profiles = aliasOnly.profiles.map { profile in
+        var value = profile; if value.model == "claude-fable-5-1" { value.model = "fable" }; return value }
+    aliasOnly.claudeModels = aliasOnly.claudeModels.map { native in
+        native.model == "claude-fable-5-1" ? .init(model: "fable", supportedEfforts: native.supportedEfforts, nativeRank: native.nativeRank) : native }
+    let aliasOnlyOut = try B.build(aliasOnly)
+    try check(reasons(aliasOnlyOut).isEmpty && tuples(aliasOnlyOut).first == "claude/fable/low/read_only",
+              "S6-4: the fable alias (pinned to claude-fable-5-1) is the Claude reference row: \(reasons(aliasOnlyOut))")
+
     // ---- Review fix 1 (D5): the D-C fallback, kept under test ---------------
     // Production's pending set is empty since stage 3a; the mechanism stays
     // for the next model whose tuples the route core does not authorize yet.
@@ -1114,16 +1231,17 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         let routeTestOut = try B.build(routeTestTerra)
         try check(!offersTerra61(routeTestOut) && !routeTestOut.candidates.isEmpty,
                   "D-C: an explicit route test offers no gpt-6.1-terra row")
-        // The owner names Terra: the family keeps its offered model, gpt-5.6-terra.
+        // The owner names Terra. At c83f4896 the family kept its offered model, gpt-5.6-terra; since stage 6
+        // (S6-3, 2026-11-22) a family word never selects a legacy model, so with gpt-6.1-terra pending "terra"
+        // names nothing that can run and the request resolves as Auto (as `onlyNew` below), never a hold.
         for request in ["테라로 돌려", "terra 모델로 설명해줘", "use terra for this"] {
             let named = try B.build(withTerra(referenceInput(request)))
-            let models = Set(named.candidates.map { $0["model"] as? String ?? "" })
             let bound = try route(named)
-            try check(B.intent(withTerra(referenceInput(request))).modelFamily == "terra" && named.intent.modelFamily == "terra" &&
-                      models == ["gpt-5.6-terra"] && reasons(named).contains("codex:model_unavailable:6") &&
+            try check(B.intent(withTerra(referenceInput(request))).modelFamily == "terra" && named.intent.isEmpty &&
+                      !named.candidates.isEmpty && reasons(named).contains("codex:model_unavailable:6") &&
                       !reasons(named).contains { $0.contains("explicit_constraint_unavailable") } &&
-                      bound.hasPrefix("openai_codex/gpt-5.6-terra/"),
-                      "D-C: \"\(request)\" binds the offered Terra model, never gpt-6.1-terra, never a hold: \(reasons(named)) \(bound)")
+                      !bound.hasPrefix("error:") && !bound.contains("terra"),
+                      "D-C/S6-3: \"\(request)\" with gpt-6.1-terra pending resolves as Auto, never gpt-5.6-terra, never a hold: \(reasons(named)) \(bound)")
         }
         // No other offered model of the family: the request routes as Auto (the
         // family word dropped), with the named profiles recorded, not held.

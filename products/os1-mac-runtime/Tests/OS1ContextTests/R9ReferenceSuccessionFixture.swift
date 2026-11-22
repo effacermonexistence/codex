@@ -450,6 +450,44 @@ func runR9ReferenceSuccessionFixtures() throws {
     let failedRun = try snapshot("failed")
     try check(probe["failed"]?["tickets"] as? [String] == ["gpt-6.2-astra/max"] && failedRun.state != .completed &&
               notices(failedRun) == [nil, nil], "F16 notice: no line when the stand-in's attempt delivered nothing (\(failedRun.state))")
+
+    // ---- Stage 6 (S6-8 D-2, S6-4): the legacy rows change no reference ------------------------------
+    // STAGE6-PLAN S6-1's Codex legacy models (production profiles) listed natively after, and also before,
+    // the current models: every current row (its bytes and its order), the admission facts (K11 included),
+    // reference_unavailable, the succession and its wire field are identical to the catalog without them, in
+    // the dormant, Claude-flip and Codex-delisted states; the stand-in still leads its pool.
+    let legacyIDs: Set<String> = ["gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-daybreak-blue-latest"]
+    let legacyNative: [B.CodexModel] = [.init(slug: "gpt-6-sol", supportedEfforts: codexEfforts, priority: 7),
+        .init(slug: "gpt-5.6-sol", supportedEfforts: codexEfforts, priority: 9), .init(slug: "gpt-5.6-terra", supportedEfforts: codexEfforts, priority: 10),
+        .init(slug: "gpt-5.6-luna", supportedEfforts: ["low", "medium", "high", "xhigh", "max"], priority: 11),
+        .init(slug: "gpt-daybreak-blue-latest", supportedEfforts: codexEfforts, priority: 12)]
+    func rowText(_ row: [String: Any]) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]), as: UTF8.self)
+    }
+    func successionWire(_ output: B.Output) throws -> String {
+        try rowText(["field": (try wire(output, explain))["reference_succession"] ?? NSNull()])
+    }
+    for (label, claude, primary, codex) in [("dormant", unionRows, Optional(os1v290), codexListed),
+                                            ("Claude flip", flipRows, Optional(defaultHome290), codexListed),
+                                            ("Codex delisted", dormantRows, Optional(os1v290), codexDelisted)] {
+        let base = try B.build(input(explain, claude: claude, primary: primary, codex: codex))
+        let leaders = Set(["openai_codex", "anthropic_shared"].compactMap { pool in
+            base.candidates.first { $0["quota_pool"] as? String == pool }?["model"] as? String })
+        for (place, native) in [("after", codex + legacyNative),
+                                ("before", legacyNative.map { model -> B.CodexModel in var value = model; value.priority -= 100; return value } + codex)] {
+            let out = try B.build(input(explain, claude: claude, primary: primary, codex: native))
+            let kept = out.candidates.filter { !legacyIDs.contains($0["model"] as? String ?? "") }
+            let offered = Set(models(out)).intersection(legacyIDs)
+            let outLeaders = Set(["openai_codex", "anthropic_shared"].compactMap { pool in
+                out.candidates.first { $0["quota_pool"] as? String == pool }?["model"] as? String })
+            try check(try kept.map(rowText) == base.candidates.map(rowText) && out.admission == base.admission &&
+                      reasons(out) == reasons(base) && out.referenceSuccession == base.referenceSuccession &&
+                      (try successionWire(out)) == (try successionWire(base)) && offered == legacyIDs && outLeaders == leaders &&
+                      legacyIDs.allSatisfy { model in out.modelTiers[model] == ModelTiers.tier(of: model)?.rawValue },
+                      "D-2 \(label), legacy rows listed \(place): current rows, K11, reference_unavailable and the succession unchanged " +
+                      "(\(reasons(out)) leaders \(outLeaders.sorted()))")
+        }
+    }
     print("R9 reference succession fixtures: \(checks) checks OK; model calls 0")
 }
 

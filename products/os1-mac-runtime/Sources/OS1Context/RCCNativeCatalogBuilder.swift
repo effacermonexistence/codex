@@ -154,6 +154,10 @@ public enum RCCNativeCatalogBuilder {
         /// (lead decision D-C). Always `ModelTiers.pendingRouteCore` in
         /// production; fixtures inject a set to keep the fallback under test.
         public var pendingRouteCore: Set<String> = ModelTiers.pendingRouteCore
+        /// Stage 6 (S6-4): each pool's routing-law reference id
+        /// (`RoutingLaw.references`, keyed by provider). Always that map in
+        /// production; fixtures inject one to keep the pin under test.
+        public var policyReferences: [String: String] = RoutingLaw.references
         public var providerPreference: String
         public var requireReadOnly: Bool
         public var hasMaterialRefs: Bool
@@ -492,6 +496,9 @@ public enum RCCNativeCatalogBuilder {
             // word alone binds the successor.
             if let family = v2.modelFamily, ModelTiers.heldFromFamilyWord(profile.model, family: family),
                !standIns.contains(profile.model) { return .intentFiltered }
+            // Stage 6 (S6-3): a family word alone never selects a legacy model,
+            // tiered or not; its exact id or a version-qualified name does.
+            if let family = v2.modelFamily, ModelTiers.legacyFromFamilyWord(profile.model, family: family) { return .intentFiltered }
             if !reference, let effort = v2.effort, effort != profile.effort { return .intentFiltered }
         }
         guard effortOrder.contains(profile.effort) else { return .excluded("model_unavailable") }
@@ -499,6 +506,7 @@ public enum RCCNativeCatalogBuilder {
         if !constraint.admits(model: profile.model, effort: profile.effort) { return .intentFiltered }
         if let family = constraint.modelFamily, ModelTiers.heldFromFamilyWord(profile.model, family: family),
            !standIns.contains(profile.model) { return .intentFiltered }
+        if let family = constraint.modelFamily, ModelTiers.legacyFromFamilyWord(profile.model, family: family) { return .intentFiltered }
         if normalizedPreference(input.providerPreference) == "claude-chat", !(input.chatLaneEligible && !input.hasMaterialRefs) {
             return .excluded("chat_gate_refused")
         }
@@ -524,6 +532,21 @@ public enum RCCNativeCatalogBuilder {
         let present = Set(available.map(\.slug))
         let kept = quotaExcluded.filter { !present.contains($0.slug) }
         return (available + kept, Set(kept.map(\.slug)))
+    }
+
+    /// Stage 6 (S6-4, STAGE6-PLAN 2026-11-22): whether `model` names the
+    /// routing-law reference of `provider`'s pool (`references`, by default
+    /// `RoutingLaw.references`): its id, the id with a native `[...]` suffix,
+    /// or the Claude family alias pinned to it (`ModelTiers.claudeAliasPins`;
+    /// a row resolving elsewhere is known only by its own id), and tiered
+    /// frontier. The pool reference is that model's row or R9's stand-in,
+    /// never "the first frontier model in native order": the builder's
+    /// reference check, its row order and K11 all read this.
+    public static func namesPolicyReference(provider: String, model: String,
+                                            references: [String: String] = RoutingLaw.references) -> Bool {
+        guard let reference = references[provider], ModelTiers.tier(of: model) == .frontier else { return false }
+        let base = ModelTiers.suffixBase(model) ?? model
+        return base == reference || (provider == "claude" && ModelTiers.claudeAliasPins[base] == reference)
     }
 
     // MARK: Admission facts (build 407)
@@ -817,7 +840,10 @@ public enum RCCNativeCatalogBuilder {
         // frontier-tier profiles this request may use at all, decided before
         // quota, cooldowns and an effort word.
         var referenceProfiles: [String: Int] = [:] // per pool
-        for profile in input.profiles where ModelTiers.tier(of: profile.model) == .frontier &&
+        // Stage 6 (S6-4): the routing-law reference's profiles, never another
+        // frontier model's.
+        for profile in input.profiles where Self.namesPolicyReference(provider: profile.provider, model: profile.model,
+                                                                      references: input.policyReferences) &&
             staticAdmission(profile, input, intent, reference: true, v2: v2, standIns: standIns) == .admitted {
             for unit in units where unit.provider == profile.provider && unit.auth == .subscription && nativelyAvailable(profile, unit) {
                 referenceProfiles[unit.pool, default: 0] += 1
@@ -934,7 +960,12 @@ public enum RCCNativeCatalogBuilder {
             let inventory: [(model: String, efforts: [String], rank: Int)] = provider == "codex"
                 ? input.codexModels.map { ($0.slug, $0.supportedEfforts, $0.priority) }
                 : unit.claudeModels.enumerated().map { ($0.element.model, $0.element.supportedEfforts, $0.element.nativeRank ?? $0.offset) }
-            let frontiers = inventory.filter { ModelTiers.tier(of: $0.model) == .frontier }.sorted { a, b in
+            // Stage 6 (S6-4): the pool reference is the routing-law reference
+            // (`policyReferences`) or R9's stand-in above, never the first
+            // frontier model in native order; without its row the pool records
+            // reference_unavailable and another frontier model never serves.
+            let frontiers = inventory.filter { Self.namesPolicyReference(provider: provider, model: $0.model,
+                                                                         references: input.policyReferences) }.sorted { a, b in
                 if a.rank != b.rank { return a.rank < b.rank }
                 let aCeiling = nativeMaximum(provider, a.model, unit).flatMap { effortOrder.firstIndex(of: $0) } ?? -1
                 let bCeiling = nativeMaximum(provider, b.model, unit).flatMap { effortOrder.firstIndex(of: $0) } ?? -1
@@ -1002,6 +1033,11 @@ public enum RCCNativeCatalogBuilder {
             let aStandIn = successions[a.provider]?.successor == a.model, bStandIn = successions[b.provider]?.successor == b.model
             if aStandIn != bStandIn { return aStandIn }
             if tierRank(a) != tierRank(b) { return tierRank(a) < tierRank(b) }
+            // Stage 6 (S6-4): among frontier rows the routing-law reference
+            // sorts first (Core takes the pool's first model in catalog order).
+            let aReference = Self.namesPolicyReference(provider: a.provider, model: a.model, references: input.policyReferences)
+            let bReference = Self.namesPolicyReference(provider: b.provider, model: b.model, references: input.policyReferences)
+            if aReference != bReference { return aReference }
             if modelRank(a) != modelRank(b) { return modelRank(a) < modelRank(b) }
             let aCeiling = nativeMaximum(a.provider, a.model, units[a.unit]).flatMap { effortOrder.firstIndex(of: $0) } ?? -1
             let bCeiling = nativeMaximum(b.provider, b.model, units[b.unit]).flatMap { effortOrder.firstIndex(of: $0) } ?? -1
@@ -1078,7 +1114,9 @@ public enum RCCNativeCatalogBuilder {
                 }
                 continue
             }
-            guard let frontier = eligible.first(where: { ModelTiers.tier(of: $0.model) == .frontier }),
+            // Stage 6 (S6-4): the routing-law reference's first row in catalog order.
+            guard let frontier = eligible.first(where: { Self.namesPolicyReference(provider: provider, model: $0.model,
+                                                                                   references: input.policyReferences) }),
                   let ceiling = nativeMaximum(provider, frontier.model, units[frontier.unit]),
                   eligible.contains(where: { $0.pool == frontier.pool && $0.model == frontier.model && $0.effort == ceiling })
             else { continue }

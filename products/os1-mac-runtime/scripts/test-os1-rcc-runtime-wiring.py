@@ -696,8 +696,14 @@ check('"gpt-6-astra": .frontier' in table and '"gpt-6.1-sol": .workhorse' in tab
       '"opus": .workhorse' in table and '"sonnet": .efficient' in table and
       not re.search(r'"gpt-(?:6-sol|5[^"]*|daybreak[^"]*)"\s*:', table),
       "tier table copies provider descriptions; previous-generation and specialized models have no tier")
-check('object["model_tiers"] = output.modelTiers' in BUILDER and "ModelTiers.tier(of: $0.model) == .frontier" in BUILDER,
-      "catalog builder emits model_tiers and the frontier reference explanation")
+# Stage 6 (S6-4, 2026-11-22): the pool reference is the routing-law reference (a frontier-tiered row naming
+# RoutingLaw.references, never the first frontier model in native order), in the reference count, the
+# reference_unavailable check, the catalog order and K11.
+check('object["model_tiers"] = output.modelTiers' in BUILDER and
+      "guard let reference = references[provider], ModelTiers.tier(of: model) == .frontier else { return false }" in BUILDER and
+      "references: [String: String] = RoutingLaw.references" in BUILDER and
+      BUILDER.count("Self.namesPolicyReference(provider:") == 5 and "ModelTiers.tier(of: $0.model) == .frontier" not in BUILDER,
+      "catalog builder emits model_tiers and the routing-law reference explanation (S6-4)")
 # K11: the certificate decision sits in admissionFacts (not the serializer),
 # references are computed once in build(), and the wire still emits only the
 # verified facts.classCertificate.
@@ -1414,9 +1420,22 @@ known_untiered = set(re.findall(r'"([^"]+)"', section(TIERS, "public static let 
 # so it is no longer pending; it stays known-untiered (named-only) until stage
 # 3b, as do the new signed models gpt-6.2-astra, gpt-6.2-sol, claude-fable-5-2
 # and claude-haiku-5-5.
-check(len(known_untiered) == 14 and not (known_untiered & tier_names) and "gpt-6-sol" in known_untiered and
-      {"gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "claude-fable-5-2", "claude-haiku-5-5"} <= known_untiered,
+# Stage 6 (S6-1, 2026-11-22): + the Mythos guard (no consumer plan, no profile; known if a CLI lists it).
+check(len(known_untiered) == 17 and not (known_untiered & tier_names) and "gpt-6-sol" in known_untiered and
+      {"gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "claude-fable-5-2", "claude-haiku-5-5"} <= known_untiered and
+      {"claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2"} <= known_untiered,
       "the known untiered set is explicit data, disjoint from the tier table (K14)")
+# Stage 6 (S6-3, 2026-11-22): a family word alone never binds a legacy model, at both family sites (v2 and
+# the legacy reading); an exact id or a version-qualified name does.
+legacy_from_family = set(re.findall(r'"([^"]+)"', section(TIERS, "public static let legacyFromFamilyWords: Set<String> = [", "]")))
+alias_pins = set(re.findall(r'"([^"]+)"', section(TIERS, "public static let claudeAliasPins: [String: String] = [", "]")))
+check({"gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"} <= legacy_from_family and
+      {"claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5-20251001"} <= alias_pins and
+      not (legacy_from_family & alias_pins) and  # tiered or not (a legacy model may enter the tier table)
+      "gpt-daybreak-blue-latest" not in legacy_from_family and "claude-haiku-4-5-20251001" not in legacy_from_family and
+      "if let family = v2.modelFamily, ModelTiers.legacyFromFamilyWord(profile.model, family: family) { return .intentFiltered }" in BUILDER and
+      "if let family = constraint.modelFamily, ModelTiers.legacyFromFamilyWord(profile.model, family: family) { return .intentFiltered }" in BUILDER,
+      "a family word alone never selects a legacy model, in the v2 and the legacy reading (S6-3)")
 PRODUCTION = json.loads((ROOT / "Config/production.json").read_text())
 signed = {profile["model"].split("[", 1)[0] for profile in PRODUCTION["execution_profiles"].values()
           if profile.get("provider") in ("codex", "claude")}

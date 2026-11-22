@@ -33,6 +33,22 @@ import Foundation
 /// - `gpt-6-sol` ("Previous generation workhorse"), every `gpt-5.x`/`gpt-5.6-*`
 ///   model (older generations) and `gpt-daybreak-blue-latest` (a specialized
 ///   cyber model, not a general tier) have NO tier.
+/// - Stage 6 (STAGE6-PLAN S6-1/S6-2, 2026-11-22): the Codex legacy models'
+///   role words, models_cache (client 0.169.0, fetched 2026-11-22T16:16Z):
+///   `gpt-6-sol` "Legacy model for coding and everyday work." (OpenAI's
+///   2026-11-16 wording "previous-generation workhorse"; workhorse line);
+///   `gpt-5.6-sol` "Legacy model for coding and everyday work." (API model
+///   page "GPT-5.6 flagship model for complex professional work"; workhorse
+///   line); `gpt-5.6-terra` "Legacy balanced model for agentic coding." (API
+///   "balances intelligence and cost"; efficient line); `gpt-5.6-luna` "Legacy
+///   fast model for simpler tasks." (API "optimized for cost-sensitive
+///   workloads"; fast line). A legacy model moves into `table` at its line's
+///   tier only when its preview passes gate G6-T (owner gate, tripwire, hand
+///   labels, explained route deltas, unchanged first rows); else it stays in
+///   `knownUntiered`, priced, profiled, judged and run when named, and is
+///   re-evaluated at every evidence refresh. `gpt-daybreak-blue-latest` stays
+///   known untiered (special-purpose: "Latest frontier agentic coding model for
+///   broad defensive cybersecurity work.").
 ///
 /// Claude, the CLI `initialize` model inventory (value, resolved ID and family
 /// alias of one native row share its tier):
@@ -114,7 +130,32 @@ public enum ModelTiers {
         // stage 3a (2026-11-17): signed (cl_fable52_*, cl_haiku55_*) but not listed by the shipped Claude CLI
         // 2.1.290; held named-only until stage 3b (CLI switch, evidence, reference switch) tiers them
         "claude-fable-5-2", "claude-haiku-5-5",
+        // stage 6 (S6-1, 2026-11-22): a guard, no profile. Mythos has no consumer plan (deprecations and models
+        // pages, 2026-11-22); should a CLI inventory list it, it is known (never K14 unclassified_model) and,
+        // unsigned, never offered
+        "claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2",
     ]
+
+    /// Stage 6 (S6-3, STAGE6-PLAN 2026-11-22): legacy models a family word
+    /// alone never binds, tiered or not ("sol", "luna", "terra", "opus",
+    /// "sonnet", "fable", "솔", "루나", "테라", "오퍼스", ...): only their exact id
+    /// or a version-qualified name ("gpt-5.6-sol", "5.6 sol", "opus 4.6",
+    /// "소네트 5로", which the v2 reading rewrites to the exact id) binds one.
+    /// Not here: `claude-haiku-4-5-20251001`, the `haiku` alias pin
+    /// (`claudeAliasPins`), and `gpt-daybreak-blue-latest`, whose family word
+    /// is its own name. The Claude ids gain profiles in release 6b (none
+    /// before it, so they are never offered in 6a).
+    public static let legacyFromFamilyWords: Set<String> = [
+        "gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
+        "claude-fable-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
+        "claude-sonnet-5", "claude-sonnet-4-6",
+    ]
+
+    /// S6-3: whether a family word alone must not select `model` (a legacy
+    /// model of that family; a native context-window suffix names the same id).
+    public static func legacyFromFamilyWord(_ model: String, family: String) -> Bool {
+        legacyFromFamilyWords.contains(suffixBase(model) ?? model) && RoutingIntent.model(model, belongsTo: family)
+    }
 
     /// Models whose execution profiles ship in Config/production.json but
     /// whose signed-ticket path (os1-private-route-core's policy bundle and
