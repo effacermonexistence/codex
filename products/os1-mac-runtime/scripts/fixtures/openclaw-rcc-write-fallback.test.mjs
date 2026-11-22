@@ -326,7 +326,7 @@ function qualityRows() {
   {...base, id: 'other', surface: 'claude', transport: 'claude_cli', account_id: A, model: 'claude-opus-5-5', effort: 'medium',
     quota_pool: 'anthropic_shared', configuration_sha256: sha('other')}];
 }
-async function qualityRun(t, {hostAuto, correctionRecord, first = null}) {
+async function qualityRun(t, {hostAuto, correctionRecord, first = null, decision = 'correct', onCorrection = null}) {
   const root = await mkdtemp(join(tmpdir(), 'os1-rcc-g1-'));
   await chmod(root, 0o700);
   await mkdir(join(root, 'native-receipts'), {mode: 0o700});
@@ -360,7 +360,9 @@ async function qualityRun(t, {hostAuto, correctionRecord, first = null}) {
     ...(hostAuto ? {} : {plan: async ({task: x, repair}) => ({schema: 1, task_id: x.task_id, request_sha256: x.request_sha256,
       nodes: [{id: 'work', instruction: x.request, dependencies: [], kind: 'agent', candidate_id: repair ? 'other' : 'native',
         scope: 'workspace_write', owned_paths: ['**'], context_refs: []}]})}),
-    decideOperationalQuality: async x => ({schema: 1, task_id: x.parent_ticket.task_id, node_id: x.parent_ticket.node_id,
+    decideOperationalQuality: async x => decision !== 'correct' ? {schema: 1, task_id: x.parent_ticket.task_id,
+      node_id: x.parent_ticket.node_id, parent_attempt_id: x.parent_ticket.attempt_id, action: decision,
+      reason: 'fixture_decider_' + decision, quality_continuation: null} : ({schema: 1, task_id: x.parent_ticket.task_id, node_id: x.parent_ticket.node_id,
       parent_attempt_id: x.parent_ticket.attempt_id, action: 'correct', reason: 'trusted_local_checker_mismatch',
       quality_continuation: {schema: 1, parent_attempt_id: x.parent_ticket.attempt_id, parent_native_receipt: x.parent_native_receipt,
         parent_native_receipt_sha256: x.parent_native_receipt_sha256,
@@ -369,6 +371,7 @@ async function qualityRun(t, {hostAuto, correctionRecord, first = null}) {
         corrective_attempts: 1}}),
     execute: async ticket => { tickets.push(ticket);
       if (tickets.length === 1 && first) return first(ticket);
+      if (ticket.quality_continuation && onCorrection) onCorrection(runtime, ticket);
       return ticket.quality_continuation ? correctionRecord(ticket) : mismatched(ticket); },
     verifyTask: async ({task: x}) => ({schema: 1, task_id: x.task_id, task_verified: false, parity_state: 'unverified',
       output: null, reason: 'no_parent_checker'})});
@@ -379,24 +382,59 @@ async function qualityRun(t, {hostAuto, correctionRecord, first = null}) {
 }
 
 test('G1: a quality correction refused before execution, or not dispatchable, is held: one corrective dispatch, never a third', async t => {
+  // Fix round 3 (H2): a correction that comes back not dispatchable did not
+  // run; like every other such correction (the decider holding it, below) the
+  // attempt it corrects is delivered WITH its quality disclosure, never bare.
   const cases = [
     ['refused before execution, attested', ticket => refused(ticket), 'effects_uncertain', 'write_refusal_after_earlier_attempt'],
     ['native_account_unavailable', ticket => refused(ticket, {error: 'native_account_unavailable', write_refusal: undefined}),
-      'held', 'quality_correction_not_dispatched'],
+      'completed', 'quality_correction_not_dispatched'],
     ['native_configuration_unavailable', ticket => refused(ticket, {error: 'native_configuration_unavailable', write_refusal: undefined}),
-      'held', 'quality_correction_not_dispatched']];
-  for (const hostAuto of [false, true]) for (const [label, record, childState, reason] of cases) {
-    const clean = ticket => { const value = record(ticket); if (value.write_refusal === undefined) delete value.write_refusal; return value; };
-    const run = await qualityRun(t, {hostAuto, correctionRecord: clean});
-    const where = `${label} (${hostAuto ? 'hostAutoPlan' : 'planner'})`;
-    assert.equal(run.tickets.length, 2, where);
-    assert.ok(run.tickets[1].quality_continuation, `${where}: the second ticket is the correction`);
-    assert.deepEqual(run.tickets[1].selected_config, run.tickets[0].selected_config, `${where}: the same row`);
-    assert.notEqual(run.done.state, 'completed', where);
-    const child = run.snapshot.children[0];
-    assert.equal(child.state, childState, where);
-    assert.equal(childState === 'held' ? child.hold_reason : run.done.error, reason, where);
-    assert.equal(run.events.some(event => ['candidate_re_resolved', 'safe_subset_replanned'].includes(event.kind)), false, where);
+      'completed', 'quality_correction_not_dispatched']];
+  for (const hostAuto of [false, true]) {
+    // Every other "the correction did not run" path: the decider holds it (one dispatch, delivered with the disclosure).
+    const decided = await qualityRun(t, {hostAuto, decision: 'hold', correctionRecord: ticket => written(ticket)});
+    assert.equal(decided.tickets.length, 1);
+    const shown = decided.snapshot.children[0];
+    assert.equal(shown.state, 'completed'); assert.equal(shown.quality_correction_outcome, 'fixture_decider_hold');
+    assert.deepEqual(shown.quality_disclosure, {coverage: 'partial', failed_check_ids: ['public-test'], witness_sha256: sha('witness')});
+    for (const [label, record, childState, reason] of cases) {
+      const clean = ticket => { const value = record(ticket); if (value.write_refusal === undefined) delete value.write_refusal; return value; };
+      const run = await qualityRun(t, {hostAuto, correctionRecord: clean});
+      const where = `${label} (${hostAuto ? 'hostAutoPlan' : 'planner'})`;
+      assert.equal(run.tickets.length, 2, where);
+      assert.ok(run.tickets[1].quality_continuation, `${where}: the second ticket is the correction`);
+      assert.deepEqual(run.tickets[1].selected_config, run.tickets[0].selected_config, `${where}: the same row`);
+      assert.notEqual(run.done.state, 'completed', where);
+      const child = run.snapshot.children[0];
+      assert.equal(child.state, childState, where);
+      assert.equal(run.events.some(event => ['candidate_re_resolved', 'safe_subset_replanned'].includes(event.kind)), false, where);
+      if (childState === 'effects_uncertain') { assert.equal(run.done.error, reason, where); continue; }
+      // H2: the first attempt, delivered as the decider-held one is: the same disclosure, its own attempt and receipt.
+      assert.equal(child.quality_correction_outcome, reason, where);
+      assert.deepEqual(child.quality_disclosure, shown.quality_disclosure, `${where}: the same disclosure as a held decision`);
+      assert.equal(child.attempt_id, run.tickets[0].attempt_id, `${where}: the corrected attempt's result`);
+      assert.equal(child.output, 'first raw failed candidate', where);
+      assert.equal(child.quality_continuation.state, 'held', where);
+      assert.equal(run.done.state, 'returned_unverified', where);
+      assert.equal(run.done.result?.output, 'first raw failed candidate', where);
+      assert.deepEqual(run.done.children[0].quality_disclosure, shown.quality_disclosure, `${where}: on the public snapshot`);
+      assert.deepEqual(run.done.children[0].quality_disclosure, decided.done.children[0].quality_disclosure, where);
+    }
+    // When the corrected attempt cannot be delivered (here its record predates
+    // what disclosable() reads), it is held with no output: never delivered bare.
+    const older = await qualityRun(t, {hostAuto, correctionRecord: ticket => {
+      const value = refused(ticket, {error: 'native_account_unavailable'}); delete value.write_refusal; return value; },
+      onCorrection: (runtime, ticket) => runtime._update(ticket.task_id, 'fixture_older_quality_history', state => {
+        const child = state.children.find(c => c.id === ticket.node_id);
+        child.quality_history = child.quality_history.map(({attempt_id, output, native_receipt, operational_quality}) =>
+          ({attempt_id, output, native_receipt, operational_quality}));
+      })});
+    const kept = older.snapshot.children[0];
+    assert.equal(kept.state, 'held'); assert.equal(kept.hold_reason, 'quality_correction_not_dispatched');
+    assert.equal(kept.output, null); assert.equal(kept.quality_disclosure ?? null, null);
+    assert.equal(older.done.state, 'held'); assert.equal(older.done.error, 'quality_correction_not_dispatched');
+    assert.equal(older.done.result ?? null, null, 'nothing bare is delivered');
   }
 });
 

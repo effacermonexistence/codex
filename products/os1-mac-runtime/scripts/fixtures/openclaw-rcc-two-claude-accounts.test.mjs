@@ -427,6 +427,62 @@ test("S5-D1 (amended): a laddered row's escalation prefers the session account's
   }
 });
 
+// Fix round 3 (H4, Reviewer A's N3): synthetic catalogs for the S5-D1 guards
+// no owner question reaches (mutants Y27, Y29; Y26 is unreachable, below).
+test("S5-D1 (H4, Y27): an escalation never moves to the session account's reference of another model (two plans)", () => {
+  // B's plan offers no Fable, so its own top model is its reference (Opus, read
+  // as frontier here). With B's week nearly spent the law's escalation is A's
+  // Fable, the cheapest reference of the family: it stays there. B's Opus has
+  // the same effort and scope, and is priced: only the model differs.
+  const {q, c} = sessionCatalog(10, 50, 90, B);
+  c.model_tiers = {...c.model_tiers, 'claude-opus-5-5': 'frontier'};
+  c.candidates = c.candidates.filter(r => !(r.account_id === B && ['claude-fable-5-1', 'fable'].includes(r.model)));
+  const bound = lawBind(c, q.request, SESSION);
+  const target = c.candidates.find(r => r.id === bound.route.ladder?.reference_candidate_id);
+  assert.equal(bound.row.account_id, A, bound.decision.reason);
+  assert.equal(target.account_id, A);
+  assert.equal(keyOf(target), 'claude:claude-fable-5-1@max');
+  assert.ok(!bound.decision.reason.includes('claude_escalation_on_session_account'), bound.decision.reason);
+  assert.ok(c.candidates.some(r => r.account_id === B && keyOf(r) === 'claude:claude-opus-5-5@max' && r.scope === target.scope &&
+    r.availability === 'available'), 'the session account offers a reference of another model at that effort');
+});
+
+test("S5-D1 (H4, Y29): a chat-lane reference argmin is never kept on the session account (a chat row never resumes)", () => {
+  // Chat-lane requests whose only runnable rows are the claude-chat Fable
+  // references: the law's argmin is A's (the cheaper instance), and B, which
+  // holds the session, offers the same row. Keeping it would cost more and
+  // resume nothing.
+  for (const n of [2, 4]) {
+    const {q, c} = sessionCatalog(n, 50.0, 50.2, B);
+    for (const r of c.candidates) if (keyOf(r) !== 'claude-chat:claude-fable-5-1@max') r.availability = 'unavailable';
+    const bound = lawBind(c, q.request, SESSION);
+    assert.equal(keyOf(bound.row), 'claude-chat:claude-fable-5-1@max', `#${n}: ${bound.decision.reason}`);
+    assert.equal(bound.route.ladder, null, `#${n}: the reference binds`);
+    assert.equal(bound.row.account_id, A, `#${n}: ${bound.decision.reason}`);
+    assert.ok(!bound.decision.reason.includes('claude_account_kept_for_session'), bound.decision.reason);
+    assert.equal(claudeSessionHome(c, bound.row), false);
+    assert.ok(c.candidates.some(r => r.account_id === B && keyOf(r) === keyOf(bound.row) && r.availability === 'available'));
+  }
+});
+
+test('S5-D1 (H4, Y26): a REVAS verified start never meets a session account, so no judge is ever moved', () => {
+  // The only judge is the REVAS check of the local row's verified start, and
+  // the local row is a first-turn path (withoutConversation: no Claude
+  // session), while the session-account rule needs one. #11 read as science:
+  // with no session the verified start binds, its repair at its judge's row;
+  // with the session on B the local row is not offered at all.
+  const {q, c} = sessionCatalog(11, 50.0, 50.2, B);
+  c.routing_law = {...c.routing_law, reading: {...c.routing_law.reading, skills: ['science']}};
+  const first = lawBind(c, q.request, null);
+  assert.equal(first.row.surface, 'local', first.decision.reason);
+  assert.equal(first.route.ladder.verifier.kind, 'revas_check');
+  assert.equal(first.route.ladder.reference_candidate_id, first.route.ladder.verifier.candidate_id, 'the repair runs at the judge');
+  assert.ok(!first.decision.reason.includes('claude_escalation_on_session_account'));
+  const later = lawBind(c, q.request, SESSION);
+  assert.equal(later.route.law.candidates.some(([key]) => key.startsWith('local:')), false, 'no local row with a session');
+  assert.equal(later.route.ladder?.verifier ?? null, null, later.decision.reason);
+});
+
 /** Fix round 2 (S5-D1 amended): an owner question's law catalog through a
  * real durable Core at the current time, with a fake executor, read on the
  * tickets (`native_resume_session_id`), never on claudeSessionHome alone.

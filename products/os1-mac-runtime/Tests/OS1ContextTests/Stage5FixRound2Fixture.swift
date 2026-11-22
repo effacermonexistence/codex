@@ -105,6 +105,8 @@ func runStage5FixRound2Fixtures(check: (Bool, String) throws -> Void, now: Date,
               "G5: a staged ticket never attests an unchanged shared workspace (an unstaged ticket may)")
 
     // ---- G6: a hook run the Claude stream reports leaves a write unattested ---------
+    // (Round 3, S5-D9: session setup runs, SessionStart among them, no longer do;
+    // Stage5FixRound3Fixture checks them. G6 stands for every other hook run.)
     let usage: [String: Any] = ["input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0]
     let session = "4c2f7b0e-61aa-4f3e-9b1d-8e5a2c7d9f10"
     let refusedMessage: [String: Any] = ["type": "assistant", "session_id": session, "is_api_error_message": true, "error": "rate_limit",
@@ -113,8 +115,8 @@ func runStage5FixRound2Fixtures(check: (Bool, String) throws -> Void, now: Date,
         "api_error_status": 429, "num_turns": 1, "permission_denials": [], "usage": usage, "result": "You've hit your weekly limit"]
     let initEvent: [String: Any] = ["type": "system", "subtype": "init", "session_id": session, "model": "claude-opus-5-5"]
     func hookEvent(_ subtype: String) -> [String: Any] {
-        ["type": "system", "subtype": subtype, "session_id": session, "hook_id": "hook-1", "hook_name": "SessionStart:startup",
-         "hook_event": "SessionStart", "uuid": "c0ffee00-0000-4000-8000-000000000001"]
+        ["type": "system", "subtype": subtype, "session_id": session, "hook_id": "hook-1", "hook_name": "PreToolUse:Bash",
+         "hook_event": "PreToolUse", "uuid": "c0ffee00-0000-4000-8000-000000000001"]
     }
     func stream(_ events: [[String: Any]]) throws -> ExecutionStream {
         let s = ExecutionStream()
@@ -123,17 +125,18 @@ func runStage5FixRound2Fixtures(check: (Bool, String) throws -> Void, now: Date,
     }
     let plain = try stream([initEvent, refusedMessage, refusedResult])
     try check(plain.claudeQuotaRejectedBeforeExecution(sessionID: session) && plain.claudeRejectedBeforeAnyWork(sessionID: session) &&
-              !plain.claudeHookRunObserved, "G6: a refusal with no reported hook run is before any work")
+              !plain.claudeTaskHookRunObserved, "G6: a refusal with no reported hook run is before any work")
     for subtype in ["hook_started", "hook_progress", "hook_response"] {
         let hooked = try stream([hookEvent(subtype), initEvent, refusedMessage, refusedResult])
-        try check(hooked.claudeHookRunObserved && !hooked.claudeRejectedBeforeAnyWork(sessionID: session) &&
+        try check(hooked.claudeTaskHookRunObserved && !hooked.claudeRejectedBeforeAnyWork(sessionID: session) &&
                   hooked.claudeQuotaRejectedBeforeExecution(sessionID: session),
-                  "G6: a reported \(subtype) leaves the write's proof unproven (the read-only proof is unchanged)")
+                  "G6: a reported \(subtype) of a task hook (PreToolUse) leaves the write's proof unproven (the read-only proof is unchanged)")
     }
     try check(O.writeRefusal(scope: .workspaceWrite, quotaRejectedBeforeExecution: false, knownFinishedCandidate: false,
                              staged: false, stagedDiscarded: false, before: before, after: before) == nil,
               "G6: without that proof the host attests nothing (effects uncertain)")
-    // Codex: the turn's own hook notifications and a hook-added prompt item.
+    // Codex: the turn's own hook notifications (here with no readable run) and a
+    // hook-added prompt item naming no run: task work (round 3 reads the run).
     let codexTurn = "turn-1", codexThread = "thread-1"
     func codexEvidence(_ methods: [String]) -> CodexTurnRejection.WorkEvidence {
         var work = CodexTurnRejection.WorkEvidence(baselineTotalTokens: nil)
@@ -148,12 +151,12 @@ func runStage5FixRound2Fixtures(check: (Bool, String) throws -> Void, now: Date,
     var hookPromptTurn = failedTurn; hookPromptTurn["items"] = [["type": "userMessage", "id": "u1"], ["type": "hookPrompt", "id": "h1"]]
     let quiet = codexEvidence(["turn/started"]), hooked = codexEvidence(["turn/started", "hook/started", "hook/completed"])
     try check(CodexTurnRejection.rejectedBeforeExecution(turn: failedTurn, evidence: quiet) &&
-              !CodexTurnRejection.hookRan(turn: failedTurn, evidence: quiet),
+              !CodexTurnRejection.taskHookRan(turn: failedTurn, evidence: quiet),
               "G6: a Codex limit refusal with no hook run is before any work")
     try check(CodexTurnRejection.rejectedBeforeExecution(turn: failedTurn, evidence: hooked) &&
-              CodexTurnRejection.hookRan(turn: failedTurn, evidence: hooked) &&
+              CodexTurnRejection.taskHookRan(turn: failedTurn, evidence: hooked) &&
               CodexTurnRejection.rejectedBeforeExecution(turn: hookPromptTurn, evidence: quiet) &&
-              CodexTurnRejection.hookRan(turn: hookPromptTurn, evidence: quiet),
+              CodexTurnRejection.taskHookRan(turn: hookPromptTurn, evidence: quiet),
               "G6: a Codex turn's hook notifications or hook prompt mark a hook run (the read-only proof is unchanged)")
 
     // ---- G8: discovery saves `active` on a signed-in account (S5-D3) ----------------
@@ -232,7 +235,7 @@ func runStage5FixRound2Fixtures(check: (Bool, String) throws -> Void, now: Date,
     let sites: [(file: String, text: String)] = [
         // G1: never a continuation's write refusal.
         ("OS1/main.swift", "let writeRefused = writeRejectedBeforeWork && t.selectedConfig.scope == .workspaceWrite && !knownFinishedCandidate &&\n            t.qualityContinuation == nil && t.continuation == nil"),
-        // G6: the Claude stream proof also rules out a reported hook run.
+        // G6: the Claude stream proof also rules out a reported task hook run.
         ("OS1/main.swift", "stream.claudeRejectedBeforeAnyWork(sessionID: activeSessionID)"),
         // G7: the adapter's dispatch-time reading binds the stored observation (no fetch on the request path).
         ("OS1/main.swift", "quota: claudeAccount.map { ModelAvailability.claudeQuotaObservation(workspace: h.workspace, account: $0, fetch: false).snapshot }"),

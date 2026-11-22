@@ -59,19 +59,30 @@ public final class ExecutionStream {
     private let streamID = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(12))
     public private(set) var progress: NativeExecutionProgress?
 
-    /// Stage 5 fix round 2 (G6): the owner's hooks run in Claude writers. The
-    /// pinned CLIs (2.1.290, 2.1.325) always report SessionStart and Setup
-    /// hook runs in stream-json (`system` hook_started, hook_progress,
-    /// hook_response); every other hook event, UserPromptSubmit included, only
-    /// with `--include-hook-events`, which OS-1 does not pass (the argv is part
-    /// of the pinned H2 harness rendering). A reported hook run is work the
-    /// stream proof cannot rule out.
-    public private(set) var claudeHookRunObserved = false
+    /// Stage 5 fix round 3 (S5-D9): the hook events that set a session up.
+    /// Every new attempt runs them again (a fresh or a resumed session starts
+    /// with them), so they are not the task's work, and a write the provider
+    /// refused after them can still be attested. Each message names its event
+    /// (`hook_event`); the run's handler type is not reported.
+    public static let claudeSessionSetupHookEvents: Set<String> = ["SessionStart", "Setup", "UserPromptSubmit"]
+    /// Stage 5 fix round 2 (G6), round 3 (S5-D9): writers run the owner's
+    /// hooks. What the pinned CLIs report in stream-json (`system`
+    /// hook_started, hook_progress, hook_response): both (2.1.290, 2.1.325)
+    /// always report SessionStart and Setup runs; 2.1.325 also reports
+    /// UserPromptSubmit when CLAUDE_CODE_EMIT_USER_PROMPT_SUBMIT_HOOK_EVENTS is
+    /// set (an environment variable, no argv change; 2.1.290 has no such
+    /// switch); every other event only with `--include-hook-events`, which
+    /// OS-1 does not pass (the argv is part of the pinned H2 harness
+    /// rendering). This is a hook run of any other event (or one naming no
+    /// event) reported before the provider's refusal: work the stream proof
+    /// cannot rule out.
+    public private(set) var claudeTaskHookRunObserved = false
     /// Part W: the provider's own proof that a quota refusal came before any
-    /// model, tool or reported hook work (a SessionStart/Setup hook that ran
-    /// leaves the write attempt unattested: effects uncertain).
+    /// model, tool or task hook work (session setup hooks, which every
+    /// attempt repeats, do not count; any other hook reported before the
+    /// refusal leaves the write attempt unattested: effects uncertain).
     public func claudeRejectedBeforeAnyWork(sessionID: String) -> Bool {
-        !claudeHookRunObserved && claudeQuotaRejectedBeforeExecution(sessionID: sessionID)
+        !claudeTaskHookRunObserved && claudeQuotaRejectedBeforeExecution(sessionID: sessionID)
     }
     /// Protocol attestation, not an inference from empty UI output or unchanged files.
     public func claudeQuotaRejectedBeforeExecution(sessionID: String) -> Bool {
@@ -519,7 +530,10 @@ public final class ExecutionStream {
             return
         }
         if type == "system", let subtype = o["subtype"] as? String {
-            if ["hook_started", "hook_progress", "hook_response"].contains(subtype) { claudeHookRunObserved = true }
+            // S5-D9: only a hook run reported before the refusal counts, and
+            // session setup does not.
+            if ["hook_started", "hook_progress", "hook_response"].contains(subtype), quotaRejectionSession == nil,
+               !Self.claudeSessionSetupHookEvents.contains(o["hook_event"] as? String ?? "") { claudeTaskHookRunObserved = true }
             if subtype == "init" { observeOnce("claude:" + scope + ":init", kind: .ready, scope: scope) }
             if ["task_started", "task_progress"].contains(subtype) { claudeTaskEvent(o, subtype: subtype) }
             if scope == "main", subtype == "status" {

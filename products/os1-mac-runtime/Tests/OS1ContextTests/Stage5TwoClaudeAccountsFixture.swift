@@ -290,6 +290,7 @@ func runStage5TwoClaudeAccountsFixtures() throws {
     try runStage5FixRound1Fixtures(check: check, now: now, root: root, claude: claude, input: input, account: account,
                                    request: request, lua: lua, two: two)
     try runStage5FixRound2Fixtures(check: check, now: now, root: root, lua: lua, two: two)
+    try runStage5FixRound3Fixtures(check: check, two: two)
     print("Stage 5 two Claude accounts: \(checks) checks OK; model calls 0")
 }
 
@@ -612,9 +613,9 @@ func runStage5FixRound1Fixtures(check: (Bool, String) throws -> Void, now: Date,
         ("main.swift", "quotaRejectedBeforeExecution: beforeExecution || writeRefusal != nil, workspaceUnchanged: unchanged,"),
         // Part W, W1: the provider's own pre-work proof reaches a write in either scope (Codex's writer evidence too);
         // the legacy runner's read-only field is unchanged.
-        // Fix round 2 (G6): and no hook of the owner's ran in the Codex turn.
-        ("main.swift", "rejection.providerRejectedBeforeWork = codexProviderRejectedBeforeWork(blocker: backendBlocker(error),\n                writerEvidence: appServer.lastTurnQuotaRejectedBeforeExecution && !appServer.lastTurnHookRun)"),
-        // Fix round 2 (G6): the Claude stream proof also rules out a reported hook run.
+        // Fix round 2 (G6), round 3 (S5-D9): and no hook of the owner's other than session setup ran in the Codex turn.
+        ("main.swift", "rejection.providerRejectedBeforeWork = codexProviderRejectedBeforeWork(blocker: backendBlocker(error),\n                writerEvidence: appServer.lastTurnQuotaRejectedBeforeExecution && !appServer.lastTurnTaskHookRun)"),
+        // Fix round 2 (G6), round 3 (S5-D9): the Claude stream proof also rules out a reported task hook run.
         ("main.swift", "rejection.providerRejectedBeforeWork = backendBlocker(error) == .quotaExhausted &&\n                stream.claudeRejectedBeforeAnyWork(sessionID: activeSessionID)"),
         ("main.swift", "let writeRejectedBeforeWork = quotaExhausted && rejected?.providerRejectedBeforeWork == true"),
         ("main.swift", "let writeRefused = writeRejectedBeforeWork && t.selectedConfig.scope == .workspaceWrite && !knownFinishedCandidate"),

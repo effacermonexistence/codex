@@ -10623,9 +10623,26 @@ class RCCRuntime {
     const correction = child.quality_continuation != null;
     if (correction || (oldNode.scope === 'workspace_write' && !untouchedByAttempts(child.attempt_history))) {
       const reason = correction ? 'quality_correction_not_dispatched' : 'write_not_repaired_after_earlier_attempt';
-      this._update(taskID, 'child_repair_held', state => {
+      // Fix round 3 (H2): a correction that did not dispatch is a correction
+      // that did not run. Like every other one (_prepareQualityCorrection's
+      // hold), the attempt it corrects is delivered with its quality
+      // disclosure when it can be (disclosable, read on its quality_history
+      // record), else held without its output: never delivered bare.
+      const parent = correction ? child.quality_history?.find(entry =>
+        entry.attempt_id === child.quality_continuation.parent_attempt_id) ?? null : null;
+      const deliver = parent !== null && !this.stopping && disclosable(parent, oldNode.scope);
+      this._update(taskID, deliver ? 'quality_correction_disclosed' : 'child_repair_held', state => {
         const target = state.children.find(c => c.id === childID);
-        target.state = 'held'; target.hold_reason = reason; target.repair_needed = false;
+        target.repair_needed = false;
+        if (correction) { target.quality_continuation.state = 'held'; target.finished_at_ms = Date.now(); }
+        if (deliver && !state.cancel_requested) {
+          Object.assign(target, {state: 'completed', attempt_id: parent.attempt_id, output: parent.output,
+            native_receipt: parent.native_receipt, operational_quality: parent.operational_quality,
+            quality_disclosure: qualityDisclosure(parent, false), quality_correction_outcome: reason, dispatched_at_ms: null});
+          return;
+        }
+        target.state = 'held'; target.hold_reason = reason;
+        if (correction) target.output = null;
       });
       return;
     }
@@ -11247,7 +11264,12 @@ class RCCRuntime {
       recordTurnSettlement(child.attempt_history.at(-1), result);
       child.quality_history ??= [];
       child.quality_history.push({attempt_id: result.attempt_id, output: result.output,
-        native_receipt: result.native_receipt, operational_quality: q});
+        native_receipt: result.native_receipt, operational_quality: q,
+        // Fix round 3 (H2): what disclosable() reads, so a correction that
+        // never runs delivers this attempt as hold() below does (_replanSubset).
+        status: result.status, dispatch_stage: result.dispatch_stage, execution_verified: result.execution_verified,
+        native_turn_terminated: result.native_turn_terminated, side_effects: result.side_effects,
+        handback: result.handback ?? null, repair_source: result.repair_source ?? null});
       child.quality_continuation = {state: 'decision_pending', parent_attempt_id: result.attempt_id};
     });
     const hold = reason => {

@@ -27,6 +27,12 @@ import Foundation
 public enum CodexTurnRejection {
     /// Turn items that are the request itself, not work done for it.
     public static let inputItemTypes: Set<String> = ["userMessage", "hookPrompt"]
+    /// Stage 5 fix round 3 (S5-D9): the hook events that set a session up or
+    /// submit its prompt. Every new attempt runs them again, so they are not
+    /// the task's work: a write the provider refused after them can still be
+    /// attested. Only a command handler: a prompt, agent or MCP tool handler
+    /// is itself model or tool work.
+    public static let sessionSetupHookEvents: Set<String> = ["sessionStart", "userPromptSubmit"]
     /// Turn-scoped notifications that are not work: lifecycle, hooks the
     /// owner configured, and diagnostics. A turn `error` is quiet only when
     /// it is itself a limit rejection (`WorkEvidence`). Every other
@@ -83,11 +89,19 @@ public enum CodexTurnRejection {
     /// thread- or account-level notifications, are not about this turn.
     public struct WorkEvidence: Equatable, Sendable {
         public private(set) var observed = false
-        /// Stage 5 fix round 2 (G6): this turn reported a hook the owner
-        /// configured (`hook/started`, `hook/completed`). Not model or tool
-        /// work, but a command that ran before the refusal: a write's
-        /// pre-execution refusal is then not attested (`hookRan`).
-        public private(set) var hookRun = false
+        /// Stage 5 fix round 2 (G6), round 3 (S5-D9): this turn reported a
+        /// run of one of the owner's hooks (`hook/started`, `hook/completed`)
+        /// before the provider's refusal (the turn's first limit-class
+        /// `error`; with none streamed, anywhere in the turn) that is not
+        /// session setup: another event, a handler that is not a command, or
+        /// a run it cannot read. A write's pre-execution refusal is then not
+        /// attested (`taskHookRan`).
+        public private(set) var taskHookRun = false
+        /// The turn streamed a limit rejection (an `error` of a limit class).
+        public private(set) var refusalObserved = false
+        /// The runs a hook-added prompt item may come from and still leave
+        /// the refusal attested: setup runs, and runs reported after it.
+        public private(set) var quietHookRunIDs: Set<String> = []
         /// The thread's total token count before this turn started (a
         /// resumed thread's last persisted usage, `rolloutTotalTokens`, or
         /// the last update seen on the same connection); nil when unknown.
@@ -100,7 +114,16 @@ public enum CodexTurnRejection {
             // elicitation) means the model proposed work.
             if message["id"] != nil { observed = true; return }
             let method = message["method"] as? String ?? ""
-            if method == "hook/started" || method == "hook/completed" { hookRun = true }
+            if method == "hook/started" || method == "hook/completed" {
+                // S5-D9: session setup never counts; any other run only
+                // before the refusal.
+                let run = params["run"] as? [String: Any]
+                let setup = CodexTurnRejection.sessionSetupHookEvents.contains(run?["eventName"] as? String ?? "") &&
+                    run?["handlerType"] as? String == "command"
+                if setup || refusalObserved {
+                    if let id = run?["id"] as? String { quietHookRunIDs.insert(id) }
+                } else { taskHookRun = true }
+            }
             if CodexTurnRejection.quietMethods.contains(method) { return }
             switch method {
             case "item/started", "item/completed":
@@ -113,6 +136,7 @@ public enum CodexTurnRejection {
                 // disconnected mid-turn means a request was accepted and may
                 // already have been processed and billed.
                 if CodexTurnRejection.limitClass(error: params["error"] as? [String: Any] ?? [:]) == nil { observed = true }
+                else { refusalObserved = true }
             case "thread/tokenUsage/updated":
                 // A usage-limit refusal on a resumed thread replays the
                 // thread's previous usage with no model call (2026-08-20 and
@@ -142,12 +166,20 @@ public enum CodexTurnRejection {
         return items.allSatisfy { inputItemTypes.contains($0["type"] as? String ?? "") }
     }
 
-    /// Stage 5 fix round 2 (G6): whether this turn ran one of the owner's
-    /// hooks: a `hook/*` notification of the turn, or a `hookPrompt` input
-    /// item (a prompt a hook added). Part W reads it for writes only; the
-    /// read-only no-work proof (`rejectedBeforeExecution`) is unchanged.
-    public static func hookRan(turn: [String: Any], evidence: WorkEvidence) -> Bool {
-        evidence.hookRun || (turn["items"] as? [[String: Any]] ?? []).contains { $0["type"] as? String == "hookPrompt" }
+    /// Stage 5 fix round 2 (G6), round 3 (S5-D9): whether this turn ran a
+    /// hook of the owner's that is task work: a run `WorkEvidence` counted, or
+    /// a `hookPrompt` input item (a prompt a hook added) with a fragment that
+    /// does not name a quiet run (`hookRunId`: a setup run, or one reported
+    /// after the refusal). Part W reads it for writes only; the read-only
+    /// no-work proof (`rejectedBeforeExecution`) is unchanged.
+    public static func taskHookRan(turn: [String: Any], evidence: WorkEvidence) -> Bool {
+        evidence.taskHookRun || (turn["items"] as? [[String: Any]] ?? []).contains { item in
+            guard item["type"] as? String == "hookPrompt" else { return false }
+            let fragments = item["fragments"] as? [[String: Any]] ?? []
+            return fragments.isEmpty || !fragments.allSatisfy {
+                (($0["hookRunId"] ?? $0["hook_run_id"]) as? String).map(evidence.quietHookRunIDs.contains) ?? false
+            }
+        }
     }
 
     /// A resumed thread's total token count before its next turn: the last

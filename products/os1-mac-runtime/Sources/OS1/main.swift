@@ -7404,9 +7404,10 @@ final class CodexAppServerClient: @unchecked Sendable {
     /// work (`CodexTurnRejection.rejectedBeforeExecution`), and its retry hint.
     private(set) var lastTurnFailureDetail: String?
     private(set) var lastTurnQuotaRejectedBeforeExecution = false
-    /// Stage 5 fix round 2 (G6): the last waited turn ran one of the owner's
-    /// hooks (`CodexTurnRejection.hookRan`); Part W then attests no write.
-    private(set) var lastTurnHookRun = false
+    /// Stage 5 fix round 2 (G6), round 3 (S5-D9): the last waited turn ran a
+    /// hook of the owner's that is task work, not session setup
+    /// (`CodexTurnRejection.taskHookRan`); Part W then attests no write.
+    private(set) var lastTurnTaskHookRun = false
     private(set) var lastTurnRetryAfter: TimeInterval?
     /// Each thread's total token count before its next turn: a resumed
     /// thread's last persisted usage, then every usage update this connection
@@ -8010,7 +8011,7 @@ final class CodexAppServerClient: @unchecked Sendable {
         interruptedPublicProgress = ""
         lastTurnToolBreakdowns = 0
         lastTurnFailureDetail = nil; lastTurnQuotaRejectedBeforeExecution = false; lastTurnRetryAfter = nil
-        lastTurnHookRun = false
+        lastTurnTaskHookRun = false
         defer { interruptedPublicProgress = stream.text; lastTurnToolBreakdowns = stream.mainToolBreakdownsUnrecovered }
         // Every message of this turn, server requests included, is evidence
         // of whether any model or tool work ran before a failure; usage is
@@ -8060,7 +8061,7 @@ final class CodexAppServerClient: @unchecked Sendable {
             if turn["status"] as? String != "completed" {
                 lastTurnFailureDetail = CodexTurnRejection.failureSummary(turn: turn)
                 lastTurnQuotaRejectedBeforeExecution = CodexTurnRejection.rejectedBeforeExecution(turn: turn, evidence: work)
-                lastTurnHookRun = CodexTurnRejection.hookRan(turn: turn, evidence: work)
+                lastTurnTaskHookRun = CodexTurnRejection.taskHookRan(turn: turn, evidence: work)
                 lastTurnRetryAfter = (turn["error"] as? [String: Any]).flatMap(CodexTurnRejection.retryAfter(error:))
             }
             if let blocker = codexTurnBlocker(turn, approvalRejected: rejectedApprovalTurns.remove(turnID) != nil) {
@@ -10047,9 +10048,11 @@ private func execute(
                 writerEvidence: appServer.lastTurnQuotaRejectedBeforeExecution, permissionProfile: ticket.permissionProfile)
             // Part W: the same evidence in either scope, read by the RCC
             // adapter only (a write also needs the host's attestation), and
-            // (fix round 2, G6) no hook of the owner's ran in the turn.
+            // (fix round 2, G6; round 3, S5-D9) no hook of the owner's ran in
+            // the turn before the refusal other than session setup
+            // (sessionStart, userPromptSubmit), which every attempt repeats.
             rejection.providerRejectedBeforeWork = codexProviderRejectedBeforeWork(blocker: backendBlocker(error),
-                writerEvidence: appServer.lastTurnQuotaRejectedBeforeExecution && !appServer.lastTurnHookRun)
+                writerEvidence: appServer.lastTurnQuotaRejectedBeforeExecution && !appServer.lastTurnTaskHookRun)
             rejection.quotaRetryAfter = appServer.lastTurnRetryAfter
             rejection.causeDetail = appServer.lastTurnFailureDetail
             // The turn ended only when OS-1 owned its writer (this function's
@@ -10506,9 +10509,10 @@ private func execute(
                 preDispatchGovernanceReceipt: preDispatchGovernanceReceipt)
             rejection.quotaRejectedBeforeExecution = backendBlocker(error) == .quotaExhausted &&
                 stream.claudeQuotaRejectedBeforeExecution(sessionID: activeSessionID)
-            // Part W (fix round 2, G6): also no hook run the stream reported
-            // (SessionStart/Setup; other hooks are not reported without
-            // --include-hook-events, which OS-1 does not pass).
+            // Part W (fix round 2, G6; round 3, S5-D9): also no hook run the
+            // stream reported before the refusal other than session setup
+            // (SessionStart, Setup, UserPromptSubmit), which every attempt
+            // repeats (ExecutionStream.claudeTaskHookRunObserved).
             rejection.providerRejectedBeforeWork = backendBlocker(error) == .quotaExhausted &&
                 stream.claudeRejectedBeforeAnyWork(sessionID: activeSessionID)
             // The CLI already exited: this is its own result being parsed.
@@ -17387,16 +17391,35 @@ func selfTest() throws {
     let staleUsage = #""tokenUsage":{"total":{"totalTokens":904229078},"last":{"totalTokens":119644}}"#
     let grownUsage = #""tokenUsage":{"total":{"totalTokens":904234078},"last":{"totalTokens":5000}}"#
     let disconnect = #""willRetry":true,"error":{"message":"stream disconnected before completion","codexErrorInfo":{"responseStreamDisconnected":{"httpStatusCode":null}}}"#
-    for (label, extra, error, detail, baseline, rejected) in [
-        ("no work", [("error", #""willRetry":true,"error":"# + limit429)], limit429, detail429, nil as Int?, true),
-        ("streamed work", [("error", #""willRetry":true,"error":"# + limit429), ("item/agentMessage/delta", #""itemId":"a1","delta":"Sure""#)],
-            limit429, detail429, nil, false),
-        ("a mid-turn disconnect first", [("error", disconnect), ("error", #""willRetry":true,"error":"# + limit429)],
-            limit429, detail429, nil, false),
-        ("a stale usage replay on a resumed thread", [("thread/tokenUsage/updated", staleUsage)], usageLimited, usageDetail, 904_229_078, true),
-        ("usage that grew", [("thread/tokenUsage/updated", grownUsage)], usageLimited, usageDetail, 904_229_078, false),
-        ("usage without a baseline", [("thread/tokenUsage/updated", staleUsage)], usageLimited, usageDetail, nil, false),
-    ] as [(String, [(String, String)], String, String, Int?, Bool)] {
+    // Stage 5 fix round 3 (S5-D9): the owner's ~/.codex runs SessionStart and
+    // UserPromptSubmit command hooks in every turn; they are session setup and
+    // leave a write's refusal attested. Any other hook run before the refusal
+    // (here PreToolUse, or a setup event whose handler is a prompt) does not;
+    // one reported after the refusal (Stop) does not count. The read-only
+    // proof is unchanged either way.
+    func hookRun(_ id: String, _ event: String, handler: String = "command", done: Bool = false) -> String {
+        #""run":{"id":"\#(id)","eventName":"\#(event)","handlerType":"\#(handler)","executionMode":"sync","scope":"turn","sourcePath":"/private/fixture/.codex/config.toml","source":"user","displayOrder":0,"status":"\#(done ? "completed" : "running")","statusMessage":null,"startedAt":1763800000,"completedAt":\#(done ? "1763800001" : "null"),"durationMs":\#(done ? "1000" : "null"),"entries":[]}"#
+    }
+    let refusedRetry = ("error", #""willRetry":true,"error":"# + limit429)
+    let setupHooks = [("hook/started", hookRun("h1", "sessionStart")), ("hook/completed", hookRun("h1", "sessionStart", done: true)),
+        ("hook/started", hookRun("h2", "userPromptSubmit")), ("hook/completed", hookRun("h2", "userPromptSubmit", done: true))]
+    for (label, extra, error, detail, baseline, rejected, taskHook) in [
+        ("no work", [refusedRetry], limit429, detail429, nil as Int?, true, false),
+        ("streamed work", [refusedRetry, ("item/agentMessage/delta", #""itemId":"a1","delta":"Sure""#)],
+            limit429, detail429, nil, false, false),
+        ("a mid-turn disconnect first", [("error", disconnect), refusedRetry],
+            limit429, detail429, nil, false, false),
+        ("a stale usage replay on a resumed thread", [("thread/tokenUsage/updated", staleUsage)], usageLimited, usageDetail, 904_229_078, true, false),
+        ("usage that grew", [("thread/tokenUsage/updated", grownUsage)], usageLimited, usageDetail, 904_229_078, false, false),
+        ("usage without a baseline", [("thread/tokenUsage/updated", staleUsage)], usageLimited, usageDetail, nil, false, false),
+        ("the owner's session setup hooks before the refusal", setupHooks + [refusedRetry], limit429, detail429, nil, true, false),
+        ("a PreToolUse hook before the refusal", setupHooks + [("hook/started", hookRun("h3", "preToolUse")), refusedRetry],
+            limit429, detail429, nil, true, true),
+        ("a session hook with a prompt handler", [("hook/started", hookRun("h4", "sessionStart", handler: "prompt")), refusedRetry],
+            limit429, detail429, nil, true, true),
+        ("a Stop hook after the refusal", setupHooks + [refusedRetry, ("hook/started", hookRun("h5", "stop")),
+            ("hook/completed", hookRun("h5", "stop", done: true))], limit429, detail429, nil, true, false),
+    ] as [(String, [(String, String)], String, String, Int?, Bool, Bool)] {
         let limitedTurn = UUID().uuidString.lowercased()
         let limitedPeer = approvalFixture.appendingPathComponent("limited-\(UUID().uuidString).sh")
         let user = #"{"type":"userMessage","id":"u1","content":[]}"#
@@ -17416,6 +17439,7 @@ func selfTest() throws {
                 model: nil, effort: "max", permissionProfile: "read_only", deadline: Date().addingTimeInterval(8))
         } catch { limitedBlocker = backendBlocker(error) }
         guard limitedBlocker == .quotaExhausted, limitedServer.lastTurnQuotaRejectedBeforeExecution == rejected,
+              limitedServer.lastTurnTaskHookRun == taskHook,
               limitedServer.lastTurnFailureDetail == detail, limitedServer.lastTurnRetryAfter == nil else {
             throw OS1Error.message("Codex limit turn evidence over stdio is wrong (\(label))")
         }
@@ -22510,14 +22534,23 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         // finished candidate, whose staged copy is discarded unapplied or whose
         // execution workspace hashes as before, carries the host's attestation;
         // Core adds that no other writer's claim overlapped it. Anything less
-        // keeps the effects-uncertain report. Hooks (fix round 2, G6): writers
-        // run the owner's hooks. A hook run the provider reports leaves the
-        // attempt unattested: Claude's SessionStart and Setup hook events, and
-        // a Codex turn's hook/started, hook/completed or hookPrompt item. The
-        // pinned Claude CLIs report no other hook (UserPromptSubmit included)
-        // without --include-hook-events, which OS-1 does not pass, and the
-        // workspace hash covers neither ignored files nor .git beyond HEAD, so
-        // such a hook's effects there are not seen.
+        // keeps the effects-uncertain report. Hooks (fix round 2, G6; round
+        // 3, S5-D9): writers run the owner's hooks. Session setup runs
+        // (Claude SessionStart, Setup and UserPromptSubmit; a Codex turn's
+        // sessionStart and userPromptSubmit command hooks) do not stop the
+        // attestation: every new attempt runs them again, so they are not the
+        // task's work, and every OS-1 Claude home and ~/.codex configures
+        // SessionStart hooks (without this, no write refusal would ever be
+        // attested in the owner's setup). Any other hook run the provider
+        // reports before the refusal leaves the attempt unattested: a Claude
+        // hook event outside that set, a Codex turn's other hook/started or
+        // hook/completed (or a non-command handler), or a hookPrompt item no
+        // quiet run explains. What is reported: both pinned Claude CLIs always
+        // report SessionStart and Setup; 2.1.325 reports UserPromptSubmit
+        // only with CLAUDE_CODE_EMIT_USER_PROMPT_SUBMIT_HOOK_EVENTS; every
+        // other event only with --include-hook-events, which OS-1 does not
+        // pass. A hook's effects in the workspace are the hashes' to see;
+        // they cover neither ignored files nor .git beyond HEAD.
         // The proof that the refusal came before any work, in either scope
         // (`providerRejectedBeforeWork`: Codex's writer evidence too).
         var stagedDiscarded = false
