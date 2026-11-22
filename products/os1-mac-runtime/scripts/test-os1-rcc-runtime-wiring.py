@@ -691,11 +691,14 @@ check("input.now = Date()" in catalog_fn and
 TIERS = (ROOT / "Sources/OS1Context/ModelTiers.swift").read_text()
 BUILDER = (ROOT / "Sources/OS1Context/RCCNativeCatalogBuilder.swift").read_text()
 table = section(TIERS, "public static let table: [String: ModelTier] = [", "]")
+# Stage 6 (G6-T, 2026-11-22): gpt-6-sol and gpt-5.6-sol (workhorse) and gpt-5.6-luna (fast) passed the gate and carry
+# their lines' tiers; gpt-5.6-terra, every older gpt-5.x and the specialized Daybreak still have none.
 check('"gpt-6-astra": .frontier' in table and '"gpt-6.1-sol": .workhorse' in table and
       '"gpt-6-luna": .fast' in table and '"claude-fable-5-1": .frontier' in table and
       '"opus": .workhorse' in table and '"sonnet": .efficient' in table and
-      not re.search(r'"gpt-(?:6-sol|5[^"]*|daybreak[^"]*)"\s*:', table),
-      "tier table copies provider descriptions; previous-generation and specialized models have no tier")
+      '"gpt-6-sol": .workhorse' in table and '"gpt-5.6-sol": .workhorse' in table and '"gpt-5.6-luna": .fast' in table and
+      not re.search(r'"gpt-(?:5\.6-terra|5\.[0-5][^"]*|daybreak[^"]*)"\s*:', table),
+      "tier table copies provider descriptions; the legacy models tiered by G6-T only; other older and specialized models have no tier")
 # Stage 6 (S6-4, 2026-11-22): the pool reference is the routing-law reference (a frontier-tiered row naming
 # RoutingLaw.references, never the first frontier model in native order), in the reference count, the
 # reference_unavailable check, the catalog order and K11.
@@ -1420,8 +1423,10 @@ known_untiered = set(re.findall(r'"([^"]+)"', section(TIERS, "public static let 
 # so it is no longer pending; it stays known-untiered (named-only) until stage
 # 3b, as do the new signed models gpt-6.2-astra, gpt-6.2-sol, claude-fable-5-2
 # and claude-haiku-5-5.
-# Stage 6 (S6-1, 2026-11-22): + the Mythos guard (no consumer plan, no profile; known if a CLI lists it).
-check(len(known_untiered) == 17 and not (known_untiered & tier_names) and "gpt-6-sol" in known_untiered and
+# Stage 6 (S6-1, 2026-11-22): + the Mythos guard (no consumer plan, no profile; known if a CLI lists it); G6-T moved
+# gpt-6-sol, gpt-5.6-sol and gpt-5.6-luna to the tier table (gpt-5.6-terra stays known untiered).
+check(len(known_untiered) == 14 and not (known_untiered & tier_names) and "gpt-5.6-terra" in known_untiered and
+      not ({"gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-luna"} & known_untiered) and
       {"gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "claude-fable-5-2", "claude-haiku-5-5"} <= known_untiered and
       {"claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2"} <= known_untiered,
       "the known untiered set is explicit data, disjoint from the tier table (K14)")

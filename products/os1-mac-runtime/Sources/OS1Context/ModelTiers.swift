@@ -30,9 +30,9 @@ import Foundation
 ///   their evidence and switches the Codex reference: the automatic law never
 ///   picks them, and an owner request that names one binds it.
 /// - `gpt-6-luna`: "Fast and affordable model for easier tasks." (fast)
-/// - `gpt-6-sol` ("Previous generation workhorse"), every `gpt-5.x`/`gpt-5.6-*`
-///   model (older generations) and `gpt-daybreak-blue-latest` (a specialized
-///   cyber model, not a general tier) have NO tier.
+/// - Every `gpt-5.x` model before 5.6 (older generations), `gpt-5.6-terra`
+///   (below) and `gpt-daybreak-blue-latest` (a specialized cyber model, not a
+///   general tier) have NO tier.
 /// - Stage 6 (STAGE6-PLAN S6-1/S6-2, 2026-11-22): the Codex legacy models'
 ///   role words, models_cache (client 0.169.0, fetched 2026-11-22T16:16Z):
 ///   `gpt-6-sol` "Legacy model for coding and everyday work." (OpenAI's
@@ -49,6 +49,20 @@ import Foundation
 ///   re-evaluated at every evidence refresh. `gpt-daybreak-blue-latest` stays
 ///   known untiered (special-purpose: "Latest frontier agentic coding model for
 ///   broad defensive cybersecurity work.").
+///   G6-T (2026-11-22, stage6-20261122/impl-6a/a7): `gpt-6-sol` and
+///   `gpt-5.6-sol` (workhorse) and `gpt-5.6-luna` (fast) passed, alone and
+///   together: the owner gate PASS in all 8 regimes with its output byte-
+///   identical to the untiered baseline, no tripwire offender, no hand-label
+///   failure through them, 0/270 fixture and 0/3,700 corpus route changes, and
+///   TIER_ROUTES/GRADED_LISTS first rows unchanged except while their line's
+///   current model cannot dispatch (6.1 Sol, then 6 Sol; 6 Luna), when an empty
+///   entry now binds them (Codex priority keeps the current model first: 6.1
+///   Sol 5 < 6 Sol 7 < 5.6 Sol 9; 6 Luna 8 < 5.6 Luna 11). `gpt-5.6-terra`
+///   stays known untiered: as the only Codex efficient row it would make
+///   TIER_ROUTES.trivial's [efficient, low] bind it whenever 6 Luna cannot
+///   dispatch, where the descent now takes gpt-6.1-sol@low, which costs no
+///   more in any price column (output $10 vs $12 per 1M) and is the current
+///   workhorse: re-evaluated once gpt-6.1-terra is tiered (stage 3b).
 ///
 /// Claude, the CLI `initialize` model inventory (value, resolved ID and family
 /// alias of one native row share its tier):
@@ -95,6 +109,8 @@ public enum ModelTiers {
         "gpt-6-astra": .frontier,
         "gpt-6.1-sol": .workhorse,
         "gpt-6-luna": .fast,
+        // stage 6 (G6-T, 2026-11-22): legacy models at their line's tier (see the type comment)
+        "gpt-6-sol": .workhorse, "gpt-5.6-sol": .workhorse, "gpt-5.6-luna": .fast,
         "claude-fable-5-1": .frontier, "fable": .frontier,
         "claude-opus-5-5": .workhorse, "opus": .workhorse,
         "claude-sonnet-5-5": .efficient, "sonnet": .efficient,
@@ -102,9 +118,9 @@ public enum ModelTiers {
     ]
 
     /// Signed models the provider describes WITHOUT a general tier (see the
-    /// type comment): every previous generation and the specialized cyber
-    /// model. Observed in Config/production.json execution profiles on
-    /// 2026-10-24. Disjoint from `table`; nothing here is tier-routed.
+    /// type comment): the previous generations not tiered by G6-T and the
+    /// specialized cyber model. Observed in Config/production.json execution
+    /// profiles on 2026-10-24. Disjoint from `table`; nothing here is tier-routed.
     /// `gpt-6.1-terra` (efficient by OpenAI's wording): the deployed route core
     /// authorizes its cx_61terra_* tuples (policy bundle v68, authorization
     /// smoke 8/8, 2026-11-17), so stage 3a (2026-11-17) took it out of
@@ -120,7 +136,8 @@ public enum ModelTiers {
     /// row, is never a reference, descent or escalation target of the law,
     /// and binds when the owner names its model.
     public static let knownUntiered: Set<String> = [
-        "gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini",
+        // stage 6 (G6-T, 2026-11-22): gpt-6-sol, gpt-5.6-sol and gpt-5.6-luna moved to `table`; gpt-5.6-terra stays
+        "gpt-5.6-terra", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini",
         "gpt-5.3-codex-spark", "gpt-daybreak-blue-latest",
         // efficient by OpenAI's wording; the route core authorizes its cx_61terra_* tuples (policy v68,
         // 2026-11-17), so it is offered as an untiered row and runs when named; its tier waits on stage 3b

@@ -1639,7 +1639,10 @@ test('Core: the law\'s route runs, its screen delivers it, and the ledger record
   // without its per-hypothesis tiers the record no longer fits the 8 KB
   // bound (it did before that evidence), so it keeps the decision only; the
   // small talk record below keeps its candidate list.
-  assert.equal(expected.law.candidates.length, 39);
+  // Stage 6 (G6-T, 2026-11-22): gpt-6-sol is tiered workhorse, so its six writer rows (low..ultra) are law candidates
+  // too (39 + 6 = 45); the route is the same (claude-opus-5-5@max), with or without its tier.
+  assert.equal(expected.law.candidates.length, 45);
+  assert.equal(expected.law.candidates.filter(([key]) => key.includes(':gpt-6-sol@')).length, 6);
   assert.ok(Buffer.byteLength(JSON.stringify(expected.law)) > 8192);
   assert.equal(record.law.candidates, null);
   assert.ok(record.law.candidates_digest.count > 0);
@@ -4028,7 +4031,9 @@ test('K-T11 256 candidates: bounded reason carries plan, usd, q and binding wind
   for(const token of ['law_rate_codex.promax_','law_usd_','law_q_','law_win_'])assert.ok(result.reason.includes(token),result.reason);
   assert.equal(result.reason.includes('law_kappa_provisional'),result.law.argmin_quota.provisional);
   assert.equal(c.candidates.length,256);
-  assert.equal(result.law.candidates.length,149, "stage-4 evaluates every eligible row, not a silent first-64 prefix");
+  // Stage 6 (G6-T, 2026-11-22): gpt-6-sol is tiered workhorse, so its 24 rows of the 256 are eligible too (149 + 24).
+  assert.equal(result.law.candidates.length,173, "stage-4 evaluates every eligible row, not a silent first-64 prefix");
+  assert.equal(result.law.candidates.filter(([key])=>key.includes(':gpt-6-sol@')).length,24);
 });
 test('K-T7 explicit named model remains runnable on an unpriced plan; Auto cannot bypass the unpriced gate',()=>{
   const q=question(3);

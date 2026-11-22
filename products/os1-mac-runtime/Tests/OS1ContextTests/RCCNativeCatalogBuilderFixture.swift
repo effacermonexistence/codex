@@ -577,8 +577,9 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         "claude/claude-opus-5-5/xhigh/read_only", "claude/claude-opus-5-5/xhigh/workspace_write",
         "claude/claude-opus-5-5/max/read_only", "claude/claude-opus-5-5/max/workspace_write",
         "claude/sonnet/medium/read_only", "claude/sonnet/medium/workspace_write",
-        // Codex models here have no tier (older generations): native priority
-        // (gpt-6-sol before gpt-5.6-luna), not action name, orders them.
+        // Codex models here are the legacy gpt-6-sol (workhorse) and gpt-5.6-luna
+        // (fast), tiered at their lines since stage 6 (G6-T, 2026-11-22): the tier,
+        // then native priority, not action name, orders them.
         "codex/gpt-6-sol/low/read_only", "codex/gpt-6-sol/low/workspace_write",
         "codex/gpt-6-sol/medium/read_only", "codex/gpt-6-sol/medium/workspace_write",
         "codex/gpt-6-sol/ultra/read_only", "codex/gpt-6-sol/ultra/workspace_write",
@@ -605,8 +606,9 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     try check(decoded.candidates.map(\.id) == base.candidates.map { $0["id"] as! String } && decoded.exclusions?.count == 2,
               "builder bytes decode through the strict contract with exclusions")
     // Build 378: the provider-stated tier of every tiered model offered; a
-    // model with no tier (gpt-6-sol, gpt-5.6-luna here) is left out.
-    try check(decoded.modelTiers == ["fable": "frontier", "claude-opus-5-5": "workhorse", "sonnet": "efficient"] &&
+    // model with no tier is left out (stage 6: gpt-6-sol and gpt-5.6-luna have their lines' tiers).
+    try check(decoded.modelTiers == ["fable": "frontier", "claude-opus-5-5": "workhorse", "sonnet": "efficient",
+                                     "gpt-6-sol": "workhorse", "gpt-5.6-luna": "fast"] &&
               base.modelTiers == decoded.modelTiers, "model_tiers names the tier of each tiered model offered")
     try check(decoded.routingIntent == nil && !String(decoding: data, as: UTF8.self).contains("routing_intent"),
               "a catalog without an explicit owner constraint carries no routing_intent")
@@ -615,17 +617,20 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     let observedTiers: [(String, ModelTier)] = [("gpt-6-astra", .frontier), ("gpt-6.1-sol", .workhorse),
         ("gpt-6-luna", .fast), ("claude-fable-5-1", .frontier), ("fable", .frontier), ("opus", .workhorse),
         ("claude-opus-5-5", .workhorse), ("sonnet", .efficient), ("claude-sonnet-5-5", .efficient), ("haiku", .fast),
-        ("claude-haiku-4-5-20251001", .fast)]
+        ("claude-haiku-4-5-20251001", .fast),
+        // stage 6 (G6-T, 2026-11-22): the legacy models that passed, at their lines' tiers
+        ("gpt-6-sol", .workhorse), ("gpt-5.6-sol", .workhorse), ("gpt-5.6-luna", .fast)]
     try check(observedTiers.allSatisfy { ModelTiers.tier(of: $0.0) == $0.1 } && ModelTiers.table.count == observedTiers.count,
               "every observed alias and resolved ID has its provider-stated tier, and nothing else is listed")
     // Owner order 2026-11-16: gpt-6.1-terra (efficient by OpenAI's wording) is held untiered, never
     // tier-routed; stage 3a (2026-11-17) keeps it untiered until stage 3b decides its tier.
-    try check(["gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.5", "gpt-5.4-mini", "gpt-5.3-codex-spark",
+    try check(["gpt-5.6-terra", "gpt-5.5", "gpt-5.4-mini", "gpt-5.3-codex-spark",
                "gpt-daybreak-blue-latest", "gpt-6.1-terra", "gpt-6-astra-mini", "claude-opus-5", "fable-6", "", "[1m]"]
                 .allSatisfy { ModelTiers.tier(of: $0) == nil } &&
               ModelTiers.tier(of: "claude-fable-5-1[1m]") == .frontier && ModelTiers.rank("fable") == 0 &&
               ModelTiers.rank("gpt-6.1-sol") == 1 && ModelTiers.rank("sonnet") == 2 && ModelTiers.rank("gpt-6-luna") == 3 &&
-              ModelTiers.rank("gpt-6-sol") == 4 && ModelTiers.rank("gpt-6.1-terra") == 4 &&
+              ModelTiers.rank("gpt-6-sol") == 1 && ModelTiers.rank("gpt-5.6-sol") == 1 && ModelTiers.rank("gpt-5.6-luna") == 3 &&
+              ModelTiers.rank("gpt-5.6-terra") == 4 && ModelTiers.rank("gpt-6.1-terra") == 4 &&
               ModelTiers.classification(of: "gpt-6.1-terra") == .knownUntiered,
               "older, specialized and unknown models have no tier; a native context suffix keeps its model's tier")
     var withoutTiers = decoded; withoutTiers.modelTiers = nil
@@ -791,8 +796,8 @@ func runRCCNativeCatalogBuilderFixtures() throws {
               tuples(referenceBase).first(where: { $0.hasPrefix("codex") }) == "codex/gpt-6-astra/medium/read_only" &&
               referenceBase.modelTiers == ["claude-fable-5-1": "frontier", "claude-opus-5-5": "workhorse",
                   "claude-sonnet-5-5": "efficient", "sonnet": "efficient", "gpt-6-astra": "frontier",
-                  "gpt-6.1-sol": "workhorse", "gpt-6-luna": "fast"],
-              "the frontier model leads each pool and the previous-generation sol has no tier: \(tuples(referenceBase))")
+                  "gpt-6.1-sol": "workhorse", "gpt-6-luna": "fast", "gpt-6-sol": "workhorse"],
+              "the frontier model leads each pool; the previous-generation sol has its line's tier (stage 6 G6-T): \(tuples(referenceBase))")
     try check(try routes(referenceBase) == ["anthropic_shared/claude-sonnet-5-5/low/route_tier>claude-fable-5-1",
         "anthropic_shared/claude-fable-5-1/max/route_reference"],
               "a certified descent takes the cheapest certified tier, every other node the frontier reference, never opus at max: \((try? routes(referenceBase)) ?? [])")
@@ -808,7 +813,7 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         try check(ModelTiers.classification(of: model) == .tiered(tier), "tiered model classified: \(model)")
     }
     try check(ModelTiers.classification(of: "claude-fable-5-1[1m]") == .tiered(.frontier), "native suffix keeps the tier")
-    for model in ModelTiers.knownUntiered.sorted() + ["gpt-6-sol[1m]"] {
+    for model in ModelTiers.knownUntiered.sorted() + ["gpt-5.6-terra[1m]"] {
         try check(ModelTiers.classification(of: model) == .knownUntiered && ModelTiers.tier(of: model) == nil,
                   "known untiered model has no tier: \(model)")
     }
@@ -816,9 +821,9 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         try check(ModelTiers.classification(of: model) == .unclassified && ModelTiers.tier(of: model) == nil,
                   "a model in neither table is unclassified: \(model)")
     }
-    try check(ModelTiers.knownUntiered.isDisjoint(with: ModelTiers.table.keys) && ModelTiers.knownUntiered.count == 17 &&
-              ModelTiers.table.count == 11,
-              "the known untiered set and the tier table are disjoint; the table is unchanged in size (2026-11-16: gpt-6.1-terra known untiered; stage 3a 2026-11-17: + gpt-6.2-astra, gpt-6.2-sol, claude-fable-5-2, claude-haiku-5-5; stage 6 2026-11-22: + the claude-mythos-5, -5-1, -5-2 guard)")
+    try check(ModelTiers.knownUntiered.isDisjoint(with: ModelTiers.table.keys) && ModelTiers.knownUntiered.count == 14 &&
+              ModelTiers.table.count == 14,
+              "the known untiered set and the tier table are disjoint (2026-11-16: gpt-6.1-terra known untiered; stage 3a 2026-11-17: + gpt-6.2-astra, gpt-6.2-sol, claude-fable-5-2, claude-haiku-5-5; stage 6 2026-11-22: + the claude-mythos-5, -5-1, -5-2 guard, and G6-T moved gpt-6-sol, gpt-5.6-sol and gpt-5.6-luna to the table)")
     func offering(_ base: B.Input, _ provider: String, _ model: String, _ efforts: [String], rank: Int) -> B.Input {
         var value = base
         for effort in efforts {
@@ -1101,10 +1106,24 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         if enabled { value.routingIntentPolicyVersion = C.RoutingIntentV2.version; value.enableRoutingIntentV2 = true }
         return value
     }
+    // G6-T (2026-11-22): gpt-6-sol, gpt-5.6-sol (workhorse) and gpt-5.6-luna (fast) are tiered; gpt-5.6-terra and Daybreak
+    // stay untiered. Every legacy row is offered at that classification, nothing is flagged, and Auto binds what it bound.
+    func classifiedOffer(_ output: B.Output, _ model: String) -> Bool {
+        offers(output, model) && output.modelTiers[model] == ModelTiers.tier(of: model)?.rawValue &&
+            !reasons(output).contains { $0.contains("unclassified_model") || $0.contains("model_unavailable") }
+    }
+    try check(["gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-luna"].allSatisfy { ModelTiers.tier(of: $0) != nil } &&
+              ModelTiers.tier(of: "gpt-5.6-terra") == nil && ModelTiers.tier(of: "gpt-daybreak-blue-latest") == nil,
+              "G6-T: the three legacy models that passed are tiered; gpt-5.6-terra and Daybreak are not")
     let legacyAuto = try B.build(legacyInput("Explain the login function", v2: false))
-    try check(legacyCodex.allSatisfy { untieredOffer(legacyAuto, $0) } && untieredOffer(legacyAuto, "gpt-daybreak-blue-latest") &&
+    try check(legacyCodex.allSatisfy { classifiedOffer(legacyAuto, $0) } && untieredOffer(legacyAuto, "gpt-daybreak-blue-latest") &&
               (try routes(legacyAuto)) == baseRoutes,
-              "S6-3: an Auto catalog offers every legacy row untiered and binds what it bound without them")
+              "S6-3: an Auto catalog offers every legacy row at its classification and binds what it bound without them")
+    let legacyCodexOrder = legacyAuto.candidates.filter { $0["quota_pool"] as? String == "openai_codex" }.map { $0["model"] as! String }
+    try check(Array(NSOrderedSet(array: legacyCodexOrder)) as? [String] == ["gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-5.6-sol",
+                                                                            "gpt-6-luna", "gpt-5.6-luna", "gpt-6.2-sol", "gpt-6.2-astra",
+                                                                            "gpt-6.1-terra", "gpt-5.6-terra", "gpt-daybreak-blue-latest"],
+              "G6-T: within a tier the current model leads its legacy sibling; untiered rows follow: \(Array(NSOrderedSet(array: legacyCodexOrder)))")
     // The legacy reading (persisted tasks) reads fewer family phrases than v2 ("솔 써줘", "sol로 돌려" and
     // "luna로 설명해줘" name no family there, unchanged since d01fffc4): such a request is Auto in that reading,
     // which offers the legacy rows untiered as above; every phrase it does read as a family word gets the filter.
@@ -1116,7 +1135,7 @@ func runRCCNativeCatalogBuilderFixtures() throws {
             let offered = out.candidates.compactMap { $0["model"] as? String }
             let reading = enabled ? out.intentV2?.modelFamily : RoutingIntent.parse(request).modelFamily
             if !enabled, reading == nil {
-                try check(legacyCodex.allSatisfy { untieredOffer(out, $0) } && (try routes(out)) == (try routes(B.build(lineupInput(request)))),
+                try check(legacyCodex.allSatisfy { classifiedOffer(out, $0) } && (try routes(out)) == (try routes(B.build(lineupInput(request)))),
                           "S6-3: \"\(request)\" names no family in the legacy reading, so it is Auto there: \(Set(offered).sorted())")
                 continue
             }
