@@ -283,6 +283,10 @@
       ]
     }
   },
+  "price_aliases": {
+    "gpt-daybreak-blue-latest": "gpt-5.6-sol"
+  },
+  "price_aliases_source": "Stage 6 (STAGE6-PLAN S6-6b, lead decisions 2026-11-22): a price alias prices a model at another model's list row because the provider prices it so and lists no row of its own; the alias never has a row of its own and its target always has one (compileQuota, snapshotQuota and Swift ModelPriceTable.priceAliases check it). gpt-daybreak-blue-latest is not on the API pricing page (developers.openai.com/api/docs/pricing, read 2026-11-22 17:03Z and 17:04Z); the Codex pricing page (learn.chatgpt.com/docs/pricing.md, read the same times) says \"Daybreak Blue uses GPT-5.6 Sol credit rates\" (100/10/500 credits per 1M tokens, equal to GPT-5.6 Sol's row), and the API alias page (developers.openai.com/api/docs/models/gpt-daybreak-blue-latest.md) says \"Status: Deprecated\" and \"Default snapshot: `gpt-5.6-sol`\"",
   "plan_keys": {
     "claude:max:default_claude_max_20x": {
       "allowance": "included",

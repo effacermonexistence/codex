@@ -78,7 +78,9 @@ private func modelPriceRefreshChecks() async throws -> Int {
     try check(fixtures.count == 4, "four excerpts are recorded")
     // Stage 3a (2026-11-17): excerpts re-cut from the pages read that day (the compiled table gained
     // gpt-6.2-astra, gpt-6.2-sol and claude-fable-5-2); SOURCES.json keeps the 2026-10-27 record.
-    let openAIPage = fixtures["openai-pricing.20261117.excerpt.html"]!, openAIMarkdown = fixtures["openai-pricing.20261117.excerpt.md"]!
+    // Stage 6a (2026-11-22): the OpenAI excerpts re-cut from the pages read that day (the compiled table
+    // gained gpt-5.6-sol, gpt-5.6-terra and gpt-5.6-luna); SOURCES.json keeps the 2026-11-17 record.
+    let openAIPage = fixtures["openai-pricing.20261122.excerpt.html"]!, openAIMarkdown = fixtures["openai-pricing.20261122.excerpt.md"]!
     let claudePage = fixtures["claude-pricing.20261117.excerpt.html"]!, claudeMarkdown = fixtures["claude-pricing.20261117.excerpt.md"]!
 
     let compiled = ModelPriceTable.compiled
@@ -90,7 +92,7 @@ private func modelPriceRefreshChecks() async throws -> Int {
     let claudeNames = ["claude-fable-5-2": "Claude Fable 5.2", "claude-fable-5-1": "Claude Fable 5.1", "claude-opus-5-5": "Claude Opus 5.5",
                        "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5",
                        "claude-haiku-4-5-20251001": "Claude Haiku 4.5"]
-    try check(openAIModels.count == 7 && claudeNames.count == 6 && compiled.models.count == 13, "thirteen compiled models")
+    try check(openAIModels.count == 10 && claudeNames.count == 6 && compiled.models.count == 16, "sixteen compiled models")
 
     // Parsers, each read on its own.
     let fromOpenAIPage = ModelPriceRefresh.parseOpenAIPage(openAIPage)
@@ -99,6 +101,11 @@ private func modelPriceRefreshChecks() async throws -> Int {
     try check(fromOpenAIPage.rows["gpt-6-astra"]?.input == 10, "OpenAI page: the standard tier, never batch ($5)")
     try check(fromOpenAIPage.rows["gpt-6.2-astra"]?.input == 8 && fromOpenAIPage.rows["gpt-6.2-astra"]?.cachedInput == 0.4,
               "OpenAI page: the GPT-6.2 Astra standard row ($8, cached $0.40), never batch ($4)")
+    try check(fromOpenAIPage.rows["gpt-5.6-sol"] == .init(input: 4, cachedInput: 0.4, cacheWrite: 5, output: 20) &&
+              fromOpenAIPage.rows["gpt-5.6-terra"]?.output == 12 && fromOpenAIPage.rows["gpt-5.6-luna"]?.cacheWrite == 0.25,
+              "OpenAI page: the GPT-5.6 standard rows ($4/$0.40/$5/$20; Terra $12 output; Luna $0.25 30m write), never batch")
+    try check(fromOpenAIPage.rows["gpt-daybreak-blue-latest"] == nil && compiled.models["gpt-daybreak-blue-latest"] == nil,
+              "OpenAI page: Daybreak has no row (a price alias of gpt-5.6-sol, ModelPriceTable.priceAliases)")
     // The 2026-11-17 page has one standard-tier island (model groups moved to another table); a
     // second standard island repeating a row at equal prices still reads as one row.
     let standardIsland = String(decoding: openAIPage, as: UTF8.self).components(separatedBy: "\n").first ?? ""
@@ -180,8 +187,9 @@ private func modelPriceRefreshChecks() async throws -> Int {
     try check((try? ModelPriceTable.decode(written))?.models == compiled.models, "the written table decodes strictly")
     let day = String(decoding: written, as: UTF8.self).components(separatedBy: "\"retrieved_on\":\"").dropFirst().first?.prefix(10) ?? ""
     try check(Data(String(decoding: written, as: UTF8.self)
-        .replacingOccurrences(of: "\"retrieved_on\":\"\(day)\"", with: "\"retrieved_on\":\"2026-10-27\"").utf8) == ModelPriceTable.compiledBytes,
-        "unchanged prices reproduce the compiled bytes except the date")
+        .replacingOccurrences(of: "\"retrieved_on\":\"\(day)\"", with: "\"retrieved_on\":\"\(compiled.retrievedOn)\"").utf8) == ModelPriceTable.compiledBytes &&
+        compiled.retrievedOn == "2026-11-22", "unchanged prices reproduce the compiled bytes except the date")
+    try check(first.receipt.keptRows == nil, "every legacy row was read: nothing kept")
     try check(mode(tableURL) == 0o600 && mode(receiptURL) == 0o600 && mode(tableURL.deletingLastPathComponent()) == 0o700,
               "table and receipt are 0600 in a 0700 directory")
     try check((try files.contentsOfDirectory(atPath: tableURL.deletingLastPathComponent().path)).sorted()
@@ -264,9 +272,10 @@ private func modelPriceRefreshChecks() async throws -> Int {
         try check(!files.fileExists(atPath: ModelPriceTable.refreshedPath(home: fresh).path), "\(name): no table is written")
         try check(ModelPriceRefresh.lastReceipt(home: fresh)?.refusals == report.receipt.refusals, "\(name): the receipt records it")
     }
+    // Stage 6a: gpt-6-sol is a legacy row (S6-6e, below); a current model missing from one read still refuses.
     try await refusedFresh(pages(openAIPage, try replaced(openAIMarkdown,
-        "| gpt-6-sol | $2.00 | $10.00 | $0.20 | $2.50 | $5.00 | $4.00 | $15.00 | $0.40 | $5.00 | $10.00 |\n", ""), claudePage, claudeMarkdown),
-        "missing_model", "gpt-6-sol", "a model missing from one read")
+        "| gpt-6.1-sol | $2.00 | $10.00 | $0.10 | $2.50 | $5.00 | $4.00 | $15.00 | $0.20 | $5.00 | $10.00 |\n", ""), claudePage, claudeMarkdown),
+        "missing_model", "gpt-6.1-sol", "a current model missing from one read")
     try await refusedFresh(pages(openAIPage, openAIMarkdown, try replaced(claudePage, ">Claude Haiku 4.5</a>", ">Claude Haiku 4.6</a>"), claudeMarkdown),
         "missing_model", "claude-haiku-4-5-20251001", "a renamed Anthropic model")
     try await refusedFresh(pages(openAIPage, try replaced(openAIMarkdown, astraMarkdown, "| gpt-6-astra | $10.00 | $55.00 |"), claudePage, claudeMarkdown),
@@ -291,6 +300,59 @@ private func modelPriceRefreshChecks() async throws -> Int {
     let failedRead = await ModelPriceRefresh.run(home: failedHome, now: now, dryRun: true, transport: transport(serverError))
     try check(failedRead.receipt.sources[3].httpStatus == 500 && failedRead.receipt.sources[3].failure == "HTTP 500",
               "the receipt keeps the failing source's status")
+
+    // 5b. Stage 6 (S6-6e, lead decision 2026-11-22): a legacy row a read does not list keeps its last
+    //     validated price and the receipt records legacy_row_missing; the refresh is not refused for it.
+    try check(ModelPriceRefresh.legacyRows == ["gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"] &&
+              ModelPriceRefresh.legacyRows.allSatisfy { compiled.models[$0]?.provider == "openai" },
+              "S6-6e: the legacy set is the four Codex legacy rows, all compiled")
+    let lunaIsland = "[1,[[0,&quot;gpt-5.6-luna&quot;],[0,0.2],[0,0.02],[0,0.25],[0,1.2]]],"
+    let lunaRow = "| gpt-5.6-luna | $0.20 | $1.20 | $0.02 | $0.25 | $0.50 | $0.40 | $1.80 | $0.04 | $0.50 | $1.00 |\n"
+    let noLunaPage = try replaced(openAIPage, lunaIsland, ""), noLunaMarkdown = try replaced(openAIMarkdown, lunaRow, "")
+    for (label, page, markdown, missingReads) in [("both reads", noLunaPage, noLunaMarkdown, "page, markdown"),
+                                                   ("the markdown read only", openAIPage, noLunaMarkdown, "markdown")] {
+        let retired = try temporaryHome(); homes.append(retired)
+        let report = await ModelPriceRefresh.run(home: retired, now: now, dryRun: false,
+                                                 transport: transport(pages(page, markdown, claudePage, claudeMarkdown)))
+        let kept = report.receipt.keptRows ?? []
+        try check(report.receipt.outcome == "written" && report.receipt.refusals.isEmpty && report.table?.models == compiled.models &&
+                  kept.count == 1 && kept[0].code == "legacy_row_missing" && kept[0].model == "gpt-5.6-luna" &&
+                  kept[0].detail.hasPrefix("\(missingReads): gpt-5.6-luna is not on the page; the last validated price is kept"),
+                  "S6-6e: gpt-5.6-luna missing from \(label) is kept at its last validated price, not refused: \(codes(report)) \(kept)")
+        try check(ModelPriceRefresh.lastReceipt(home: retired)?.keptRows == report.receipt.keptRows,
+                  "S6-6e: the receipt on disk records the kept row (\(label))")
+    }
+    // The last validated price is the table in use (a refreshed one), never the compiled row behind it.
+    let movedLunaHome = try temporaryHome(); homes.append(movedLunaHome)
+    let doubled = await ModelPriceRefresh.run(home: movedLunaHome, now: now, dryRun: false, transport: transport(pages(
+        try replaced(openAIPage, lunaIsland, "[1,[[0,&quot;gpt-5.6-luna&quot;],[0,0.2],[0,0.02],[0,0.25],[0,2.4]]],"),
+        try replaced(openAIMarkdown, lunaRow, "| gpt-5.6-luna | $0.20 | $2.40 | $0.02 | $0.25 | $0.50 | $0.40 | $1.80 | $0.04 | $0.50 | $1.00 |\n"),
+        claudePage, claudeMarkdown)))
+    let afterRetired = await ModelPriceRefresh.run(home: movedLunaHome, now: now, dryRun: false,
+                                                   transport: transport(pages(noLunaPage, noLunaMarkdown, claudePage, claudeMarkdown)))
+    try check(doubled.receipt.outcome == "written" && afterRetired.receipt.outcome == "written" &&
+              afterRetired.receipt.reference == "refreshed" && afterRetired.table?.models["gpt-5.6-luna"]?.output == 2.4 &&
+              afterRetired.receipt.changedRows.isEmpty && afterRetired.receipt.keptRows?.map(\.model) == ["gpt-5.6-luna"],
+              "S6-6e: a missing legacy row keeps the refreshed table's price ($2.40), not the compiled $1.20")
+    // The tolerance is for a legacy row that is absent, nothing else.
+    let lunaMarkdownRow = String(lunaRow.dropLast())
+    try await refusedFresh(pages(openAIPage, try replaced(openAIMarkdown, lunaRow,
+        lunaRow + "| gpt-5.6-luna | $0.30 | $1.20 | $0.02 | $0.25 | $0.50 | $0.40 | $1.80 | $0.04 | $0.50 | $1.00 |\n"), claudePage, claudeMarkdown),
+        "ambiguous_rows", "gpt-5.6-luna", "S6-6e: two conflicting rows of a legacy model still refuse")
+    try await refusedFresh(pages(noLunaPage, try replaced(noLunaMarkdown,
+        "| gpt-6.1-terra | $1.00 | $5.00 | $0.05 | $1.25 | $2.50 | $2.00 | $7.50 | $0.10 | $2.50 | $5.00 |\n", ""), claudePage, claudeMarkdown),
+        "missing_model", "gpt-6.1-terra", "S6-6e: a current model missing beside a retired legacy row still refuses")
+    try await refusedFresh(pages(openAIPage, try replaced(openAIMarkdown, lunaMarkdownRow,
+        "| gpt-5.6-luna | $0.20 | - | $0.02 | $0.25 | $0.50 | $0.40 | $1.80 | $0.04 | $0.50 | $1.00 |"), claudePage, claudeMarkdown),
+        "incomplete_row", "gpt-5.6-luna", "S6-6e: a legacy row read without a price is incomplete and still refuses")
+    // A receipt written before stage 6 (no kept_rows) still decodes.
+    let olderReceiptHome = try temporaryHome(); homes.append(olderReceiptHome)
+    var olderReceipt = try JSONSerialization.jsonObject(with: try ModelPriceRefresh.encodeReceipt(first.receipt)) as! [String: Any]
+    olderReceipt.removeValue(forKey: "kept_rows")
+    try files.createDirectory(at: ModelPriceRefresh.receiptPath(home: olderReceiptHome).deletingLastPathComponent(), withIntermediateDirectories: true)
+    try JSONSerialization.data(withJSONObject: olderReceipt).write(to: ModelPriceRefresh.receiptPath(home: olderReceiptHome))
+    try check(ModelPriceRefresh.lastReceipt(home: olderReceiptHome)?.keptRows == nil &&
+              ModelPriceRefresh.lastReceipt(home: olderReceiptHome)?.outcome == "written", "S6-6e: an older receipt without kept_rows decodes")
 
     // 6. A dry run validates and writes nothing.
     let dry = try temporaryHome(); homes.append(dry)

@@ -83,8 +83,14 @@ export const INPUTS = Object.freeze({
   // price-performance/tiers-20261116 (R5: tau from first-party rows only).
   // Release 3b held-reference (LEAD-DECISION-3B): the stage-3 evidence refresh,
   // references held, pricing and tau inputs frozen (routing-law-evidence-20261117.json frozen_inputs).
-  evidence: 'scripts/routing-law-evidence-20261117.json',
-  quota: 'scripts/routing-law-quota-20261117-fix1.json',
+  // Stage 6a (STAGE6-PLAN S6-7, 2026-11-22): the legacy evidence re-read live
+  // (R1) into capability-evidence-20261122.json through tiers-20261122, the
+  // same frozen fields (routing-law-evidence-frozen-20261122.json).
+  evidence: 'scripts/routing-law-evidence-20261122.json',
+  // Stage 6 (STAGE6-PLAN section 4.3): the 2026-10-29 quota build with every
+  // proxy-priced Codex legacy turn re-priced at its own list row (Daybreak at
+  // its price alias's), every other cell as in 20261117-fix1.
+  quota: 'scripts/routing-law-quota-20261122.json',
   kappa: 'scripts/routing-law-kappa-20261117.json',
   // Round 3 of the 448 review: schema 4 (the structural screen counts beside
   // the judged outcomes, Core lawScreenOutcome).
@@ -329,16 +335,72 @@ export function frozenInputsCheck(root = ROOT, evidencePath = INPUTS.evidence) {
   } catch (error) { return {ok: false, detail: String(error.message ?? error)}; }
 }
 
+/** Stage 6 (STAGE6-PLAN S6-6b): a model's list price row: its own, else its
+ * price alias's target row (policy `price_aliases`), else undefined. */
+export function priceRow(models, policy, model) {
+  const aliases = policy?.price_aliases ?? {};
+  return Object.hasOwn(aliases, model) ? models?.[aliases[model]] : models?.[model];
+}
+/** The policy's price aliases are sound against a price table's rows: a plain
+ * map of model -> target, the alias has no row of its own, the target has one
+ * and is no alias itself, and both are grouped in the same pool. */
+export function checkPriceAliases(models, policy) {
+  const aliases = policy?.price_aliases;
+  if (aliases === undefined) return;
+  if (aliases === null || typeof aliases !== 'object' || Array.isArray(aliases)) throw new Error('bad price_aliases');
+  const poolOfModel = model => Object.entries(policy.model_groups ?? {})
+    .find(([, groups]) => Object.values(groups).some(list => list.includes(model)))?.[0] ?? null;
+  for (const [alias, target] of Object.entries(aliases)) {
+    if (typeof target !== 'string' || !target || target === alias) throw new Error('bad price alias ' + alias);
+    if (Object.hasOwn(models ?? {}, alias)) throw new Error('price alias has a row of its own: ' + alias);
+    if (!Object.hasOwn(models ?? {}, target)) throw new Error('price alias target has no row: ' + alias + ' -> ' + target);
+    if (Object.hasOwn(aliases, target)) throw new Error('price alias of an alias: ' + alias + ' -> ' + target);
+    if (poolOfModel(alias) === null || poolOfModel(alias) !== poolOfModel(target))
+      throw new Error('price alias and target are not grouped in one pool: ' + alias + ' -> ' + target);
+  }
+}
+/** Stage 6 (STAGE6-PLAN section 4.3, S6-6a/b): a Codex turn the 2026-10-29
+ * quota build priced at a named sibling's row (`price_basis` 'proxy:<sibling>')
+ * re-priced at its model's own list row, or its price alias's target, when the
+ * table has one; else null. The build's own formula on the turn's own token
+ * columns (price-performance/quota/scripts/analyze_codex.py cost_of: uncached x
+ * input + cached x cached_input + cache_write x cache_write + output x output,
+ * per 1M), and its pool % by the build's own conversion (build.py: pct = cost x
+ * k(model), k a 4-decimal coefficient recovered exactly from the row and proved
+ * bit-exact before use). A Claude turn is never re-priced here: its cost sums
+ * every call of the turn at that call's own model with the 5-minute/1-hour
+ * cache-write split, and claude_turns.csv keeps neither. */
+function repriceCodexTurn(r, models, policy) {
+  const was = r.price_basis ?? '';
+  if (!was.startsWith('proxy:')) return null;
+  const price = priceRow(models, policy, r.model);
+  if (!price) return null;
+  const cost = number(r.cost), pct = number(r.pro_weekly_pct);
+  const tokens = ['uncached', 'cached', 'cache_write', 'output'].map(field => number(r[field]));
+  if (cost === null || pct === null || !(cost > 0) || tokens.some(value => value === null || !(value >= 0)))
+    throw new Error('proxy-priced Codex turn without its token columns: ' + r.model + ' ' + (r.turn_hash ?? ''));
+  const k = Math.round(pct / cost * 1e4) / 1e4;
+  if (cost * k !== pct) throw new Error('proxy-priced Codex turn: pct is not cost x a 4-decimal k: ' + r.model + ' ' + (r.turn_hash ?? ''));
+  const [uncached, cached, cacheWrite, output] = tokens;
+  const repriced = (uncached * price.input + cached * price.cached_input + cacheWrite * price.cache_write + output * price.output) / 1e6;
+  const alias = Object.hasOwn(policy?.price_aliases ?? {}, r.model) ? policy.price_aliases[r.model] : null;
+  return {cost: repriced, pct: repriced * k,
+    basis: `repriced:${alias ? 'alias ' + alias : r.model} (was ${was})`};
+}
+
 export function snapshotQuota(quotaDir, pricesBytes = readFileSync(join(ROOT, INPUTS.prices)),
                               policy = JSON.parse(readFileSync(join(ROOT, INPUTS.policy), 'utf8'))) {
-  const prices = JSON.parse(pricesBytes.toString('utf8')).models;
+  const priceModels = JSON.parse(pricesBytes.toString('utf8')).models;
+  checkPriceAliases(priceModels, policy);
+  // Stage 6 (S6-6b): every price lookup resolves price aliases.
+  const priceOf = model => priceRow(priceModels, policy, model);
   // Schema 2 (review of 447): each turn's measured pool % per list-price
   // dollar of its own counted tokens (its premium: conversion, reasoning or
   // thinking the token columns omit, cache writes), so a cell's measured price
   // can be restated on the common anchor (compileQuota) without a ratio of
   // medians (a skewed cell's medians do not add).
   const premiumOf = (model, row) => {
-    const price = prices[model];
+    const price = priceOf(model);
     if (!price) return null;
     const dollars = (row.uncached * price.input + row.cached * price.cached_input + (row.out ?? 0) * price.output) / 1e6;
     return dollars > 0 ? row.cost / dollars : null;
@@ -361,8 +423,12 @@ export function snapshotQuota(quotaDir, pricesBytes = readFileSync(join(ROOT, IN
     const shape = shapeOf(calls), effort = r.effort === '' ? 'none' : r.effort;
     const row = {pct, out: number(r.output), cost: number(r.cost_total),
       uncached: (number(r.input) ?? 0) + (number(r.cache_write) ?? 0), cached: number(r.cache_read) ?? 0};
+    // Stage 6 (STAGE6-PLAN section 4.3): a proxy-priced Claude turn is kept as
+    // built (not re-derivable from this CSV, repriceCodexTurn) and its cell
+    // records the proxy basis; compileQuota never prices a row from it.
+    if ((r.basis ?? '').startsWith('proxy:')) row.priceBasis = r.basis;
     row.premium = premiumOf(r.model, row);
-    const price = prices[r.model];
+    const price = priceOf(r.model);
     const counted = price ? (row.uncached * price.input + row.cached * price.cached_input + (row.out ?? 0) * price.output) / 1e6 : 0;
     row.legacyPremium = counted > 0 ? row.pct / counted : null;
     add(groups, JSON.stringify([source, 'anthropic', r.model, effort, shape]), row);
@@ -375,8 +441,13 @@ export function snapshotQuota(quotaDir, pricesBytes = readFileSync(join(ROOT, IN
     if (!source || calls === null || pct === null) continue;
     const shape = shapeOf(calls);
     const row = {pct, out: number(r.output), cost: number(r.cost), uncached: number(r.uncached) ?? 0, cached: number(r.cached) ?? 0};
+    // Stage 6 (STAGE6-PLAN section 4.3): a proxy-priced turn at its own list
+    // row when the table has one (repriceCodexTurn); else it keeps its proxy basis.
+    const repriced = repriceCodexTurn(r, priceModels, policy);
+    if (repriced) { row.cost = repriced.cost; row.pct = repriced.pct; row.priceBasis = repriced.basis; }
+    else if ((r.price_basis ?? '').startsWith('proxy:')) row.priceBasis = r.price_basis;
     row.premium = premiumOf(r.model, row);
-    const price = prices[r.model];
+    const price = priceOf(r.model);
     const counted = price ? (row.uncached * price.input + row.cached * price.cached_input + (row.out ?? 0) * price.output) / 1e6 : 0;
     row.legacyPremium = counted > 0 ? row.pct / counted : null;
     add(groups, JSON.stringify([source, 'openai', r.model, r.effort, shape]), row);
@@ -388,10 +459,14 @@ export function snapshotQuota(quotaDir, pricesBytes = readFileSync(join(ROOT, IN
     // Historical unpriced models stay in the evidence snapshot, but no group
     // means no identity conversion. Never invent a group from a name regex.
     const grouped = Object.values(policy.model_groups?.[pool] ?? {}).some(models => models.includes(model));
-    const c = grouped || prices[model] ? legacyKappa(policy, pool, model) : null;
+    const c = grouped || priceOf(model) ? legacyKappa(policy, pool, model) : null;
     const premium = median(rows.map(r => r.legacyPremium).filter(v => v !== null));
     const cost = round(median(rows.map(r => r.cost)));
     const costPremium = round(median(rows.map(r => r.premium).filter(v => v !== null)), 12);
+    // Stage 6: a re-priced or proxy-priced cell records its price basis (one
+    // per cell: the build priced every turn of a model alike); others carry none.
+    const bases = [...new Set(rows.map(r => r.priceBasis ?? null))];
+    if (bases.length !== 1) throw new Error('mixed price bases in one quota cell: ' + key);
     return {source, provider, model, effort, shape, n: rows.length, pct_median: round(median(rows.map(r => r.pct))),
       output_median: median(rows.map(r => r.out)), cost_median: cost,
       // Schema 2 (review of 447): the cell's own context and its turns' median
@@ -403,7 +478,8 @@ export function snapshotQuota(quotaDir, pricesBytes = readFileSync(join(ROOT, IN
       // reads cost_* directly; q/k is diagnostic only and cannot set a USD cell.
       identity_cost_premium_median: costPremium, identity_cost_median: cost,
       legacy_projection_cost_premium_median: c !== null && premium !== null ? round(premium, 6) / c : null,
-      legacy_projection_cost_median: c !== null ? round(median(rows.map(r => r.pct))) / c : null};
+      legacy_projection_cost_median: c !== null ? round(median(rows.map(r => r.pct))) / c : null,
+      ...(bases[0] !== null ? {price_basis: bases[0]} : {})};
   }).filter(cell => cell.shape !== 'mid').sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1);
   const context = [...contexts].map(([key, rows]) => {
     const [source, provider, shape] = JSON.parse(key);
@@ -1307,6 +1383,14 @@ function effortMultiplier(evidence, policy, pool, provider, model, from, to) {
  * build 447's pricing (ANCHORED below). */
 export function compileQuota(quota, evidence, policy, prices, profiles) {
   if (quota.schema !== 3) throw new Error('quota snapshot schema 3 (per-cell context) required');
+  // Stage 6 (S6-6b): a model is priced at its own row or its price alias's
+  // target (policy price_aliases); the aliases are checked against the table.
+  checkPriceAliases(prices.models, policy);
+  const priceOf = model => priceRow(prices.models, policy, model);
+  // Stage 6 (STAGE6-PLAN section 4.3): a quota cell the 2026-10-29 build
+  // priced at a sibling's row (snapshot price_basis 'proxy:...') never prices
+  // a row: its dollars are not this model's. Its tokens (output) stay usable.
+  const proxyPriced = cell => typeof cell?.price_basis === 'string' && cell.price_basis.startsWith('proxy:');
   const out = {};
   const providers = {anthropic: 'anthropic_shared', openai: 'openai_codex'};
   const surfacesOf = {anthropic: ['claude', 'claude-chat'], openai: ['codex']};
@@ -1360,9 +1444,13 @@ export function compileQuota(quota, evidence, policy, prices, profiles) {
     calibration[provider] = {};
     for (const shape of SHAPES) {
       const ratios = quota.cells.filter(c => c.source === 'os1' && c.provider === provider && c.shape === shape &&
-        c.n >= policy.measured_min_n && prices.models[c.model] && c.cost_median > 0)
+        c.n >= policy.measured_min_n && priceOf(c.model) && c.cost_median > 0)
+        .map(c => {
+          if (proxyPriced(c)) throw new Error('a proxy-priced quota cell would calibrate ' + provider + ' ' + shape + ': ' + c.model + '@' + c.effort);
+          return c;
+        })
         .map(c => ANCHORED.has(shape) ? premiumOf(c) :
-          c.cost_median / (dollars(prices.models[c.model], anchorOf(provider, shape)?.uncached_median,
+          c.cost_median / (dollars(priceOf(c.model), anchorOf(provider, shape)?.uncached_median,
             anchorOf(provider, shape)?.cached_median, c.output_median)))
         .filter(Number.isFinite);
       calibration[provider][shape] = ratios.length ? {factor: round(median(ratios), 4), n_cells: ratios.length, from: shape} : null;
@@ -1376,7 +1464,7 @@ export function compileQuota(quota, evidence, policy, prices, profiles) {
     const tuples = MODEL_EFFORTS(profiles, provider === 'anthropic' ? 'claude' : 'codex');
     for (const tuple of tuples) {
       const [model, effort] = tuple.split('@');
-      const price = prices.models[model];
+      const price = priceOf(model);
       if (!price) continue; // a signed tuple of a model the price table no longer lists: unpriced, never cheapest
       for (const shape of SHAPES) {
         const anchor = anchorOf(provider, shape);
@@ -1387,6 +1475,8 @@ export function compileQuota(quota, evidence, policy, prices, profiles) {
         const measured = source => quota.cells.find(c => c.source === source && c.provider === provider && c.model === model &&
           c.effort === effort && c.shape === shape && c.n >= policy.measured_min_n);
         const hit = measured('os1') ?? measured('owner');
+        if (proxyPriced(hit)) throw new Error('a proxy-priced quota cell would price ' + provider + ' ' + model + '@' + effort + ' ' + shape +
+          ' (' + hit.price_basis + '): re-derive it at the model\'s own list price first');
         const premium = hit ? premiumOf(hit) : null;
         let usd, basis, n = null, output;
         if (hit && !ANCHORED.has(shape)) {
@@ -1453,7 +1543,7 @@ export function compileQuota(quota, evidence, policy, prices, profiles) {
   const detFindingsTokens = Buffer.byteLength(revasRepairInstruction('', '', Object.values(LAW_DET_FINDINGS)));
   for (const cell of Object.values(out)) {
     const a = cell.answer;
-    const price = prices.models[cell.model];
+    const price = priceOf(cell.model);
     if (!a || !price) continue;
     const anchor = anchorOf(cell.pool === 'anthropic_shared' ? 'anthropic' : 'openai', 'answer');
     const U = anchor?.uncached_median ?? 0, C = anchor?.cached_median ?? 0, O = a.output;
@@ -1976,7 +2066,10 @@ export function compileTable(bytes) {
   for (const [pool, efforts] of Object.entries(policy.reference_efforts ?? {}))
     if (!Object.values(policy.pools).includes(pool) || !Array.isArray(efforts) || !efforts.length || !efforts.every(e => DISPATCHABLE.has(e)))
       throw new Error('bad reference_efforts ' + pool);
-  return {schema: 3, model_groups: policy.model_groups, quota_kappa: compileKappa(json('kappa'), policy), policy: 'routing_law_447', design: 'DESIGN-9', objective: policy.objective, constraint: policy.constraint,
+  return {schema: 3, model_groups: policy.model_groups,
+    // Stage 6 (S6-6b): the price aliases the quota cells were priced through.
+    ...(policy.price_aliases ? {price_aliases: policy.price_aliases} : {}),
+    quota_kappa: compileKappa(json('kappa'), policy), policy: 'routing_law_447', design: 'DESIGN-9', objective: policy.objective, constraint: policy.constraint,
     inputs: Object.fromEntries(Object.entries(bytes).map(([name, value]) => [name, sha(value)])),
     references: policy.references, reference_efforts: policy.reference_efforts,
     // R9 (LEAD-DECISION-3B decisions 17, 17b, 18): each pool reference's ordered

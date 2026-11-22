@@ -39,8 +39,8 @@ public struct ModelPriceTable: Codable, Equatable, Sendable {
         case schema, currency, unit, basis, models, retrievedOn = "retrieved_on", cacheWriteNote = "cache_write_note"
     }
 
-    public static let compiledBytes = Data((#"{"basis":"api_standard_list_price_not_subscription_quota","cache_write_note":"openai cache_write is the 30-minute tier; anthropic cache_write is the 5-minute tier","currency":"USD","models":{"claude-fable-5-1":{"cache_write":12.5,"cached_input":0.25,"input":10,"output":50,"provider":"anthropic","source":"https://platform.claude.com/docs/en/about-claude/pricing"},"claude-fable-5-2":{"cache_write":10,"cached_input":0.2,"input":8,"output":40,"provider":"anthropic","source":"https://platform.claude.com/docs/en/about-claude/pricing"},"claude-haiku-4-5-20251001":{"cache_write":1.25,"cached_input":0.1,"input":1,"output":5,"provider":"anthropic","source":"https://platform.claude.com/docs/en/about-claude/pricing"},"claude-haiku-5-5":{"cache_write":0.125,"cached_input":0.01,"input":0.1,"output":0.5,"provider":"anthropic","source":"https://platform.claude.com/docs/en/about-claude/pricing"},"claude-opus-5-5":{"cache_write":5,"cached_input":0.2,"input":4,"output":20,"provider":"anthropic","source":"https://platform.claude.com/docs/en/about-claude/pricing"},"claude-sonnet-5-5":{"cache_write":2.5,"cached_input":0.1,"input":2,"output":10,"provider":"anthropic","source":"https://platform.claude.com/docs/en/about-claude/pricing"},"gpt-6-astra":{"cache_write":12.5,"cached_input":1,"input":10,"output":50,"provider":"openai","source":"https://developers.openai.com/api/docs/pricing"},"gpt-6-luna":{"cache_write":0.125,"cached_input":0.01,"input":0.1,"output":0.5,"provider":"openai","source":"https://developers.openai.com/api/docs/pricing"},"gpt-6-sol":{"cache_write":2.5,"cached_input":0.2,"input":2,"output":10,"provider":"openai","source":"https://developers.openai.com/api/docs/pricing"},"gpt-6.1-sol":{"cache_write":2.5,"cached_input":0.1,"input":2,"output":10,"provider":"openai","source":"https://developers.openai.com/api/docs/pricing"},"gpt-6.1-terra":{"cache_write":1.25,"cached_input":0.05,"input":1,"output":5,"provider":"openai","source":"https://developers.openai.com/api/docs/pricing"},"gpt-6.2-astra":{"cache_write":10,"cached_input":0.4,"input":8,"output":40,"provider":"openai","source":"https://developers.openai.com/api/docs/pricing"},"gpt-6.2-sol":{"cache_write":2.5,"cached_input":0.1,"input":2,"output":10,"provider":"openai","source":"https://developers.openai.com/api/docs/pricing"}},"retrieved_on":"2026-10-27","schema":1,"unit":"per_1m_tokens"}"# + "\n").utf8)
-    public static let compiledSHA256 = "0651eb30d0f6430b8ae399049b288f045ec50b0368ceda45cbdad428aef6dbdc"
+    public static let compiledBytes = Data((#"{"basis":"api_standard_list_price_not_subscription_quota","cache_write_note":"openai cache_write is the 30-minute tier; anthropic cache_write is the 5-minute tier","currency":"USD","models":{"claude-fable-5-1":{"cache_write":12.5,"cached_input":0.25,"input":10,"output":50,"provider":"anthropic","source":"https://platform.claude.com/docs/en/about-claude/pricing"},"claude-fable-5-2":{"cache_write":10,"cached_input":0.2,"input":8,"output":40,"provider":"anthropic","source":"https://platform.claude.com/docs/en/about-claude/pricing"},"claude-haiku-4-5-20251001":{"cache_write":1.25,"cached_input":0.1,"input":1,"output":5,"provider":"anthropic","source":"https://platform.claude.com/docs/en/about-claude/pricing"},"claude-haiku-5-5":{"cache_write":0.125,"cached_input":0.01,"input":0.1,"output":0.5,"provider":"anthropic","source":"https://platform.claude.com/docs/en/about-claude/pricing"},"claude-opus-5-5":{"cache_write":5,"cached_input":0.2,"input":4,"output":20,"provider":"anthropic","source":"https://platform.claude.com/docs/en/about-claude/pricing"},"claude-sonnet-5-5":{"cache_write":2.5,"cached_input":0.1,"input":2,"output":10,"provider":"anthropic","source":"https://platform.claude.com/docs/en/about-claude/pricing"},"gpt-5.6-luna":{"cache_write":0.25,"cached_input":0.02,"input":0.2,"output":1.2,"provider":"openai","source":"https://developers.openai.com/api/docs/pricing"},"gpt-5.6-sol":{"cache_write":5,"cached_input":0.4,"input":4,"output":20,"provider":"openai","source":"https://developers.openai.com/api/docs/pricing"},"gpt-5.6-terra":{"cache_write":2.5,"cached_input":0.2,"input":2,"output":12,"provider":"openai","source":"https://developers.openai.com/api/docs/pricing"},"gpt-6-astra":{"cache_write":12.5,"cached_input":1,"input":10,"output":50,"provider":"openai","source":"https://developers.openai.com/api/docs/pricing"},"gpt-6-luna":{"cache_write":0.125,"cached_input":0.01,"input":0.1,"output":0.5,"provider":"openai","source":"https://developers.openai.com/api/docs/pricing"},"gpt-6-sol":{"cache_write":2.5,"cached_input":0.2,"input":2,"output":10,"provider":"openai","source":"https://developers.openai.com/api/docs/pricing"},"gpt-6.1-sol":{"cache_write":2.5,"cached_input":0.1,"input":2,"output":10,"provider":"openai","source":"https://developers.openai.com/api/docs/pricing"},"gpt-6.1-terra":{"cache_write":1.25,"cached_input":0.05,"input":1,"output":5,"provider":"openai","source":"https://developers.openai.com/api/docs/pricing"},"gpt-6.2-astra":{"cache_write":10,"cached_input":0.4,"input":8,"output":40,"provider":"openai","source":"https://developers.openai.com/api/docs/pricing"},"gpt-6.2-sol":{"cache_write":2.5,"cached_input":0.1,"input":2,"output":10,"provider":"openai","source":"https://developers.openai.com/api/docs/pricing"}},"retrieved_on":"2026-11-22","schema":1,"unit":"per_1m_tokens"}"# + "\n").utf8)
+    public static let compiledSHA256 = "edcef431e07c7f4e0063a2289453a0f6d3357d8ccbce960ca880700e1f25ace3"
     /// A refreshed table older than this is not used (the refresh runs daily).
     public static let maximumAge: TimeInterval = 72 * 3600
 
@@ -107,14 +107,25 @@ public struct ModelPriceTable: Codable, Equatable, Sendable {
         Set(compiled.models.keys).isSubset(of: table.models.keys)
     }
 
+    /// Stage 6 (S6-6b, 2026-11-22): price aliases, a model priced at another
+    /// model's row because the provider prices it so and lists no row of its
+    /// own. `gpt-daybreak-blue-latest` is not on the API pricing page; the
+    /// Codex pricing page (learn.chatgpt.com/docs/pricing.md, read
+    /// 2026-11-22) says "Daybreak Blue uses GPT-5.6 Sol credit rates", and the
+    /// API alias page names `gpt-5.6-sol` its default snapshot. An alias never
+    /// has a row of its own and its target always has one (self-test); the
+    /// routing-law compiler resolves the same map (policy `price_aliases`).
+    public static let priceAliases: [String: String] = ["gpt-daybreak-blue-latest": "gpt-5.6-sol"]
+
     /// The price of an exact model name. A native context-window suffix
-    /// ("claude-fable-5-1[1m]") and the Claude CLI family aliases name the
-    /// same model; nothing else is guessed.
+    /// ("claude-fable-5-1[1m]"), the Claude CLI family aliases and the price
+    /// aliases (`priceAliases`) name the same row; nothing else is guessed.
     public func price(of model: String) -> Price? {
         let aliases = ["fable": "claude-fable-5-1", "opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5",
                        "haiku": "claude-haiku-4-5-20251001", "claude-haiku-4-5": "claude-haiku-4-5-20251001"]
         let base = model.range(of: #"\[[0-9]+[km]\]$"#, options: .regularExpression).map { String(model[..<$0.lowerBound]) } ?? model
-        return models[aliases[base] ?? base]
+        let name = aliases[base] ?? base
+        return models[name] ?? Self.priceAliases[name].flatMap { models[$0] }
     }
 
     /// USD for one call of the given shape (uncached input, cache reads,
@@ -134,10 +145,19 @@ public struct ModelPriceTable: Codable, Equatable, Sendable {
         let digest = SHA256.hash(data: compiledBytes).map { String(format: "%02x", $0) }.joined()
         check(digest == compiledSHA256, "compiled bytes match the pin")
         let table = compiled
-        check(table.models.count == 13, "thirteen priced models (stage 3a, 2026-11-17: + claude-fable-5-2, gpt-6.2-astra, gpt-6.2-sol)")
+        check(table.models.count == 16, "sixteen priced models (stage 6a, 2026-11-22: + gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna)")
         check(table.price(of: "claude-fable-5-1[1m]") == table.models["claude-fable-5-1"], "context suffix names the model")
         check(table.price(of: "haiku") == table.models["claude-haiku-4-5-20251001"], "CLI alias names the model")
         check(table.price(of: "gpt-6-astra-mini") == nil, "unknown model has no price")
+        // Stage 6 (S6-6b): Daybreak is a price alias of 5.6 Sol, never a row.
+        for (alias, target) in Self.priceAliases {
+            check(table.models[alias] == nil, "price alias \(alias) has no row of its own")
+            check(table.models[target] != nil && table.price(of: alias) == table.models[target],
+                  "price alias \(alias) prices at its target \(target)")
+        }
+        check(table.price(of: "gpt-daybreak-blue-latest")?.output == 20, "Daybreak Blue prices at 5.6 Sol's $20 output")
+        check(table.models["gpt-5.6-terra"]?.output == 12 && table.models["gpt-5.6-luna"]?.cachedInput == 0.02,
+              "5.6 Terra $12 output, 5.6 Luna $0.02 cached input (API list page, 2026-11-22)")
         if let astra = table.callUSD(model: "gpt-6-astra"), let sol = table.callUSD(model: "gpt-6.1-sol"),
            let luna = table.callUSD(model: "gpt-6-luna") {
             check(abs(astra - 0.195) < 1e-9 && abs(sol - 0.037) < 1e-9 && abs(luna - 0.00195) < 1e-9,

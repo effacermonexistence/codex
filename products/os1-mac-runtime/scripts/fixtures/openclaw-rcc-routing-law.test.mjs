@@ -27,7 +27,7 @@ import {ROUTING_LAW_TABLE_SHA256, ROUTING_POLICIES, routingLawTable, lawFamily, 
 import {canonical, compileAdmission, compileCapability, compileSkills, compileFamilies, compilePFail, compileTable, compileTau, tauOfUnit,
   readInputs, snapshotLedger, compileKappa, groupOf, snapshotQuota, validateIdentityCostBasis,
   compileDeterministicVerifiers, validateDeterministicVerifier, snapshotDetOutcomes, freezeEvidence, frozenInputsCheck,
-  readFrozenValues, main as tableMain} from '../routing-law-table.mjs';
+  readFrozenValues, main as tableMain, priceRow, checkPriceAliases, compileQuota} from '../routing-law-table.mjs';
 import {auditDeliveryPolicy} from '../route-replay.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -4258,7 +4258,9 @@ test('fix2 cost audit recomputes quota projection through model_groups, not comp
     writeFileSync(join(dir, 'codex_turns.csv'), 'src,cls,calls,pro_weekly_pct,model,effort,output,cost,uncached,cached\n' +
       'token_usage_record,owner_manual,16,0.2839,gpt-daybreak-blue-latest,high,10,1,10,0\n');
     writeFileSync(join(dir, 'calibration.json'), '{}');
-    const prices = Buffer.from(JSON.stringify({models: {'gpt-daybreak-blue-latest': {input: 50000, cached_input: 0, output: 50000}}}));
+    // Stage 6 (S6-6b): Daybreak is a price alias of gpt-5.6-sol (policy price_aliases), so the
+    // synthetic table prices the target; the alias never has a row of its own.
+    const prices = Buffer.from(JSON.stringify({models: {'gpt-5.6-sol': {input: 50000, cached_input: 0, output: 50000}}}));
     const a = snapshotQuota(dir, prices, K_POLICY), b = snapshotQuota(dir, prices, K_POLICY);
     assert.deepEqual(a, b);
     assert.equal(a.cells[0].identity_cost_median, 1);
@@ -4474,8 +4476,10 @@ test('stage 3a (D6): rows of the new untiered models, first or last in each pool
 });
 
 test('release 3c fix F9 (decision 22): the frozen evidence fields are enforced by the repo tooling and the committed evidence regenerates', () => {
-  const E = 'scripts/routing-law-evidence-20261117.json', F = 'scripts/routing-law-evidence-frozen-20261117.json',
-    M = 'scripts/routing-law-evidence-mechanical-20261117.json', FROM = 'scripts/routing-law-evidence-20261116.json';
+  // Stage 6a (2026-11-22): the committed evidence is the 20261122 snapshot (tiers-20261122), frozen to the
+  // same 20261116 values as 20261117's.
+  const E = 'scripts/routing-law-evidence-20261122.json', F = 'scripts/routing-law-evidence-frozen-20261122.json',
+    M = 'scripts/routing-law-evidence-mechanical-20261122.json', FROM = 'scripts/routing-law-evidence-20261116.json';
   const fields = ['/first_party_ratios', '/inversions', '/replicates', '/elo_discrepancies'];
   // check's assertion on the committed tree.
   assert.deepEqual(frozenInputsCheck(ROOT), {ok: true, detail: '4 fields = ' + F});
@@ -4490,14 +4494,17 @@ test('release 3c fix F9 (decision 22): the frozen evidence fields are enforced b
   const own = structuredClone(evidence);
   delete own.frozen_inputs;
   for (const field of fields) own[field.slice(1)] = mechanical.fields[field];
-  const out = freezeEvidence(own, {root: ROOT, frozenPath: F, date: '20261117', tiersSHA256: evidence.source.sha256, fields,
-    decision: 'LEAD-DECISION-3B decisions 4, 5 and 22: no reference switches, so pricing inputs and tau stay as shipped'});
+  const out = freezeEvidence(own, {root: ROOT, frozenPath: F, date: '20261122', tiersSHA256: evidence.source.sha256, fields,
+    decision: 'LEAD-DECISION-3B decisions 4, 5 and 22, STAGE6-PLAN S6-7: no reference switches, so pricing inputs and tau stay as shipped'});
   assert.equal(canonical(out.evidence), readFileSync(join(ROOT, E), 'utf8'));
   assert.equal(canonical(out.mechanical), readFileSync(join(ROOT, M), 'utf8'));
   assert.equal(out.mechanicalPath, M);
-  assert.throws(() => freezeEvidence(own, {root: ROOT, frozenPath: F, date: '20261117', tiersSHA256: 'a'.repeat(64), fields: fields.slice(1)}),
+  assert.throws(() => freezeEvidence(own, {root: ROOT, frozenPath: F, date: '20261122', tiersSHA256: 'a'.repeat(64), fields: fields.slice(1)}),
     /--fields must list exactly/);
-  assert.throws(() => freezeEvidence(own, {root: ROOT, frozenPath: F, date: '20261118', tiersSHA256: 'a'.repeat(64)}), /is for scripts\/routing-law-evidence-20261117/);
+  assert.throws(() => freezeEvidence(own, {root: ROOT, frozenPath: F, date: '20261118', tiersSHA256: 'a'.repeat(64)}), /is for scripts\/routing-law-evidence-20261122/);
+  // The 20261117 files stay committed and still prove themselves (R6: old files untouched).
+  assert.deepEqual(frozenInputsCheck(ROOT, 'scripts/routing-law-evidence-20261117.json'),
+    {ok: true, detail: '4 fields = scripts/routing-law-evidence-frozen-20261117.json'});
   assert.throws(() => readFrozenValues(ROOT, '/etc/hosts'), /not a path inside the product/);
   assert.throws(() => tableMain(['snapshot', '--tiers', 'x', '--date', '20261117', '--out-dir', tmpdir(), '--fields', '/inversions']),
     /--fields needs --freeze-from/);
@@ -4519,4 +4526,141 @@ test('release 3c fix F9 (decision 22): the frozen evidence fields are enforced b
     reset(); write(E, canonical(own));
     assert.deepEqual(frozenInputsCheck(dir), {ok: true, detail: 'no frozen fields'});
   } finally { rmSync(dir, {recursive: true, force: true}); }
+});
+
+// ---- Stage 6a (STAGE6-PLAN S6-6b, section 4.3, S6-8; 2026-11-22) ----------------------------------------
+test('stage 6a S6-6b: a price alias prices at its target row and is validated against the table and the pools', () => {
+  const input = readInputs(), prices = JSON.parse(input.prices), policy = JSON.parse(input.policy);
+  assert.deepEqual(policy.price_aliases, {'gpt-daybreak-blue-latest': 'gpt-5.6-sol'});
+  assert.equal(checkPriceAliases(prices.models, policy), undefined, 'the committed alias is sound against the committed table');
+  assert.equal(Object.hasOwn(prices.models, 'gpt-daybreak-blue-latest'), false, 'the alias has no row of its own');
+  assert.deepEqual(priceRow(prices.models, policy, 'gpt-daybreak-blue-latest'), prices.models['gpt-5.6-sol']);
+  assert.deepEqual(priceRow(prices.models, policy, 'gpt-5.6-terra'), prices.models['gpt-5.6-terra']);
+  assert.equal(priceRow(prices.models, policy, 'gpt-5.2'), undefined);
+  assert.equal(priceRow(prices.models, {}, 'gpt-daybreak-blue-latest'), undefined, 'no alias without the policy');
+  for (const [model, row] of [['gpt-5.6-sol', [5, 0.4, 4, 20]], ['gpt-5.6-terra', [2.5, 0.2, 2, 12]], ['gpt-5.6-luna', [0.25, 0.02, 0.2, 1.2]]])
+    assert.deepEqual([prices.models[model].cache_write, prices.models[model].cached_input, prices.models[model].input, prices.models[model].output], row, model);
+  assert.equal(compileTable(input).price_aliases['gpt-daybreak-blue-latest'], 'gpt-5.6-sol', 'the compiled table records the alias');
+  const bad = (aliases, models = prices.models, extra = {}) => () => checkPriceAliases(models, {...policy, ...extra, price_aliases: aliases});
+  assert.throws(bad(null), /bad price_aliases/);
+  assert.throws(bad(['gpt-daybreak-blue-latest']), /bad price_aliases/);
+  assert.throws(bad({'gpt-daybreak-blue-latest': ''}), /bad price alias/);
+  assert.throws(bad({'gpt-daybreak-blue-latest': 'gpt-daybreak-blue-latest'}), /bad price alias/);
+  assert.throws(bad({'gpt-daybreak-blue-latest': 'gpt-5.6-sol'}, {...prices.models, 'gpt-daybreak-blue-latest': prices.models['gpt-5.6-sol']}),
+    /price alias has a row of its own/);
+  const withoutTarget = structuredClone(prices.models); delete withoutTarget['gpt-5.6-sol'];
+  assert.throws(bad({'gpt-daybreak-blue-latest': 'gpt-5.6-sol'}, withoutTarget), /price alias target has no row/);
+  assert.throws(bad({'gpt-daybreak-blue-latest': 'gpt-5.6-sol', 'gpt-5.6-sol': 'gpt-6-sol'}), /price alias has a row of its own|price alias of an alias/);
+  const aliasTargetNoRow = structuredClone(prices.models); delete aliasTargetNoRow['gpt-5.6-sol'];
+  assert.throws(bad({'gpt-daybreak-blue-latest': 'gpt-5.6-sol', 'gpt-5.6-sol': 'gpt-6-sol'}, aliasTargetNoRow), /price alias target has no row|price alias of an alias/);
+  assert.throws(bad({'gpt-daybreak-blue-latest': 'claude-opus-5-5'}), /not grouped in one pool/);
+  assert.throws(bad({'gpt-5.2': 'gpt-5.6-sol'}), /not grouped in one pool/, 'an ungrouped alias never prices');
+});
+
+test('stage 6a section 4.3: a proxy-priced Codex turn is re-priced at its own row (or its alias target) with its own k; a Claude proxy turn is marked', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'os1-snapshot-reprice-'));
+  try {
+    const write = (claude, codex) => {
+      writeFileSync(join(dir, 'claude_turns.csv'), 'ent,calls_total,weekly_pct,effort,model,output,cost_total,input,cache_write,cache_read,basis\n' + claude);
+      writeFileSync(join(dir, 'codex_turns.csv'), 'src,cls,calls,pro_weekly_pct,model,effort,output,cost,uncached,cached,cache_write,price_basis,turn_hash\n' + codex);
+      writeFileSync(join(dir, 'calibration.json'), '{}');
+    };
+    // The proxy (gpt-6.1-terra-like) row that built the turn: 1 / 0.1 / 1.25 / 5 per 1M.
+    const proxyCost = (10000 * 1 + 50000 * 0.1 + 0 * 1.25 + 1000 * 5) / 1e6, k = 0.2839, pct = proxyCost * k;
+    const models = {'gpt-5.6-sol': {input: 4, cached_input: 0.4, cache_write: 5, output: 20},
+      'gpt-5.6-terra': {input: 2, cached_input: 0.2, cache_write: 2.5, output: 12},
+      'gpt-6.1-sol': {input: 2, cached_input: 0.2, cache_write: 2.5, output: 10},
+      'claude-opus-5-5': {input: 5, cached_input: 0.5, cache_write: 6.25, output: 25}};
+    const prices = Buffer.from(JSON.stringify({models}));
+    const row = (model, basis, hash, extra = {}) => ['token_usage_record', 'owner_manual', 16, extra.pct ?? pct, model, 'high', 1000,
+      extra.cost ?? proxyCost, extra.uncached ?? 10000, 50000, 0, basis, hash].join(',') + '\n';
+    write('claude-desktop,1,0.5,high,claude-opus-5-5,100,0.01,10,0,0,proxy:claude-opus-5-5\n',
+      row('gpt-5.6-terra', 'proxy:gpt-6.1-terra', 't1') + row('gpt-daybreak-blue-latest', 'proxy:gpt-6.1-sol', 't2') +
+      row('gpt-6.1-sol', 'table', 't3') + row('gpt-5.2', 'proxy:gpt-6-sol', 't4'));
+    const snap = snapshotQuota(dir, prices, K_POLICY);
+    const cell = model => snap.cells.find(c => c.model === model);
+    const terra = (10000 * 2 + 50000 * 0.2 + 0 * 2.5 + 1000 * 12) / 1e6, sol = (10000 * 4 + 50000 * 0.4 + 0 * 5 + 1000 * 20) / 1e6;
+    assert.equal(cell('gpt-5.6-terra').cost_median, Math.round(terra * 1e6) / 1e6);
+    assert.equal(cell('gpt-5.6-terra').pct_median, Math.round(terra * k * 1e6) / 1e6, 'the pool % is the re-priced dollars x the same k');
+    assert.equal(cell('gpt-5.6-terra').price_basis, 'repriced:gpt-5.6-terra (was proxy:gpt-6.1-terra)');
+    assert.equal(cell('gpt-daybreak-blue-latest').cost_median, Math.round(sol * 1e6) / 1e6);
+    assert.equal(cell('gpt-daybreak-blue-latest').price_basis, 'repriced:alias gpt-5.6-sol (was proxy:gpt-6.1-sol)');
+    assert.equal(Object.hasOwn(cell('gpt-6.1-sol'), 'price_basis'), false, 'a table-priced turn carries no basis');
+    assert.equal(cell('gpt-6.1-sol').cost_median, Math.round(proxyCost * 1e6) / 1e6, 'a table-priced turn keeps its dollars');
+    assert.equal(cell('gpt-5.2').price_basis, 'proxy:gpt-6-sol', 'a model without a row keeps its proxy basis');
+    assert.equal(cell('gpt-5.2').cost_median, Math.round(proxyCost * 1e6) / 1e6);
+    assert.equal(cell('claude-opus-5-5').price_basis, 'proxy:claude-opus-5-5', 'a Claude proxy turn is marked, never re-derived');
+    assert.equal(cell('claude-opus-5-5').cost_median, 0.01);
+    assert.equal(cell('claude-opus-5-5').pct_median, 0.5);
+    // A pool % that is not the dollars x a 4-decimal k, or a proxy turn without its token columns, is an error.
+    write('', row('gpt-5.6-terra', 'proxy:gpt-6.1-terra', 't5', {pct: pct * 1.0001}));
+    assert.throws(() => snapshotQuota(dir, prices, K_POLICY), /pct is not cost x a 4-decimal k/);
+    write('', row('gpt-5.6-terra', 'proxy:gpt-6.1-terra', 't6', {uncached: ''}));
+    assert.throws(() => snapshotQuota(dir, prices, K_POLICY), /without its token columns/);
+    // Two bases in one cell (a model priced two ways) is refused.
+    write('', row('gpt-5.6-terra', 'proxy:gpt-6.1-terra', 't7') + row('gpt-5.6-terra', 'table', 't8'));
+    assert.throws(() => snapshotQuota(dir, prices, K_POLICY), /mixed price bases in one quota cell/);
+  } finally { rmSync(dir, {recursive: true, force: true}); }
+});
+
+test('stage 6a section 4.3: a proxy-priced quota cell never calibrates and never prices a row', () => {
+  const input = readInputs(), quota = JSON.parse(input.quota), policy = JSON.parse(input.policy), prices = JSON.parse(input.prices);
+  const proxied = quota.cells.filter(c => (c.price_basis ?? '').startsWith('proxy:'));
+  assert.ok(proxied.length > 0 && proxied.every(c => c.provider === 'anthropic' || !priceRow(prices.models, policy, c.model)),
+    'the committed snapshot keeps proxy cells only where no own row exists (Claude, and unpriced Codex models)');
+  assert.ok(quota.cells.filter(c => (c.price_basis ?? '').startsWith('repriced:')).length === 11, 'eleven Codex cells are re-priced');
+  const compileWith = cells => compileTable({...input, quota: Buffer.from(JSON.stringify({...quota, cells}))});
+  const calibrating = quota.cells.findIndex(c => c.source === 'os1' && c.n >= policy.measured_min_n && c.cost_median > 0 &&
+    priceRow(prices.models, policy, c.model));
+  assert.ok(calibrating >= 0);
+  assert.throws(() => compileWith(quota.cells.map((c, i) => i === calibrating ? {...c, price_basis: 'proxy:test'} : c)), /would calibrate/);
+  const hit = quota.cells.findIndex(c => c.source === 'owner' && c.provider === 'openai' && c.model === 'gpt-daybreak-blue-latest' &&
+    c.effort === 'xhigh' && c.shape === 'agentic');
+  assert.ok(hit >= 0 && quota.cells[hit].n >= policy.measured_min_n);
+  assert.equal(compileTable(input).quota['codex:gpt-daybreak-blue-latest@xhigh'].agentic.basis, 'measured_owner');
+  assert.throws(() => compileWith(quota.cells.map((c, i) => i === hit ? {...c, price_basis: 'proxy:gpt-6.1-sol'} : c)),
+    /would price openai gpt-daybreak-blue-latest@xhigh agentic/);
+});
+
+test('stage 6a I-1: the 93 shipped quota cells, calibration, kappa and anchors are unchanged; 23 cells are added for the 5.6 models and Daybreak', () => {
+  const input = readInputs(), prices = JSON.parse(input.prices), policy = JSON.parse(input.policy);
+  // The d01fffc4 inputs: the 20261117-fix1 snapshot, the 20261117 evidence, the table without the three
+  // 5.6 rows and the policy without price aliases (the same content as the shipped d01fffc4 table, inputs aside).
+  const before = structuredClone(prices);
+  for (const model of ['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']) delete before.models[model];
+  const policyBefore = structuredClone(policy);
+  delete policyBefore.price_aliases; delete policyBefore.price_aliases_source;
+  const base = compileTable({...input, quota: readFileSync(join(ROOT, 'scripts/routing-law-quota-20261117-fix1.json')),
+    evidence: readFileSync(join(ROOT, 'scripts/routing-law-evidence-20261117.json')),
+    prices: Buffer.from(JSON.stringify(before)), policy: Buffer.from(JSON.stringify(policyBefore))});
+  const now = compileTable(input);
+  assert.deepEqual([...new Set([...Object.keys(base), ...Object.keys(now)])].filter(key => canonical(base[key]) !== canonical(now[key])),
+    ['inputs', 'quota', 'price_aliases']);
+  assert.equal(Object.keys(base.quota).length, 93);
+  for (const [key, cell] of Object.entries(base.quota)) assert.equal(canonical(now.quota[key]), canonical(cell), key);
+  const added = Object.keys(now.quota).filter(key => !Object.hasOwn(base.quota, key));
+  const perModel = {};
+  for (const key of added) { const model = key.split(':')[1].split('@')[0]; perModel[model] = (perModel[model] ?? 0) + 1; }
+  assert.deepEqual(perModel, {'gpt-5.6-sol': 6, 'gpt-5.6-terra': 6, 'gpt-5.6-luna': 5, 'gpt-daybreak-blue-latest': 6});
+  assert.ok(added.every(key => key.startsWith('codex:')));
+  assert.equal(now.quota['codex:gpt-5.6-sol@xhigh'].agentic.basis, 'measured_owner');
+  assert.equal(now.quota['codex:gpt-5.6-sol@xhigh'].agentic.n, 12);
+  assert.equal(now.quota['codex:gpt-daybreak-blue-latest@xhigh'].agentic.n, 44);
+});
+
+test('stage 6a I-2: the 20261122 evidence (the legacy rows re-read live) compiles the same admission, capability, tau, references, families and skills', () => {
+  const input = readInputs();
+  const shipped = compileTable({...input, evidence: readFileSync(join(ROOT, 'scripts/routing-law-evidence-20261117.json'))});
+  const now = compileTable(input);
+  assert.deepEqual([...new Set([...Object.keys(shipped), ...Object.keys(now)])].filter(key => canonical(shipped[key]) !== canonical(now[key])),
+    ['inputs']);
+  let cells = 0;
+  for (const pools of Object.values(now.admission)) for (const pool of Object.values(pools)) cells += Object.keys(pool.cells ?? {}).length;
+  assert.equal(cells, 466);
+  assert.deepEqual([now.tau.pct.tau, now.tau.pct.n, now.tau.elo.tau, now.tau.elo.n], [1.2, 29, 6, 3]);
+  const e17 = JSON.parse(readFileSync(join(ROOT, 'scripts/routing-law-evidence-20261117.json'), 'utf8'));
+  const e22 = JSON.parse(readFileSync(join(ROOT, 'scripts/routing-law-evidence-20261122.json'), 'utf8'));
+  assert.deepEqual([...new Set([...Object.keys(e17), ...Object.keys(e22)])].filter(key => canonical(e17[key]) !== canonical(e22[key])),
+    ['frozen_inputs', 'source']);
+  assert.equal(e22.source.built_on, '2026-11-22');
 });

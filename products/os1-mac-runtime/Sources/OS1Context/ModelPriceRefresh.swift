@@ -44,6 +44,18 @@ public enum ModelPriceRefresh {
         Source(provider: "anthropic", read: .markdown, url: URL(string: anthropicPage.absoluteString + ".md")!),
     ]
 
+    /// Stage 6 (S6-6e, lead decision 2026-11-22): compiled rows of legacy
+    /// models. A legacy row missing from a read keeps its last validated
+    /// price (the table in use) and the receipt records `legacy_row_missing`
+    /// in `kept_rows`; the refresh is not refused for it, so one retired
+    /// legacy model never blocks every refresh. Every other missing row still
+    /// refuses the refresh. The Codex catalog calls these models "Legacy"
+    /// (models_cache, client 0.169.0, 2026-11-22): gpt-6-sol "Legacy model for
+    /// coding and everyday work.", gpt-5.6-sol the same, gpt-5.6-terra "Legacy
+    /// balanced model for agentic coding.", gpt-5.6-luna "Legacy fast model for
+    /// simpler tasks."
+    public static let legacyRows: Set<String> = ["gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]
+
     /// Anthropic's table names models for people; these are the exact names
     /// of the compiled models. OpenAI's table names them by model ID.
     static let anthropicDisplayNames: [String: String] = [
@@ -120,10 +132,14 @@ public enum ModelPriceRefresh {
         public var refusals: [Refusal]
         public var tablePath: String?
         public var tableSHA256: String?
+        /// Stage 6 (S6-6e): legacy rows a read did not list, each kept at its
+        /// last validated price (`legacy_row_missing`). Never a refusal. nil
+        /// when none (and in receipts written before stage 6).
+        public var keptRows: [Refusal]? = nil
         enum CodingKeys: String, CodingKey {
             case schema, outcome, reference, sources, refusals
             case fetchedAt = "fetched_at", dryRun = "dry_run", changedRows = "changed_rows"
-            case tablePath = "table_path", tableSHA256 = "table_sha256"
+            case tablePath = "table_path", tableSHA256 = "table_sha256", keptRows = "kept_rows"
         }
     }
 
@@ -203,7 +219,8 @@ public enum ModelPriceRefresh {
         let refusals = evaluation.refusals
         var receipt = Receipt(fetchedAt: isoTimestamp(now), dryRun: dryRun, outcome: "refused",
                               reference: current.refreshed ? "refreshed" : "compiled", sources: receiptSources,
-                              changedRows: evaluation.changes, refusals: refusals, tablePath: nil, tableSHA256: nil)
+                              changedRows: evaluation.changes, refusals: refusals, tablePath: nil, tableSHA256: nil,
+                              keptRows: evaluation.kept.isEmpty ? nil : evaluation.kept)
         var accepted: ModelPriceTable?
         if refusals.isEmpty, let table = evaluation.table, let bytes = try? encode(table) {
             receipt.tableSHA256 = sha256(bytes)
@@ -230,12 +247,14 @@ public enum ModelPriceRefresh {
     }
 
     /// Pure decision over already fetched documents: the candidate table, the
-    /// rows that differ from `reference`, and every reason to refuse it.
+    /// rows that differ from `reference`, every reason to refuse it, and the
+    /// legacy rows kept at their last validated price (S6-6e).
     public static func evaluate(documents: [Source: Data], reference: ModelPriceTable,
-                                now: Date) -> (table: ModelPriceTable?, changes: [Change], refusals: [Refusal]) {
+                                now: Date) -> (table: ModelPriceTable?, changes: [Change], refusals: [Refusal], kept: [Refusal]) {
         let compiled = ModelPriceTable.compiled
         var extractions: [Source: Extraction] = [:]
         var refusals: [Refusal] = []
+        var kept: [Refusal] = []
         for source in sources {
             guard let data = documents[source] else {
                 refusals.append(Refusal(code: "source_unavailable", model: nil,
@@ -264,6 +283,8 @@ public enum ModelPriceRefresh {
                 continue
             }
             var reads: [Read: Prices] = [:]
+            var missingLegacy: [Read] = []
+            let refusedBefore = refusals.count
             for read in Read.allCases {
                 guard let source = sources.first(where: { $0.provider == provider && $0.read == read }),
                       let extraction = extractions[source] else { continue } // the source itself is refused above
@@ -273,9 +294,26 @@ public enum ModelPriceRefresh {
                     refusals.append(Refusal(code: "incomplete_row", model: id, detail: "\(read.rawValue): \(name) lacks a price"))
                 } else if let row = extraction.rows[name] {
                     reads[read] = row
+                } else if legacyRows.contains(id) {
+                    missingLegacy.append(read)
                 } else {
                     refusals.append(Refusal(code: "missing_model", model: id, detail: "\(read.rawValue): \(name) is not on the page"))
                 }
+            }
+            // S6-6e: a legacy row a read does not list keeps its last validated
+            // price, unless the row is refused for another reason (an ambiguous
+            // or incomplete row, a refused source).
+            if !missingLegacy.isEmpty {
+                guard refusals.count == refusedBefore,
+                      Read.allCases.allSatisfy({ read in sources.contains(where: { $0.provider == provider && $0.read == read
+                          && extractions[$0] != nil }) }) else { continue }
+                let last = reference.models[id] ?? compiledRow
+                kept.append(Refusal(code: "legacy_row_missing", model: id,
+                                    detail: "\(missingLegacy.map(\.rawValue).joined(separator: ", ")): \(name) is not on the page; "
+                                        + "the last validated price is kept (\(describe(Prices(last))))"))
+                models[id] = ModelPriceTable.Price(provider: provider, input: last.input, cachedInput: last.cachedInput,
+                                                   cacheWrite: last.cacheWrite, output: last.output, source: page.url.absoluteString)
+                continue
             }
             guard let fromPage = reads[.page], let fromMarkdown = reads[.markdown] else { continue }
             guard fromPage == fromMarkdown else {
@@ -296,14 +334,14 @@ public enum ModelPriceRefresh {
                                                cacheWrite: fromPage.cacheWrite, output: fromPage.output,
                                                source: page.url.absoluteString)
         }
-        guard refusals.isEmpty, models.count == compiled.models.count else { return (nil, changes, refusals) }
+        guard refusals.isEmpty, models.count == compiled.models.count else { return (nil, changes, refusals, kept) }
         let candidate = ModelPriceTable(schema: 1, retrievedOn: isoDay(now), currency: "USD", unit: "per_1m_tokens",
                                         basis: compiled.basis, cacheWriteNote: compiled.cacheWriteNote, models: models)
         guard let bytes = try? encode(candidate), let validated = try? ModelPriceTable.decode(bytes), validated == candidate else {
             return (nil, changes, [Refusal(code: "validation_failed", model: nil,
-                                           detail: "the candidate table failed ModelPriceTable.decode")])
+                                           detail: "the candidate table failed ModelPriceTable.decode")], kept)
         }
-        return (validated, changes, [])
+        return (validated, changes, [], kept)
     }
 
     // MARK: - Page readers
