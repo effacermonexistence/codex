@@ -450,24 +450,31 @@ public enum ClaudeCLI {
 /// from the OS1 target so it is fixture-tested.
 public final class ClaudeInventoryCache: @unchecked Sendable {
     public static let shared = ClaudeInventoryCache()
-    public static let maximumEntries = 4
+    /// Stage 5: two dispatch accounts x the run and execution workspaces fit.
+    public static let maximumEntries = 8
     public init() {}
     private struct Entry { let at: Date; let models: [ClaudeNativeRow]; let primaryListed: [String]? }
     private let lock = NSLock()
     private var entries: [String: Entry] = [:] // guarded by lock
     private var order: [String] = [] // guarded by lock; oldest first
-    public func models(workspace: String, maxAge: TimeInterval, now: Date = Date()) -> [ClaudeNativeRow]? {
-        fresh(workspace: workspace, maxAge: maxAge, now: now)?.models
+    public func models(workspace: String, account: String? = nil, maxAge: TimeInterval, now: Date = Date()) -> [ClaudeNativeRow]? {
+        fresh(workspace: Self.key(workspace, account), maxAge: maxAge, now: now)?.models
     }
+    /// Stage 5: an entry of a non-active dispatch account is its own key, so
+    /// one account's inventory never stands for another's; the active (or
+    /// only) account keeps the plain workspace key.
+    static func key(_ workspace: String, _ account: String?) -> String { account.map { workspace + "\u{0}" + $0 } ?? workspace }
     /// Fix F13 (decision 23): the same probe's verified primary pin's raw
     /// listed ids (`ClaudeCLI.listedIDs`), under the same freshness rule; nil
     /// without a verified primary or when its list is unknown.
-    public func primaryListed(workspace: String, maxAge: TimeInterval, now: Date = Date()) -> [String]? {
-        fresh(workspace: workspace, maxAge: maxAge, now: now)?.primaryListed
+    public func primaryListed(workspace: String, account: String? = nil, maxAge: TimeInterval, now: Date = Date()) -> [String]? {
+        fresh(workspace: Self.key(workspace, account), maxAge: maxAge, now: now)?.primaryListed
     }
     /// Fix G6: the first of `workspaces` with a fresh entry gives the list (its nil included).
-    public func primaryListed(workspaces: [String], maxAge: TimeInterval, now: Date = Date()) -> [String]? {
-        for workspace in workspaces { if let entry = fresh(workspace: workspace, maxAge: maxAge, now: now) { return entry.primaryListed } }
+    public func primaryListed(workspaces: [String], account: String? = nil, maxAge: TimeInterval, now: Date = Date()) -> [String]? {
+        for workspace in workspaces {
+            if let entry = fresh(workspace: Self.key(workspace, account), maxAge: maxAge, now: now) { return entry.primaryListed }
+        }
         return nil
     }
     private func fresh(workspace: String, maxAge: TimeInterval, now: Date) -> Entry? {
@@ -476,8 +483,10 @@ public final class ClaudeInventoryCache: @unchecked Sendable {
               now.timeIntervalSince(entry.at) >= 0, now.timeIntervalSince(entry.at) <= maxAge else { return nil }
         return entry
     }
-    public func store(_ models: [ClaudeNativeRow], workspace: String, at: Date = Date(), primaryListed: [String]? = nil) {
+    public func store(_ models: [ClaudeNativeRow], workspace: String, account: String? = nil, at: Date = Date(),
+                      primaryListed: [String]? = nil) {
         lock.lock(); defer { lock.unlock() }
+        let workspace = Self.key(workspace, account)
         entries[workspace] = Entry(at: at, models: models, primaryListed: primaryListed)
         order.removeAll { $0 == workspace }; order.append(workspace)
         while order.count > Self.maximumEntries { entries[order.removeFirst()] = nil }

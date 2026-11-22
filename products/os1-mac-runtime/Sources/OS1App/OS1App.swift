@@ -19987,6 +19987,10 @@ private struct ProviderStatusView: View {
     @State private var claudeStore: ClaudeQuotaStore?
     @State private var accountIDs: [String: String] = [:]
     @State private var loadedAt: Date?
+    /// Stage 5: every Claude dispatch account while more than one is signed
+    /// in, each with its own saved observation; empty with one account.
+    @State private var claudeAccounts: [BackendAccount] = []
+    @State private var claudeStores: [String: ClaudeQuotaStore] = [:]
 
     private func loadCachedObservations() {
         let now = Date(), accounts = BackendAccounts.load()
@@ -19996,12 +20000,20 @@ private struct ProviderStatusView: View {
         health = BackendHealth.load(maxAge: BackendHealth.QuotaSnapshot.retainedMaximumAge,
                                     now: now, invalidateReset: false)
         claudeStore = ClaudeQuotaStore.load(from: ClaudeQuotaStore.defaultURL)
+        claudeAccounts = BackendAccounts.multipleDispatch(provider: "claude", in: accounts)
+            ? BackendAccounts.dispatchAccounts(provider: "claude", in: accounts) : []
+        claudeStores = Dictionary(uniqueKeysWithValues: claudeAccounts.compactMap { account in
+            ClaudeQuotaStore.merged(ClaudeQuotaStore.load(from: ClaudeQuotaStore.accountURL(accountID: account.id)), claudeStore,
+                                    accountID: account.id).map { (account.id, $0) }
+        })
         loadedAt = now
     }
 
-    private func quota(_ provider: String, now: Date) -> RuntimeResourcePresentation.Quota {
-        let account = accountIDs[provider] ?? ""
+    private func quota(_ provider: String, now: Date, claudeAccount: String? = nil) -> RuntimeResourcePresentation.Quota {
+        let account = claudeAccount ?? accountIDs[provider] ?? ""
         let backend = provider == "codex" ? health?.codex : health?.claude
+        // Stage 5: a dispatch account's own saved store (one account: the shared file).
+        let claudeStore = claudeAccount.flatMap { claudeStores[$0] } ?? self.claudeStore
         let ownClaude = provider == "claude" && claudeStore?.accountID == account ? claudeStore : nil
         let snapshots = [backend?.quota, ownClaude?.snapshot].compactMap { $0 }
         // Account matching happens before freshness ranking. Never borrow a
@@ -20030,7 +20042,15 @@ private struct ProviderStatusView: View {
                 TimelineView(.periodic(from: .now, by: 15)) { context in
                     VStack(alignment: .leading, spacing: 12) {
                         quotaRow(quota("codex", now: context.date))
-                        quotaRow(quota("claude", now: context.date))
+                        if claudeAccounts.isEmpty {
+                            quotaRow(quota("claude", now: context.date))
+                        } else {
+                            // Stage 5: one row per Claude account; each is its own pool.
+                            ForEach(claudeAccounts) { account in
+                                quotaRow(quota("claude", now: context.date, claudeAccount: account.id),
+                                         title: "Claude · " + (ProviderPlan.displayLabel(account.label, limit: 48) ?? String(account.id.prefix(8))))
+                            }
+                        }
                     }
                 }
                 if let loadedAt {
@@ -20054,10 +20074,10 @@ private struct ProviderStatusView: View {
         }
     }
 
-    private func quotaRow(_ value: RuntimeResourcePresentation.Quota) -> some View {
+    private func quotaRow(_ value: RuntimeResourcePresentation.Quota, title: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text(value.provider == "codex" ? "Codex" : "Claude").font(.subheadline.weight(.semibold))
+                Text(title ?? (value.provider == "codex" ? "Codex" : "Claude")).font(.subheadline.weight(.semibold))
                 Spacer()
                 if let connection = value.connectionState {
                     Text(os1Tr("연결: ", "Connection: ") + connection.rawValue)

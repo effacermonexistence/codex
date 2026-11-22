@@ -127,6 +127,23 @@ public enum RCCNativeCatalogBuilder {
         }
     }
     public enum Auth: Equatable, Sendable { case signedOut, nonSubscription, subscription }
+    /// Stage 5: one signed-in Claude dispatch account, observed under its own
+    /// home: sign-in, inventory, raw listed ids, quota and cooldowns.
+    public struct ClaudeAccount: Equatable, Sendable {
+        public var id: String
+        public var label: String
+        public var auth: Auth?
+        public var models: [ClaudeModel]
+        public var nativeIDs: [String]?
+        public var quota: BackendHealth.QuotaSnapshot?
+        public var accountQuotaBackoff: Bool
+        public var quotaBackoffFamilies: Set<String>
+        public init(id: String, label: String, auth: Auth?, models: [ClaudeModel], nativeIDs: [String]? = nil,
+                    quota: BackendHealth.QuotaSnapshot? = nil, accountQuotaBackoff: Bool = false, quotaBackoffFamilies: Set<String> = []) {
+            self.id = id; self.label = label; self.auth = auth; self.models = models; self.nativeIDs = nativeIDs
+            self.quota = quota; self.accountQuotaBackoff = accountQuotaBackoff; self.quotaBackoffFamilies = quotaBackoffFamilies
+        }
+    }
 
     public struct Input: Sendable {
         public var taskID: String
@@ -175,6 +192,14 @@ public enum RCCNativeCatalogBuilder {
         /// (`BackendRecovery.claudeModelFamily`) cools only that family.
         public var claudeAccountQuotaBackoff = false
         public var claudeQuotaBackoffFamilies: Set<String> = []
+        /// Stage 5: every signed-in Claude dispatch account while more than
+        /// one is (`BackendAccounts.dispatchAccounts`): each is its own pool
+        /// instance and the single-account Claude fields above are unused.
+        /// Empty (or one account) = one Claude pool, as before.
+        public var claudeAccounts: [ClaudeAccount] = []
+        /// Stage 5: the account owning the conversation's Claude session,
+        /// when known (catalog `claude_session_account_id`, multi-account only).
+        public var claudeSessionAccountID: String? = nil
         /// Codex slugs the native list reported but the host's general
         /// catalog dropped because their quota bucket is exhausted. They are
         /// in `codexModels` too (see `codexInventory`): they still define the
@@ -296,8 +321,22 @@ public enum RCCNativeCatalogBuilder {
         /// R9: each pool's stated reference succession (catalog
         /// `reference_succession`); empty while R9 is dormant.
         public var referenceSuccession: [RoutingLaw.Succession] = []
+        /// Stage 5: catalog `claude_session_account_id` (multi-account only).
+        public var claudeSessionAccountID: String? = nil
     }
 
+    /// Stage 5: the Claude family as one inventory, for what is judged per
+    /// family (R9): every account's models, the raw lists united only when
+    /// every account's is known, signed in when any account is.
+    public static func familyView(_ input: Input) -> Input {
+        guard input.claudeAccounts.count >= 2 else { return input }
+        var view = input, seen = Set<String>()
+        view.claudeModels = input.claudeAccounts.flatMap(\.models).filter { seen.insert($0.model).inserted }
+        let lists = input.claudeAccounts.map(\.nativeIDs)
+        view.claudeNativeIDs = lists.contains { $0 == nil } ? nil : Array(Set(lists.compactMap { $0 }.flatMap { $0 })).sorted()
+        view.auth["claude"] = input.claudeAccounts.contains { $0.auth == .subscription } ? .subscription : input.claudeAccounts[0].auth
+        return view
+    }
     /// R9 (17a; fix F13, decision 23): the active reference successions of
     /// this build, keyed by provider (`RoutingLaw.succession`). Delisting is
     /// judged on the raw native ids only (`codexNativeIDs`,
@@ -409,7 +448,8 @@ public enum RCCNativeCatalogBuilder {
         guard input.enableRoutingIntentV2,
               input.routingIntentPolicyVersion == RCCRuntimeContract.RoutingIntentV2.version,
               input.explicitRouteSurfaces == nil else { return nil }
-        let known = Set(input.profiles.map(\.model) + input.codexModels.map(\.slug) + input.claudeModels.map(\.model))
+        let known = Set(input.profiles.map(\.model) + input.codexModels.map(\.slug) + input.claudeModels.map(\.model) +
+                        input.claudeAccounts.flatMap(\.models).map(\.model))
         return RoutingIntent.parseV2(input.request, knownModelIDs: known)
     }
 
@@ -586,11 +626,20 @@ public enum RCCNativeCatalogBuilder {
                                                                                         profile: input.requestProfile)
                              // Lead correction 2: the pools' rate-limit state for
                              // Core's derived exchange.
+                             let labels = Dictionary(BackendAccounts.load().accounts
+                                 .filter { input.accountIDs[$0.provider] == $0.id }.map { ($0.provider, $0.label) }, uniquingKeysWith: { a, _ in a })
                              law.pools = RoutingLaw.poolStates(codex: input.codexQuota, claude: input.claudeQuota,
                                                                accountIDs: input.accountIDs,
                                                                models: ["codex": input.codexModels.map(\.slug), "claude": input.claudeModels.map(\.model)],
-                                                               accountLabels: Dictionary(uniqueKeysWithValues: BackendAccounts.load().accounts
-                                                                .filter { input.accountIDs[$0.provider] == $0.id }.map { ($0.provider, $0.label) }), now: input.now)
+                                                               accountLabels: labels, now: input.now)
+                             // Stage 5: one state per Claude pool instance.
+                             if input.claudeAccounts.count >= 2 {
+                                 law.pools = RoutingLaw.poolStates(
+                                     [RoutingLaw.PoolObservation(pool: "openai_codex", accountID: input.accountIDs["codex"], snapshot: input.codexQuota,
+                                                                 models: input.codexModels.map(\.slug), label: labels["codex"])] +
+                                     input.claudeAccounts.map { RoutingLaw.PoolObservation(pool: "anthropic_shared@" + $0.id, accountID: $0.id,
+                                         snapshot: $0.quota, models: $0.models.map(\.model), label: $0.label) }, now: input.now)
+                             }
                              return law
                          } : nil)
     }
@@ -635,7 +684,8 @@ public enum RCCNativeCatalogBuilder {
     /// language, the unregistered id and the family's registered ids, never
     /// another version and never the error's default text.
     public static func unresolvedIntentMessage(_ input: Input) -> String {
-        let known = Set(input.profiles.map(\.model) + input.codexModels.map(\.slug) + input.claudeModels.map(\.model))
+        let known = Set(input.profiles.map(\.model) + input.codexModels.map(\.slug) + input.claudeModels.map(\.model) +
+                        input.claudeAccounts.flatMap(\.models).map(\.model))
         return RoutingIntent.unresolvedMessage(input.request, knownModelIDs: known)
     }
 
@@ -702,38 +752,58 @@ public enum RCCNativeCatalogBuilder {
         let scopes = readOnly ? ["read_only"] : ["read_only", "workspace_write"]
         let chatAllowed = (readOnly || input.explicitRouteSurfaces != nil) && input.chatLaneEligible && !input.hasMaterialRefs
         let nowMS = Int64(input.now.timeIntervalSince1970 * 1000)
-        struct Row { var fields: [String: Any]; var provider: String; var model: String; var surface: String; var effort: String; var scope: String; var id: String; var remaining: Double?; var action: String }
+        struct Row { var fields: [String: Any]; var provider: String; var model: String; var surface: String; var effort: String; var scope: String; var id: String; var remaining: Double?; var action: String; var pool: String; var unit: Int }
+        // Stage 5: the dispatch pools, one per provider, or one Claude
+        // instance (`anthropic_shared@<account>`) per dispatch account while
+        // more than one is signed in, each with its own inventory, sign-in,
+        // quota and cooldowns. Single-account cooldowns stay in staticAdmission.
+        struct Unit { var provider: String; var account: String; var pool: String; var claudeModels: [ClaudeModel]
+                      var auth: Auth?; var quota: BackendHealth.QuotaSnapshot?; var backoff: Bool; var backoffFamilies: Set<String>; var instance: Bool }
+        let multiClaude = input.claudeAccounts.count >= 2
+        let units: [Unit] = [Unit(provider: "codex", account: input.accountIDs["codex"] ?? "", pool: pool("codex"), claudeModels: [],
+                                  auth: input.auth["codex"], quota: input.codexQuota, backoff: false, backoffFamilies: [], instance: false)] +
+            (multiClaude ? input.claudeAccounts.map {
+                Unit(provider: "claude", account: $0.id, pool: pool("claude") + "@" + $0.id, claudeModels: $0.models, auth: $0.auth,
+                     quota: $0.quota, backoff: $0.accountQuotaBackoff, backoffFamilies: $0.quotaBackoffFamilies, instance: true)
+            } : [Unit(provider: "claude", account: input.accountIDs["claude"] ?? "", pool: pool("claude"), claudeModels: input.claudeModels,
+                      auth: input.auth["claude"], quota: input.claudeQuota, backoff: false, backoffFamilies: [], instance: false)])
         var rows: [Row] = []
         var seen = Set<String>()
-        func nativelyAvailable(_ profile: Profile) -> Bool {
+        func nativelyAvailable(_ profile: Profile, _ unit: Unit) -> Bool {
             profile.provider == "codex"
                 ? input.codexModels.contains { $0.slug == profile.model && $0.supportedEfforts.contains(profile.effort) }
-                : input.claudeModels.contains { $0.model == profile.model && $0.supportedEfforts.contains(profile.effort) }
+                : unit.claudeModels.contains { $0.model == profile.model && $0.supportedEfforts.contains(profile.effort) }
         }
         // Every name of one native Claude row shares that row's rank; Codex
         // models rank by their native priority.
-        func nativeRank(_ provider: String, _ model: String) -> Int {
-            if provider == "codex" { return input.codexModels.first { $0.slug == model }?.priority ?? Int.max }
-            guard let index = input.claudeModels.firstIndex(where: { $0.model == model }) else { return Int.max }
-            return input.claudeModels[index].nativeRank ?? index
+        func nativeRank(_ unit: Unit, _ model: String) -> Int {
+            if unit.provider == "codex" { return input.codexModels.first { $0.slug == model }?.priority ?? Int.max }
+            guard let index = unit.claudeModels.firstIndex(where: { $0.model == model }) else { return Int.max }
+            return unit.claudeModels[index].nativeRank ?? index
         }
-        func nativeEfforts(_ provider: String, _ model: String) -> Set<String> {
+        func nativeEfforts(_ provider: String, _ model: String, _ unit: Unit) -> Set<String> {
             let observed: [String]
             if provider == "codex" {
                 observed = input.codexModels.first { $0.slug == model }?.supportedEfforts ?? []
-            } else if let native = input.claudeModels.first(where: { $0.model == model }) {
+            } else if let native = unit.claudeModels.first(where: { $0.model == model }) {
                 // Only an explicitly shared native-row identity proves alias
                 // equivalence. Equal ordinal fallback values are not evidence
                 // that unrelated model rows share capabilities.
                 if let rank = native.nativeRank {
-                    observed = input.claudeModels.filter { $0.nativeRank == rank }.flatMap(\.supportedEfforts)
+                    observed = unit.claudeModels.filter { $0.nativeRank == rank }.flatMap(\.supportedEfforts)
                 } else { observed = native.supportedEfforts }
             } else { observed = [] }
             return Set(observed).intersection(effortOrder)
         }
-        func nativeMaximum(_ provider: String, _ model: String) -> String? {
-            let supported = nativeEfforts(provider, model)
+        func nativeMaximum(_ provider: String, _ model: String, _ unit: Unit) -> String? {
+            let supported = nativeEfforts(provider, model, unit)
             return effortOrder.last(where: supported.contains)
+        }
+        // Stage 5: a family-level ceiling (R9, K11 order, native_reference_efforts):
+        // the highest of the family's pools' ceilings (one pool: its own).
+        func familyMaximum(_ provider: String, _ model: String) -> String? {
+            units.filter { $0.provider == provider }.compactMap { nativeMaximum(provider, model, $0) }
+                .max { (effortOrder.firstIndex(of: $0) ?? -1) < (effortOrder.firstIndex(of: $1) ?? -1) }
         }
         // R9 (LEAD-DECISION-3B decisions 17, 17a-17c, 18, 23): a pool whose
         // provider no longer lists the reference id on its raw native list
@@ -741,16 +811,17 @@ public enum RCCNativeCatalogBuilder {
         // declared successor has a native row and a signed row at its native
         // ceiling. Decided from the raw list, this build's names and the
         // signed profiles, before any owner word.
-        let successions = Self.successions(input, ceiling: nativeMaximum)
+        let successions = Self.successions(Self.familyView(input), ceiling: familyMaximum)
         let standIns = Set(successions.values.map(\.successor))
         // Each pool's reference profiles (see the type comment): its
         // frontier-tier profiles this request may use at all, decided before
         // quota, cooldowns and an effort word.
-        var referenceProfiles: [String: Int] = [:]
+        var referenceProfiles: [String: Int] = [:] // per pool
         for profile in input.profiles where ModelTiers.tier(of: profile.model) == .frontier &&
-            staticAdmission(profile, input, intent, reference: true, v2: v2, standIns: standIns) == .admitted &&
-            input.auth[profile.provider] == .subscription && nativelyAvailable(profile) {
-            referenceProfiles[profile.provider, default: 0] += 1
+            staticAdmission(profile, input, intent, reference: true, v2: v2, standIns: standIns) == .admitted {
+            for unit in units where unit.provider == profile.provider && unit.auth == .subscription && nativelyAvailable(profile, unit) {
+                referenceProfiles[unit.pool, default: 0] += 1
+            }
         }
         for profile in input.profiles.sorted(by: { $0.action < $1.action }) {
             switch staticAdmission(profile, input, intent, v2: v2, standIns: standIns) {
@@ -759,18 +830,23 @@ public enum RCCNativeCatalogBuilder {
             case .intentFiltered: intentFiltered[profile.provider, default: 0] += 1; continue
             case .admitted: break
             }
+            for (unitIndex, unit) in units.enumerated() where unit.provider == profile.provider {
+            // Stage 5: an instance's own cooldowns (one account's are in staticAdmission).
+            if unit.instance, unit.backoff || unit.backoffFamilies.contains(BackendRecovery.claudeModelFamily(profile.model)) {
+                exclude(profile.provider, "quota_backoff"); continue
+            }
             // Owner order 2026-11-05: no probe ran for this build, so an
             // admitted profile is neither available nor excluded by sign-in,
             // model or quota; it is deferred to the full catalog.
             if input.providerProbesDeferred { exclude(profile.provider, "probes_deferred"); continue }
-            switch input.auth[profile.provider] {
+            switch unit.auth {
             case .subscription: break
             case .nonSubscription: exclude(profile.provider, "non_subscription"); continue
             case .signedOut, nil: exclude(profile.provider, "signed_out"); continue
             }
-            guard nativelyAvailable(profile) else { exclude(profile.provider, "model_unavailable"); continue }
-            let account = input.accountIDs[profile.provider] ?? ""
-            let quota = profile.provider == "codex" ? input.codexQuota : input.claudeQuota
+            guard nativelyAvailable(profile, unit) else { exclude(profile.provider, "model_unavailable"); continue }
+            let account = unit.account
+            let quota = unit.quota
             if profile.provider == "codex", input.codexQuotaExhaustedModels.contains(profile.model) {
                 exclude(profile.provider, "quota_zero"); continue
             }
@@ -819,7 +895,7 @@ public enum RCCNativeCatalogBuilder {
                         "transport": profile.provider == "codex" ? "codex_app_server" : "claude_cli",
                         "account_id": account, "model": profile.model, "effort": profile.effort, "tools": tools,
                         "scope": scope, "permission_profile": scope,
-                        "quota_pool": pool(profile.provider),
+                        "quota_pool": unit.pool,
                         "allowed_paths": scope == "workspace_write" ? ["**"] : [], "configuration_sha256": digest,
                         "availability": "available", "availability_observed_at_ms": nowMS,
                         "availability_valid_until_ms": Int64(input.now.addingTimeInterval(120).timeIntervalSince1970 * 1000),
@@ -828,10 +904,12 @@ public enum RCCNativeCatalogBuilder {
                         "quota_valid_until_ms": estimate.map { Int64($0.validUntil.timeIntervalSince1970 * 1000) as Any } ?? NSNull(),
                         "quality_state": "policy_admitted", "estimated_cost_units": estimatedCost(input, model: profile.model)]
                     if let evidence { fields["quota_evidence"] = evidence }
+                    if unit.instance { fields["pool_family"] = pool(profile.provider) }
                     rows.append(Row(fields: fields, provider: profile.provider, model: profile.model, surface: surface,
                                     effort: profile.effort, scope: scope, id: id, remaining: remaining.map { $0 / 100 },
-                                    action: profile.action))
+                                    action: profile.action, pool: unit.pool, unit: unitIndex))
                 }
+            }
             }
         }
 
@@ -841,42 +919,50 @@ public enum RCCNativeCatalogBuilder {
         // but no admitted ultra row exists. Native-rank aliases describe one
         // Claude model, so any observed name can supply that same ceiling.
         // Explicit effort remains exact and is not raised to the Auto ceiling.
-        func referenceAvailable(_ provider: String) -> Bool {
+        func referenceAvailable(_ index: Int) -> Bool {
+            let unit = units[index], provider = unit.provider
             // R9: the successor's row at its reference effort is the pool's reference row.
             if let succession = successions[provider] {
                 guard let ceiling = v2?.effort ?? intent.effort ?? Optional(succession.ceiling),
-                      nativeEfforts(provider, succession.successor).contains(ceiling) else { return false }
-                return rows.contains { $0.provider == provider && $0.model == succession.successor && $0.effort == ceiling }
+                      nativeEfforts(provider, succession.successor, unit).contains(ceiling) else { return false }
+                return rows.contains { $0.unit == index && $0.model == succession.successor && $0.effort == ceiling }
             }
             let inventory: [(model: String, efforts: [String], rank: Int)] = provider == "codex"
                 ? input.codexModels.map { ($0.slug, $0.supportedEfforts, $0.priority) }
-                : input.claudeModels.enumerated().map { ($0.element.model, $0.element.supportedEfforts, $0.element.nativeRank ?? $0.offset) }
+                : unit.claudeModels.enumerated().map { ($0.element.model, $0.element.supportedEfforts, $0.element.nativeRank ?? $0.offset) }
             let frontiers = inventory.filter { ModelTiers.tier(of: $0.model) == .frontier }.sorted { a, b in
                 if a.rank != b.rank { return a.rank < b.rank }
-                let aCeiling = nativeMaximum(provider, a.model).flatMap { effortOrder.firstIndex(of: $0) } ?? -1
-                let bCeiling = nativeMaximum(provider, b.model).flatMap { effortOrder.firstIndex(of: $0) } ?? -1
+                let aCeiling = nativeMaximum(provider, a.model, unit).flatMap { effortOrder.firstIndex(of: $0) } ?? -1
+                let bCeiling = nativeMaximum(provider, b.model, unit).flatMap { effortOrder.firstIndex(of: $0) } ?? -1
                 return aCeiling != bCeiling ? aCeiling > bCeiling : a.model < b.model
             }
             guard let frontier = frontiers.first else { return false }
-            let supported = nativeEfforts(provider, frontier.model)
-            guard let ceiling = v2?.effort ?? intent.effort ?? nativeMaximum(provider, frontier.model),
+            let supported = nativeEfforts(provider, frontier.model, unit)
+            guard let ceiling = v2?.effort ?? intent.effort ?? nativeMaximum(provider, frontier.model, unit),
                   supported.contains(ceiling) else { return false }
             // Only aliases with an actual shared native row may satisfy this
             // model's ceiling; equal Codex priority is not alias evidence.
             let names: Set<String>
-            if provider == "claude", let native = input.claudeModels.first(where: { $0.model == frontier.model }),
+            if provider == "claude", let native = unit.claudeModels.first(where: { $0.model == frontier.model }),
                let rank = native.nativeRank {
-                names = Set(input.claudeModels.filter { $0.nativeRank == rank }.map(\.model))
+                names = Set(unit.claudeModels.filter { $0.nativeRank == rank }.map(\.model))
             } else { names = [frontier.model] }
-            return rows.contains { $0.provider == provider && names.contains($0.model) && $0.effort == ceiling }
+            return rows.contains { $0.unit == index && names.contains($0.model) && $0.effort == ceiling }
         }
+        // Stage 5: the pools of a provider whose own reference is held while
+        // another of its pools has one (`Exclusion.pools`).
+        var referencePools: [String: [String]] = [:]
         // Lower tiers remain usable for cheap work. Only automatic deep work
         // and REVAS reference escalation are held by this existing exclusion.
         // No model/effort is fabricated and candidate identities are unchanged.
         if input.explicitRouteSurfaces == nil, intent.modelFamily == nil, v2?.exactModel == nil, v2?.modelFamily == nil {
-            for provider in ["codex", "claude"] where rows.contains(where: { $0.provider == provider }) &&
-                !referenceAvailable(provider) {
-                excluded[provider, default: [:]]["reference_unavailable", default: 0] += max(1, referenceProfiles[provider] ?? 0)
+            for provider in ["codex", "claude"] {
+                let offering = units.indices.filter { index in units[index].provider == provider && rows.contains { $0.unit == index } }
+                let held = offering.filter { !referenceAvailable($0) }
+                guard !held.isEmpty else { continue }
+                excluded[provider, default: [:]]["reference_unavailable", default: 0] +=
+                    held.map { max(1, referenceProfiles[units[$0].pool] ?? 0) }.reduce(0, +)
+                if held.count < offering.count { referencePools[provider] = held.map { units[$0].pool } }
             }
             // K14, informational only: an offered model OS-1 cannot classify.
             // Counted from rows, so it never stands alone in an empty catalog.
@@ -894,7 +980,7 @@ public enum RCCNativeCatalogBuilder {
         // together. Within one rank the name with the highest reference
         // effort comes first: an alias with a narrow profile can never hide
         // the max effort configured under another name.
-        func modelRank(_ row: Row) -> Int { nativeRank(row.provider, row.model) }
+        func modelRank(_ row: Row) -> Int { nativeRank(units[row.unit], row.model) }
         func tierRank(_ row: Row) -> Int { ModelTiers.rank(row.model) }
         func effortRank(_ effort: String) -> Int { effortOrder.firstIndex(of: effort) ?? Int.max }
         // The host's reference effort of one model: its highest offered known
@@ -902,9 +988,9 @@ public enum RCCNativeCatalogBuilder {
         // `referenceEffort` in rcc-runtime.mjs; a missing native ceiling is
         // separately held by reference_unavailable above.
         var offeredEfforts: [String: [Int]] = [:]
-        for row in rows { offeredEfforts[row.provider + "\0" + row.model, default: []].append(effortRank(row.effort)) }
+        for row in rows { offeredEfforts[row.pool + "\0" + row.model, default: []].append(effortRank(row.effort)) }
         func referenceRank(_ row: Row) -> Int {
-            let offered = offeredEfforts[row.provider + "\0" + row.model] ?? []
+            let offered = offeredEfforts[row.pool + "\0" + row.model] ?? []
             return offered.max() ?? -1
         }
         func modelKeyLess(_ a: Row, _ b: Row) -> Bool {
@@ -913,8 +999,8 @@ public enum RCCNativeCatalogBuilder {
             if aStandIn != bStandIn { return aStandIn }
             if tierRank(a) != tierRank(b) { return tierRank(a) < tierRank(b) }
             if modelRank(a) != modelRank(b) { return modelRank(a) < modelRank(b) }
-            let aCeiling = nativeMaximum(a.provider, a.model).flatMap { effortOrder.firstIndex(of: $0) } ?? -1
-            let bCeiling = nativeMaximum(b.provider, b.model).flatMap { effortOrder.firstIndex(of: $0) } ?? -1
+            let aCeiling = nativeMaximum(a.provider, a.model, units[a.unit]).flatMap { effortOrder.firstIndex(of: $0) } ?? -1
+            let bCeiling = nativeMaximum(b.provider, b.model, units[b.unit]).flatMap { effortOrder.firstIndex(of: $0) } ?? -1
             if aCeiling != bCeiling { return aCeiling > bCeiling }
             if referenceRank(a) != referenceRank(b) { return referenceRank(a) > referenceRank(b) }
             return a.model < b.model
@@ -930,23 +1016,24 @@ public enum RCCNativeCatalogBuilder {
         // lower tier, rank pools by the model they actually spend.
         func scoreParts(_ row: Row) -> (share: Double, hours: Double, resetUnknown: Bool, score: Double?) {
             let share = Double(capacity(row.provider, input.capacityPlan)) / 100
-            let quota = row.provider == "codex" ? input.codexQuota : input.claudeQuota
-            let reset = quota?.estimate(accountID: input.accountIDs[row.provider] ?? "", model: row.model, now: input.now)?.limitingReset
+            let unit = units[row.unit]
+            let reset = unit.quota?.estimate(accountID: unit.account, model: row.model, now: input.now)?.limitingReset
             let hours = reset.map { max(0, $0.timeIntervalSince(input.now) / 3600) } ?? 168
             return (share, hours, reset == nil, row.remaining.map { share * $0 / max(hours, 1) })
         }
         var rankings: [PoolRanking] = []
         var quotaScores: [String: Int] = [:]
-        for row in rows where quotaScores[row.model] == nil {
+        // Stage 5: a model offered by several pools scores its best pool's.
+        for row in rows {
             if let score = scoreParts(row).score, score.isFinite, score >= 0 {
-                quotaScores[row.model] = Int((min(score, 1) * 1_000_000_000).rounded())
+                quotaScores[row.model] = max(quotaScores[row.model] ?? 0, Int((min(score, 1) * 1_000_000_000).rounded()))
             }
         }
-        for provider in ["codex", "claude"] {
-            let poolRows = rows.filter { $0.provider == provider }
+        for (index, unit) in units.enumerated() {
+            let poolRows = rows.filter { $0.unit == index }
             guard let best = poolRows.min(by: modelKeyLess) else { continue }
             let parts = scoreParts(best)
-            rankings.append(PoolRanking(pool: pool(provider), share: parts.share, remainingFraction: best.remaining,
+            rankings.append(PoolRanking(pool: unit.pool, share: parts.share, remainingFraction: best.remaining,
                                         hoursToReset: parts.hours, resetUnknown: parts.resetUnknown, score: parts.score))
         }
         rankings.sort { a, b in
@@ -954,12 +1041,12 @@ public enum RCCNativeCatalogBuilder {
             case let (x?, y?) where x != y: return x > y
             case (.some, nil): return true
             case (nil, .some): return false
-            default: return a.pool == "openai_codex" && b.pool != "openai_codex"
+            default: return a.pool == "openai_codex" ? b.pool != "openai_codex" : b.pool != "openai_codex" && a.pool < b.pool
             }
         }
         let poolRank = Dictionary(uniqueKeysWithValues: rankings.enumerated().map { ($0.element.pool, $0.offset) })
         rows.sort { a, b in
-            let poolA = poolRank[pool(a.provider)] ?? Int.max, poolB = poolRank[pool(b.provider)] ?? Int.max
+            let poolA = poolRank[a.pool] ?? Int.max, poolB = poolRank[b.pool] ?? Int.max
             if poolA != poolB { return poolA < poolB }
             if a.model != b.model { return modelKeyLess(a, b) }
             let tailA = [a.surface == "claude" ? 1 : 0, effortRank(a.effort), a.scope == "read_only" ? 0 : 1]
@@ -974,19 +1061,22 @@ public enum RCCNativeCatalogBuilder {
         // (the core's frontier reference); none when the pool records
         // reference_unavailable.
         var references: [String: RCCClassMeasurement.Reference] = [:]
-        for provider in ["codex", "claude"] where excluded[provider]?["reference_unavailable"] == nil {
+        for provider in ["codex", "claude"] where excluded[provider]?["reference_unavailable"] == nil || referencePools[provider] != nil {
+            // Stage 5: a pool whose own reference is held never names the provider's.
+            let held = Set(referencePools[provider] ?? [])
+            let eligible = rows.filter { $0.provider == provider && !held.contains($0.pool) }
             // R9 (17c): the successor's row at its ceiling is the reference row;
             // a class certificate stays keyed to the OUTGOING model (the bar).
             if let succession = successions[provider] {
-                if rows.contains(where: { $0.provider == provider && $0.model == succession.successor && $0.effort == succession.ceiling }) {
+                if eligible.contains(where: { $0.model == succession.successor && $0.effort == succession.ceiling }) {
                     references[provider] = .init(provider: provider, model: succession.outgoing, effort: succession.ceiling,
                                                  servedBy: succession.successor)
                 }
                 continue
             }
-            guard let frontier = rows.first(where: { $0.provider == provider && ModelTiers.tier(of: $0.model) == .frontier }),
-                  let ceiling = nativeMaximum(provider, frontier.model),
-                  rows.contains(where: { $0.provider == provider && $0.model == frontier.model && $0.effort == ceiling })
+            guard let frontier = eligible.first(where: { ModelTiers.tier(of: $0.model) == .frontier }),
+                  let ceiling = nativeMaximum(provider, frontier.model, units[frontier.unit]),
+                  eligible.contains(where: { $0.pool == frontier.pool && $0.model == frontier.model && $0.effort == ceiling })
             else { continue }
             references[provider] = .init(provider: provider, model: frontier.model, effort: ceiling)
         }
@@ -1024,7 +1114,7 @@ public enum RCCNativeCatalogBuilder {
         for provider in ["codex", "claude"] {
             let profiled = Set(input.profiles.filter { $0.provider == provider }.map(\.model))
             let native = provider == "codex" ? input.codexModels.map(\.slug) :
-                input.claudeModels.map { $0.resolvedModel ?? $0.model }
+                units.filter { $0.provider == "claude" }.flatMap(\.claudeModels).map { $0.resolvedModel ?? $0.model }
             let missing = Set(input.unprofiledNativeModels[provider] ?? Array(Set(native).subtracting(profiled))).filter {
                 $0.range(of: #"^[a-z0-9][a-z0-9._-]{0,127}\z"#, options: .regularExpression) != nil
             }.sorted()
@@ -1037,7 +1127,8 @@ public enum RCCNativeCatalogBuilder {
         for provider in excluded.keys.sorted() {
             for (reason, count) in excluded[provider, default: [:]].sorted(by: { $0.key < $1.key }) {
                 exclusions.append(.init(provider: provider, reason: reason, count: min(count, 10_000),
-                    models: reason == "unprofiled_native_model" ? missingModels[provider] : nil))
+                    models: reason == "unprofiled_native_model" ? missingModels[provider] : nil,
+                    pools: reason == "reference_unavailable" ? referencePools[provider] : nil))
             }
         }
         let local = localRow(input)
@@ -1049,7 +1140,7 @@ public enum RCCNativeCatalogBuilder {
         var nativeReferenceEfforts: [String: [String: String]] = [:]
         for row in rows {
             if let tier = ModelTiers.tier(of: row.model) { tiers[row.model] = tier.rawValue }
-            if let ceiling = nativeMaximum(row.provider, row.model) {
+            if let ceiling = familyMaximum(row.provider, row.model) {
                 nativeReferenceEfforts[row.provider, default: [:]][row.model] = ceiling
             }
         }
@@ -1057,7 +1148,8 @@ public enum RCCNativeCatalogBuilder {
                       modelTiers: tiers, quotaScores: quotaScores, nativeReferenceEfforts: nativeReferenceEfforts,
                       explicitRouteIntents: routeIntents,
                       admission: admissionFacts(input, references: references),
-                      referenceSuccession: ["codex", "claude"].compactMap { successions[$0] })
+                      referenceSuccession: ["codex", "claude"].compactMap { successions[$0] },
+                      claudeSessionAccountID: multiClaude ? input.claudeSessionAccountID : nil)
     }
 
     /// Build 441 part 2: one row's estimated USD for a typical call, or null.
@@ -1171,6 +1263,8 @@ public enum RCCNativeCatalogBuilder {
         // rows, including named-family and fan-out routes. Older stored
         // catalogs remain valid without this optional field.
         object["native_reference_efforts"] = output.nativeReferenceEfforts
+        // Stage 5: the Claude session's owning account (multi-account only).
+        if let owner = output.claudeSessionAccountID, !output.candidates.isEmpty { object["claude_session_account_id"] = owner }
         // R9: present only while a pool's reference is delisted and a declared
         // successor stands in (Core keys on this field, never on row absence).
         if !output.referenceSuccession.isEmpty {

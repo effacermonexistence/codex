@@ -229,6 +229,18 @@ const CAPABILITY_MARKER = /^[a-z][a-z0-9_]{0,63}$/;
 const CAPABILITY_SCHEMA = 2;
 const CAPABILITY_POLICY = 'capability_delta0_v2';
 const CAPABILITY_POOLS = Object.freeze(['openai_codex', 'anthropic_shared']);
+/** Stage 5 (two Claude accounts as separate pools): a row's quota pool is its
+ * family or one account's instance of it, `family@account`. The family keys
+ * the law table (references, evidence, cost cells, kappa groups); the
+ * instance carries the plan, windows, price, quota and leases. */
+const POOL_INSTANCE = /^(openai_codex|anthropic_shared)@([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/;
+export function poolFamily(pool) { const m = typeof pool === 'string' ? POOL_INSTANCE.exec(pool) : null; return m ? m[1] : pool; }
+export function poolAccount(pool) { const m = typeof pool === 'string' ? POOL_INSTANCE.exec(pool) : null; return m ? m[2] : null; }
+/** The catalog's capability pools in family order, each family's instances in catalog order. */
+function capabilityPoolsOf(catalog) {
+  const present = [...new Set((catalog?.candidates ?? []).map(c => c?.quota_pool))];
+  return CAPABILITY_POOLS.flatMap(family => present.filter(pool => poolFamily(pool) === family));
+}
 const CAPABILITY_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 const CAPABILITY_MODEL = /^[a-z0-9][a-z0-9._-]{0,127}(?![\s\S])/;
 const MAX_CAPABILITY_ROWS = 16;
@@ -781,16 +793,19 @@ export function quotaCandidateAt(candidate, now) {
 export function quotaCatalogAt(catalog, now) {
   const candidates = catalog.candidates.map(c => quotaCandidateAt(c, now));
   if (!candidates.some(c => c.quota_evidence?.capacity_fraction !== undefined)) return {...catalog, candidates};
-  const scores = {...catalog.quota_scores}, pools = new Map();
+  const scores = {...catalog.quota_scores}, pools = new Map(), computed = new Map();
   for (const c of candidates) {
     const q = c.quota_evidence;
     if (q?.capacity_fraction === undefined) continue;
     const remaining = c.quota_remaining_fraction;
     const hours = q.limiting_reset_at_ms == null ? 168 : Math.max(0, (q.limiting_reset_at_ms - now) / 3600000);
     const score = remaining == null ? null : q.capacity_fraction * remaining / Math.max(hours, 1);
-    if (score === null) delete scores[c.model]; else scores[c.model] = Math.round(Math.min(score, 1) * 1e9);
+    // Stage 5: a model several pools offer keeps its best pool's score.
+    const value = score === null ? null : Math.round(Math.min(score, 1) * 1e9), prior = computed.get(c.model);
+    computed.set(c.model, value === null ? prior ?? null : prior == null ? value : Math.max(prior, value));
     if (!pools.has(c.quota_pool)) pools.set(c.quota_pool, score);
   }
+  for (const [model, value] of computed) if (value === null) delete scores[model]; else scores[model] = value;
   const order = [...pools].sort(([a,x],[b,y]) => (x === null) - (y === null) || (x != null && y != null ? y-x : 0) ||
     (a === 'openai_codex' ? -1 : b === 'openai_codex' ? 1 : 0)).map(([p]) => p);
   const rank = c => {const i=order.indexOf(c.quota_pool);return i < 0 ? order.length : i;};
@@ -840,7 +855,8 @@ function coversOwnedPaths(candidate, ownedPaths) {
     ownedPaths.every(path => candidate.allowed_paths.some(allowed => path === allowed || path.startsWith(allowed + '/')));
 }
 function providerOfPool(pool) {
-  return pool === 'openai_codex' ? 'codex' : pool === 'anthropic_shared' ? 'claude' : pool === 'none' ? 'local' : pool;
+  const family = poolFamily(pool);
+  return family === 'openai_codex' ? 'codex' : family === 'anthropic_shared' ? 'claude' : family === 'none' ? 'local' : family;
 }
 function scopesAllowed(task) {
   return task.host_context?.require_read_only === true ? ['read_only'] : ['read_only', 'workspace_write'];
@@ -893,7 +909,8 @@ function referenceEffort(rows, intent, catalog) {
   // describes represented models, not the absent frontier. A named family
   // has its own ceiling and must not inherit another family's global hold.
   if (!intent?.model_family && !intent?.exact_model && rows.some(row => (catalog?.exclusions ?? []).some(exclusion =>
-    exclusion.provider === providerOfPool(row.quota_pool) && exclusion.reason === 'reference_unavailable'))) return null;
+    exclusion.provider === providerOfPool(row.quota_pool) && exclusion.reason === 'reference_unavailable' &&
+    (exclusion.pools === undefined || exclusion.pools.includes(row.quota_pool))))) return null;
   // Fresh native catalogs report the ceiling of THIS exact model even when
   // its signed executable tuple is absent. The map grants no execution
   // authority: a matching admitted row must still exist and dispatch.
@@ -980,17 +997,20 @@ function explicitRouteOf(node, task, catalog) {
  * reference id (delisted; quota exhaustion and cooldown never count) and the
  * successor has a row at a reference effort. Absent = R9 dormant. */
 export function catalogSuccessionOf(catalog, pool) {
+  pool = poolFamily(pool);
   return Array.isArray(catalog?.reference_succession) ?
     catalog.reference_succession.find(entry => entry?.pool === pool) ?? null : null;
 }
 /** R9: `model` is a listed successor of `pool`'s reference (table.reference_successors). */
 export function lawSuccessorOf(table, pool, model) {
+  pool = poolFamily(pool); // stage 5: the law table is keyed by family
   const list = table?.reference_successors?.[pool];
   return Array.isArray(list) && typeof model === 'string' && list.includes(model);
 }
 /** R9 17b: the compiled succession of `model` in `pool`: {outgoing, model,
  * price_ratio}, or null when the table declares none. */
 export function lawSuccessionOf(table, pool, model) {
+  pool = poolFamily(pool); // stage 5: the law table is keyed by family
   const entry = table?.reference_succession?.[pool];
   const found = Array.isArray(entry?.successors) ? entry.successors.find(s => s.model === model) : null;
   return found && Number.isFinite(found.price_ratio) ? {outgoing: entry.outgoing, model, price_ratio: found.price_ratio} : null;
@@ -1430,7 +1450,8 @@ function validRoutingLaw(value) {
  * {observed_at_ms, valid_until_ms, windows: [{used_percent, resets_at_ms,
  * window_minutes}]} (the general windows only; 1-8 of them). Usage only. */
 export function validLawPools(value) {
-  if (!plain(value) || !Object.keys(value).every(pool => CAPABILITY_POOLS.includes(pool))) return false;
+  // Stage 5: a pool state per family, or per instance of a family.
+  if (!plain(value) || !Object.keys(value).every(pool => CAPABILITY_POOLS.includes(poolFamily(pool)))) return false;
   const integer = item => Number.isSafeInteger(item) && item > 0;
   const optional = (o, key, check) => !Object.hasOwn(o, key) || check(o[key]);
   return Object.entries(value).every(([name, pool]) => pool === null || (keysWithin(pool, LAW_POOL_KEYS, LAW_POOL_OPTIONAL) &&
@@ -1750,6 +1771,7 @@ export function lawFillSkill(table, skill) {
  * (owner order 2026-11-07, lawReadEvidence) the tier is no row's deficit in
  * the pool and, on the reading the reader returned, no evidence. Pure. */
 export function lawJudgingTiers(table, pool, tier) {
+  pool = poolFamily(pool); // stage 5: the law table is keyed by family
   const publishes = at => Boolean(at !== null && at !== undefined && table?.capability?.tiers?.[at]?.[pool]);
   if (publishes(tier)) return [tier];
   const substitute = table?.skills?.substitutes?.[pool]?.[tier] ?? null;
@@ -1886,6 +1908,7 @@ export function lawDeficit(table, benchmark, score, pR = null) {
  * the scored tiers, admission_worst the largest admission size. `opts`:
  * {band, learned}. Pure. */
 export function lawEvidence(table, tiers, pool, model, effort, family = null, {band = null, learned = null} = {}) {
+  pool = poolFamily(pool); // stage 5: the law table is keyed by family
   if (!Array.isArray(tiers)) { family ??= tiers; tiers = lawTiers(table, tiers); }
   const skillOf = tier => table?.skills?.tier_skill?.[tier] ?? null;
   const key = model + '@' + effort;
@@ -2184,6 +2207,7 @@ export function lawReaderHypotheses(table, reader, reading, {subjective = false}
  * surface on a request that needed a tool, the local small-talk reply on a
  * misread request). Pure. */
 export function lawReferenceSuccess(table, band, tiers, learned = null, pool = null) {
+  pool = poolFamily(pool); // stage 5: the law table is keyed by family
   const list = Array.isArray(tiers) ? tiers : [];
   if (band === 'light') {
     const anchors = [...new Set(list.map(tier => table?.skills?.tier_skill?.[tier]).filter(Boolean))]
@@ -2212,6 +2236,7 @@ export function lawReferenceSuccess(table, band, tiers, learned = null, pool = n
  * lawReadJudged's (null: no hypothesis, 0). A hypothesis with no measured
  * probability weighs at its worst. Pure. */
 export function lawToolDeficit(table, judged, learned = null, pool = null) {
+  pool = poolFamily(pool); // stage 5: the law table is keyed by family
   const tau = table?.tau?.pct?.tau;
   if (!Array.isArray(judged) || !Number.isFinite(tau) || tau <= 0) return 0;
   let sum = 0, worst = 0;
@@ -2298,6 +2323,7 @@ export function lawReadJudged(table, family, reading, hypotheses, agentic = fals
  * `top` (E's largest contributions); the receipt's 'E:<E>tau' adds
  * ' adm <E_adm>' when the two differ. Pure. */
 export function lawReadEvidence(table, judged, pool, model, effort, family = null, learned = null, {toolless = false} = {}) {
+  pool = poolFamily(pool); // stage 5: the law table is keyed by family
   const tau = table?.tau?.pct?.tau;
   const scale = Number.isFinite(tau) && tau > 0 ? 100 / tau : Infinity;
   const readEntry = judged.find(h => h.kind === 'read' || h.kind === undefined) ?? judged[0] ?? null;
@@ -2622,6 +2648,7 @@ export function lawScreenPFail(table, candidate, reference = null, learned = nul
  * clamped to [0, 1]. `judged`: lawReadJudged's (or [{band, tiers}]); null
  * when E is not finite. Pure. */
 export function lawScreenPriorMean(table, judged, pool, expected, learned = null) {
+  pool = poolFamily(pool); // stage 5: the law table is keyed by family
   const tau = table?.tau?.pct?.tau;
   if (!Array.isArray(judged) || !judged.length || !Number.isFinite(expected) || !Number.isFinite(tau)) return null;
   const bands = judged.filter(h => h.kind === 'read' || h.kind === 'band' || h.kind === undefined);
@@ -3455,8 +3482,9 @@ function keysWithin(value, required, optional) {
   return plain(value) && required.every(k => Object.hasOwn(value, k)) && Object.keys(value).every(k => required.includes(k) || optional.includes(k));
 }
 const lawLabel = (v, n) => typeof v === 'string' && [...v].length > 0 && [...v].length <= n && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}@]/u.test(v);
-const lawProvider = pool => pool === 'openai_codex' ? 'codex' : 'claude';
+const lawProvider = pool => poolFamily(pool) === 'openai_codex' ? 'codex' : 'claude';
 export function lawKappaPlan(table, pool, plan) {
+  pool = poolFamily(pool); // stage 5: the law table is keyed by family
   const data = table?.quota_kappa;
   const legacy = () => ({key: data?.legacy?.[pool]?.key ?? null, legacy: true});
   if (!data || typeof plan !== 'string' || !LAW_PLAN.test(plan) || !plan.startsWith(lawProvider(pool) + ':') ||
@@ -3487,11 +3515,12 @@ export function lawKappa(table, planKey, group, cls, share = null) {
   return null;
 }
 export function lawRowRate(catalog, table, candidate, now, rowRemaining = null) {
-  const pool = candidate.quota_pool, observed = catalog?.routing_law?.pools?.[pool];
+  // Stage 5: the instance's own state; the table's data by its family.
+  const pool = candidate.quota_pool, family = poolFamily(pool), observed = catalog?.routing_law?.pools?.[pool];
   const selected = lawKappaPlan(table, pool, observed?.plan);
   const data = table?.quota_kappa, plan = data?.plans?.[selected.key];
-  const group = Object.entries(table?.model_groups?.[pool] ?? {}).find(([, models]) => models.includes(candidate.model))?.[0] ?? null;
-  const base = {rate: null, basis: 'no_priced_window', plan: selected.key, plan_label: observed?.plan_label ?? plan?.label ?? data?.legacy?.[pool]?.label ?? null,
+  const group = Object.entries(table?.model_groups?.[family] ?? {}).find(([, models]) => models.includes(candidate.model))?.[0] ?? null;
+  const base = {rate: null, basis: 'no_priced_window', plan: selected.key, plan_label: observed?.plan_label ?? plan?.label ?? data?.legacy?.[family]?.label ?? null,
     plan_source: observed?.plan_source ?? null, account_label: observed?.account_label ?? null,
     group, legacy: selected.legacy, provisional: selected.legacy, binding: null, block_only: []};
   if (pool === 'none') return {...base, rate: 1, basis: 'local', legacy: false, provisional: false};
@@ -3526,7 +3555,7 @@ export function lawRowRate(catalog, table, candidate, now, rowRemaining = null) 
   const classes = Object.keys(plan?.windows ?? {}).filter(c => c.startsWith('all/')).sort((a, b) => Number(b.split('/')[1]) - Number(a.split('/')[1]));
   const cls = classes[0] ?? 'all/10080';
   const k = lawKappa(table, selected.key, group, cls) ??
-    (plan && classes.length ? null : lawKappa(table, data?.legacy?.[pool]?.key, group, 'all/10080'));
+    (plan && classes.length ? null : lawKappa(table, data?.legacy?.[family]?.key, group, 'all/10080'));
   if (!k) return base;
   const pi = Number.isFinite(rowRemaining) ? rowRemaining <= 0 ? Infinity : 1 / rowRemaining : 1;
   return {...base, rate: k.k * pi, basis: Number.isFinite(rowRemaining) ? 'remaining_whole_window_ahead' : 'no_quota_evidence_pace',
@@ -3536,11 +3565,13 @@ export function lawRowRate(catalog, table, candidate, now, rowRemaining = null) 
 export function lawPlanTag(pool, resolved) {
   const key = typeof resolved === 'string' ? resolved : resolved?.key ?? resolved?.plan;
   if (!key || key.startsWith('legacy:')) return lawProvider(pool) + '.legacy';
-  if (pool === 'openai_codex') return 'codex.' + key.split(':')[1];
+  if (poolFamily(pool) === 'openai_codex') return 'codex.' + key.split(':')[1];
   const tags = {'claude:max:default_claude_max_20x': 'ultra', 'claude:max:default_claude_max_5x': 'max5x',
     'claude:pro:*': 'pro', 'claude:team:default_claude_max_5x': 'teampremium'};
   return 'claude.' + (tags[key] ?? key.split(':')[1]);
 }
+/** Stage 5: a receipt's rate token names a pool instance by its account's first 8 characters. */
+const lawPoolTag = (pool, plan) => lawPlanTag(pool, plan) + (poolAccount(pool) === null ? '' : '@' + poolAccount(pool).slice(0, 8));
 export function lawQuotaReceipt(usd, rate) {
   if (!rate?.binding || !Number.isFinite(usd)) return null;
   const b = rate.binding, q = usd * b.kappa;
@@ -4188,9 +4219,12 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
   const best = rows => rows.filter(usable).sort(order)[0] ?? null;
   const pin = plain(catalog.class_provider_pins) ? catalog.class_provider_pins[catalog.request_class] ?? null : null;
   const pinned = pool => pin !== null && providerOfPool(pool) === pin;
+  // Stage 5: a Claude instance is affine only on the account holding the session.
   const affine = pool => (pool === 'openai_codex' && task.host_context?.codex_session_id != null) ||
-    (pool === 'anthropic_shared' && task.host_context?.claude_session_id != null);
-  const r11Keys = pool => [avoidPool !== null && pool === avoidPool ? 1 : 0, preferPool !== null && pool === preferPool ? 0 : 1,
+    (poolFamily(pool) === 'anthropic_shared' && task.host_context?.claude_session_id != null &&
+      (poolAccount(pool) === null || poolAccount(pool) === catalog.claude_session_account_id));
+  const r11Keys = pool => [avoidPool !== null && pool === avoidPool ? 1 : 0,
+    preferPool !== null && poolFamily(pool) === poolFamily(preferPool) ? 0 : 1,
     pinned(pool) ? 0 : 1, affine(pool) ? 0 : 1];
   const r11 = (a, b) => { const x = r11Keys(a), y = r11Keys(b); return x.map((v, i) => v - y[i]).find(d => d !== 0) ?? 0; };
   const pools = poolRows(node, catalog, {widenWrites, surface: explicitRoute?.surface ?? null})
@@ -4406,10 +4440,10 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
       pricedCost(row.candidate) !== null)
       .sort((a, b) => pricedCost(a[1].candidate) - pricedCost(b[1].candidate) || ordinal.get(a[0]) - ordinal.get(b[0]))
       .map(([, row]) => row);
-    const targetOf = pool => {
-      const home = homeReference.get(pool);
-      return home && pricedCost(home.candidate) !== null ? home : runnableReferences[0] ?? null;
-    };
+    // Stage 5: the cheapest runnable reference of the pool's family (one
+    // instance: its own), else the cheapest of any pool.
+    const targetOf = pool => runnableReferences.find(row => poolFamily(row.candidate.quota_pool) === poolFamily(pool)) ??
+      runnableReferences[0] ?? null;
     // A pool's listed reference row (runnable or not): the reference whose
     // result a row of that pool has evidence of, so whose p_fail it inherits.
     const listedReferenceOf = pool => {
@@ -4429,9 +4463,9 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
       // reference's). Dormant otherwise.
       const succession = catalogSuccessionOf(catalog, pool.pool);
       const standInModel = succession && lawSuccessorOf(table, pool.pool, succession.successor) ? succession.successor : null;
-      const topReference = row => (row.candidate.model === table.references?.[pool.pool] ||
+      const topReference = row => (row.candidate.model === table.references?.[poolFamily(pool.pool)] ||
         (standInModel !== null && row.candidate.model === standInModel)) &&
-        (table.reference_efforts?.[pool.pool] ?? []).includes(row.candidate.effort);
+        (table.reference_efforts?.[poolFamily(pool.pool)] ?? []).includes(row.candidate.effort);
       for (const row of pool.rows)
         if (usable(row) && surfaceAllowed(row) && (tierOf(catalog, row.candidate.model) !== null ||
             (standInModel !== null && row.candidate.model === standInModel &&
@@ -4670,7 +4704,7 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
     // The derived exchange of every pool in the catalog (correction 2: shown
     // in every receipt): its rate per pool unit, the basis, the remaining
     // share and the share of the binding window still to run.
-    const ratePools = CAPABILITY_POOLS.filter(pool => catalog.candidates.some(c => c.quota_pool === pool));
+    const ratePools = capabilityPoolsOf(catalog);
     const receiptRates = Object.fromEntries(ratePools.map(pool => {
       const pi = lawPoolPrice(catalog, pool, now, remainingOf(pool));
       const rate = rateOf(catalog.candidates.find(c => c.quota_pool === pool));
@@ -4796,7 +4830,7 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
         'law_win_' + String(rateOf(pick.candidate).binding?.scope_label ?? rateOf(pick.candidate).binding?.minutes ?? 'none').replace(/[^A-Za-z0-9_.-]/g, '_'),
         ...(argminQuota?.provisional ? ['law_kappa_provisional'] : []),
         'law_p_fail_' + pick.pFail.toFixed(4)] : []),
-      ...ratePools.map(pool => 'law_rate_' + lawPlanTag(pool, receiptRates[pool].plan) + '_' +
+      ...ratePools.map(pool => 'law_rate_' + lawPoolTag(pool, receiptRates[pool].plan) + '_' +
         (typeof receiptRates[pool].pi === 'number' ? receiptRates[pool].pi.toFixed(4) : 'exhausted')),
       'law_table_' + ROUTING_LAW_TABLE_SHA256.slice(0, 12)];
     if (pick && pick.option.reference) {
@@ -5016,10 +5050,10 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
       (routes.price_basis.active !== null && routes.price_basis.table === routes.price_basis.active);
     const liveReference = pool => referenceOf(pool)[0]?.candidate.model ?? null;
     // R9: a pool whose live reference is the catalog's stated successor is not stale.
-    const stalePool = pool => !priceBasisOK || (liveReference(pool) !== null && liveReference(pool) !== routes.references[pool.pool] &&
+    const stalePool = pool => !priceBasisOK || (liveReference(pool) !== null && liveReference(pool) !== routes.references[poolFamily(pool.pool)] &&
       catalogSuccessionOf(catalog, pool.pool)?.successor !== liveReference(pool));
     const listed = [];
-    pools.forEach((pool, position) => (routes.pools[pool.pool] ?? []).forEach((entry, index) => {
+    pools.forEach((pool, position) => (routes.pools[poolFamily(pool.pool)] ?? []).forEach((entry, index) => {
       for (const row of pool.rows)
         if (row.candidate.model === entry.model && row.candidate.effort === entry.effort &&
             tierOf(catalog, row.candidate.model) !== null && usable(row) && surfaceAllowed(row))
@@ -5052,7 +5086,7 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
         reference_candidate_id: target.candidate.id};
       // DESIGN-4 §2: why this row could bind (the host's choice; a broad row
       // is safe under any non-writing misread of the domain).
-      const inBroad = (routes.broad[home.pool] ?? []).some(entry => entry.model === chosen.model && entry.effort === chosen.effort);
+      const inBroad = (routes.broad[poolFamily(home.pool)] ?? []).some(entry => entry.model === chosen.model && entry.effort === chosen.effort);
       const choiceToken = routes.choice === 'writing_deliverable' ? 'capability_writing_deliverable' :
         routes.choice === 'narrow_corroborated' && !inBroad ? 'capability_narrow_corroborated:' + routes.marker :
           'capability_broad';
@@ -5081,8 +5115,11 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
     let chosen = tier.hit?.candidate ?? null;
     // The one escalation target, fixed now: this pool's reference when it can
     // dispatch, else another pool's.
-    const target = chosen && [tier.pool, ...pools.filter(other => other !== tier.pool)
-      .sort((a, b) => ordinal.get(a.pool) - ordinal.get(b.pool))].map(other => best(referenceOf(other))).find(Boolean);
+    // Stage 5: the family's pools first (one instance: this pool), each in catalog rank.
+    const family = other => poolFamily(other.pool) === poolFamily(tier.pool.pool);
+    const byRank = (a, b) => ordinal.get(a.pool) - ordinal.get(b.pool);
+    const target = chosen && [...pools.filter(family).sort(byRank), ...pools.filter(other => !family(other)).sort(byRank)]
+      .map(other => best(referenceOf(other))).find(Boolean);
     const isReference = chosen && referenceOf(tier.pool).some(row => row.candidate.id === chosen.id);
     // K10 (§2.4): a prepared cost policy may re-rank F = that target plus
     // THIS pool's dispatchable certified rows (every entry, not only the
@@ -5248,11 +5285,11 @@ function boundedLawReason(tokens) {
 function lawRateNote(why, task, catalog, now) {
   if (why.includes('law_rate_') || !validRoutingLaw(catalog?.routing_law)) return '';
 
-  return CAPABILITY_POOLS.filter(pool => (catalog.candidates ?? []).some(c => c.quota_pool === pool)).map(pool => {
+  return capabilityPoolsOf(catalog).map(pool => {
     const shares = catalog.candidates.filter(c => c.quota_pool === pool && dispatchable(c, task, now) &&
       typeof c.quota_remaining_fraction === 'number').map(c => c.quota_remaining_fraction);
     const rate = lawPoolPrice(catalog, pool, now, shares.length ? Math.min(...shares) : null).price;
-    return ';law_rate_' + lawPlanTag(pool, lawKappaPlan(routingLawTable(), pool, catalog.routing_law?.pools?.[pool]?.plan)) + '_' + (Number.isFinite(rate) ? rate.toFixed(4) : 'exhausted');
+    return ';law_rate_' + lawPoolTag(pool, lawKappaPlan(routingLawTable(), pool, catalog.routing_law?.pools?.[pool]?.plan)) + '_' + (Number.isFinite(rate) ? rate.toFixed(4) : 'exhausted');
   }).join('');
 }
 function routingDecision(routeClass, candidate, reason, ladder = null, tier = undefined) {
@@ -6121,7 +6158,11 @@ export function referenceReviewReason(reason) {
 }
 function validExclusions(exclusions) {
   return Array.isArray(exclusions) && exclusions.length > 0 && exclusions.length <= 32 &&
-    exclusions.every(item => keysWithin(item, ['provider', 'reason', 'count'], ['models']) &&
+    exclusions.every(item => keysWithin(item, ['provider', 'reason', 'count'], ['models', 'pools']) &&
+      // Stage 5: a reference hold naming only some of the provider's pool instances.
+      (item.pools === undefined || item.reason === 'reference_unavailable' && Array.isArray(item.pools) &&
+        item.pools.length > 0 && item.pools.length <= 32 && new Set(item.pools).size === item.pools.length &&
+        item.pools.every(pool => poolAccount(pool) !== null && providerOfPool(pool) === item.provider)) &&
       (item.models === undefined ? item.reason !== 'unprofiled_native_model' :
         INFORMATIONAL_EXCLUSIONS.has(item.reason) && Array.isArray(item.models) && item.models.length > 0 &&
         item.models.length <= 32 && item.models.length <= item.count && new Set(item.models).size === item.models.length &&
@@ -6509,7 +6550,7 @@ function validReferenceSuccession(entries, candidates, table = routingLawTable()
       CAPABILITY_POOLS.includes(entry.pool) && entry.reason === 'delisted' &&
       typeof entry.outgoing === 'string' && entry.outgoing === table?.references?.[entry.pool] &&
       lawSuccessorOf(table, entry.pool, entry.successor) && lawSuccessionOf(table, entry.pool, entry.successor) !== null &&
-      !candidates.some(c => c?.quota_pool === entry.pool && c?.model === entry.outgoing));
+      !candidates.some(c => poolFamily(c?.quota_pool) === entry.pool && c?.model === entry.outgoing));
 }
 export function validateCatalog(catalog, task) {
   // Fix F14 (decision 25): an invalid reference_succession never rejects a
@@ -6523,9 +6564,12 @@ export function validateCatalog(catalog, task) {
   }
   const required = ['schema', 'task_id', 'request_sha256', 'candidates'];
   const optional = ['exclusions', 'routing_intent', 'routing_intent_v2', 'model_tiers', 'explicit_route_intents', 'quota_scores',
-    'native_reference_efforts', 'owner_scope', 'chat_lane_eligible', 'request_class', 'task_contract',
+    'native_reference_efforts', 'owner_scope', 'chat_lane_eligible', 'request_class', 'task_contract', 'claude_session_account_id',
     'class_certificates', 'class_provider_pins', 'request_profile', 'capability_routes', 'routing_law', 'reference_succession'];
   assert(plain(catalog) && required.every(key => Object.hasOwn(catalog, key)) &&
+    // Stage 5: the account holding the conversation's Claude session.
+    (catalog.claude_session_account_id === undefined ||
+      poolAccount('anthropic_shared@' + catalog.claude_session_account_id) === catalog.claude_session_account_id) &&
     Object.keys(catalog).every(key => required.includes(key) || optional.includes(key)) &&
     catalog.schema === 1 && catalog.task_id === task.task_id &&
     catalog.request_sha256 === task.request_sha256 && Array.isArray(catalog.candidates) &&
@@ -6562,27 +6606,31 @@ export function validateCatalog(catalog, task) {
       'permission_profile', 'quota_pool', 'allowed_paths', 'configuration_sha256',
       'availability', 'availability_observed_at_ms', 'availability_valid_until_ms',
       'quota_remaining_fraction', 'quota_observed_at_ms', 'quota_valid_until_ms',
-      'quality_state', 'estimated_cost_units'], ['quota_evidence']), 'candidate_shape_invalid');
+      'quality_state', 'estimated_cost_units'], ['quota_evidence', 'pool_family']), 'candidate_shape_invalid');
+    // Stage 5: an instance names its own row's account and travels with its family.
+    assert(poolAccount(c.quota_pool) === null ? c.pool_family === undefined :
+      c.account_id === poolAccount(c.quota_pool) && c.pool_family === poolFamily(c.quota_pool), 'candidate_pool_instance_invalid');
     assert(c.quota_evidence === undefined || validQuotaEvidence(c.quota_evidence) &&
       !['none', 'unknown'].includes(c.quota_pool), 'candidate_quota_evidence_invalid');
     assert(ID.test(c.id) && !ids.has(c.id) && SURFACES.has(c.surface) && TRANSPORTS.has(c.transport) &&
       boundedText(c.account_id, 256) && boundedText(c.model, 256) && EFFORTS.has(c.effort) &&
       Array.isArray(c.tools) && c.tools.length <= 64 && c.tools.every(x => boundedText(x, 128)) &&
       new Set(c.tools).size === c.tools.length && SCOPES.has(c.scope) &&
-      SCOPES.has(c.permission_profile) && POOLS.has(c.quota_pool) &&
+      SCOPES.has(c.permission_profile) && POOLS.has(poolFamily(c.quota_pool)) &&
       allowedPaths(c.allowed_paths) && HASH.test(c.configuration_sha256) &&
       AVAILABILITY.has(c.availability) && QUALITY.has(c.quality_state) &&
       (c.estimated_cost_units === null ||
        (typeof c.estimated_cost_units === 'number' && Number.isFinite(c.estimated_cost_units) && c.estimated_cost_units >= 0)),
     'candidate_invalid');
     ids.add(c.id);
-    const physical = c.surface === 'local' ? c.transport === 'local' && c.quota_pool === 'none' :
-      c.surface === 'chatgpt' ? c.transport === 'chatgpt_service' && c.quota_pool === 'openai_chat' :
+    const family = poolFamily(c.quota_pool);
+    const physical = c.surface === 'local' ? c.transport === 'local' && family === 'none' :
+      c.surface === 'chatgpt' ? c.transport === 'chatgpt_service' && family === 'openai_chat' :
       c.surface === 'gpt-chat' || c.surface === 'codex' ?
-        c.transport === 'codex_app_server' && c.quota_pool === 'openai_codex' :
-      c.surface === 'claude' ? c.transport === 'claude_cli' && c.quota_pool === 'anthropic_shared' :
+        c.transport === 'codex_app_server' && family === 'openai_codex' :
+      c.surface === 'claude' ? c.transport === 'claude_cli' && family === 'anthropic_shared' :
       c.surface === 'claude-chat' ?
-        ['claude_cli', 'claude_service'].includes(c.transport) && c.quota_pool === 'anthropic_shared' : false;
+        ['claude_cli', 'claude_service'].includes(c.transport) && family === 'anthropic_shared' : false;
     assert(physical, 'candidate_surface_transport_pool_mismatch');
     for (const [observed, valid] of [
       [c.availability_observed_at_ms, c.availability_valid_until_ms],
@@ -7734,9 +7782,15 @@ function siblingRunning(snapshot, nodeID) {
 function heldThroughScheduler(snapshot, child) {
   return snapshot.task?.result_contract_version === 2 && child?.output === null;
 }
+/** Stage 5: a Claude row may resume the conversation's session: one pool, or
+ * the instance of the account holding it (never another account's id). */
+export function claudeSessionHome(catalog, candidate) {
+  return poolAccount(candidate.quota_pool) === null || candidate.account_id === catalog?.claude_session_account_id;
+}
 /** The quota-pool lease key of an exact configuration, or null. */
 function poolKeyOf(config) {
-  return !plain(config) || config.quota_pool === 'none' ? null : `${config.quota_pool}:${config.account_id}`;
+  // Stage 5: keyed by family and account, so an instance's lease is its account's in every mode.
+  return !plain(config) || config.quota_pool === 'none' ? null : `${poolFamily(config.quota_pool)}:${config.account_id}`;
 }
 /** Whether this child keeps its pool's lease: an attempt still running, or an
  * effects-uncertain one not settledReadOnly (a write, an outcome with no
@@ -10146,7 +10200,7 @@ class RCCRuntime {
         (c.attempt_history ?? []).every(a => ['dispatch_started', 'completed'].includes(a.state)));
   }
   _poolKey(candidate) {
-    return candidate.quota_pool === 'none' ? null : `${candidate.quota_pool}:${candidate.account_id}`;
+    return candidate.quota_pool === 'none' ? null : `${poolFamily(candidate.quota_pool)}:${candidate.account_id}`;
   }
   /** Sharing is bounded to new, independent read-only Codex children of
    * ONE parent. The durable pool lease still fences every other task and all
@@ -10767,7 +10821,7 @@ class RCCRuntime {
     const child = snapshot.children?.find(c => c.id === node.id);
     const resumeSession = pendingEscalation(child) ? null : isSingleFullAgent && candidate.surface === 'codex' ?
       executionTask(snapshot).host_context.codex_session_id :
-      isSingleFullAgent && candidate.surface === 'claude' ?
+      isSingleFullAgent && candidate.surface === 'claude' && claudeSessionHome(snapshot.catalog, candidate) ?
         executionTask(snapshot).host_context.claude_session_id : null;
     assert(resumeSession === null || ID.test(resumeSession), 'native_resume_session_invalid');
     const granted = [...this.claimReservations.values()].find(r => r.taskID === executionTask(snapshot).task_id && r.nodeID === node.id)?.isolation;

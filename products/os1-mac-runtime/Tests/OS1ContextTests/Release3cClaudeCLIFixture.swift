@@ -394,7 +394,8 @@ func runRelease3cClaudeCLIFixtures() throws {
         ("main.swift", #"guard ClaudeCLIHost.primaryExecutable() != nil else { throw OS1Error.message("claude executable missing") }"#, 1),
         // The two base-lookup sites: a base-lookup row dispatches on the lookup (F3), the fallback inventory probes it.
         ("main.swift", #"let claude = nativeModel.binary?.path ?? (try? findExecutable("claude")) ?? lookedUpClaude"#, 1),
-        ("ModelAvailability.swift", #"probeClaudeModels(workspace: workspace, executable: try findExecutable("claude"), binary: nil, checkAuth: true)"#, 1),
+        // Stage 5: under the probed dispatch account's home.
+        ("ModelAvailability.swift", #"probeClaudeModels(workspace: workspace, executable: try findExecutable("claude"), binary: nil, checkAuth: true, account: account)"#, 1),
         // F6: every launch of a Claude binary carries the pinned-path environment.
         ("BackendAccountCommands.swift", "environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, environment)", 2),
         ("ModelAvailability.swift", "environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, environment),", 1),

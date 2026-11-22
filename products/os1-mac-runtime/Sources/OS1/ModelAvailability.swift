@@ -222,6 +222,13 @@ enum ModelAvailability {
     }
     static func claudeQuotaObservation(workspace: String) -> ClaudeQuotaStore.Observation {
         let book = BackendAccounts.load()
+        // Stage 5: with several dispatch accounts the active one reads and
+        // writes its own store too (its 125 s spacing survives a switch).
+        if BackendAccounts.multipleDispatch(provider: "claude", in: book),
+           let active = BackendAccounts.dispatchAccount(id: BackendAccounts.active(provider: "claude", in: book).id,
+                                                        provider: "claude", in: book) {
+            return claudeQuotaObservation(workspace: workspace, account: active)
+        }
         let accountID = BackendAccounts.active(provider: "claude", in: book).id
         let environment = BackendAccounts.environment(provider: "claude", in: book)
         // Another writer's observation (an older build's health record) is
@@ -235,9 +242,28 @@ enum ModelAvailability {
             probeClaudeQuota(workspace: workspace, accountID: accountID, environment: environment)
         }
     }
+    /// Stage 5: one dispatch account's observation while more than one
+    /// dispatches: its own store (`ClaudeQuotaStore.accountURL`, the active
+    /// account's mirrored to the shared file), the one shared lock (never two
+    /// fetches at once; 125 s per account), its own refusals.
+    static func claudeQuotaObservation(workspace: String, account: BackendAccount) -> ClaudeQuotaStore.Observation {
+        let activeID = BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id
+        let active = account.id == activeID
+        let other = active ? BackendHealth.load(maxAge: BackendHealth.QuotaSnapshot.retainedMaximumAge + 60,
+                                                invalidateReset: false)?.claude.quota : nil
+        let environment = BackendAccounts.environment(for: account)
+        return ClaudeQuotaStore.observe(accountID: account.id, storeURL: ClaudeQuotaStore.accountURL(accountID: account.id),
+            alternateURL: ClaudeQuotaStore.defaultURL, mirrorURL: active ? ClaudeQuotaStore.defaultURL : nil, other: other,
+            rejectedAt: ClaudeQuotaBackoff.lastAccountRejection(account: account.id, activeID: activeID)) {
+            probeClaudeQuota(workspace: workspace, accountID: account.id, environment: environment, dispatchAccount: account)
+        }
+    }
     /// One native get_usage round trip, classified. A reply that arrived is
     /// judged on its body even if the CLI's exit was not clean afterwards.
-    private static func probeClaudeQuota(workspace: String, accountID: String, environment: [String: String])
+    /// Stage 5: `dispatchAccount` probes that account, which must still be a
+    /// dispatch account with the same home afterwards (else the active one).
+    private static func probeClaudeQuota(workspace: String, accountID: String, environment: [String: String],
+                                         dispatchAccount: BackendAccount? = nil)
         -> (outcome: BackendHealth.QuotaProbe.Outcome, snapshot: BackendHealth.QuotaSnapshot?) {
         guard let executable = ClaudeCLIHost.primaryExecutable() else { return (.executableMissing, nil) }
         let control = ClaudeQuotaMetadataControl()
@@ -248,9 +274,14 @@ enum ModelAvailability {
             timeout: 8, currentDirectory: workspace, isProvider: true,
             environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, environment),
             onOutput: { control.receive($0) }, interactiveStdin: { control.start($0) })
-        guard BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id == accountID,
-              BackendAccounts.environment(provider: "claude", in: BackendAccounts.load()) == environment else {
-            return (.accountChanged, nil)
+        if let dispatchAccount {
+            guard BackendAccounts.dispatchAccount(id: accountID, provider: "claude", in: BackendAccounts.load())?.homePath ==
+                dispatchAccount.homePath else { return (.accountChanged, nil) }
+        } else {
+            guard BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id == accountID,
+                  BackendAccounts.environment(provider: "claude", in: BackendAccounts.load()) == environment else {
+                return (.accountChanged, nil)
+            }
         }
         if var classified = control.result(accountID: accountID) {
             if classified.outcome == .ok, var snapshot = classified.snapshot,
@@ -547,17 +578,24 @@ enum ModelAvailability {
     }
 
     /// A recent inventory from this process (same workspace), else a live probe.
-    static func claudeModels(workspace: String, maxAge: TimeInterval) throws -> [NativeClaudeModel] {
-        if let cached = ClaudeInventoryCache.shared.models(workspace: workspace, maxAge: maxAge) { return cached }
-        return try claudeModels(workspace: workspace)
+    /// Stage 5: `account` (a non-active dispatch account) probes and caches
+    /// that account's own inventory; nil is the active account, as before.
+    static func claudeModels(workspace: String, maxAge: TimeInterval, account: BackendAccount? = nil) throws -> [NativeClaudeModel] {
+        if let cached = ClaudeInventoryCache.shared.models(workspace: workspace, account: account?.id, maxAge: maxAge) { return cached }
+        return try claudeModels(workspace: workspace, account: account)
     }
 
     /// Always a live probe; a successful one refreshes the process cache
     /// (with the verified primary pin's raw listed ids, fix F13).
-    static func claudeModels(workspace: String) throws -> [NativeClaudeModel] {
-        let probed = try probeClaudeModels(workspace: workspace)
-        ClaudeInventoryCache.shared.store(probed.rows, workspace: workspace, primaryListed: probed.primaryListed)
+    static func claudeModels(workspace: String, account: BackendAccount? = nil) throws -> [NativeClaudeModel] {
+        let probed = try probeClaudeModels(workspace: workspace, account: account)
+        ClaudeInventoryCache.shared.store(probed.rows, workspace: workspace, account: account?.id, primaryListed: probed.primaryListed)
         return probed.rows
+    }
+    /// Stage 5: the cache key of a dispatch account (nil for the active one).
+    static func inventoryAccount(_ account: BackendAccount?) -> BackendAccount? {
+        guard let account, account.id != BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id else { return nil }
+        return account
     }
 
     /// Release 3c (B3): the base lookup's one binary, or the pinned primary
@@ -570,12 +608,12 @@ enum ModelAvailability {
     /// Fix F13 (decision 23): `primaryListed` is the verified primary pin's
     /// raw listed ids, nil on the base lookup (no verified primary pin: Claude
     /// R9 stays dormant, so a newer owner CLI never fires it).
-    private static func probeClaudeModels(workspace: String) throws -> (rows: [NativeClaudeModel], primaryListed: [String]?) {
+    private static func probeClaudeModels(workspace: String, account: BackendAccount? = nil) throws -> (rows: [NativeClaudeModel], primaryListed: [String]?) {
         let resolution = ClaudeCLIHost.resolution()
         guard let primary = resolution.primary else {
             // Fix F11 (no pins): the found binary serves only the models its
             // version may run (its version cached as in F7; unknown: all).
-            let rows = try probeClaudeModels(workspace: workspace, executable: try findExecutable("claude"), binary: nil, checkAuth: true).rows
+            let rows = try probeClaudeModels(workspace: workspace, executable: try findExecutable("claude"), binary: nil, checkAuth: true, account: account).rows
             let served = ClaudeCLI.served(lookup: rows, version: ClaudeCLIHost.lookupBinary()?.version)
             ClaudeCLIHost.recordStatus(resolution, inventory: served.diagnostics)
             return (served.rows, nil)
@@ -587,10 +625,11 @@ enum ModelAvailability {
             DispatchQueue.global(qos: .userInitiated).async {
                 defer { group.leave() }
                 secondaryRows[index].storeRows(Result { try probeClaudeModels(workspace: workspace, executable: binary.path,
-                                                                             binary: binary, checkAuth: false).rows })
+                                                                             binary: binary, checkAuth: false, account: account).rows })
             }
         }
-        let primaryRows = Result { try probeClaudeModels(workspace: workspace, executable: primary.path, binary: primary, checkAuth: true) }
+        let primaryRows = Result { try probeClaudeModels(workspace: workspace, executable: primary.path, binary: primary, checkAuth: true,
+                                                         account: account) }
         group.wait()
         var secondaries: [[NativeClaudeModel]?] = [], notes: [String] = []
         for (index, binary) in resolution.secondaries.enumerated() {
@@ -606,11 +645,11 @@ enum ModelAvailability {
     }
 
     private static func probeClaudeModels(workspace: String, executable: String, binary: ClaudeCLI.Binary?,
-                                          checkAuth: Bool) throws -> (rows: [NativeClaudeModel], listed: [String]?) {
+                                          checkAuth: Bool, account: BackendAccount? = nil) throws -> (rows: [NativeClaudeModel], listed: [String]?) {
         let id = UUID().uuidString
         let input = try JSONSerialization.data(withJSONObject: ["type": "control_request", "request_id": id,
             "request": ["subtype": "initialize"]]) + Data([10])
-        let accountEnvironment = backendAccountEnvironment("claude")
+        let accountEnvironment = account.map(BackendAccounts.environment(for:)) ?? backendAccountEnvironment("claude")
         // Native settings/availableModels remain active. No user message, no
         // tool grant, no MCP connection, no transcript and no inference call.
         // Independent unpaid probes share one pinned account environment and
@@ -635,7 +674,9 @@ enum ModelAvailability {
                 environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, accountEnvironment)) })
         }
         finished.wait()
-        guard BackendAccounts.environment(provider: "claude", in: BackendAccounts.load()) == accountEnvironment else {
+        // Stage 5: a dispatch account must still be one, with the same home.
+        guard account.map({ BackendAccounts.dispatchAccount(id: $0.id, provider: "claude", in: BackendAccounts.load())?.homePath == $0.homePath })
+            ?? (BackendAccounts.environment(provider: "claude", in: BackendAccounts.load()) == accountEnvironment) else {
             throw OS1Error.message("Claude account selection changed during inventory")
         }
         if checkAuth {
@@ -668,7 +709,21 @@ enum ModelAvailability {
     static func claudeCatalogs(workspace: String, config: RuntimeConfig) throws
         -> (configured: [ClaudeModelCapability], routable: [ClaudeModelCapability]) {
         guard ClaudeQuotaBackoff.active() == nil else { return ([], []) }
-        let native = try claudeModels(workspace: workspace)
+        let configured = configuredClaude(try claudeModels(workspace: workspace), config: config)
+        // Fix F2: per-model receipts plus the active account's backed-off quota groups.
+        return (configured, excludingModelLimited(configured, limited: Set(ClaudeQuotaBackoff.limitedFamilies())))
+    }
+    /// Stage 5: one dispatch account's catalogs, with its own receipts.
+    static func claudeCatalogs(workspace: String, config: RuntimeConfig, account: BackendAccount) throws
+        -> (configured: [ClaudeModelCapability], routable: [ClaudeModelCapability]) {
+        let activeID = BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id
+        guard ClaudeQuotaBackoff.active(account: account.id, activeID: activeID) == nil else { return ([], []) }
+        let configured = configuredClaude(try claudeModels(workspace: workspace, account: inventoryAccount(account)), config: config)
+        return (configured, excludingModelLimited(configured,
+            limited: Set(ClaudeQuotaBackoff.limitedFamilies(dispatchAccount: account.id, activeID: activeID))))
+    }
+    /// The native inventory mapped to configured Claude profiles.
+    private static func configuredClaude(_ native: [NativeClaudeModel], config: RuntimeConfig) -> [ClaudeModelCapability] {
         let profiles = config.executionProfiles ?? [:]
         let configured: [ClaudeModelCapability] = Set(profiles.values.filter { $0.provider == "claude" }.map(\.model)).sorted().compactMap { model in
             guard let row = native.first(where: { $0.model == model }) else { return nil }
@@ -676,8 +731,7 @@ enum ModelAvailability {
             let efforts = row.efforts.filter { mapped.contains($0) }
             return efforts.isEmpty ? nil : ClaudeModelCapability(model: model, supportedEfforts: efforts)
         }
-        // Fix F2: per-model receipts plus the active account's backed-off quota groups.
-        return (configured, excludingModelLimited(configured, limited: Set(ClaudeQuotaBackoff.limitedFamilies())))
+        return configured
     }
 
     /// Configured capabilities in the native inventory's own order (the order

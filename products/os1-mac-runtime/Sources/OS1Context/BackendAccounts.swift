@@ -199,9 +199,45 @@ public enum BackendAccounts {
     /// The only thing a run needs: what to add to the child environment so the
     /// provider CLI uses this account's own login.
     public static func environment(provider: String, in book: BackendAccountBook) -> [String: String] {
-        let account = active(provider: provider, in: book)
-        guard let home = account.homePath, let key = environmentKey(provider: provider) else { return [:] }
+        environment(for: active(provider: provider, in: book))
+    }
+
+    /// The child environment for one account: its home, or nothing for the
+    /// provider CLI's own default home.
+    public static func environment(for account: BackendAccount) -> [String: String] {
+        guard let home = account.homePath, let key = environmentKey(provider: account.provider) else { return [:] }
         return [key: home]
+    }
+
+    // MARK: Stage 5 — every signed-in Claude account is its own pool
+
+    /// The accounts OS-1 dispatches for `provider`: every signed-in Claude
+    /// account when two or more are signed in (book order: the default
+    /// first, then as added); otherwise the active account alone, exactly as
+    /// before. Codex keeps its one active account.
+    public static func dispatchAccounts(provider: String, in book: BackendAccountBook) -> [BackendAccount] {
+        let normalizedBook = normalized(book)
+        if provider == "claude" {
+            let signedIn = normalizedBook.accounts.filter { $0.provider == provider && $0.signedIn }
+            if signedIn.count >= 2 { return signedIn }
+        }
+        return [active(provider: provider, in: normalizedBook)]
+    }
+
+    /// Whether `provider` dispatches more than one account (pool instances).
+    public static func multipleDispatch(provider: String, in book: BackendAccountBook) -> Bool {
+        dispatchAccounts(provider: provider, in: book).count >= 2
+    }
+
+    public static func account(id: String, provider: String, in book: BackendAccountBook) -> BackendAccount? {
+        normalized(book).accounts.first { $0.id == id && $0.provider == provider }
+    }
+
+    /// The dispatch account a bound row names, or nil when the row's account
+    /// is not dispatchable now (signed out, removed, or a single-account set
+    /// that does not contain it).
+    public static func dispatchAccount(id: String, provider: String, in book: BackendAccountBook) -> BackendAccount? {
+        dispatchAccounts(provider: provider, in: book).first { $0.id == id }
     }
 
     public static func home(provider: String, in book: BackendAccountBook,
@@ -217,6 +253,32 @@ public enum BackendAccounts {
                                           userHome: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
         home(provider: "claude", in: book, userHome: userHome)
             .appendingPathComponent("projects", isDirectory: true)
+    }
+
+    /// Stage 5: one account's own transcript folder (a session lives in the
+    /// home of the account that ran it).
+    public static func claudeProjectsRoot(for account: BackendAccount,
+                                          userHome: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+        homeURL(for: account, userHome: userHome).appendingPathComponent("projects", isDirectory: true)
+    }
+
+    /// Stage 5: the dispatch account whose home holds the transcript of
+    /// `sessionID` (`<home>/projects/<project>/<id>.jsonl`, non-empty), or nil.
+    /// Reads directory entries and file sizes only.
+    public static func claudeSessionOwner(sessionID: String, accounts: [BackendAccount],
+                                          userHome: URL = FileManager.default.homeDirectoryForCurrentUser) -> BackendAccount? {
+        guard let id = UUID(uuidString: sessionID)?.uuidString.lowercased(), id == sessionID.lowercased() else { return nil }
+        for account in accounts where account.provider == "claude" {
+            let root = claudeProjectsRoot(for: account, userHome: userHome)
+            guard let projects = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil,
+                                                                              options: [.skipsHiddenFiles]) else { continue }
+            for project in projects.prefix(4_096) {
+                let path = project.appendingPathComponent(sessionID + ".jsonl").path
+                if let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber,
+                   size.intValue > 0 { return account }
+            }
+        }
+        return nil
     }
 
     public static func homeURL(for account: BackendAccount,

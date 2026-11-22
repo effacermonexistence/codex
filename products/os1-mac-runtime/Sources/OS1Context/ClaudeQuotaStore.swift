@@ -39,6 +39,31 @@ public struct ClaudeQuotaStore: Codable, Equatable, Sendable {
             .appendingPathComponent("Library/Application Support/OS-1/claude-quota.lock")
     }
 
+    // MARK: Stage 5 — one store per dispatch account
+
+    /// Stage 5 (two Claude accounts): while more than one account dispatches,
+    /// each account's observation lives in its own file, named by a digest of
+    /// its id; the active account's is also mirrored to `claude-quota.json`,
+    /// so a reader that only knows the active account (an older build, the
+    /// provider status view) finds its own observation there and never another
+    /// account's. All accounts share `defaultLockURL`: two usage fetches never
+    /// run at the same moment. One account keeps `claude-quota.json` alone.
+    public static func accountURL(accountID: String, directory: URL? = nil) -> URL {
+        let base = directory ?? defaultURL.deletingLastPathComponent()
+        let key = RCCRuntimeContract.digest(Data(accountID.utf8)).prefix(16)
+        return base.appendingPathComponent("claude-quota.account-" + key + ".json")
+    }
+    /// One account's view of two stores: the newer retainable observation and
+    /// the later attempt; a store of another account contributes nothing.
+    public static func merged(_ first: ClaudeQuotaStore?, _ second: ClaudeQuotaStore?, accountID: String) -> ClaudeQuotaStore? {
+        let own = [first, second].compactMap { $0 }.filter { $0.accountID == accountID }
+        guard !own.isEmpty else { return first }
+        var result = ClaudeQuotaStore(accountID: accountID)
+        result.snapshot = own.compactMap(\.snapshot).max { $0.observedAt < $1.observedAt }
+        result.probe = own.compactMap(\.probe).max { $0.attemptedAt < $1.attemptedAt }
+        return result
+    }
+
     /// What a caller receives: the newest retainable observation for the
     /// account (fresh or older), the latest attempt, and whether this call ran it.
     public struct Observation: Equatable, Sendable {
@@ -151,11 +176,21 @@ public struct ClaudeQuotaStore: Codable, Equatable, Sendable {
     /// outcome and, for `.ok`, the live observation. `rejectedAt` (the
     /// latest account-wide quota rejection) supersedes every observation
     /// made at or before it; see `view`.
+    /// Stage 5: `alternateURL` (the shared file) is read beside `storeURL`
+    /// and only this account's store in it counts; a probe's result is also
+    /// written to `mirrorURL` (the active account's mirror). Both nil: the
+    /// single-account store as before.
     public static func observe(accountID: String, storeURL: URL = defaultURL, lockURL: URL = defaultLockURL,
+                               alternateURL: URL? = nil, mirrorURL: URL? = nil,
                                other: BackendHealth.QuotaSnapshot? = nil, lockWait: TimeInterval = lockWait,
                                rejectedAt: Date? = nil, now: () -> Date = Date.init,
                                probe: () -> (outcome: BackendHealth.QuotaProbe.Outcome, snapshot: BackendHealth.QuotaSnapshot?))
         -> Observation {
+        func load(from url: URL) -> ClaudeQuotaStore? {
+            let primary = ClaudeQuotaStore.load(from: url)
+            guard let alternateURL, url == storeURL else { return primary }
+            return merged(primary, ClaudeQuotaStore.load(from: alternateURL), accountID: accountID)
+        }
         let before = load(from: storeURL)
         guard needsProbe(before, accountID: accountID, other: other, now: now()) else {
             // Keep another writer's newer observation, but only while holding
@@ -180,6 +215,7 @@ public struct ClaudeQuotaStore: Codable, Equatable, Sendable {
             let base = adopting(own, other: other, accountID: accountID, now: received) ?? own
             let next = base.recording(result.outcome, snapshot: result.snapshot, attemptedAt: started, receivedAt: received)
             try? next.save(to: storeURL)
+            if let mirrorURL { try? next.save(to: mirrorURL) }
             return view(next, accountID: accountID, other: other, now: now(), probed: true, rejectedAt: rejectedAt)
         }
         return locked ?? view(load(from: storeURL) ?? before, accountID: accountID, other: other, now: now(), probed: false,

@@ -148,9 +148,29 @@ public enum RoutingLaw {
     public static func poolStates(codex: BackendHealth.QuotaSnapshot?, claude: BackendHealth.QuotaSnapshot?,
                                   accountIDs: [String: String], models: [String: [String]] = [:],
                                   accountLabels: [String: String] = [:], now: Date) -> [String: RCCRuntimeContract.RoutingLaw.PoolState]? {
+        poolStates([("openai_codex", "codex", codex), ("anthropic_shared", "claude", claude)].map { pool, provider, snapshot in
+            PoolObservation(pool: pool, accountID: accountIDs[provider], snapshot: snapshot, models: models[provider] ?? [],
+                            label: accountLabels[provider])
+        }, now: now)
+    }
+    /// Stage 5: one pool's observation: a family, or one account's instance
+    /// (`anthropic_shared@<account>`) with that account's snapshot, models and label.
+    public struct PoolObservation: Sendable {
+        public var pool: String
+        public var accountID: String?
+        public var snapshot: BackendHealth.QuotaSnapshot?
+        public var models: [String]
+        public var label: String?
+        public init(pool: String, accountID: String?, snapshot: BackendHealth.QuotaSnapshot?, models: [String], label: String?) {
+            self.pool = pool; self.accountID = accountID; self.snapshot = snapshot; self.models = models; self.label = label
+        }
+    }
+    /// One state per observed pool (each instance its own plan, windows and label).
+    public static func poolStates(_ observations: [PoolObservation], now: Date) -> [String: RCCRuntimeContract.RoutingLaw.PoolState]? {
         var out: [String: RCCRuntimeContract.RoutingLaw.PoolState] = [:]
-        for (pool, provider, snapshot) in [("openai_codex", "codex", codex), ("anthropic_shared", "claude", claude)] {
-            guard let snapshot, let account = accountIDs[provider], !account.isEmpty, snapshot.accountID == account,
+        for observation in observations {
+            let pool = observation.pool
+            guard let snapshot = observation.snapshot, let account = observation.accountID, !account.isEmpty, snapshot.accountID == account,
                   snapshot.observedAt <= now, !snapshot.windows.isEmpty, snapshot.windows.count <= 64,
                   snapshot.windows.allSatisfy({ $0.usedPercent.isFinite && (0...100).contains($0.usedPercent) }) else { continue }
             let windows = snapshot.windows.compactMap { window -> RCCRuntimeContract.RoutingLaw.PoolWindow? in
@@ -158,7 +178,7 @@ public enum RoutingLaw {
                       let minutes = window.windowMinutes ?? claudeWindowMinutes(window.bucket, source: snapshot.source) else { return nil }
                 var applies: [String]? = nil
                 if window.model != nil {
-                    applies = Array(Set((models[provider] ?? []).filter { snapshot.applies(window, model: $0, surface: nil) })).sorted()
+                    applies = Array(Set(observation.models.filter { snapshot.applies(window, model: $0, surface: nil) })).sorted()
                     guard let ids = applies, !ids.isEmpty, ids.count <= 32 else { return nil }
                 }
                 let row = RCCRuntimeContract.RoutingLaw.PoolWindow(usedPercent: window.usedPercent,
@@ -176,7 +196,7 @@ public enum RoutingLaw {
             let state = RCCRuntimeContract.RoutingLaw.PoolState(observedAtMS: observed,
                 validUntilMS: ([retained] + windows.map(\.resetsAtMS)).min()!, windows: Array(windows),
                 plan: snapshot.plan?.key, planSource: snapshot.plan?.source, planLabel: ProviderPlan.displayLabel(snapshot.plan?.label, limit: 48),
-                accountLabel: ProviderPlan.displayLabel(accountLabels[provider], limit: 48), ordinaryUsageAllowed: snapshot.ordinaryUsageAllowed)
+                accountLabel: ProviderPlan.displayLabel(observation.label, limit: 48), ordinaryUsageAllowed: snapshot.ordinaryUsageAllowed)
             if state.valid { out[pool] = state }
         }
         return out.isEmpty ? nil : out

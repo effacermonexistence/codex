@@ -40,6 +40,43 @@ public enum RCCRuntimeContract {
     public enum QuotaPool: String, Codable, Sendable {
         case none, unknown, openAICodex = "openai_codex", openAIChat = "openai_chat", anthropicShared = "anthropic_shared"
     }
+    /// Stage 5 (two Claude accounts as separate pools): a row's `quota_pool`
+    /// on the wire. The family alone (one dispatch account), or the instance
+    /// `<family>@<account_id>` when more than one account of the family is
+    /// dispatchable. Plan, windows, price and leases follow the instance;
+    /// law-table data stays keyed by the family (`QuotaPool`).
+    public struct PoolField: Codable, Equatable, Sendable {
+        public var family: QuotaPool
+        public var account: String?
+        public init(_ family: QuotaPool, account: String? = nil) { self.family = family; self.account = account }
+        public init?(wire: String) {
+            guard let at = wire.firstIndex(of: "@") else {
+                guard let family = QuotaPool(rawValue: wire) else { return nil }
+                self.init(family); return
+            }
+            let account = String(wire[wire.index(after: at)...])
+            guard let family = QuotaPool(rawValue: String(wire[..<at])), RCCRuntimeContract.instanceFamilies.contains(family),
+                  RCCRuntimeContract.validPoolAccount(account) else { return nil }
+            self.init(family, account: account)
+        }
+        public var wire: String { account.map { family.rawValue + "@" + $0 } ?? family.rawValue }
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            guard let value = PoolField(wire: try container.decode(String.self)) else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "invalid quota pool")
+            }
+            self = value
+        }
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.singleValueContainer(); try container.encode(wire)
+        }
+    }
+    /// The families a pool instance may name (Core `CAPABILITY_POOLS`).
+    public static let instanceFamilies: Set<QuotaPool> = [.openAICodex, .anthropicShared]
+    /// A pool instance's account: an OS-1 account id (a UUID or `<provider>.default`).
+    public static func validPoolAccount(_ account: String) -> Bool {
+        account.range(of: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\z", options: .regularExpression) != nil
+    }
     public enum Availability: String, Codable, Sendable { case available, unavailable, unknown }
     public enum QualityState: String, Codable, Sendable {
         case unverified, mismatch, policyAdmitted = "policy_admitted", exactDomainVerified = "exact_domain_verified"
@@ -242,19 +279,24 @@ public enum RCCRuntimeContract {
         public var tools: [String]
         public var scope: Scope
         public var permissionProfile: Scope
-        public var quotaPool: QuotaPool
+        /// Stage 5: the wire value (family, or `family@account`).
+        public var quotaPoolField: PoolField
+        public var quotaPool: QuotaPool { get { quotaPoolField.family } set { quotaPoolField.family = newValue } }
+        /// Stage 5: the account of a pool instance; nil for the family alone.
+        public var quotaPoolAccount: String? { get { quotaPoolField.account } set { quotaPoolField.account = newValue } }
         public var allowedPaths: [String]
         public var configurationSHA256: String
         public init(surface: Surface, transport: Transport, accountID: String, model: String, effort: Effort,
-                    tools: [String], scope: Scope, permissionProfile: Scope, quotaPool: QuotaPool,
+                    tools: [String], scope: Scope, permissionProfile: Scope, quotaPool: QuotaPool, quotaPoolAccount: String? = nil,
                     allowedPaths: [String], configurationSHA256: String) {
             self.surface = surface; self.transport = transport; self.accountID = accountID; self.model = model
             self.effort = effort; self.tools = tools; self.scope = scope; self.permissionProfile = permissionProfile
-            self.quotaPool = quotaPool; self.allowedPaths = allowedPaths; self.configurationSHA256 = configurationSHA256
+            self.quotaPoolField = PoolField(quotaPool, account: quotaPoolAccount)
+            self.allowedPaths = allowedPaths; self.configurationSHA256 = configurationSHA256
         }
         enum CodingKeys: String, CodingKey {
             case surface, transport, model, effort, tools, scope
-            case accountID = "account_id", permissionProfile = "permission_profile", quotaPool = "quota_pool"
+            case accountID = "account_id", permissionProfile = "permission_profile", quotaPoolField = "quota_pool"
             case allowedPaths = "allowed_paths", configurationSHA256 = "configuration_sha256"
         }
     }
@@ -286,7 +328,11 @@ public enum RCCRuntimeContract {
         public var tools: [String]
         public var scope: Scope
         public var permissionProfile: Scope
-        public var quotaPool: QuotaPool
+        public var quotaPoolField: PoolField
+        public var quotaPool: QuotaPool { get { quotaPoolField.family } set { quotaPoolField.family = newValue } }
+        public var quotaPoolAccount: String? { get { quotaPoolField.account } set { quotaPoolField.account = newValue } }
+        /// Stage 5: `pool_family`, present on a pool instance's rows only.
+        public var poolFamily: QuotaPool? = nil
         public var quotaRemainingFraction: Double?
         public var quotaObservedAtMS: Int64?
         public var quotaEvidence: QuotaEvidence? = nil
@@ -303,7 +349,8 @@ public enum RCCRuntimeContract {
                     availability: Availability, availabilityObservedAtMS: Int64?, availabilityValidUntilMS: Int64?) {
             self.id = id; self.surface = config.surface; self.transport = config.transport; self.accountID = config.accountID
             self.model = config.model; self.effort = config.effort; self.tools = config.tools; self.scope = config.scope
-            self.permissionProfile = config.permissionProfile; self.quotaPool = config.quotaPool
+            self.permissionProfile = config.permissionProfile; self.quotaPoolField = config.quotaPoolField
+            self.poolFamily = config.quotaPoolAccount == nil ? nil : config.quotaPool
             self.configurationSHA256 = config.configurationSHA256; self.allowedPaths = config.allowedPaths
             self.quotaRemainingFraction = quotaRemainingFraction; self.quotaObservedAtMS = quotaObservedAtMS
             self.quotaValidUntilMS = quotaValidUntilMS; self.qualityState = qualityState; self.estimatedCostUnits = estimatedCostUnits
@@ -313,11 +360,12 @@ public enum RCCRuntimeContract {
         public var exactConfig: ExactConfig {
             .init(surface: surface, transport: transport, accountID: accountID, model: model, effort: effort,
                   tools: tools, scope: scope, permissionProfile: permissionProfile, quotaPool: quotaPool,
-                  allowedPaths: allowedPaths, configurationSHA256: configurationSHA256)
+                  quotaPoolAccount: quotaPoolAccount, allowedPaths: allowedPaths, configurationSHA256: configurationSHA256)
         }
         enum CodingKeys: String, CodingKey {
             case id, surface, transport, model, effort, tools, scope, availability
-            case accountID = "account_id", permissionProfile = "permission_profile", quotaPool = "quota_pool"
+            case accountID = "account_id", permissionProfile = "permission_profile", quotaPoolField = "quota_pool"
+            case poolFamily = "pool_family"
             case quotaRemainingFraction = "quota_remaining_fraction", quotaObservedAtMS = "quota_observed_at_ms"
             case quotaEvidence = "quota_evidence"
             case quotaValidUntilMS = "quota_valid_until_ms", qualityState = "quality_state"
@@ -344,8 +392,12 @@ public enum RCCRuntimeContract {
         public var reason: String
         public var count: Int
         public var models: [String]? = nil
-        public init(provider: String, reason: String, count: Int, models: [String]? = nil) {
-            self.provider = provider; self.reason = reason; self.count = count; self.models = models
+        /// Stage 5: the pool instances a `reference_unavailable` holds, when
+        /// only some of the provider's dispatch accounts lack their reference
+        /// (absent = every pool of the provider).
+        public var pools: [String]? = nil
+        public init(provider: String, reason: String, count: Int, models: [String]? = nil, pools: [String]? = nil) {
+            self.provider = provider; self.reason = reason; self.count = count; self.models = models; self.pools = pools
         }
     }
     /// The owner's explicit routing constraint (`RoutingIntent`) the native
@@ -591,7 +643,11 @@ public enum RCCRuntimeContract {
             guard schema == 1, policy == Self.currentPolicy,
                   tableSHA256.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil,
                   reader.range(of: #"^(?:none|local_llm:[a-z0-9][a-z0-9._:-]{0,63})$"#, options: .regularExpression) != nil,
-                  pools.map({ $0.keys.allSatisfy(Self.pools.contains) && $0.allSatisfy { pool, state in state.valid && (state.plan.map { $0.hasPrefix(pool == "openai_codex" ? "codex:" : "claude:") } ?? true) } }) ?? true
+                  // Stage 5: a pool is its family or one account's instance of it.
+                  pools.map({ $0.allSatisfy { pool, state in
+                      guard let field = PoolField(wire: pool), Self.pools.contains(field.family.rawValue) else { return false }
+                      return state.valid && (state.plan.map { $0.hasPrefix(field.family == .openAICodex ? "codex:" : "claude:") } ?? true)
+                  } }) ?? true
             else { return false }
             if let reading { return reader != "none" && reading.valid }
             return reader == "none"
@@ -839,6 +895,11 @@ public enum RCCRuntimeContract {
         /// pool's reference id is delisted and a declared successor stands
         /// in as its reference row (`RoutingLaw.succession`). Absent = dormant.
         public var referenceSuccession: [ReferenceSuccession]? = nil
+        /// Optional (stage 5): the dispatch account whose home holds the
+        /// conversation's Claude session, stated only while more than one
+        /// Claude account is dispatchable. A pool instance resumes that
+        /// session only on this account; absent = no instance resumes it.
+        public var claudeSessionAccountID: String? = nil
         public init(schema: Int = 1, taskID: String, requestSHA256: String, candidates: [Candidate],
                     exclusions: [Exclusion]? = nil, routingIntent: RoutingIntentConstraint? = nil,
                     modelTiers: [String: String]? = nil, explicitRouteIntents: [RoutingIntentConstraint?]? = nil,
@@ -868,6 +929,7 @@ public enum RCCRuntimeContract {
             case classProviderPins = "class_provider_pins", requestProfile = "request_profile"
             case capabilityRoutes = "capability_routes", routingLaw = "routing_law"
             case referenceSuccession = "reference_succession"
+            case claudeSessionAccountID = "claude_session_account_id"
         }
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -895,6 +957,7 @@ public enum RCCRuntimeContract {
             capabilityRoutes = try c.decodeIfPresent(CapabilityRoutes.self, forKey: .capabilityRoutes)
             routingLaw = try c.decodeIfPresent(RoutingLaw.self, forKey: .routingLaw)
             referenceSuccession = try c.decodeIfPresent([ReferenceSuccession].self, forKey: .referenceSuccession)
+            claudeSessionAccountID = try c.decodeIfPresent(String.self, forKey: .claudeSessionAccountID)
         }
     }
     /// R9: one entry of a catalog's `reference_succession`.
@@ -1361,7 +1424,9 @@ public enum RCCRuntimeContract {
         public var surface: Surface
         public var model: String
         public var effort: Effort
-        public var quotaPool: QuotaPool
+        public var quotaPoolField: PoolField
+        public var quotaPool: QuotaPool { get { quotaPoolField.family } set { quotaPoolField.family = newValue } }
+        public var quotaPoolAccount: String? { get { quotaPoolField.account } set { quotaPoolField.account = newValue } }
         public var reason: String
         public var quotaRemainingFraction: Double?
         public var ladder: Ladder?
@@ -1370,16 +1435,17 @@ public enum RCCRuntimeContract {
         /// tier and absent in older decisions.
         public var tier: String?
         public init(routeClass: String?, resolvedCandidateID: String, surface: Surface, model: String, effort: Effort,
-                    quotaPool: QuotaPool, reason: String, quotaRemainingFraction: Double?, ladder: Ladder? = nil,
-                    tier: String? = nil) {
+                    quotaPool: QuotaPool, quotaPoolAccount: String? = nil, reason: String, quotaRemainingFraction: Double?,
+                    ladder: Ladder? = nil, tier: String? = nil) {
             self.routeClass = routeClass; self.resolvedCandidateID = resolvedCandidateID; self.surface = surface
-            self.model = model; self.effort = effort; self.quotaPool = quotaPool; self.reason = reason
+            self.model = model; self.effort = effort; self.quotaPoolField = PoolField(quotaPool, account: quotaPoolAccount)
+            self.reason = reason
             self.quotaRemainingFraction = quotaRemainingFraction; self.ladder = ladder; self.tier = tier
         }
         enum CodingKeys: String, CodingKey {
             case surface, model, effort, reason, ladder, tier
             case routeClass = "route_class", resolvedCandidateID = "resolved_candidate_id"
-            case quotaPool = "quota_pool", quotaRemainingFraction = "quota_remaining_fraction"
+            case quotaPoolField = "quota_pool", quotaRemainingFraction = "quota_remaining_fraction"
         }
     }
     /// Build 407 (R6): why a delivered child's completed output is not task
@@ -1796,6 +1862,10 @@ public enum RCCRuntimeContract {
         default: compatible = false
         }
         guard compatible else { throw Rejection.unsupportedBilling }
+        // Stage 5: a pool instance names the row's own account.
+        if let account = value.quotaPoolAccount {
+            guard account == value.accountID, instanceFamilies.contains(value.quotaPool) else { throw Rejection.unsupportedBilling }
+        }
         if value.surface == .chatgpt || value.surface == .gptChat || value.surface == .claudeChat {
             guard value.scope == .readOnly, value.tools.isEmpty else { throw Rejection.invalidConfiguration }
         }
@@ -1803,6 +1873,10 @@ public enum RCCRuntimeContract {
     public static func validate(_ value: Candidate) throws {
         guard id(value.id) else { throw Rejection.invalidIdentity }
         try validate(value.exactConfig)
+        // Stage 5: `pool_family` travels with a pool instance and names its family.
+        guard value.quotaPoolAccount == nil ? value.poolFamily == nil : value.poolFamily == value.quotaPool else {
+            throw Rejection.unsupportedBilling
+        }
         guard timestamps(value.quotaObservedAtMS, value.quotaValidUntilMS),
               timestamps(value.availabilityObservedAtMS, value.availabilityValidUntilMS),
               value.quotaRemainingFraction.map({ $0.isFinite && (0...1).contains($0) }) ?? true,
@@ -1820,6 +1894,11 @@ public enum RCCRuntimeContract {
         if value.quotaRemainingFraction != nil && value.quotaObservedAtMS == nil { throw Rejection.invalidObservation }
         if value.availability != .unknown && value.availabilityObservedAtMS == nil { throw Rejection.invalidObservation }
     }
+    private static func validExclusionPools(_ e: Exclusion) -> Bool {
+        guard let pools = e.pools else { return true }
+        return e.reason == "reference_unavailable" && !pools.isEmpty && pools.count <= 32 && Set(pools).count == pools.count &&
+            pools.allSatisfy { PoolField(wire: $0).map { $0.account != nil && ($0.family == .openAICodex ? "codex" : "claude") == e.provider } ?? false }
+    }
     private static func validExclusionModels(_ e: Exclusion) -> Bool {
         guard let models = e.models else { return e.reason != "unprofiled_native_model" }
         return Exclusion.informational.contains(e.reason) && !models.isEmpty && models.count <= 32 &&
@@ -1832,11 +1911,12 @@ public enum RCCRuntimeContract {
         guard id(value.taskID), isHash(value.requestSHA256), value.candidates.count <= 1024,
               Set(value.candidates.map(\.id)).count == value.candidates.count else { throw Rejection.invalidIdentity }
         if let request { guard value.taskID == request.taskID && value.requestSHA256 == request.requestSHA256 else { throw Rejection.invalidIdentity } }
+        if let owner = value.claudeSessionAccountID { guard validPoolAccount(owner) else { throw Rejection.invalidObservation } }
         if let exclusions = value.exclusions {
             guard !exclusions.isEmpty, exclusions.count <= 32,
                   Set(exclusions.map { $0.provider + "\0" + $0.reason }).count == exclusions.count,
                   exclusions.allSatisfy({ Exclusion.providers.contains($0.provider) && Exclusion.reasons.contains($0.reason) &&
-                      (1...10_000).contains($0.count) && validExclusionModels($0) }) else { throw Rejection.invalidObservation }
+                      (1...10_000).contains($0.count) && validExclusionModels($0) && validExclusionPools($0) }) else { throw Rejection.invalidObservation }
         }
         func validIntent(_ intent: RoutingIntentConstraint) -> Bool {
             (intent.effort != nil || intent.modelFamily != nil) &&
@@ -2334,7 +2414,7 @@ public enum RCCRuntimeContract {
                       text(decision.model, max: 256), text(decision.reason, max: 1_024),
                       decision.quotaRemainingFraction.map({ $0.isFinite && $0 >= 0 && $0 <= 1 }) ?? true,
                       child.selectedConfig.map({ $0.surface == decision.surface && $0.model == decision.model &&
-                          $0.effort == decision.effort && $0.quotaPool == decision.quotaPool }) ?? true
+                          $0.effort == decision.effort && $0.quotaPoolField == decision.quotaPoolField }) ?? true
                 else { throw Rejection.invalidSnapshot }
                 if let ladder = decision.ladder {
                     // Only a graded node is laddered, below its reference, and
@@ -2490,6 +2570,27 @@ public enum RCCRuntimeContract {
         }
         return lines.isEmpty ? nil : Array(NSOrderedSet(array: lines)).compactMap { $0 as? String }.joined(separator: "\n")
     }
+    /// Stage 5: while several Claude accounts dispatch, the account each
+    /// delivered Claude answer ran on, by its label ("Claude account: lua");
+    /// a label that may be an email is never shown (the id's first 8
+    /// characters instead). Nil for one account (its rows name no instance).
+    public static func claudeAccountNotice(_ snapshot: Snapshot, labels: [String: String]) -> String? {
+        let delivered: (ChildSnapshot) -> Bool
+        if let partial = snapshot.result?.partial {
+            let carried = Set(partial.nodes.map(\.nodeID))
+            delivered = { carried.contains($0.id) }
+        } else if [.completed, .returnedUnverified, .awaitingInstall].contains(snapshot.state) {
+            delivered = { $0.state == .completed || $0.state == .succeeded }
+        } else { return nil }
+        let names = snapshot.children.compactMap { child -> String? in
+            guard delivered(child), let config = child.selectedConfig, config.quotaPool == .anthropicShared,
+                  let account = config.quotaPoolAccount else { return nil }
+            return ProviderPlan.displayLabel(labels[account], limit: 48) ?? String(account.prefix(8))
+        }
+        guard !names.isEmpty else { return nil }
+        let list = Array(NSOrderedSet(array: names)).compactMap { $0 as? String }.joined(separator: ", ")
+        return os1Tr("Claude 계정: \(list)", "Claude account: \(list)")
+    }
     /// K12b negotiation: a typed partial answers only a request that asked for
     /// result contract v2. A host that did not treats one as a contract breach.
     public static func negotiated(_ snapshot: Snapshot, resultContractVersion version: Int?) -> Bool {
@@ -2554,14 +2655,16 @@ public enum RCCRuntimeContract {
         var element: (@Sendable () -> Shape)? = nil
         /// A map whose keys are data (e.g. a request class) and whose every value has this shape.
         var values: (@Sendable () -> Shape)? = nil
+        /// An array's element bound (stage 5: a catalog's candidates take the catalog bound).
+        var maximumElements = 256
         static let leaf = Shape(keys: nil)
         static func object(_ keys: [String], _ children: [String: Shape] = [:]) -> Shape { .init(keys: Set(keys), children: children) }
-        static func array(_ shape: Shape) -> Shape { .init(keys: nil, element: { shape }) }
+        static func array(_ shape: Shape, maximum: Int = 256) -> Shape { .init(keys: nil, element: { shape }, maximumElements: maximum) }
         static func map(_ shape: Shape) -> Shape { .init(keys: nil, values: { shape }) }
     }
     private static let configKeys = ["surface", "transport", "account_id", "model", "effort", "tools", "scope", "permission_profile", "quota_pool", "allowed_paths", "configuration_sha256"]
     private static let configShape = Shape.object(configKeys)
-    private static let candidateShape = Shape.object(["id"] + configKeys + ["quota_remaining_fraction", "quota_observed_at_ms", "quota_valid_until_ms", "quota_evidence", "quality_state", "estimated_cost_units", "availability", "availability_observed_at_ms", "availability_valid_until_ms"], ["quota_evidence": .object(["observed_at_ms", "observed_remaining_fraction", "fresh_until_ms", "retention_until_ms", "reset_at_ms", "capacity_fraction", "limiting_reset_at_ms"])])
+    private static let candidateShape = Shape.object(["id"] + configKeys + ["pool_family", "quota_remaining_fraction", "quota_observed_at_ms", "quota_valid_until_ms", "quota_evidence", "quality_state", "estimated_cost_units", "availability", "availability_observed_at_ms", "availability_valid_until_ms"], ["quota_evidence": .object(["observed_at_ms", "observed_remaining_fraction", "fresh_until_ms", "retention_until_ms", "reset_at_ms", "capacity_fraction", "limiting_reset_at_ms"])])
     private static let budgetShape = Shape.object(["max_attempts", "max_parallel", "max_cost_units", "max_duration_ms", "max_native_dispatches", "forbid_model_generation"])
     private static let policyShape = Shape.object(["source_sha256", "projection_sha256", "text"])
     private static let ownerPolicyShape = Shape.object(["schema", "sourceSHA256", "sourceFile", "projectionSHA256", "projection", "sourceID", "sourceModified", "checkedAt", "routing"])
@@ -2570,7 +2673,7 @@ public enum RCCRuntimeContract {
     private static let hostShape = Shape.object(["workspace", "context", "provider_preference", "codex_session_id", "claude_session_id", "require_read_only", "owner_policy", "explicit_routes", "conversation_id", "submission_id", "capacity_plan", "explicit_routes_best_effort"], ["owner_policy": ownerPolicyShape, "explicit_routes": .array(explicitRouteShape), "capacity_plan": capacityPlanShape])
     private static let coreRoutingShape = Shape.object(["schema", "original_source_fingerprint", "original_mode", "original_provider_preference", "original_require_read_only", "resolution_sha256", "model_answer"])
     private static let requestShape = Shape.object(["schema", "task_id", "request", "request_sha256", "objective", "policy_sha256", "source_fingerprint", "mode", "material_refs", "budget", "context", "workspace", "native_sessions", "provider_preference", "policy", "host_context", "core_routing", "routing_intent_policy_version", "result_contract_version"], ["budget": budgetShape, "policy": policyShape, "host_context": hostShape, "core_routing": coreRoutingShape])
-    private static let exclusionShape = Shape.object(["provider", "reason", "count", "models"])
+    private static let exclusionShape = Shape.object(["provider", "reason", "count", "models", "pools"])
     private static let referenceSuccessionShape = Shape.object(["pool", "outgoing", "successor", "reason"])
     private static let routingIntentV2Shape = Shape.object(["version", "allowed_surfaces", "exact_model", "model_family", "effort", "require_native_ceiling", "quality_target", "state"])
     private static let routingIntentShape = Shape.object(["effort", "model_family"])
@@ -2582,7 +2685,7 @@ public enum RCCRuntimeContract {
     private static let capabilityRoutesShape = Shape.object(["schema", "policy", "table_sha256", "category", "choice", "marker", "pools", "broad", "references", "price_basis"], ["pools": .map(.array(.object(["model", "effort"]))), "broad": .map(.array(.object(["model", "effort"]))), "references": .map(.leaf), "price_basis": .object(["table", "active", "compiled"])])
     private static let routingLawPoolShape = Shape.object(["observed_at_ms", "valid_until_ms", "windows", "plan", "plan_source", "plan_label", "account_label", "ordinary_usage_allowed"], ["windows": .array(.object(["used_percent", "resets_at_ms", "window_minutes", "bucket", "applies_to", "scope_label", "share_of_weekly"]))])
     private static let routingLawShape = Shape.object(["schema", "policy", "table_sha256", "reader", "reading", "reference_request", "pools"], ["reading": .object(["task_type", "difficulty", "needs_tools", "domain", "intent", "skills"]), "pools": .map(routingLawPoolShape)])
-    private static let catalogShape = Shape.object(["schema", "task_id", "request_sha256", "candidates", "exclusions", "routing_intent", "routing_intent_v2", "model_tiers", "explicit_route_intents", "quota_scores", "native_reference_efforts", "owner_scope", "chat_lane_eligible", "request_class", "task_contract", "class_certificates", "class_provider_pins", "request_profile", "capability_routes", "routing_law", "reference_succession"], ["reference_succession": .array(referenceSuccessionShape), "routing_law": routingLawShape, "candidates": .array(candidateShape), "exclusions": .array(exclusionShape), "routing_intent": routingIntentShape, "routing_intent_v2": routingIntentV2Shape, "explicit_route_intents": .array(routingIntentShape), "task_contract": taskContractShape, "class_certificates": .map(classCertificateShape), "request_profile": requestProfileShape, "capability_routes": capabilityRoutesShape])
+    private static let catalogShape = Shape.object(["schema", "task_id", "request_sha256", "candidates", "exclusions", "routing_intent", "routing_intent_v2", "model_tiers", "explicit_route_intents", "quota_scores", "native_reference_efforts", "owner_scope", "chat_lane_eligible", "request_class", "task_contract", "class_certificates", "class_provider_pins", "request_profile", "capability_routes", "routing_law", "reference_succession", "claude_session_account_id"], ["reference_succession": .array(referenceSuccessionShape), "routing_law": routingLawShape, "candidates": .array(candidateShape, maximum: 1024), "exclusions": .array(exclusionShape), "routing_intent": routingIntentShape, "routing_intent_v2": routingIntentV2Shape, "explicit_route_intents": .array(routingIntentShape), "task_contract": taskContractShape, "class_certificates": .map(classCertificateShape), "request_profile": requestProfileShape, "capability_routes": capabilityRoutesShape])
     private static let nodeShape = Shape.object(["id", "instruction", "dependencies", "kind", "candidate_id", "scope", "owned_paths", "context_refs"])
     private static let planShape = Shape.object(["schema", "task_id", "request_sha256", "nodes", "final_node_id"], ["nodes": .array(nodeShape)])
     private static let handbackShape = Shape.object(["kind", "native_session_id", "protected_root", "source_head", "protected_source_sha256", "source_fingerprint", "request_sha256", "parent_attempt_id", "exit_code", "cancelled", "adoption"])
@@ -2615,7 +2718,7 @@ public enum RCCRuntimeContract {
             guard let value = object as? [String: Any], Set(value.keys).isSubset(of: keys) else { throw Rejection.unsupportedField }
             for (key, nested) in shape.children { if let child = value[key] { try checkShape(child, nested, depth: depth + 1) } }
         } else if let element = shape.element {
-            guard let values = object as? [Any], values.count <= 256 else { throw Rejection.invalidInput }
+            guard let values = object as? [Any], values.count <= shape.maximumElements else { throw Rejection.invalidInput }
             for child in values { try checkShape(child, element(), depth: depth + 1) }
         } else if let valueShape = shape.values {
             guard let map = object as? [String: Any], map.count <= 256 else { throw Rejection.unsupportedField }

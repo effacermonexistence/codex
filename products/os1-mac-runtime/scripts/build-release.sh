@@ -136,6 +136,7 @@ node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-cross-paren
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-ready-wave.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-bind-catalog-reuse.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-bind-time-quota.test.mjs"
+node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-two-claude-accounts.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-capacity-receipts.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-partial-failure.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-partial-contract.test.mjs"

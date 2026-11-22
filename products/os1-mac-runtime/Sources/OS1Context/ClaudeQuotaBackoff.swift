@@ -193,6 +193,82 @@ public struct ClaudeQuotaBackoff: Codable, Equatable {
             .filter { active(model: $0, directory: directory, now: now) != nil }
             .sorted()
     }
+    // MARK: Stage 5 — receipts keyed by dispatch account
+
+    /// Stage 5 (two Claude accounts, decision 30): the account-wide and the
+    /// per-model receipts of one account. The active account keeps the legacy
+    /// files (now stating the account), so an older reader that applies them
+    /// to the active account is right; every other account has its own files,
+    /// which no older reader lists. A legacy file without an account belongs to
+    /// the active account. Used only while more than one account dispatches.
+    private static func accountKey(_ account: String) -> String? {
+        guard !account.isEmpty, account.utf8.count <= 256 else { return nil }
+        return String(RCCRuntimeContract.digest(Data(account.utf8)).prefix(16))
+    }
+    private static func owns(_ value: Self, account: String, activeID: String) -> Bool {
+        value.account == account || (value.account == nil && account == activeID)
+    }
+    public static func accountURL(account: String, activeID: String, directory: URL = defaultDirectory) -> URL? {
+        if account == activeID { return directory.appendingPathComponent(defaultURL.lastPathComponent) }
+        return accountKey(account).map { directory.appendingPathComponent("claude-quota-backoff.account-" + $0 + ".json") }
+    }
+    public static func modelURL(_ family: String, account: String, activeID: String, directory: URL = defaultDirectory) -> URL? {
+        guard validFamily(family) else { return nil }
+        if account == activeID { return modelURL(family, directory: directory) }
+        return accountKey(account).map { directory.appendingPathComponent(modelPrefix + family + "." + $0 + ".json") }
+    }
+    /// The account-wide 300 s receipt of `account`.
+    public static func record(account: String, activeID: String, directory: URL = defaultDirectory, now: Date = Date()) throws {
+        guard let url = accountURL(account: account, activeID: activeID, directory: directory) else { return }
+        try write(Self(observedAt: now, retryAfter: now.addingTimeInterval(cooldown), account: account), to: url)
+    }
+    private static func accountReceipts(account: String, activeID: String, directory: URL) -> [Self] {
+        let urls = [accountURL(account: account, activeID: activeID, directory: directory),
+                    directory.appendingPathComponent(defaultURL.lastPathComponent)].compactMap { $0 }
+        return Array(Set(urls)).compactMap(read).filter { $0.model == nil && $0.group == nil && owns($0, account: account, activeID: activeID) }
+    }
+    public static func active(account: String, activeID: String, directory: URL = defaultDirectory, now: Date = Date()) -> Self? {
+        accountReceipts(account: account, activeID: activeID, directory: directory).first {
+            $0.observedAt <= now && $0.retryAfter > now && $0.retryAfter.timeIntervalSince($0.observedAt) == cooldown
+        }
+    }
+    public static func lastAccountRejection(account: String, activeID: String, directory: URL = defaultDirectory, now: Date = Date()) -> Date? {
+        accountReceipts(account: account, activeID: activeID, directory: directory).filter {
+            $0.observedAt <= now.addingTimeInterval(5) && $0.retryAfter.timeIntervalSince($0.observedAt) == cooldown
+        }.map(\.observedAt).max()
+    }
+    /// The per-model receipt of `family` on `account`.
+    public static func record(model family: String, account: String, activeID: String, directory: URL = defaultDirectory,
+                              now: Date = Date()) throws {
+        guard let url = modelURL(family, account: account, activeID: activeID, directory: directory) else { return }
+        try write(Self(observedAt: now, retryAfter: now.addingTimeInterval(modelCooldown), model: family, account: account), to: url)
+    }
+    public static func active(model family: String, account: String, activeID: String, directory: URL = defaultDirectory,
+                              now: Date = Date()) -> Self? {
+        let urls = [modelURL(family, account: account, activeID: activeID, directory: directory), modelURL(family, directory: directory)]
+        return Array(Set(urls.compactMap { $0 })).compactMap(read).first {
+            $0.model == family && owns($0, account: account, activeID: activeID) && $0.observedAt <= now &&
+                $0.retryAfter > now && $0.retryAfter.timeIntervalSince($0.observedAt) == modelCooldown
+        }
+    }
+    /// Every Claude family excluded now on `account`: its own per-model
+    /// receipts plus the families of its backed-off quota groups.
+    public static func limitedFamilies(dispatchAccount account: String, activeID: String, directory: URL = defaultDirectory,
+                                       now: Date = Date()) -> [String] {
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
+            .filter { $0.hasPrefix(modelPrefix) && $0.hasSuffix(".json") }
+            .map { String($0.dropFirst(modelPrefix.count).dropLast(5)) }
+            .map { name -> String in
+                // A keyed file is `<family>.<16 hex>`; the legacy file is `<family>`.
+                let parts = name.split(separator: ".")
+                guard parts.count >= 2, let last = parts.last, last.count == 16, last.allSatisfy(\.isHexDigit) else { return name }
+                return parts.dropLast().joined(separator: ".")
+            }
+        let models = Set(names).filter { active(model: $0, account: account, activeID: activeID, directory: directory, now: now) != nil }
+        let grouped = activeGroups(account: account, directory: directory, now: now).flatMap { quotaGroups[$0] ?? [] }
+        return Array(models.union(grouped)).sorted()
+    }
+
     private static func write(_ value: Self, to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])

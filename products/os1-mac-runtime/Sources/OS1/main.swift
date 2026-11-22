@@ -332,10 +332,39 @@ func probeBackendHealth(workspace: String, config: RuntimeConfig) -> BackendHeal
         : ActiveCodexCatalog(models: [], source: BackendHealth.disabledCatalogSource)
     let claude = (try? ModelAvailability.claudeCatalogs(workspace: workspace, config: config)) ?? (configured: [], routable: [])
     let claudeQuota = ModelAvailability.claudeQuotaObservation(workspace: workspace)
-    let health = observedBackendHealth(claudeCatalog: claude.routable, codexCatalog: codex, workspace: workspace,
+    var health = observedBackendHealth(claudeCatalog: claude.routable, codexCatalog: codex, workspace: workspace,
                                        claudeLimitedOnly: !claude.configured.isEmpty && claude.routable.isEmpty,
                                        claudeQuota: claudeQuota.snapshot, claudeQuotaProbe: claudeQuota.probe)
+    // Stage 5: Claude is not reported unavailable while another signed-in
+    // dispatch account can run. The record's quota stays the active account's.
+    if !health.claude.usable, health.claude.state != .disabled, let other = claudeOtherRunnableAccount() {
+        var usable = BackendHealth.Backend(state: .usable, detail: os1Tr("다른 Claude 계정(\(other))으로 실행 가능",
+                                                                         "another Claude account (\(other)) can run"))
+        usable.quota = health.claude.quota; usable.quotaProbe = health.claude.quotaProbe
+        usable.windowUsedPercent = health.claude.windowUsedPercent; usable.windowResetsAt = health.claude.windowResetsAt
+        health = BackendHealth(claude: usable, codex: health.codex, checkedAt: health.checkedAt)
+    }
     return persistBackendHealth(health)
+}
+
+/// Stage 5: while several Claude accounts dispatch, the label of a signed-in
+/// account other than the active one that may run now: no account-wide
+/// refusal and no stored usage reading at zero (local files only, no
+/// provider call). Nil with one account. Never an email.
+func claudeOtherRunnableAccount(book: BackendAccountBook = BackendAccounts.load(),
+                                receipts: URL = ClaudeQuotaBackoff.defaultDirectory, now: Date = Date()) -> String? {
+    let accounts = BackendAccounts.dispatchAccounts(provider: "claude", in: book)
+    guard accounts.count >= 2 else { return nil }
+    let activeID = BackendAccounts.active(provider: "claude", in: book).id
+    let other = accounts.first { account in
+        guard account.id != activeID,
+              ClaudeQuotaBackoff.active(account: account.id, activeID: activeID, directory: receipts, now: now) == nil else { return false }
+        let store = ClaudeQuotaStore.merged(ClaudeQuotaStore.load(from: ClaudeQuotaStore.accountURL(accountID: account.id)),
+                                            ClaudeQuotaStore.load(from: ClaudeQuotaStore.defaultURL), accountID: account.id)
+        let estimate = store?.accountID == account.id ? store?.snapshot?.estimate(accountID: account.id, now: now) : nil
+        return estimate.map { $0.remainingPercent > 0 } ?? true
+    }
+    return other.map { ProviderPlan.displayLabel($0.label, limit: 48) ?? "Claude" }
 }
 
 /// Every backend-health writer saves through here: a record whose probe
@@ -430,6 +459,12 @@ func executableCodexCatalog(_ catalog: ActiveCodexCatalog, config: RuntimeConfig
 /// one. The Claude app's own Code tab is signed in separately; OS-1 runs the
 /// Claude Code CLI on this Mac, which has its own sign-in.
 func claudeUnavailableDescription(workspace: String) -> String? {
+    // Stage 5: this path runs the active account; another signed-in account
+    // may still run Auto, and the sentence says so.
+    let other = claudeOtherRunnableAccount().map { os1Tr(" · 다른 Claude 계정(\($0))은 Auto로 실행 가능", " · another Claude account (\($0)) can still run Auto") } ?? ""
+    return claudeActiveUnavailableDescription(workspace: workspace).map { $0 + other }
+}
+private func claudeActiveUnavailableDescription(workspace: String) -> String? {
     switch ModelAvailability.claudeAuthProbe(workspace: workspace) {
     case .loggedOut:
         let account = BackendAccounts.active(provider: "claude", in: BackendAccountState.shared.book())
@@ -1034,9 +1069,11 @@ private func nativeSurfaceAuthMode(provider: String, status: [String: Any],
     return (.subscription, .includedSubscription)
 }
 
-private func observeNativeSurfaceAuth(provider: String, workspace: String, book: BackendAccountBook) -> NativeSurfaceAuth? {
-    let account = BackendAccounts.active(provider: provider, in: book)
-    let overrides = BackendAccounts.environment(provider: provider, in: book)
+/// Stage 5: `dispatchAccount` observes that Claude account under its own home.
+private func observeNativeSurfaceAuth(provider: String, workspace: String, book: BackendAccountBook,
+                                      account dispatchAccount: BackendAccount? = nil) -> NativeSurfaceAuth? {
+    let account = dispatchAccount ?? BackendAccounts.active(provider: provider, in: book)
+    let overrides = dispatchAccount.map(BackendAccounts.environment(for:)) ?? BackendAccounts.environment(provider: provider, in: book)
     let effective = ProcessInfo.processInfo.environment.merging(overrides) { _, new in new }
     let mode: (LocalSurfaceRouting.AuthenticationMode, LocalSurfaceRouting.BillingMode)
     let signedIn: Bool?
@@ -1059,8 +1096,12 @@ private func observeNativeSurfaceAuth(provider: String, workspace: String, book:
         signedIn = status["loggedIn"] as? Bool
     }
     let after = BackendAccounts.load()
-    guard BackendAccounts.active(provider: provider, in: after).id == account.id,
-          BackendAccounts.environment(provider: provider, in: after) == overrides else { return nil }
+    if let dispatchAccount {
+        guard BackendAccounts.dispatchAccount(id: dispatchAccount.id, provider: provider, in: after)?.homePath == dispatchAccount.homePath else { return nil }
+    } else {
+        guard BackendAccounts.active(provider: provider, in: after).id == account.id,
+              BackendAccounts.environment(provider: provider, in: after) == overrides else { return nil }
+    }
     return NativeSurfaceAuth(provider: provider, accountID: account.id, mode: mode.0, billing: mode.1,
         observedAt: Date(), source: provider == "codex" ? "native_account_read_and_effective_config" : "native_claude_auth_status",
         signedIn: signedIn)
@@ -8644,8 +8685,8 @@ func codexAttemptUsage(threadID: String, rolloutPath: String?, turnID: String?, 
 /// What a Claude attempt that ended without a parseable `result` spent: its
 /// session transcript's assistant usage since `since` (nil: no transcript or
 /// no usage there).
-func claudeTranscriptAttemptUsage(sessionID: String, since: Date) -> CompletionMeasuredUsage? {
-    guard let path = claudeTranscriptPath(sessionID: sessionID),
+func claudeTranscriptAttemptUsage(sessionID: String, since: Date, projectsRoot: URL? = nil) -> CompletionMeasuredUsage? {
+    guard let path = claudeTranscriptPath(sessionID: sessionID, projectsRoot: projectsRoot),
           let data = NativeAttemptUsage.boundedRead(URL(fileURLWithPath: path)) else { return nil }
     return NativeAttemptUsage.claudeTranscript(data, since: since)
 }
@@ -9699,7 +9740,10 @@ private func execute(
     surfaceOverride: ProviderSurface? = nil,
     workspaceOverride: String? = nil,
     delegatedOneShotSession: Bool = false,
-    delegatedChild: Bool = false
+    delegatedChild: Bool = false,
+    // Stage 5: the bound row's Claude account while several dispatch (its
+    // home, inventory and transcripts); nil is the active account, as before.
+    claudeAccount: BackendAccount? = nil
 ) throws -> ProviderExecution {
     AttemptLatencyTrace.mark("execute_entered")
     if ConcurrentRouteFanoutRuntime.child {
@@ -10140,10 +10184,13 @@ private func execute(
             workspace == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
         let previousSessionID = try normalizedSessionID(providerSessionID)
         let previousMeasured = MemoryContextMeter.readNative(provider: "claude", id: previousSessionID)
+        // Stage 5: the bound account's own transcripts and inventory.
+        let claudeProjects = claudeAccount.map { BackendAccounts.claudeProjectsRoot(for: $0) }
+        let inventoryAccount = ModelAvailability.inventoryAccount(claudeAccount)
         // Release 3c (B4): a session created by one CLI binary is never
         // resumed by another (same version and hash at another path is the
         // same binary); it continues in a fresh session with the memory handoff.
-        let earlyRow = try? ModelAvailability.claudeModels(workspace: executionWorkspace, maxAge: 60).first {
+        let earlyRow = try? ModelAvailability.claudeModels(workspace: executionWorkspace, maxAge: 60, account: inventoryAccount).first {
             ModelAvailability.nativeClaudeRowAdmits($0, model: model, effort: effort) }
         // Fix F7: without pins the base lookup's version (cached by path, size
         // and mtime) decides; a session made by another CLI version starts fresh.
@@ -10151,14 +10198,17 @@ private func execute(
         var lookup = ClaudeCLI.DispatchLookup(read: { ClaudeCLIHost.lookupBinary() })
         let crossBinary = previousSessionID != nil &&
             !ClaudeCLI.mayResume(sessionBinary: ClaudeCLIHost.sessionBinary(previousSessionID), rowBinary: earlyRow?.binary,
-                                 lookupVersion: lookup.binary(forRow: earlyRow?.binary)?.version)
+                                 lookupVersion: lookup.binary(forRow: earlyRow?.binary)?.version) ||
+            // Stage 5: a session another account holds is never resumed here;
+            // it continues in a fresh session with the memory handoff.
+            previousSessionID.map { id in claudeAccount != nil && claudeTranscriptPath(sessionID: id, projectsRoot: claudeProjects) == nil } == true
         let contextBudget = try memoryTurn.map { try pagingBudget(manifest: $0, provider: "claude", model: model,
             previousID: previousSessionID, prompt: prompt, instructions: instructions,
             forceFresh: manuallyFresh || sourceOnly || chatLane || crossBinary || previousSessionID == nil || previousMeasured == nil) }
         let rotateContext = OS1FullAccessContinuation.sessionID == nil && memoryTurn != nil && (manuallyFresh || contextBudget?.action == .rotateSession ||
             crossBinary || (previousSessionID != nil && previousMeasured == nil))
         if let memoryTurn, let previousSessionID,
-           let path = claudeTranscriptPath(sessionID: previousSessionID),
+           let path = claudeTranscriptPath(sessionID: previousSessionID, projectsRoot: claudeProjects),
            let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber,
            size.intValue <= EpisodicMemoryStore.maximumOriginalBytes,
            let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
@@ -10185,7 +10235,7 @@ private func execute(
         let startsNewSession = pinnedResumeID == nil && (previousSessionID == nil || desktopOwnsPrevious || sourceOnly || chatLane || rotateContext || crossBinary)
         let activeSessionID = requestedSessionID
         defer {
-            if let memoryTurn, let path = claudeTranscriptPath(sessionID: activeSessionID),
+            if let memoryTurn, let path = claudeTranscriptPath(sessionID: activeSessionID, projectsRoot: claudeProjects),
                let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber,
                size.intValue <= EpisodicMemoryStore.maximumOriginalBytes,
                let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
@@ -10212,8 +10262,8 @@ private func execute(
         func routed(_ rows: [NativeClaudeModel]) -> NativeClaudeModel? {
             rows.first { ModelAvailability.nativeClaudeRowAdmits($0, model: model, effort: effort) }
         }
-        guard let nativeModel = try routed(ModelAvailability.claudeModels(workspace: executionWorkspace, maxAge: 60))
-            ?? routed(ModelAvailability.claudeModels(workspace: executionWorkspace)) else {
+        guard let nativeModel = try routed(ModelAvailability.claudeModels(workspace: executionWorkspace, maxAge: 60, account: inventoryAccount))
+            ?? routed(ModelAvailability.claudeModels(workspace: executionWorkspace, account: inventoryAccount)) else {
             throw OS1Error.backendBlocked(.capabilityUnavailable)
         }
         // Release 3c (B4): dispatch on the binary that listed this row. A row
@@ -10321,7 +10371,9 @@ private func execute(
             idleTimeout: idleTimeout.map(TimeInterval.init),
             currentDirectory: executionWorkspace,
             isProvider: true,
-            environmentOverrides: backendAccountEnvironment("claude").merging(claudeLeanEnvironment()) { _, lean in lean }
+            // Stage 5: the bound row's account home, never the global active one.
+            environmentOverrides: (claudeAccount.map(BackendAccounts.environment(for:)) ?? backendAccountEnvironment("claude"))
+                .merging(claudeLeanEnvironment()) { _, lean in lean }
                 // Fix F6: a pinned copy runs with its auto-updater off.
                 .merging(ClaudeCLIHost.launchEnvironment(claude)) { _, pinned in pinned }
                 .merging(contextBudget.map { ["CLAUDE_CODE_AUTO_COMPACT_WINDOW": String(min(1_000_000, max(100_000, $0.softLimitTokens)))] } ?? [:]) { _, budget in budget }
@@ -10361,7 +10413,7 @@ private func execute(
             // A run stopped before its result event still spent what its
             // transcript records (commandOutput already ended the CLI).
             if let usage = stream.result.flatMap(CompletionUsageParser.parseClaudeResult)
-                ?? claudeTranscriptAttemptUsage(sessionID: activeSessionID, since: started) { onUsage?(usage) }
+                ?? claudeTranscriptAttemptUsage(sessionID: activeSessionID, since: started, projectsRoot: claudeProjects) { onUsage?(usage) }
             var rejection = interruptedExecution(ticket: ticket, model: model, effort: effort, contract: executorContract,
                 sessionID: activeSessionID,
                 publicProgress: confined ? OS1SourceConfinement.strippingMarker(stream.text, partialTail: true) : stream.text,
@@ -10387,7 +10439,7 @@ private func execute(
         // Tool-result diagnostics may be absent from the final success-shaped
         // envelope. Read only this execution window in the exact active native
         // record; the stream admits only IDs it already observed on transport.
-        if ticket.permissionProfile == "read_only", let path = claudeTranscriptPath(sessionID: activeSessionID),
+        if ticket.permissionProfile == "read_only", let path = claudeTranscriptPath(sessionID: activeSessionID, projectsRoot: claudeProjects),
            let handle = try? FileHandle(forReadingFrom: URL(fileURLWithPath: path)) {
             defer { try? handle.close() }
             if let end = try? handle.seekToEnd() {
@@ -10396,7 +10448,7 @@ private func execute(
             }
         }
         onUsage?(CompletionUsageParser.parseClaudeResult(resultData)
-            ?? claudeTranscriptAttemptUsage(sessionID: activeSessionID, since: started))
+            ?? claudeTranscriptAttemptUsage(sessionID: activeSessionID, since: started, projectsRoot: claudeProjects))
         nativeToolBreakdowns = stream.mainToolBreakdownsUnrecovered
         let parsed: ClaudePrintResult
         do {
@@ -10416,7 +10468,7 @@ private func execute(
         // Fix F2: a verified successful run of this model's quota group on this
         // account ends that group's stated-reset backoff there.
         ClaudeQuotaBackoff.clear(model: nativeModel.resolvedModel ?? nativeModel.model,
-                                 account: BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id) }
+                                 account: claudeAccount?.id ?? BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id) }
         catch {
             let object = (try? JSONSerialization.jsonObject(with: resultData)) as? [String: Any]
             let rawProgress = object?["session_id"] as? String == activeSessionID ? (object?["result"] as? String ?? stream.text) : stream.text
@@ -10506,6 +10558,7 @@ private func execute(
         // The transcript holds the backend's own words, marker included.
         let transcript = claudeTranscriptPath(
             sessionID: parsed.sessionID,
+            projectsRoot: claudeProjects,
             modifiedAfter: started,
             containing: String(decoding: parsed.output, as: UTF8.self)
         )
@@ -21078,11 +21131,28 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     }
     let book = BackendAccounts.load()
     for provider in ["codex", "claude"] { input.accountIDs[provider] = BackendAccounts.active(provider: provider, in: book).id }
-    // A cooldown left by a real Claude quota rejection (local receipt files
-    // only; no provider call) excludes that family before any probe.
-    input.claudeAccountQuotaBackoff = ClaudeQuotaBackoff.active() != nil
-    // Fix F2: per-model receipts plus this account's backed-off quota groups.
-    input.claudeQuotaBackoffFamilies = Set(ClaudeQuotaBackoff.limitedFamilies(account: input.accountIDs["claude"]))
+    // Stage 5: every signed-in Claude account is its own pool instance while
+    // more than one is signed in; one account keeps the path below unchanged.
+    let claudeDispatch = BackendAccounts.dispatchAccounts(provider: "claude", in: book)
+    let multiClaude = claudeDispatch.count >= 2
+    if multiClaude {
+        let activeID = input.accountIDs["claude"] ?? ""
+        input.claudeAccounts = claudeDispatch.map { account in
+            .init(id: account.id, label: account.label, auth: nil, models: [],
+                  accountQuotaBackoff: ClaudeQuotaBackoff.active(account: account.id, activeID: activeID) != nil,
+                  quotaBackoffFamilies: Set(ClaudeQuotaBackoff.limitedFamilies(dispatchAccount: account.id, activeID: activeID)))
+        }
+        // The conversation's Claude session lives in one account's home.
+        input.claudeSessionAccountID = host.claudeSessionID.flatMap {
+            BackendAccounts.claudeSessionOwner(sessionID: $0, accounts: claudeDispatch)?.id
+        }
+    } else {
+        // A cooldown left by a real Claude quota rejection (local receipt files
+        // only; no provider call) excludes that family before any probe.
+        input.claudeAccountQuotaBackoff = ClaudeQuotaBackoff.active() != nil
+        // Fix F2: per-model receipts plus this account's backed-off quota groups.
+        input.claudeQuotaBackoffFamilies = Set(ClaudeQuotaBackoff.limitedFamilies(account: input.accountIDs["claude"]))
+    }
     // Likewise a Codex model a real rate/usage-limit rejection just cooled.
     input.codexQuotaBackoffModels = Set(CodexQuotaBackoff.activeModels())
     let probe = RCCNativeCatalogBuilder.providersToProbe(input)
@@ -21098,13 +21168,23 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         (try? ModelAvailability.codexCatalog(workspace: host.workspace, config: config, timeout: readingDeadline.maximum))
             ?? ActiveCodexCatalog(models: [], source: "unavailable")
     } : nil
-    let claudeProbe = probe.contains("claude") ? Task.detached {
+    let claudeProbe = probe.contains("claude") && !multiClaude ? Task.detached {
         (try? ModelAvailability.claudeCatalogs(workspace: host.workspace, config: config))?.configured ?? []
     } : nil
-    let quotaProbe = probe.contains("claude") ? Task.detached { ModelAvailability.claudeQuotaObservation(workspace: host.workspace) } : nil
-    let authProbes = probe.sorted().map { provider in
+    let quotaProbe = probe.contains("claude") && !multiClaude ? Task.detached { ModelAvailability.claudeQuotaObservation(workspace: host.workspace) } : nil
+    let authProbes = probe.sorted().filter { !multiClaude || $0 != "claude" }.map { provider in
         (provider, Task.detached { observeNativeSurfaceAuth(provider: provider, workspace: host.workspace, book: book) })
     }
+    // Stage 5: each Claude account's inventory and sign-in under its own home
+    // (in parallel: metadata only); its usage readings one after another (the
+    // endpoint allows one fetch per sign-in every ~2 minutes; one shared lock).
+    let accountProbes = probe.contains("claude") && multiClaude ? claudeDispatch.map { account in
+        (inventory: Task.detached { (try? ModelAvailability.claudeCatalogs(workspace: host.workspace, config: config, account: account))?.configured ?? [] },
+         auth: Task.detached { observeNativeSurfaceAuth(provider: "claude", workspace: host.workspace, book: book, account: account) })
+    } : []
+    let accountQuotaProbe = probe.contains("claude") && multiClaude ? Task.detached {
+        claudeDispatch.map { ModelAvailability.claudeQuotaObservation(workspace: host.workspace, account: $0) }
+    } : nil
     // Mark completion even while readsFirst awaits the reader. Waiting to
     // mark it below that await would incorrectly spend the full 30 seconds.
     let discoveryMonitor = Task.detached {
@@ -21112,6 +21192,8 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         _ = await claudeProbe?.value
         _ = await quotaProbe?.value
         for (_, auth) in authProbes { _ = await auth.value }
+        for probe in accountProbes { _ = await probe.inventory.value; _ = await probe.auth.value }
+        _ = await accountQuotaProbe?.value
         readingDeadline.discoveryFinished()
     }
     defer { discoveryMonitor.cancel() }
@@ -21146,8 +21228,10 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     }
     if probesDeferred {
         let probes: [@Sendable () async -> Void] = [{ _ = await codexProbe?.value }, { _ = await claudeProbe?.value },
-                                                    { _ = await quotaProbe?.value }] +
-            authProbes.map { probe in { @Sendable in _ = await probe.1.value } }
+                                                    { _ = await quotaProbe?.value }, { _ = await accountQuotaProbe?.value }] +
+            authProbes.map { probe in { @Sendable in _ = await probe.1.value } } +
+            accountProbes.flatMap { probe -> [@Sendable () async -> Void] in
+                [{ @Sendable in _ = await probe.inventory.value }, { @Sendable in _ = await probe.auth.value }] }
         await rccStopDeferredProbes(probes)
         FileHandle.standardError.write(Data("os1 rcc-catalog: provider probes deferred (a zero-model first reading)\n".utf8))
     }
@@ -21182,6 +21266,36 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         input.claudeModels = (native.map { ModelAvailability.inventoryOrdered(claude, native: $0.map(\.model)) } ?? claude)
             .map { model in .init(model: model.model, supportedEfforts: model.supportedEfforts, nativeRank: ranks[model.model],
                 resolvedModel: native?.first(where: { $0.model == model.model })?.resolvedModel) }
+    }
+    if !probesDeferred, !accountProbes.isEmpty {
+        // Stage 5: the same reading, per account (its own cached inventory).
+        var unprofiled = Set<String>()
+        let profiledNames = Set(input.profiles.filter { $0.provider == "claude" }.map(\.model))
+        for (index, probe) in accountProbes.enumerated() {
+            let claude = await probe.inventory.value
+            let key = ModelAvailability.inventoryAccount(claudeDispatch[index])?.id
+            let native = ClaudeInventoryCache.shared.models(workspace: host.workspace, account: key, maxAge: 600)
+            input.claudeAccounts[index].nativeIDs = native == nil ? nil :
+                ClaudeInventoryCache.shared.primaryListed(workspace: host.workspace, account: key, maxAge: 600)
+            let ranks = native.map(ModelAvailability.nativeRowRanks) ?? [:]
+            if let native { unprofiled.formUnion(ModelAvailability.unprofiledResolvedModels(native, profiled: profiledNames)) }
+            input.claudeAccounts[index].models = (native.map { ModelAvailability.inventoryOrdered(claude, native: $0.map(\.model)) } ?? claude)
+                .map { model in .init(model: model.model, supportedEfforts: model.supportedEfforts, nativeRank: ranks[model.model],
+                    resolvedModel: native?.first(where: { $0.model == model.model })?.resolvedModel) }
+            if let observed = await probe.auth.value {
+                input.claudeAccounts[index].auth = observed.signedIn == false ? .signedOut
+                    : observed.mode == .subscription && observed.billing == .includedSubscription ? .subscription : .nonSubscription
+            }
+        }
+        if !unprofiled.isEmpty { input.unprofiledNativeModels["claude"] = Array(unprofiled).sorted() }
+        input.auth["claude"] = RCCNativeCatalogBuilder.familyView(input).auth["claude"]
+    }
+    if !probesDeferred, let accountQuotaProbe {
+        for (index, observation) in (await accountQuotaProbe.value).enumerated() {
+            input.claudeAccounts[index].quota = observation.snapshot
+            FileHandle.standardError.write(Data(("os1 rcc-catalog: " +
+                observation.publicLine(accountID: claudeDispatch[index].id) + "\n").utf8))
+        }
     }
     if !probesDeferred, let quotaProbe {
         // The shared observation: fresh, or retained after a failed refresh
@@ -21691,8 +21805,13 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
           surface != .gptChat, surface != .chatgpt,
           RCCNativeCatalogBuilder.admits(preference: h.providerPreference, surface: surface.rawValue),
           !h.requireReadOnly || t.selectedConfig.scope == .readOnly else { throw OS1Error.message("RCC exact capability rejected") }
-    let account = BackendAccounts.active(provider: provider, in: BackendAccounts.load()).id
-    guard account == t.selectedConfig.accountID,
+    // Stage 5: the row's account must be a dispatch account (one account:
+    // the active one, as before); a Claude row of one of several signed-in
+    // accounts runs under that account's own home.
+    let dispatchBook = BackendAccounts.load()
+    let boundAccount = BackendAccounts.dispatchAccount(id: t.selectedConfig.accountID, provider: provider, in: dispatchBook)
+    let claudeAccount = provider == "claude" && BackendAccounts.multipleDispatch(provider: "claude", in: dispatchBook) ? boundAccount : nil
+    guard boundAccount != nil,
           (config.executionProfiles ?? [:]).values.contains(where: { $0.provider == provider && $0.model == t.selectedConfig.model && $0.effort == t.selectedConfig.effort.rawValue }) else {
         throw OS1Error.message("RCC selected account/config no longer authorized")
     }
@@ -21767,10 +21886,13 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         let observations = try RCCNativePreparation.collect(provider: provider, codex: {
             try ModelAvailability.codexCatalog(workspace: h.workspace, config: config, timeout: rccNativeMetadataTimeout)
         }, claude: {
-            let catalogs = try ModelAvailability.claudeCatalogs(workspace: h.workspace, config: config)
+            let catalogs = try claudeAccount.map { try ModelAvailability.claudeCatalogs(workspace: h.workspace, config: config, account: $0) }
+                ?? ModelAvailability.claudeCatalogs(workspace: h.workspace, config: config)
             // Empty configured rows can also be the pre-probe account
             // cooldown shortcut; absence alone cannot certify incompatibility.
-            return (models: catalogs.routable, quota: ModelAvailability.claudeQuota(workspace: h.workspace),
+            return (models: catalogs.routable,
+                    quota: claudeAccount.map { ModelAvailability.claudeQuotaObservation(workspace: h.workspace, account: $0).snapshot }
+                        ?? ModelAvailability.claudeQuota(workspace: h.workspace),
                     inventoryObserved: !catalogs.configured.isEmpty)
         })
         let codex = observations.codex ?? ActiveCodexCatalog(models: [], source: "not_selected")
@@ -21803,7 +21925,7 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
             objectiveSHA256: sha256Hex(Data(objective.utf8)), observations: [])
         input.providerQuota = providerQuotaContext(codex: observations.codex?.quotaSnapshot, claude: observations.claude?.quota,
             codexAccountID: BackendAccounts.active(provider: "codex", in: BackendAccounts.load()).id,
-            claudeAccountID: BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id)
+            claudeAccountID: claudeAccount?.id ?? BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id)
         // The owner's capacity mix when the host carried one; absent = 100/100.
         // A provider the catalog admitted at 0% only because the owner named
         // it is authorized at 100 (the server denies 0); one never named at 0%
@@ -22036,7 +22158,7 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
                     continuing: t.continuation != nil, chatLane: surface.forcesChatLane) ||
                     rccFleetReadOnlySessionOneShot(hostWorkspace: h.workspace, scope: t.selectedConfig.scope,
                         continuing: t.continuation != nil || t.nativeResumeSessionID != nil),
-                delegatedChild: true)
+                delegatedChild: true, claudeAccount: claudeAccount)
         }
         }
         }
@@ -22297,8 +22419,10 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         if let cooldown = RCCNativeAttemptOutcome.claudeBackoffScope(provider: provider,
             quotaExhausted: quotaExhausted, scope: rejected?.quotaScope) {
             // Fix F2: keyed by the dispatched row's account and the model's quota group.
+            // Stage 5: with several dispatch accounts, every receipt names its account.
             try? RCCNativeAttemptOutcome.recordClaudeBackoff(cooldown, resetsAt: rejected?.quotaResetsAt,
-                account: t.selectedConfig.accountID, model: t.selectedConfig.model)
+                account: t.selectedConfig.accountID, model: t.selectedConfig.model,
+                activeID: claudeAccount.map { _ in BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id })
         }
         // A classified Codex rate/usage-limit rejection cools that model for a
         // bounded time (its retry hint, at most ten minutes), so the next
@@ -23178,6 +23302,12 @@ func runOpenClawRCCTask(prompt: String, workspace: String, context: String?, sur
     if let standIn = RCCRuntimeContract.referenceSuccessionNotice(result) {
         RuntimeActivity.emit(.routing, publicText: standIn)
         routingNotices.append(standIn)
+    }
+    // Stage 5: with several Claude accounts, the account a Claude answer ran on.
+    if let account = RCCRuntimeContract.claudeAccountNotice(result, labels: Dictionary(BackendAccounts.load().accounts
+        .map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })) {
+        RuntimeActivity.emit(.routing, publicText: account)
+        routingNotices.append(account)
     }
     var steps: [RunStepSummary] = []
     for serialized in result.result?.nativeSummaries ?? [] {

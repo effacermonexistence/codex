@@ -52,6 +52,7 @@ final class SourceContextTests {
         if CommandLine.arguments.contains("--rcc-runtime-contract-only") { try runRCCRuntimeContractFixture(); return }
         if CommandLine.arguments.contains("--owner-action-scope-only") { try runOwnerActionScopeFixtures(); return }
         if CommandLine.arguments.contains("--rcc-native-catalog-builder-only") { try runRCCNativeCatalogBuilderFixtures(); return }
+        if CommandLine.arguments.contains("--stage5-two-claude-accounts-only") { try runStage5TwoClaudeAccountsFixtures(); return }
         if CommandLine.arguments.contains("--release-3c-claude-cli-only") { try runRelease3cClaudeCLIFixtures(); return }
         if CommandLine.arguments.contains("--r9-reference-succession-only") { try runR9ReferenceSuccessionFixtures(); return }
         if CommandLine.arguments.contains("--rcc-routing-intent-ingress-only") { try runRCCRoutingIntentIngressFixtures(); return }
@@ -105,6 +106,7 @@ final class SourceContextTests {
         try runRCCCoreRoutingCompilerFixtures()
         try runOwnerActionScopeFixtures()
         try runRCCNativeCatalogBuilderFixtures()
+        try runStage5TwoClaudeAccountsFixtures()
         try runRelease3cClaudeCLIFixtures()
         try runR9ReferenceSuccessionFixtures()
         try runRCCRoutingIntentIngressFixtures()

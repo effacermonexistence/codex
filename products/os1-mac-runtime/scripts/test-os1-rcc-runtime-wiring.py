@@ -1193,7 +1193,8 @@ check("public static func routes(profile: RequestProfile, request: String, table
       "return CapabilityChoice.routes(profile: profile, request: input.request, table: table, priceBasis: basis)" in BUILDER and
       "routes.choice === 'narrow_corroborated' && !inBroad ? 'capability_narrow_corroborated:' + routes.marker :" in RUNTIME and
       "const staleTokens = listed.length > fresh.length ? ['capability_table_stale'] : [];" in RUNTIME and
-      "liveReference(pool) !== routes.references[pool.pool]" in RUNTIME and
+      # Stage 5: the table's references are per family (a pool may be one account's instance).
+      "liveReference(pool) !== routes.references[poolFamily(pool.pool)]" in RUNTIME and
       "input.priceTableSHA256 = activePrices.sha256" in MAIN,
       "DESIGN-4: broad/narrow/writing choice in the host, choice tokens and the live-reference/price-basis check in Core")
 check("public static func readsDomain(model: String) -> Bool {" in classifier_source and

@@ -170,17 +170,24 @@ public enum RCCNativeAttemptOutcome {
     /// pool-level decision stays with the live usage reading. Without a usable
     /// stated reset, or without the account or model, the pre-3c 300 s
     /// account-wide receipt.
+    /// Stage 5: `activeID` (set while several Claude accounts dispatch)
+    /// keys the per-model and account-wide receipts by `account`.
     public static func recordClaudeBackoff(_ scope: ClaudeQuotaScope,
                                            directory: URL = ClaudeQuotaBackoff.defaultDirectory,
                                            now: Date = Date(), resetsAt: Date? = nil,
-                                           account: String? = nil, model: String? = nil) throws {
+                                           account: String? = nil, model: String? = nil, activeID: String? = nil) throws {
         switch scope {
-        case .model(let family): try ClaudeQuotaBackoff.record(model: family, directory: directory, now: now)
+        case .model(let family):
+            if let activeID, let account {
+                try ClaudeQuotaBackoff.record(model: family, account: account, activeID: activeID, directory: directory, now: now)
+            } else { try ClaudeQuotaBackoff.record(model: family, directory: directory, now: now) }
         case .account:
             if let reset = ClaudeQuotaBackoff.usableReset(resetsAt, now: now), let account, let model,
                ClaudeQuotaBackoff.groupURL(group: ClaudeQuotaBackoff.quotaGroup(model: model), account: account, directory: directory) != nil {
                 try ClaudeQuotaBackoff.record(group: ClaudeQuotaBackoff.quotaGroup(model: model), account: account, resetsAt: reset,
                                               directory: directory, now: now)
+            } else if let activeID, let account {
+                try ClaudeQuotaBackoff.record(account: account, activeID: activeID, directory: directory, now: now)
             } else {
                 try ClaudeQuotaBackoff.record(at: directory.appendingPathComponent(ClaudeQuotaBackoff.defaultURL.lastPathComponent), now: now)
             }
