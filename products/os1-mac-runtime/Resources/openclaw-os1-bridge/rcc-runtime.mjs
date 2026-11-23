@@ -66,7 +66,10 @@ const EXCLUSION_REASONS = new Set(['signed_out', 'non_subscription', 'model_unav
   'chat_gate_refused', 'gpt_dropped', 'quota_backoff', 'reference_unavailable', 'unclassified_model', 'unprofiled_native_model', 'quota_evidence_expired',
   // Owner order 2026-11-05: a host build bound without its provider probes
   // (Swift RCCNativeCatalogBuilder.defersProviderProbes): catalogProbesDeferred.
-  'probes_deferred']);
+  'probes_deferred',
+  // Stage 6b fix round 2 (LEAD-DECISIONS-6 S6-L33): every Claude profile while
+  // the Claude CLI pins do not verify (Claude is not run by the host).
+  'claude_pins_unverified']);
 /** Owner order 2026-11-05: whether the host bound this catalog without its
  * provider probes (a first reading naming a zero-model family): it offers no
  * provider row, so only a local answer may be decided on it; anything else
@@ -960,6 +963,11 @@ function intentAdmits(candidate, intent) {
  * remain eligible; only the automatic reference is unavailable. */
 function referenceEffort(rows, intent, catalog) {
   const offered = rows.map(c => c.effort);
+  // Lead decision S6-L20 (release 6b fix round 2): on a catalog that states
+  // its pools' reference names, a reference effort (the owner's effort word
+  // included) is given only to those names; another frontier model never
+  // gets one. Callers already pass only stated names; this keeps it so.
+  if (!intent?.model_family && !intent?.exact_model && !rows.every(row => statedReference(catalog, row))) return null;
   if (intent?.effort) return offered.includes(intent.effort) ? intent.effort : null;
   // Only reference_unavailable withholds a reference; an informational
   // exclusion (K14 unclassified_model) neither grants nor withholds one.
@@ -996,9 +1004,13 @@ function referenceEffort(rows, intent, catalog) {
  * cheap rows in that pool, but they cannot stand in for its reference. */
 function poolReferences(node, catalog, options = {}) {
   const intent = routingIntent(catalog);
+  // S6-L20: without an owner family or exact model, the pool reference is a
+  // stated reference name (a catalog that states them), never another model.
+  const named = intent?.model_family || intent?.exact_model;
   const pools = new Map();
   catalog.candidates.forEach((candidate, index) => {
     if (!eligibleRow(candidate, node, options) || !intentAdmits(candidate, catalog?.routing_intent_v2 ?? null)) return;
+    if (!named && !statedReference(catalog, candidate)) return;
     if (!pools.has(candidate.quota_pool))
       pools.set(candidate.quota_pool, {pool: candidate.quota_pool, model: candidate.model, rows: []});
     const entry = pools.get(candidate.quota_pool);
@@ -1006,6 +1018,23 @@ function poolReferences(node, catalog, options = {}) {
   });
   return [...pools.values()].map(entry => ({...entry,
     effort: referenceEffort(entry.rows.map(row => row.candidate), intent, catalog)}));
+}
+/** Lead decision S6-L20 (release 6b fix round 2): the catalog's statement of
+ * a pool's reference model names (`reference_models`, keyed by quota pool:
+ * the routing-law reference with the names of its native row, or R9's
+ * stand-in), or null on an older catalog without it (former routing). On a
+ * catalog that states them, a pool it does not name has no reference. */
+function statedReferenceNames(catalog, pool) {
+  if (!plain(catalog?.reference_models)) return null;
+  const names = catalog.reference_models[pool];
+  return Array.isArray(names) ? names : [];
+}
+/** Whether `row` (a candidate, or {candidate}) may serve as its pool's
+ * reference: always on an older catalog, else only under a stated name. */
+function statedReference(catalog, row) {
+  const candidate = row?.candidate ?? row;
+  const names = statedReferenceNames(catalog, candidate?.quota_pool);
+  return names === null || names.includes(candidate?.model);
 }
 function referenceRows(reference) {
   return reference.effort === null ? [] :
@@ -1109,8 +1138,16 @@ function tierRank(catalog, model) {
  * catalog is not filtered per route). */
 function tierRoutable(candidate, catalog, intent) {
   return intent?.exact_model ? candidate.model === intent.exact_model :
-    intent?.model_family ? modelInFamily(candidate.model, intent.model_family) :
+    intent?.model_family ? modelInFamily(candidate.model, intent.model_family) && !familyWordExcluded(catalog, candidate.model) :
     tierOf(catalog, candidate.model) !== null;
+}
+/** Lead decision S6-L26 (release 6b fix round 2; REVIEW-6A N5): S6-3 governs
+ * an explicit route test too. A route's own family word never binds a model
+ * the catalog lists in `family_word_excluded_models` (a legacy model of that
+ * family, or one held from family words, R9's stand-in excepted); a
+ * whole-request family word already finds no such row in its catalog. */
+function familyWordExcluded(catalog, model) {
+  return Array.isArray(catalog?.family_word_excluded_models) && catalog.family_word_excluded_models.includes(model);
 }
 /** The rows that can carry this node, per quota pool, in catalog order;
  * `surface` keeps only one named surface (an explicit route). */
@@ -1148,7 +1185,14 @@ function effortlessModels(matching) {
  * today's TIER_ROUTES only a certified read-only descent binds a fast-tier
  * model. An explicit family word naming it binds it: the owner's route. */
 function entryRows(rows, entry, catalog, intent) {
-  const matching = rows.filter(({candidate}) => tierRoutable(candidate, catalog, intent) &&
+  // Lead decision S6-L20: the pool's reference entry (the frontier at its
+  // reference effort) binds only the catalog's stated reference names: with
+  // the routing-law reference's row absent, no other frontier model (the
+  // tiered legacy Fable 5) stands in, under an effort word or none. A named
+  // family (tier null) keeps the owner's own route.
+  const own = entry.tier === 'frontier' && entry.effort === REFERENCE_EFFORT ?
+    rows.filter(row => statedReference(catalog, row)) : rows;
+  const matching = own.filter(({candidate}) => tierRoutable(candidate, catalog, intent) &&
     (entry.tier === null || tierOf(catalog, candidate.model) === entry.tier));
   if (entry.effort === REFERENCE_EFFORT) {
     // Model preference and effort are separate axes. Bind the preferred
@@ -1174,7 +1218,7 @@ function tierReferenceRows(rows, catalog, intent = null) {
   const pool = rows[0]?.candidate.quota_pool ?? null;
   const succession = pool === null ? null : catalogSuccessionOf(catalog, pool);
   if (succession && lawSuccessorOf(routingLawTable(), pool, succession.successor)) {
-    const preferred = rows.filter(({candidate}) => candidate.model === succession.successor);
+    const preferred = rows.filter(({candidate}) => candidate.model === succession.successor && statedReference(catalog, candidate));
     const effort = preferred.length ? referenceEffort(preferred.map(row => row.candidate), intent, catalog) : null;
     return effort === null ? [] : preferred.filter(({candidate}) => candidate.effort === effort);
   }
@@ -6303,11 +6347,15 @@ function validExclusions(exclusions) {
 /** The owner's explicit routing constraint the native builder already
  * applied to the rows (optional, absent without one): its exact effort
  * overrides the automatic reference, never silently substitutes another. */
-function validRoutingIntent(intent) {
-  return keys(intent, ['effort', 'model_family']) &&
+function validRoutingIntent(intent, {exact = true} = {}) {
+  // Lead decision S6-L27 (release 6b fix round 2): the legacy reading's
+  // exact model, present only when it binds one (never with a family, never
+  // in an explicit route's own words).
+  return keysWithin(intent, ['effort', 'model_family'], exact ? ['exact_model'] : []) &&
     (intent.effort === null || INTENT_EFFORTS.has(intent.effort)) &&
     (intent.model_family === null || (typeof intent.model_family === 'string' && INTENT_FAMILY.test(intent.model_family))) &&
-    (intent.effort !== null || intent.model_family !== null);
+    (intent.exact_model === undefined || (boundedText(intent.exact_model, 256) && intent.model_family === null)) &&
+    (intent.effort !== null || intent.model_family !== null || intent.exact_model !== undefined);
 }
 function validRoutingIntentV2(intent) {
   return keys(intent, ['version', 'allowed_surfaces', 'exact_model', 'model_family', 'effort',
@@ -6338,7 +6386,7 @@ function validModelTiers(tiers, candidates) {
 function validExplicitRouteIntents(intents, task) {
   const routes = task.host_context?.explicit_routes;
   return task.mode === 'explicit_routing_test' && Array.isArray(routes) && Array.isArray(intents) &&
-    intents.length === routes.length && intents.every(intent => intent === null || validRoutingIntent(intent));
+    intents.length === routes.length && intents.every(intent => intent === null || validRoutingIntent(intent, {exact: false}));
 }
 /** Optional (build 378): per offered model, the builder's pool score for that
  * model (capacity share x its own remaining quota / hours to its own reset),
@@ -6660,9 +6708,27 @@ function recordOnlyCliIdentity(result) {
  * Anything else is not a refusal and goes on to validateCatalog. Stage 6b
  * fix round 1 (LEAD-DECISIONS-6 S6-L17): `claude_pins_unverified`, a request
  * only Claude could serve while the Claude CLI pins do not verify (Claude is
- * not run), is held like the builder failures. */
+ * not run), is held like the builder failures. Fix round 2 (S6-L27):
+ * `explicit_constraint_unavailable`, an exact model the owner named that the
+ * task's provider scope cannot run (a Codex id on the Claude tile), is held
+ * the same way, its sentence naming the model. S6-L34: `claude_pins_verifying`,
+ * a pin verification still running: at bind it is held like the others; at a
+ * catalog refresh it is a transient failure retried up to
+ * MAX_TRANSIENT_REFRESH_FAILURES, then held with its sentence, while
+ * `claude_pins_unverified` at refresh holds at once with its sentence. */
 export const CATALOG_REFUSAL_KINDS = new Set(['intent_unresolved', 'exceeds_bound', 'unexplained_empty_catalog',
-  'claude_pins_unverified']);
+  'claude_pins_unverified', 'explicit_constraint_unavailable', 'claude_pins_verifying']);
+/** Stage 6b fix round 2 (LEAD-DECISIONS-6 S6-L34): a host refusal met at a
+ * catalog refresh. `claude_pins_unverified` is not a transient probe failure:
+ * the task holds at once with its sentence. `claude_pins_verifying` (the pin
+ * verification still running) stays the transient `catalog_refresh_failed`,
+ * retried up to MAX_TRANSIENT_REFRESH_FAILURES, and then holds with its
+ * sentence. Every other kind keeps today's `catalog_refresh_failed`. */
+export function refreshRefusalError(refusal) {
+  const error = new RCCRuntimeError(refusal.kind === 'claude_pins_unverified' ? 'claude_pins_unverified' : 'catalog_refresh_failed');
+  if (refusal.kind === 'claude_pins_unverified' || refusal.kind === 'claude_pins_verifying') error.refusal = refusal;
+  return error;
+}
 export function hostCatalogRefusal(value) {
   if (!plain(value) || !Object.hasOwn(value, 'catalog_refusal')) return null;
   const refusal = value.catalog_refusal;
@@ -6685,6 +6751,26 @@ function validReferenceSuccession(entries, candidates, table = routingLawTable()
       lawSuccessorOf(table, entry.pool, entry.successor) && lawSuccessionOf(table, entry.pool, entry.successor) !== null &&
       !candidates.some(c => poolFamily(c?.quota_pool) === entry.pool && c?.model === entry.outgoing));
 }
+/** Lead decision S6-L20: one entry per offering provider pool (family or
+ * instance), each that pool's own offered model names, unique, at most 32
+ * (possibly none: the pool has no reference row). */
+function validReferenceModels(map, candidates) {
+  if (!plain(map) || !candidates.length) return false;
+  const offered = new Map();
+  for (const c of candidates) if (EXCLUSION_PROVIDERS.has(providerOfPool(c?.quota_pool)))
+    offered.set(c.quota_pool, (offered.get(c.quota_pool) ?? new Set()).add(c.model));
+  const entries = Object.entries(map);
+  return entries.length === offered.size && entries.every(([pool, names]) => offered.has(pool) && Array.isArray(names) &&
+    names.length <= 32 && new Set(names).size === names.length && names.every(name => offered.get(pool).has(name)));
+}
+/** Lead decision S6-L26: only beside an explicit route test's own words;
+ * offered models, unique, at most 64. */
+function validFamilyWordExclusions(models, catalog, task) {
+  const offered = new Set(catalog.candidates.map(c => c?.model));
+  return task?.mode === 'explicit_routing_test' && catalog.explicit_route_intents !== undefined && Array.isArray(models) &&
+    models.length > 0 && models.length <= 64 && new Set(models).size === models.length &&
+    models.every(model => boundedText(model, 256) && offered.has(model));
+}
 export function validateCatalog(catalog, task) {
   // Fix F14 (decision 25): an invalid reference_succession never rejects a
   // catalog: it is dropped (from a copy; the host object is left as built)
@@ -6698,7 +6784,8 @@ export function validateCatalog(catalog, task) {
   const required = ['schema', 'task_id', 'request_sha256', 'candidates'];
   const optional = ['exclusions', 'routing_intent', 'routing_intent_v2', 'model_tiers', 'explicit_route_intents', 'quota_scores',
     'native_reference_efforts', 'owner_scope', 'chat_lane_eligible', 'request_class', 'task_contract', 'claude_session_account_id',
-    'class_certificates', 'class_provider_pins', 'request_profile', 'capability_routes', 'routing_law', 'reference_succession'];
+    'class_certificates', 'class_provider_pins', 'request_profile', 'capability_routes', 'routing_law', 'reference_succession',
+    'reference_models', 'family_word_excluded_models'];
   assert(plain(catalog) && required.every(key => Object.hasOwn(catalog, key)) &&
     // Stage 5: the account holding the conversation's Claude session.
     (catalog.claude_session_account_id === undefined ||
@@ -6717,6 +6804,9 @@ export function validateCatalog(catalog, task) {
     (catalog.quota_scores === undefined || validQuotaScores(catalog.quota_scores, catalog.candidates)) &&
     (catalog.native_reference_efforts === undefined ||
       validNativeReferenceEfforts(catalog.native_reference_efforts, catalog.candidates)) &&
+    (catalog.reference_models === undefined || validReferenceModels(catalog.reference_models, catalog.candidates)) &&
+    (catalog.family_word_excluded_models === undefined ||
+      validFamilyWordExclusions(catalog.family_word_excluded_models, catalog, task)) &&
     validAdmissionFacts(catalog, task) &&
     // Build 447: the routing law's switch and reading, beside the admission
     // facts only (Swift RoutingLaw); absent = build 446's routes.
@@ -8236,6 +8326,16 @@ class RCCRuntime {
    * child, no model, no quota lease). The two explained builder failures keep
    * their end state (`held`, `catalog_failed`). Either way the owner-facing
    * sentence travels as the public `refusal`. */
+  /** S6-L34: a failed catalog refresh holds the task; a refusal it carries
+   * (claude_pins_unverified, or claude_pins_verifying after its last retry)
+   * holds with its sentence, as _refuseCatalog does at bind. */
+  _holdRefreshFailure(taskID, error, code = error?.code ?? 'catalog_refresh_failed') {
+    if (error instanceof RCCRuntimeError && error.refusal) {
+      const row = this._load(taskID);
+      return this._refuseCatalog(taskID, error.refusal, row ? executionTask(row)?.mode === 'explicit_routing_test' : false);
+    }
+    return this._hold(taskID, code);
+  }
   _refuseCatalog(taskID, refusal, explicit) {
     if (refusal.kind !== 'intent_unresolved') {
       if (explicit) this._holdExplicitRoutes(taskID, 'catalog_failed'); else this._hold(taskID, 'catalog_failed');
@@ -10270,9 +10370,13 @@ class RCCRuntime {
     let fresh;
     try {
       const built = await this.catalog(immutable(executionTask(prior)));
-      if (hostCatalogRefusal(built)) throw new RCCRuntimeError('catalog_refresh_failed');
+      const refusal = hostCatalogRefusal(built);
+      if (refusal) throw refreshRefusalError(refusal);
       fresh = validateCatalog(built, executionTask(prior));
-    } catch (error) { throw new RCCRuntimeError(error.code ?? 'catalog_refresh_failed'); }
+    } catch (error) {
+      if (error instanceof RCCRuntimeError && error.refusal) throw error;
+      throw new RCCRuntimeError(error.code ?? 'catalog_refresh_failed');
+    }
     if (prior.owner_collection) assert(stable(ownerCollectionFor(executionTask(prior), fresh)) === stable(prior.owner_collection),
       'owner_collection_authority_changed');
     // A row a node was admitted with keeps its exact configuration even after
@@ -10680,7 +10784,7 @@ class RCCRuntime {
     }
     let fresh;
     try { fresh = await this._refreshCatalog(taskID); }
-    catch (error) { this._hold(taskID, error.code ?? 'catalog_refresh_failed'); return; }
+    catch (error) { this._holdRefreshFailure(taskID, error); return; }
     if (resolverNode) {
       // The planner never chose this row, so it is not asked to choose again:
       // the host re-resolves the same node against the refreshed catalog,
@@ -10930,7 +11034,7 @@ class RCCRuntime {
             }
           }
           if (active.size) await this._waitForActiveOrTerminal(active, taskID);
-          if (!TERMINAL.has(this._load(taskID).state)) this._hold(taskID, code);
+          if (!TERMINAL.has(this._load(taskID).state)) this._holdRefreshFailure(taskID, error, code);
           return;
         }
         let reservation;

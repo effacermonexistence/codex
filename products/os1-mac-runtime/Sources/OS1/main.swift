@@ -222,6 +222,9 @@ func observedBackendHealth(claudeCatalog: [ClaudeModelCapability], codexCatalog:
                                                                                          "Claude CLI currently returns loggedIn=false; cause and expiry unconfirmed"))
         case .missing: claude = BackendHealth.Backend(state: .missing, detail: os1Tr("claude 실행 파일 없음", "claude executable missing"))
         case .failed(let detail): claude = BackendHealth.Backend(state: .probeFailed, detail: detail)
+        // Lead decision S6-L22: the pin failure and its repair, in a state the
+        // 6a build decodes (probe_failed shows its detail), never "missing".
+        case .pinsUnverified(let detail): claude = BackendHealth.Backend(state: .probeFailed, detail: detail)
         }
     }
     // The record keeps the observation itself (true observedAt), fresh or
@@ -359,9 +362,12 @@ func probeBackendHealth(workspace: String, config: RuntimeConfig) -> BackendHeal
 /// account other than the active one that may run now: no account-wide
 /// refusal and no stored usage reading at zero (local files only, no
 /// provider call). Nil with one account. Never an email.
+/// Lead decision S6-L22: nil while a pins file exists and the primary does
+/// not verify: the pins are global, so no Claude account can run.
 func claudeOtherRunnableAccount(book: BackendAccountBook = BackendAccounts.load(),
-                                receipts: URL = ClaudeQuotaBackoff.defaultDirectory, now: Date = Date()) -> String? {
-    BackendAccounts.claudeOtherRunnableAccount(book: book, receipts: receipts, now: now)
+                                receipts: URL = ClaudeQuotaBackoff.defaultDirectory, now: Date = Date(),
+                                pinsProblem: @autoclosure () -> String? = ClaudeCLIHost.pinsProblem()) -> String? {
+    BackendAccounts.claudeOtherRunnableAccount(book: book, receipts: receipts, now: now, pinsUnverified: pinsProblem() != nil)
 }
 
 /// Every backend-health writer saves through here: a record whose probe
@@ -456,20 +462,28 @@ func executableCodexCatalog(_ catalog: ActiveCodexCatalog, config: RuntimeConfig
 /// Why the Claude Code rail cannot run, with the owner's fix when there is
 /// one. The Claude app's own Code tab is signed in separately; OS-1 runs the
 /// Claude Code CLI on this Mac, which has its own sign-in.
-func claudeUnavailableDescription(workspace: String) -> String? {
+func claudeUnavailableDescription(workspace: String,
+                                  probe: (String) -> ModelAvailability.ClaudeAuthProbe = ModelAvailability.claudeAuthProbe,
+                                  pinsProblem: @autoclosure () -> String? = ClaudeCLIHost.pinsProblem()) -> String? {
     // Stage 5: this path runs the active account; another signed-in account
-    // may still run Auto, and the sentence says so.
-    let other = claudeOtherRunnableAccount().map { os1Tr(" · 다른 Claude 계정(\($0))은 Auto로 실행 가능", " · another Claude account (\($0)) can still run Auto") } ?? ""
-    return claudeActiveUnavailableDescription(workspace: workspace).map { $0 + other }
+    // may still run Auto, and the sentence says so (S6-L22: never while the
+    // pins do not verify: they are global).
+    let other = claudeOtherRunnableAccount(pinsProblem: pinsProblem())
+        .map { os1Tr(" · 다른 Claude 계정(\($0))은 Auto로 실행 가능", " · another Claude account (\($0)) can still run Auto") } ?? ""
+    return claudeActiveUnavailableDescription(workspace: workspace, probe: probe).map { $0 + other }
 }
-private func claudeActiveUnavailableDescription(workspace: String) -> String? {
-    switch ModelAvailability.claudeAuthProbe(workspace: workspace) {
+private func claudeActiveUnavailableDescription(workspace: String,
+                                                probe: (String) -> ModelAvailability.ClaudeAuthProbe) -> String? {
+    switch probe(workspace) {
     case .loggedOut:
         let account = BackendAccounts.active(provider: "claude", in: BackendAccountState.shared.book())
         return os1Tr("Claude 계정(\(account.label))이 로그아웃 상태입니다 · 왼쪽 CLAUDE 타일에서 로그인하면 Claude로 실행됩니다",
                      "the Claude account (\(account.label)) is signed out · sign in from the CLAUDE tile on the left and Claude runs again")
     case .missing:
         return os1Tr("claude 실행 파일이 없습니다", "the claude executable is missing")
+    case .pinsUnverified(let detail):
+        // Lead decision S6-L22: the pin failure and its repair.
+        return detail
     case .loggedIn:
         // Stage 5 fix round 1 (F5): the active account's own receipts.
         let limited = ClaudeQuotaBackoff.activeLimitedFamilies(dispatchActiveID: BackendAccounts.claudeReceiptActiveID()).joined(separator: ", ")
@@ -3118,8 +3132,13 @@ func commandOutput(
     onOutput: ((Data) -> Void)? = nil,
     interactiveStdin: ((FileHandle) -> Void)? = nil,
     releaseAfterFinalAnswer: (() -> Bool)? = nil,
-    captureDirectory: URL? = nil
+    captureDirectory: URL? = nil,
+    aborted: ((Bool) -> Void)? = nil
 ) throws -> (Int32, Data, Data) {
+    // Lead decision S6-L23 (release 6b fix round 2): `aborted` is told
+    // whether the child was stopped by this call's timeout or a cancel, or
+    // ended by a signal (killed from outside), rather than exiting on its
+    // own. A launch failure tells it nothing (the child never ran).
     // Constrained checkers must write their inherited capture handles inside
     // the same scratch boundary; unrelated callers retain the existing default.
     let temporary = (captureDirectory ?? FileManager.default.temporaryDirectory)
@@ -3245,6 +3264,7 @@ func commandOutput(
         process.terminate()
         Thread.sleep(forTimeInterval: 1)
         if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        aborted?(true)
         if ExecutionCancellation.isCancelled { throw OS1Error.backendBlocked(.cancelled) }
         if isProvider {
             throw OS1Error.message(idleTimeout == nil ? ProviderActivityWatchdog.timeoutText : watchdog.expiryReason())
@@ -3255,6 +3275,7 @@ func commandOutput(
                                      "\(URL(fileURLWithPath: executable).lastPathComponent) did not respond within \(timeout) seconds while checking local sources and connections. The existing conversation and sources are kept."))
     }
     try drain()
+    aborted?(process.terminationReason == .uncaughtSignal)
     return (process.terminationStatus, try Data(contentsOf: stdoutURL), try Data(contentsOf: stderrURL))
 }
 
@@ -10327,9 +10348,11 @@ private func execute(
         let currentPins = ClaudeCLIHost.resolution()
         guard let claude = ClaudeCLI.dispatchExecutable(rowBinary: nativeModel.binary, current: currentPins,
                                                         baseLookup: { try? ClaudeCLIHost.baseLookupExecutable() }) else {
-            if currentPins.unavailable {
-                FileHandle.standardError.write(Data(("os1 claude-cli: " + ClaudeCLIHost.unavailableReason(currentPins) + "\n").utf8))
-            }
+            // Lead decision S6-L37: every dispatch-guard refusal says why on
+            // stderr (Core holds it as native_pre_dispatch_failed; re-resolving
+            // it is stage 8): the row's binary and the current verified pins.
+            FileHandle.standardError.write(Data(("os1 claude-cli: " +
+                ClaudeCLI.dispatchRefusalReason(rowBinary: nativeModel.binary, current: currentPins) + "\n").utf8))
             throw OS1Error.backendBlocked(.capabilityUnavailable)
         }
         // Fix F7: a base-lookup session records the lookup's CLI version.
@@ -15507,10 +15530,8 @@ func printRunSummary(_ summary: RunSummary) {
     for notice in summary.routingNotices ?? [] { print("[routing] " + notice) }
     if let core = summary.rccRuntime {
         // K12b: a partial answer names what it covers before its output.
-        if let partial = core.result?.partial { print("[" + partial.coverage.label() + "]") }
-        if let result = core.result, !result.output.isEmpty { print(result.output) }
-        print("\n[OpenClaw task \(core.state.rawValue) · execution/quality/reference parity recorded separately]")
-        if let error = core.error { print("Preserved state: " + error) }
+        // Lead decision S6-L35: a refusal's sentence and receipt note too.
+        for line in RCCRuntimeContract.runSummaryLines(core) { print(line) }
         return
     }
     let adopted = summary.steps.filter {
@@ -15547,42 +15568,195 @@ func printRunSummary(_ summary: RunSummary) {
     }
 }
 
-func doctor() throws {
-    let config = try RuntimeConfig.load()
-    guard config.modelProfiles != nil, config.effortProfiles != nil,
-          config.executionProfiles?.isEmpty == false,
-          try validateExecutorContract(config.executorContract) else {
-        throw OS1Error.message("OS-1 model or effort profiles are missing; reinstall OS-1")
-    }
-    _ = try findExecutable("codex")
+/// Lead decision S6-L21 (release 6b fix round 2): what `os1 doctor` checks,
+/// injected so a host self-test runs doctor's own body with unverified pins
+/// (no keychain, no token, no provider call). `live` is the real host.
+struct DoctorHost {
+    /// The runtime configuration's checks (profiles, executor contract); its API URL.
+    var configuration: () throws -> String
+    var codex: () throws -> Void
+    var claudeResolution: () -> ClaudeCLI.Resolution
+    var claudeExecutable: (ClaudeCLI.Resolution) -> String?
+    var deviceKeyMode: () throws -> String
+    var deviceIDCheck: () throws -> Void
+    var gh: () throws -> Void
+    var githubTokenCheck: () throws -> Void
+    var backendStates: () -> [String]
+    var claudeReport: () -> String
+    static var live: DoctorHost { DoctorHost(
+        configuration: {
+            let config = try RuntimeConfig.load()
+            guard config.modelProfiles != nil, config.effortProfiles != nil,
+                  config.executionProfiles?.isEmpty == false,
+                  try validateExecutorContract(config.executorContract) else {
+                throw OS1Error.message("OS-1 model or effort profiles are missing; reinstall OS-1")
+            }
+            return config.apiURL
+        },
+        codex: { _ = try findExecutable("codex") },
+        claudeResolution: { ClaudeCLIHost.resolution() },
+        claudeExecutable: { ClaudeCLIHost.executable(for: $0) },
+        deviceKeyMode: { try SigningKey.loadOrCreate().securityMode },
+        deviceIDCheck: { _ = try deviceID() },
+        gh: { _ = try findExecutable("gh") },
+        githubTokenCheck: { _ = try githubToken() },
+        backendStates: {
+            // Installed is not usable: report each backend's login exactly as runs
+            // see it (the active account's environment). Until 2026-09-24 this line
+            // said "Claude: available" while every Claude run was logged out.
+            let book = BackendAccounts.load()
+            return ["codex", "claude"].map { provider in
+                let account = BackendAccounts.active(provider: provider, in: book)
+                let state = BackendAccountCommands.probe(provider: provider, home: BackendAccounts.homeURL(for: account),
+                                                         isDefault: account.isDefault)
+                let name = provider == "claude" ? "Claude" : "Codex"
+                return state.signedIn
+                    ? "\(name): signed in (\(account.label)\(state.detail.map { " · \($0)" } ?? ""))"
+                    : "\(name): NOT signed in (\(account.label)) — sign in from OS-1's \(name.uppercased()) tile"
+            }
+        },
+        claudeReport: {
+            // S6-L25: every account's last inventory, under its label.
+            let labels = Dictionary(BackendAccounts.load().accounts.filter { $0.provider == "claude" }.map { ($0.id, $0.label) },
+                                    uniquingKeysWith: { first, _ in first })
+            return ClaudeCLIHost.doctorLine(labels: labels)
+        }) }
+}
+
+func doctor(_ host: DoctorHost = .live, emit: (String) -> Void = { print($0) }) throws {
+    let apiURL = try host.configuration()
+    try host.codex()
     // Fix F5: Claude exists when OS-1 can run it (the verified pinned primary,
     // else, without a pins file only (S6-L14), the base lookup), not only when
     // ~/.local/bin/claude exists.
-    guard ClaudeCLIHost.primaryExecutable() != nil else { throw OS1Error.message(ClaudeCLIHost.unavailableReason()) }
-    let key = try SigningKey.loadOrCreate()
-    _ = try deviceID()
-    _ = try findExecutable("gh")
-    _ = try githubToken()
-    print("OS-1 configuration: OK (\(config.apiURL))")
-    print("OS-1 device key: \(key.securityMode)")
-    // Installed is not usable: report each backend's login exactly as runs
-    // see it (the active account's environment). Until 2026-09-24 this line
-    // said "Claude: available" while every Claude run was logged out.
-    let book = BackendAccounts.load()
-    var backendStates: [String] = []
-    for provider in ["codex", "claude"] {
-        let account = BackendAccounts.active(provider: provider, in: book)
-        let state = BackendAccountCommands.probe(provider: provider, home: BackendAccounts.homeURL(for: account),
-                                                 isDefault: account.isDefault)
-        let name = provider == "claude" ? "Claude" : "Codex"
-        backendStates.append(state.signedIn
-            ? "\(name): signed in (\(account.label)\(state.detail.map { " · \($0)" } ?? ""))"
-            : "\(name): NOT signed in (\(account.label)) — sign in from OS-1's \(name.uppercased()) tile")
+    // Lead decision S6-L21: unverified pins do not stop doctor here. It
+    // records the problem, prints every other section and the Claude report
+    // (the pin line with the repair, every account's last inventory), then
+    // exits non-zero. Without a pins file a missing CLI stops it, as before.
+    let resolution = host.claudeResolution()
+    var claudeProblem: String?
+    if host.claudeExecutable(resolution) == nil {
+        guard resolution.pinsConfigured else { throw OS1Error.message(ClaudeCLIHost.unavailableReason(resolution)) }
+        claudeProblem = ClaudeCLIHost.unavailableReason(resolution)
     }
-    print("GitHub: available")
-    for line in backendStates { print(line) }
+    let keyMode = try host.deviceKeyMode()
+    try host.deviceIDCheck()
+    try host.gh()
+    try host.githubTokenCheck()
+    emit("OS-1 configuration: OK (\(apiURL))")
+    emit("OS-1 device key: \(keyMode)")
+    let backendStates = host.backendStates()
+    emit("GitHub: available")
+    for line in backendStates { emit(line) }
     // Fix F3: the pinned Claude CLI copies and why any is not used.
-    print(ClaudeCLIHost.doctorLine())
+    emit(host.claudeReport())
+    if let claudeProblem { throw OS1Error.message(claudeProblem + " (os1 doctor: see the Claude CLI report above for the repair)") }
+}
+
+/// Release 6b fix round 2, lead decisions S6-L21 and S6-L22: the host's own
+/// paths with a pins file whose primary does not verify, in a private
+/// temporary home: doctor's body, the health record, the legacy route
+/// reason and the setup row. No keychain, no token, no provider call, and
+/// no pinned file is run (the absent primary fails before any run).
+func claudePinsHostSelfTest() throws {
+    var checks = 0
+    func check(_ ok: Bool, _ message: String) throws {
+        guard ok else { throw OS1Error.message("Claude pins host self-test: " + message) }; checks += 1
+    }
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("os1-pins-host-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: ClaudeCLI.pinsDirectory(home: home), withIntermediateDirectories: true,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: home) }
+    let primary = ClaudeCLI.pinsDirectory(home: home).appendingPathComponent("2.1.290/claude").path
+    try JSONEncoder().encode(ClaudeCLI.PinsFile(pins: [ClaudeCLI.Pin(version: "2.1.290", path: primary,
+        sha256: String(repeating: "a", count: 64), teamID: ClaudeCLI.expectedTeamID, primary: true)])).write(to: ClaudeCLI.pinsURL(home: home))
+    let resolution = ClaudeCLIHost.resolution(home: home)
+    try check(resolution.unavailable && !resolution.verificationPending &&
+              resolution.diagnostics.contains("claude pin 2.1.290: file missing"), "the absent primary is measured unverified")
+    // S6-L25: two accounts' last inventories (synthetic ids), each under its own id.
+    let lua = "0a1b2c3d-1111-4a4d-8b24-00000000000a", other = "0b2c3d4e-2222-4e0e-9ff5-00000000000b"
+    ClaudeCLIHost.recordInventory(ran: [], diagnostics: ["claude-cli: fixture note for the first account"], account: lua, home: home)
+    ClaudeCLIHost.recordInventory(ran: ["2.1.290 pinned primary"], diagnostics: [], account: other, home: home)
+
+    // S6-L21: doctor runs its whole body with unverified pins, prints the Claude report, then fails.
+    var host = DoctorHost(configuration: { "https://example.test" }, codex: {},
+        claudeResolution: { ClaudeCLIHost.resolution(home: home) },
+        claudeExecutable: { ClaudeCLI.probeExecutable($0, baseLookup: { nil }) },
+        deviceKeyMode: { "fixture-key" }, deviceIDCheck: {}, gh: {}, githubTokenCheck: {},
+        backendStates: { ["Codex: signed in (fixture)", "Claude: NOT signed in (fixture)"] },
+        claudeReport: { ClaudeCLIHost.doctorLine(home: home, labels: [lua: "first", other: "second"]) })
+    var lines: [String] = []
+    var failure: String?
+    do { try doctor(host, emit: { lines.append($0) }) } catch { failure = String(describing: error) }
+    try check(failure?.contains("Claude CLI pins not verified") == true, "doctor exits non-zero with unverified pins: \(failure ?? "no error")")
+    try check(lines.prefix(5) == ["OS-1 configuration: OK (https://example.test)", "OS-1 device key: fixture-key", "GitHub: available",
+                                  "Codex: signed in (fixture)", "Claude: NOT signed in (fixture)"],
+              "doctor prints every other section before failing: \(lines)")
+    let report = lines.last ?? ""
+    try check(lines.count == 6 && report.hasPrefix("Claude CLI: pins NOT verified — Claude is not run (never the base lookup)") &&
+              report.contains("claude pin 2.1.290: file missing") && report.contains(" — repair: " + ClaudeCLI.pinRepair) &&
+              report.contains("account first (0a1b2c3d) at ") && report.contains(": ran nothing — notes: claude-cli: fixture note for the first account") &&
+              report.contains("account second (0b2c3d4e) at ") && report.contains(": ran 2.1.290 pinned primary"),
+              "doctor prints the pin line with the repair and every account's last inventory: \(report)")
+    // Without a pins file a missing CLI still stops doctor at its Claude check, as before 6b.
+    host.claudeResolution = { ClaudeCLI.resolve(pinsData: nil, pinsDirectory: "/nonexistent", measure: ClaudePinVerifier.refusing) }
+    lines = []; failure = nil
+    do { try doctor(host, emit: { lines.append($0) }) } catch { failure = String(describing: error) }
+    try check(failure?.contains("claude executable missing") == true && lines.isEmpty,
+              "without a pins file a missing Claude CLI still stops doctor at its check")
+    // A verified Claude: doctor passes.
+    host.claudeExecutable = { _ in "/fixture/claude" }
+    host.claudeReport = { "Claude CLI: pinned fixture" }
+    lines = []
+    try doctor(host, emit: { lines.append($0) })
+    try check(lines.last == "Claude CLI: pinned fixture", "a runnable Claude passes doctor")
+
+    // S6-L22: health, the legacy route reason and the setup row name the pin failure and the repair.
+    guard let problem = ClaudeCLIHost.pinsProblem(resolution, home: home) else {
+        throw OS1Error.message("Claude pins host self-test: no pin problem for unverified pins")
+    }
+    try check((problem.contains(ClaudeCLI.pinRepairShort) || problem.contains(ClaudeCLI.pinRepairShortKorean)) &&
+              problem.contains("claude pin 2.1.290: file missing") && problem.count <= 600,
+              "the pin problem names the failure and the repair within health's 600 characters (\(problem.count))")
+    let health = observedBackendHealth(claudeCatalog: [], codexCatalog: ActiveCodexCatalog(models: [], source: "self-test"),
+        workspace: home.path, receipts: home.appendingPathComponent("receipts"), authProbe: { _ in .pinsUnverified(problem) },
+        claudeReceiptActiveID: nil)
+    // The 6a build (8563580b) decodes these states: an existing state with its detail, no new enum case.
+    let sixAStates: Set<String> = ["usable", "logged_out", "quota_exhausted", "context_budget", "missing", "probe_failed", "disabled"]
+    try check(health.claude.state == .probeFailed && health.claude.detail == problem && sixAStates.contains(health.claude.state.rawValue) &&
+              health.diagnosisLines.first?.contains(problem) == true,
+              "health names the pin failure and repair in a state 6a decodes, never 'executable missing': " +
+              "\(health.claude.state.rawValue) \(health.claude.detail ?? "nil") \(health.diagnosisLines.first ?? "")")
+    let healthJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(health)) as? [String: Any]
+    try check(((healthJSON?["claude"] as? [String: Any])?["state"] as? String).map(sixAStates.contains) == true,
+              "the backend-health.json state written for unverified pins is one 6a decodes")
+    let reason = claudeUnavailableDescription(workspace: home.path, probe: { _ in .pinsUnverified(problem) }, pinsProblem: problem)
+    try check(reason == problem && reason?.contains("executable is missing") == false && reason?.contains("another Claude account") == false,
+              "the legacy route reason names the pin failure and repair, and no other account")
+    let setup = BackendSetup.pinsUnverified(accountID: lua, checkedAt: Date(), detail: problem)
+    try check(setup.state == .unverified && setup.detail == problem && setup.provider == "claude",
+              "the setup row is 'unverified' with the pin detail (never 'missing' / Installation needed)")
+    // S6-L39: the catalog's local-readiness probe against a silent server (it accepts, never answers) ends within about 4 s.
+    let listener = socket(AF_INET, SOCK_STREAM, 0)
+    if listener >= 0 {
+        defer { close(listener) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET); address.sin_port = 0; address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, length) } } == 0 &&
+            listen(listener, 4) == 0 &&
+            withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(listener, $0, &length) } } == 0
+        if bound, let url = URL(string: "http://127.0.0.1:\(UInt16(bigEndian: address.sin_port))/api/tags") {
+            // The catalog's own probe (`localModelReady` after its manifest check), with its default bound.
+            let started = Date()
+            let ready = LocalRouterBridge.installedModelReady(url: url)
+            let elapsed = Date().timeIntervalSince(started)
+            try check(!ready && elapsed < 4.5, "S6-L39: the local probe against a silent server ends within about 4 s (\(elapsed) s)")
+        } else {
+            FileHandle.standardError.write(Data("os1 self-test: S6-L39 silent-server check skipped (no loopback listener)\n".utf8))
+        }
+    }
+    print("Claude pins host (S6-L21 doctor, S6-L22 health/legacy/setup, S6-L39 local probe): \(checks) checks OK")
 }
 
 func steeringProtocolSelfTest() throws {
@@ -19992,6 +20166,7 @@ func selfTest() throws {
     try routeFanoutSummarySelfTest()
     try providerSurfaceRoutingSelfTest()
     try backendHealthLabelSelfTest()
+    try claudePinsHostSelfTest()
     try claudeQuotaPersistenceSelfTest()
     try resultUsageSelfTest()
     print("OS-1 native session, permission orchestration, model, effort, and executor contract self-test: OK")
@@ -20435,6 +20610,8 @@ struct OS1Main {
                 ], options: [.sortedKeys]), as: UTF8.self))
             case "self-test-claude-steering":
                 try claudeSteeringSelfTest()
+            case "self-test-claude-pins":
+                try claudePinsHostSelfTest()
             case "full-access-handback-self-test":
                 try await fullAccessHandBackSelfTest()
             case "self-test-source-input":
@@ -21286,18 +21463,15 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // observation, each provider's sign-in status). One after another they
     // cost 4.2-6.3 s per build, twice per task (2026-10-19); together a
     // build costs about its slowest probe. Nothing below depends on order.
-    // Lead decision S6-L14 (release 6b): the Claude pins are resolved once,
-    // here, before any parallel probe below starts (measured and published,
-    // or reused). Every Claude inventory, sign-in and usage probe of this
-    // build then reuses that one resolution; none can meet a measurement in
+    // Lead decision S6-L14 (release 6b): the Claude pins are resolved once
+    // (measured and published, or reused) before any Claude probe below
+    // runs. Every Claude inventory, sign-in and usage probe of this build
+    // then reuses that one resolution; none can meet a measurement in
     // progress, and none runs the owner's own CLI while a pins file exists.
-    if probe.contains("claude") {
-        let pins = await Task.detached { ClaudeCLIHost.resolution() }.value
-        // Lead decision S6-L17: while the pins do not verify the Claude
-        // inventory below is empty (Auto then routes to Codex); a request only
-        // Claude could serve is refused with this reason, never a generic hold.
-        if pins.unavailable { input.claudePinsUnverified = ClaudeCLIHost.unavailableReason(pins) }
-    }
+    // Lead decision S6-L29 (fix round 2): only the Claude probes await it;
+    // the Codex probe, the zero-model decision and everything else start
+    // without waiting for the pin measurement.
+    let pinsResolution = probe.contains("claude") ? Task.detached { ClaudeCLIHost.resolution() } : nil
     // Owner order 2026-11-07: the Codex probe gets the catalog's own reading
     // window (the reader may take as long), never the probe's 12 s cap: a
     // slow app-server right after the App's launch would drop every Codex row.
@@ -21305,12 +21479,19 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         (try? ModelAvailability.codexCatalog(workspace: host.workspace, config: config, timeout: readingDeadline.maximum))
             ?? ActiveCodexCatalog(models: [], source: "unavailable")
     } : nil
-    let claudeProbe = probe.contains("claude") && !multiClaude ? Task.detached {
-        (try? ModelAvailability.claudeCatalogs(workspace: host.workspace, config: config))?.configured ?? []
+    let claudeProbe = probe.contains("claude") && !multiClaude ? Task.detached { () async -> [ClaudeModelCapability] in
+        _ = await pinsResolution?.value
+        return (try? ModelAvailability.claudeCatalogs(workspace: host.workspace, config: config))?.configured ?? []
     } : nil
-    let quotaProbe = probe.contains("claude") && !multiClaude ? Task.detached { ModelAvailability.claudeQuotaObservation(workspace: host.workspace) } : nil
+    let quotaProbe = probe.contains("claude") && !multiClaude ? Task.detached { () async -> ClaudeQuotaStore.Observation in
+        _ = await pinsResolution?.value
+        return ModelAvailability.claudeQuotaObservation(workspace: host.workspace)
+    } : nil
     let authProbes = probe.sorted().filter { !multiClaude || $0 != "claude" }.map { provider in
-        (provider, Task.detached { observeNativeSurfaceAuth(provider: provider, workspace: host.workspace, book: book) })
+        (provider, Task.detached { () async -> NativeSurfaceAuth? in
+            if provider == "claude" { _ = await pinsResolution?.value }
+            return observeNativeSurfaceAuth(provider: provider, workspace: host.workspace, book: book)
+        })
     }
     // Stage 5: each Claude account's inventory and sign-in under its own home
     // (in parallel: metadata only). Fix round 1 (F6): at most one usage
@@ -21318,10 +21499,17 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // fetch per sign-in every ~2 minutes); every other account binds its
     // retained observation, and no request waits on another account's reading.
     let accountProbes = probe.contains("claude") && multiClaude ? claudeDispatch.map { account in
-        (inventory: Task.detached { (try? ModelAvailability.claudeCatalogs(workspace: host.workspace, config: config, account: account))?.configured ?? [] },
-         auth: Task.detached { observeNativeSurfaceAuth(provider: "claude", workspace: host.workspace, book: book, account: account) })
+        (inventory: Task.detached { () async -> [ClaudeModelCapability] in
+            _ = await pinsResolution?.value
+            return (try? ModelAvailability.claudeCatalogs(workspace: host.workspace, config: config, account: account))?.configured ?? []
+         },
+         auth: Task.detached { () async -> NativeSurfaceAuth? in
+            _ = await pinsResolution?.value
+            return observeNativeSurfaceAuth(provider: "claude", workspace: host.workspace, book: book, account: account)
+         })
     } : []
-    let accountQuotaProbe = probe.contains("claude") && multiClaude ? Task.detached {
+    let accountQuotaProbe = probe.contains("claude") && multiClaude ? Task.detached { () async -> [ClaudeQuotaStore.Observation] in
+        _ = await pinsResolution?.value
         let observations = ModelAvailability.claudeQuotaObservations(workspace: host.workspace, accounts: claudeDispatch)
         return claudeDispatch.map { observations[$0.id] ?? ClaudeQuotaStore.Observation(snapshot: nil, probe: nil, probed: false) }
     } : nil
@@ -21374,6 +21562,17 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
                 [{ @Sendable in _ = await probe.inventory.value }, { @Sendable in _ = await probe.auth.value }] }
         await rccStopDeferredProbes(probes)
         FileHandle.standardError.write(Data("os1 rcc-catalog: provider probes deferred (a zero-model first reading)\n".utf8))
+    }
+    // Lead decision S6-L17: while the pins do not verify the Claude
+    // inventory is empty (Auto then routes to Codex); a request only Claude
+    // could serve is refused with this reason, never a generic hold (S6-L23:
+    // the reason says when the verification is only still running).
+    if !probesDeferred, let pinsResolution {
+        let pins = await pinsResolution.value
+        if pins.unavailable { input.claudePinsUnverified = ClaudeCLIHost.unavailableReason(pins) }
+        // Lead decision S6-L33 (M-1): the primary verified, a configured
+        // secondary did not (its version and diagnostic).
+        if pins.primary != nil, !pins.diagnostics.isEmpty { input.claudeSecondaryPinsUnverified = pins.diagnostics.joined(separator: "; ") }
     }
     if !probesDeferred, let codexProbe {
         let codex = await codexProbe.value
@@ -21497,11 +21696,16 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // one local model row, available only when the live probe finds the
     // pinned model now; build 441 part 2: so does an Auto request the local
     // classifier read as very easy chat. Nothing local is probed for any
-    // other task. Release 6b (S6-L19 b): the probe is the preflight's bounded
-    // loopback read (A1), so a loopback stall no longer drops the local row.
+    // other task. Lead decision S6-L39 (release 6b fix round 2): one attempt,
+    // 2 s per request and 3 s per resource (the pre-6b worst case). On a
+    // deferred (zero-model) build the row is offered unavailable without a
+    // probe: Core's zero-model answers (lawAskBack, lawCheckIn,
+    // exactLocalGreeting, zeroModelArithmetic) read the catalog's
+    // routing_law and request profile and the request, never a candidate or
+    // the local row's availability, and a full build probes again.
     if (request.mode == .explicitRoutingTest && (host.explicitRoutes ?? []).contains(where: { $0.surface == .local })) ||
         RCCNativeCatalogBuilder.autoLocalRowEligible(input) {
-        let ready = await LocalRouterBridge.localModelReady()
+        let ready = probesDeferred ? false : await Task.detached { LocalRouterBridge.localModelReady() }.value
         input.localModel = .init(ready: ready, at: Date())
     }
     // Freshness is judged at build time, after every probe above: a quota
@@ -21530,6 +21734,21 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         // Lead decision S6-L17: a request only Claude could serve while the
         // pins do not verify: the pin failure in the owner's words, no model run.
         throw RCCCatalogRefusal(kind: "claude_pins_unverified", message: RCCNativeCatalogBuilder.claudePinsUnverifiedMessage(input))
+    } catch RCCNativeCatalogBuilder.Failure.claudePinsVerifying {
+        // Lead decisions S6-L23/S6-L34: the verification has no result yet;
+        // Core retries this at refresh, then holds with this sentence.
+        throw RCCCatalogRefusal(kind: "claude_pins_verifying", message: RCCNativeCatalogBuilder.claudePinsUnverifiedMessage(input))
+    } catch RCCNativeCatalogBuilder.Failure.claudeSecondaryPinUnverified(let model) {
+        // Lead decision S6-L33 (M-1): a configured secondary pin did not verify
+        // and the named model is not in the catalog: the two facts, unlinked.
+        throw RCCCatalogRefusal(kind: "claude_pins_unverified",
+                                message: RCCNativeCatalogBuilder.claudeSecondaryPinMessage(input, model: model))
+    } catch RCCNativeCatalogBuilder.Failure.explicitConstraintUnavailable(let model) {
+        // Lead decision S6-L27 (release 6b fix round 2): an exact model the
+        // owner named outside the task's provider scope, held with a sentence
+        // naming it; no model run.
+        throw RCCCatalogRefusal(kind: "explicit_constraint_unavailable",
+                                message: RCCNativeCatalogBuilder.explicitConstraintMessage(input, model: model))
     }
     // A table certificate that did not load is a private receipt line (its
     // class and reason, never artifact content); the catalog carries none.

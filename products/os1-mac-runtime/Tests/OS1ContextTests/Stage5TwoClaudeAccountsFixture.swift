@@ -503,6 +503,10 @@ func runStage5FixRound1Fixtures(check: (Bool, String) throws -> Void, now: Date,
     let healthReceipts = root.appendingPathComponent("fix1-health", isDirectory: true)
     try check(BackendAccounts.claudeOtherRunnableAccount(book: twoBook, receipts: healthReceipts, stores: stores, now: now) == "lua",
               "F8: health: another signed-in account can run")
+    // Lead decision S6-L22 (release 6b fix round 2): the pins are global; while they do not verify no account runs Claude.
+    try check(BackendAccounts.claudeOtherRunnableAccount(book: twoBook, receipts: healthReceipts, stores: stores, now: now,
+                                                         pinsUnverified: true) == nil,
+              "S6-L22: no other Claude account is runnable while the pins do not verify")
     try ClaudeQuotaBackoff.record(account: a1, activeID: a2, directory: healthReceipts, now: now)
     try check(BackendAccounts.claudeOtherRunnableAccount(book: twoBook, receipts: healthReceipts, stores: stores,
                                                          now: now.addingTimeInterval(1)) == nil &&
@@ -601,7 +605,7 @@ func runStage5FixRound1Fixtures(check: (Bool, String) throws -> Void, now: Date,
         ("main.swift", "delegatedChild: true, claudeAccount: claudeAccount)"),
         ("main.swift", "activeID: BackendAccounts.claudeReceiptActiveID(bound: claudeAccount))"),
         ("main.swift", "if !health.claude.usable, health.claude.state != .disabled, let other = claudeOtherRunnableAccount() {"),
-        ("main.swift", "    BackendAccounts.claudeOtherRunnableAccount(book: book, receipts: receipts, now: now)"),
+        ("main.swift", "    BackendAccounts.claudeOtherRunnableAccount(book: book, receipts: receipts, now: now, pinsUnverified: pinsProblem() != nil)"),
         ("main.swift", "if let account = RCCRuntimeContract.claudeAccountNotice(result, labels:"),
         ("main.swift", "let observations = ModelAvailability.claudeQuotaObservations(workspace: host.workspace, accounts: claudeDispatch)"),
         ("main.swift", "    ModelAvailability.refreshStalestOtherClaudeAccount(workspace: workspace)"),
@@ -625,9 +629,9 @@ func runStage5FixRound1Fixtures(check: (Bool, String) throws -> Void, now: Date,
         ("main.swift", "quotaRejectedBeforeExecution: writeRejectedBeforeWork, knownFinishedCandidate: knownFinishedCandidate,"),
         ("ModelAvailability.swift", "let environment = BackendAccounts.environment(for: account)"),
         ("ModelAvailability.swift", #"let accountEnvironment = account.map(BackendAccounts.environment(for:)) ?? backendAccountEnvironment("claude")"#),
-        ("main.swift", #"auth: Task.detached { observeNativeSurfaceAuth(provider: "claude", workspace: host.workspace, book: book, account: account) })"#),
-        ("ModelAvailability.swift", "probeClaudeQuota(workspace: workspace, accountID: account.id, environment: environment, dispatchAccount: account)"),
-        ("ModelAvailability.swift", "staggerURL: ClaudeQuotaStore.defaultLockURL, fetch: fetch, other: other,"),
+        ("main.swift", #"return observeNativeSurfaceAuth(provider: "claude", workspace: host.workspace, book: book, account: account)"#),
+        ("ModelAvailability.swift", "probeClaudeQuota(workspace: workspace, accountID: account.id, environment: environment, executable: executable,"),
+        ("ModelAvailability.swift", "staggerURL: ClaudeQuotaStore.defaultLockURL, fetch: fetch && executable != .skip, other: other,"),
         ("ModelAvailability.swift", "lockURL: ClaudeQuotaStore.lockURL(accountID: account.id),"),
         ("ModelAvailability.swift", "alternateURL: ClaudeQuotaStore.accountURL(accountID: accountID),"),
         ("ModelAvailability.swift", "let configured = configuredClaude(try claudeModels(workspace: workspace, account: inventoryAccount(account)), config: config)"),

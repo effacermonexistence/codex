@@ -118,9 +118,15 @@ enum BackendAccountCommands {
         // pins are valid (the CLI OS-1 runs), else (no pins file only, lead
         // decision S6-L14) the base lookup; with unverified pins it does not run.
         guard let executable = provider == "claude" ? ClaudeCLIHost.primaryExecutable() : (try? findExecutable(provider)) else {
+            // Lead decision S6-L22: unverified pins are not "Installation
+            // needed": the existing unverified state (which the 6a build
+            // decodes), with the pin failure and its repair as the detail the
+            // panel shows.
+            if provider == "claude", let problem = ClaudeCLIHost.pinsProblem() {
+                return BackendSetup.pinsUnverified(accountID: accountID, checkedAt: checkedAt, detail: problem)
+            }
             return BackendSetupProvider(provider: provider, executablePath: nil, state: .missing,
-                checkedAt: checkedAt, accountID: accountID,
-                detail: provider == "claude" && ClaudeCLI.pinsConfigured() ? ClaudeCLIHost.unavailableReason() : "The native executable was not found.")
+                checkedAt: checkedAt, accountID: accountID, detail: "The native executable was not found.")
         }
         let environment = accountEnvironment(provider: provider, home: home, isDefault: isDefault)
         let arguments = provider == "claude" ? ["auth", "status", "--json"] : ["login", "status"]

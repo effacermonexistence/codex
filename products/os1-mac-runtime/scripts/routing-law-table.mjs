@@ -370,7 +370,11 @@ export function checkPriceAliases(models, policy) {
  * rule E2's noise-floor median (noiseFloor), the cross-benchmark relation
  * fits and the set of benchmarks a tier scores (compileCapability,
  * referenceBenchmarks) and the quota calibration (compileQuota); kappa is
- * read from its dated fit input and never refit here (compileKappa). Their own
+ * read from its dated fit input and never refit here (compileKappa).
+ * Stage 6b fix round 2 (S6-L40 M1, S6-L31(c)): two quota estimates still
+ * include the legacy cells, as they did in 6a: the anchor context and the
+ * pooled output fallback (removing them would move shipped cells; stage 8
+ * decides, with the policy text). Their own
  * cells are imputed with those relations and judged against those
  * tolerances. The list is distinct model ids, each grouped in a pool
  * (model_groups), so a typo can never silently leave a legacy row in a shared
@@ -957,6 +961,15 @@ export function compileCapability(evidence, tau, policy, profiles) {
   for (const [provider, poolName] of Object.entries(policy.pools)) {
     const used = new Set(MODEL_EFFORTS(profiles, provider === 'anthropic' ? 'claude' : 'codex').map(t => t.split('@')[1]));
     efforts[poolName] = EFFORTS.filter(e => e !== 'none' && e !== 'minimal' && used.has(e));
+    // Stage 6b fix round 2 (S6-L40 N2): the order is read from every profile,
+    // legacy ones included; S6-L16 then holds only while each excluded
+    // profile's efforts are already in the order the other profiles give.
+    const nonLegacy = {...profiles, execution_profiles: Object.fromEntries(Object.entries(profiles.execution_profiles)
+      .filter(([, profile]) => !excluded.has(profile.model)))};
+    const kept = new Set(MODEL_EFFORTS(nonLegacy, provider === 'anthropic' ? 'claude' : 'codex').map(t => t.split('@')[1]));
+    for (const effort of used)
+      if (!kept.has(effort) && effort !== 'none' && effort !== 'minimal')
+        throw new Error(`an excluded (legacy) profile adds effort ${effort} to the ${poolName} effort order`);
   }
   const relations = {};
   for (const [id, tier] of Object.entries(evidence.tiers)) {

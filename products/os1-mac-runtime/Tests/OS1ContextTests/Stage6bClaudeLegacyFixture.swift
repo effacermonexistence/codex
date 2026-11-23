@@ -165,7 +165,7 @@ private func runStage6bLineupFixtures(check: (Bool, String) throws -> Void) thro
     try check(host.components(separatedBy: "+ ClaudeCLI.lineupArguments").count == 2 &&
               host.components(separatedBy: "ClaudeCLI.lineupArguments").count - 1 ==
                 host.components(separatedBy: "`ClaudeCLI.lineupArguments`").count &&
-              host.contains("ClaudeCLIHost.recordLineup(lineups, account: account?.id)"),
+              host.contains("ClaudeCLIHost.recordLineup(lineups, account: statusAccount)"),
               "ModelAvailability: the lineup is passed once (not to the get_usage probe) and each binary's report is recorded")
 }
 

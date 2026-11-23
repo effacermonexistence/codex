@@ -239,14 +239,18 @@ enum ModelAvailability {
         // both an attempt the spacing must respect and a usable observation.
         let other = BackendHealth.load(maxAge: BackendHealth.QuotaSnapshot.retainedMaximumAge + 60,
                                        invalidateReset: false)?.claude.quota
+        // Lead decision S6-L29: the usage probe never waits in the pin gate;
+        // with nothing published to read it skips this round (no fetch).
+        let executable = ClaudeCLIHost.publishedExecutable()
         // A real account-wide quota refusal supersedes any earlier observation,
         // including one retained past the refusal's 300 s cooldown.
         // Stage 5 fix round 1 (F12): after a two-account period the remaining
         // account's own store is read beside the shared file, so its 125 s
         // spacing and retained observation carry over.
         return ClaudeQuotaStore.observe(accountID: accountID, alternateURL: ClaudeQuotaStore.accountURL(accountID: accountID),
-                                        other: other, rejectedAt: ClaudeQuotaBackoff.lastAccountRejection()) {
-            probeClaudeQuota(workspace: workspace, accountID: accountID, environment: environment)
+                                        fetch: executable != .skip, other: other,
+                                        rejectedAt: ClaudeQuotaBackoff.lastAccountRejection()) {
+            probeClaudeQuota(workspace: workspace, accountID: accountID, environment: environment, executable: executable)
         }
     }
     /// Stage 5: one dispatch account's observation while more than one
@@ -262,12 +266,15 @@ enum ModelAvailability {
         let other = active ? BackendHealth.load(maxAge: BackendHealth.QuotaSnapshot.retainedMaximumAge + 60,
                                                 invalidateReset: false)?.claude.quota : nil
         let environment = BackendAccounts.environment(for: account)
+        // Lead decision S6-L29: never a wait in the pin gate (see above).
+        let executable = fetch ? ClaudeCLIHost.publishedExecutable() : .skip
         return ClaudeQuotaStore.observe(accountID: account.id, storeURL: ClaudeQuotaStore.accountURL(accountID: account.id),
             lockURL: ClaudeQuotaStore.lockURL(accountID: account.id),
             alternateURL: ClaudeQuotaStore.defaultURL, mirrorURL: active ? ClaudeQuotaStore.defaultURL : nil,
-            staggerURL: ClaudeQuotaStore.defaultLockURL, fetch: fetch, other: other,
+            staggerURL: ClaudeQuotaStore.defaultLockURL, fetch: fetch && executable != .skip, other: other,
             rejectedAt: ClaudeQuotaBackoff.lastAccountRejection(account: account.id, activeID: activeID)) {
-            probeClaudeQuota(workspace: workspace, accountID: account.id, environment: environment, dispatchAccount: account)
+            probeClaudeQuota(workspace: workspace, accountID: account.id, environment: environment, executable: executable,
+                             dispatchAccount: account)
         }
     }
     /// Stage 5 fix round 1 (F6): every dispatch account's observation for one
@@ -301,10 +308,14 @@ enum ModelAvailability {
     /// judged on its body even if the CLI's exit was not clean afterwards.
     /// Stage 5: `dispatchAccount` probes that account, which must still be a
     /// dispatch account with the same home afterwards (else the active one).
+    /// Lead decision S6-L29: `published` is the binary read from the
+    /// published pin resolution (`ClaudeCLIHost.publishedExecutable`), never
+    /// waited for; the caller skips the round (no probe) for `.skip`.
     private static func probeClaudeQuota(workspace: String, accountID: String, environment: [String: String],
+                                         executable published: ClaudeCLIHost.PublishedExecutable,
                                          dispatchAccount: BackendAccount? = nil)
         -> (outcome: BackendHealth.QuotaProbe.Outcome, snapshot: BackendHealth.QuotaSnapshot?) {
-        guard let executable = ClaudeCLIHost.primaryExecutable() else { return (.executableMissing, nil) }
+        guard case .executable(let executable) = published else { return (.executableMissing, nil) }
         let control = ClaudeQuotaMetadataControl()
         defer { control.finish() }
         let output = try? commandOutput(executable, ["--safe-mode", "--print", "--input-format", "stream-json",
@@ -592,12 +603,17 @@ enum ModelAvailability {
         case loggedOut
         case missing
         case failed(String)
+        /// Lead decision S6-L22: a pins file exists and the primary does not
+        /// verify: the pin failure and its repair (`ClaudeCLIHost.pinsProblem`).
+        case pinsUnverified(String)
     }
 
     /// Read-only login state of the local Claude Code CLI. Never issues a
     /// login; used to explain an empty catalog and to decide self-repair.
     static func claudeAuthProbe(workspace: String) -> ClaudeAuthProbe {
-        guard let executable = ClaudeCLIHost.primaryExecutable() else { return .missing }
+        guard let executable = ClaudeCLIHost.primaryExecutable() else {
+            return ClaudeCLIHost.pinsProblem().map { .pinsUnverified($0) } ?? .missing
+        }
         guard let auth = try? commandOutput(executable, ["auth", "status", "--json"], timeout: 8, currentDirectory: workspace,
                                             environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, backendAccountEnvironment("claude"))) else {
             return .failed("auth status probe did not run")
@@ -661,11 +677,19 @@ enum ModelAvailability {
     /// reason; the base lookup is never run). What ran is recorded beside the
     /// measured pins (`ClaudeCLIHost.recordInventory`).
     private static func probeClaudeModels(workspace: String, account: BackendAccount? = nil) throws -> (rows: [NativeClaudeModel], primaryListed: [String]?) {
+        // Lead decision S6-L25: status.json records this inventory under the
+        // dispatch account's own id; the active account's is resolved here,
+        // when the probe starts (never recorded as "active").
+        let statusAccount = account?.id ?? BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id
         let resolution = ClaudeCLIHost.resolution()
         let primary: ClaudeCLI.Binary, secondaryBinaries: [ClaudeCLI.Binary]
         switch ClaudeCLI.inventoryPlan(resolution) {
         case .unavailable(let reasons):
-            ClaudeCLIHost.recordInventory(ran: [], diagnostics: reasons.map { "claude-cli: " + $0 }, account: account?.id)
+            ClaudeCLIHost.recordInventory(ran: [], diagnostics: reasons.map { "claude-cli: " + $0 }, account: statusAccount)
+            throw OS1Error.message(ClaudeCLIHost.unavailableReason(resolution))
+        case .pending(let reasons):
+            // Lead decision S6-L23: no result yet; nothing ran, nothing failed, no record is written.
+            ClaudeCLIHost.noteInventoryPending(reasons, account: statusAccount)
             throw OS1Error.message(ClaudeCLIHost.unavailableReason(resolution))
         case .baseLookup:
             // Fix F11 (no pins): the found binary serves only the models its
@@ -675,8 +699,8 @@ enum ModelAvailability {
             let version = ClaudeCLIHost.lookupBinary()?.version
             let served = ClaudeCLI.served(lookup: probed.rows, version: version)
             ClaudeCLIHost.recordInventory(ran: [], diagnostics: served.diagnostics + probed.lineup.diagnostics(version: version ?? "lookup"),
-                                          account: account?.id)
-            ClaudeCLIHost.recordLineup([(version ?? "lookup", probed.lineup)], account: account?.id)
+                                          account: statusAccount)
+            ClaudeCLIHost.recordLineup([(version ?? "lookup", probed.lineup)], account: statusAccount)
             return (served.rows, nil)
         case .pinned(let verified, let secondaries):
             primary = verified; secondaryBinaries = secondaries
@@ -710,14 +734,14 @@ enum ModelAvailability {
                                          primaryFailed: (try? primaryRows.get()) == nil)
         let probedPrimary: (rows: [NativeClaudeModel], listed: [String]?, lineup: ClaudeCLI.LineupReport)
         do { probedPrimary = try primaryRows.get() } catch {
-            ClaudeCLIHost.recordInventory(ran: ran, diagnostics: notes, account: account?.id)
+            ClaudeCLIHost.recordInventory(ran: ran, diagnostics: notes, account: statusAccount)
             throw error
         }
         lineups.insert((primary.version, probedPrimary.lineup), at: 0)
         let served = ClaudeCLI.served(primary: probedPrimary.rows, secondaries: secondaries)
         ClaudeCLIHost.recordInventory(ran: ran, diagnostics: notes + served.diagnostics + lineups.flatMap { $0.1.diagnostics(version: $0.0) },
-                                      account: account?.id)
-        ClaudeCLIHost.recordLineup(lineups, account: account?.id)
+                                      account: statusAccount)
+        ClaudeCLIHost.recordLineup(lineups, account: statusAccount)
         return (served.rows, probedPrimary.listed)
     }
 

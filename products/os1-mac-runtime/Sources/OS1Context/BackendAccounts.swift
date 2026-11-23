@@ -315,8 +315,12 @@ public enum BackendAccounts {
     /// active one that may run now: no account-wide refusal of its own and no
     /// stored usage reading at zero (local files only, no provider call). Nil
     /// with one account. Never an email (`ProviderPlan.displayLabel`).
+    /// Lead decision S6-L22 (release 6b fix round 2): nil while
+    /// `pinsUnverified` (a pins file exists and the primary does not verify):
+    /// the pins are global, so no Claude account can run.
     public static func claudeOtherRunnableAccount(book: BackendAccountBook, receipts: URL = ClaudeQuotaBackoff.defaultDirectory,
-                                                  stores: URL? = nil, now: Date = Date()) -> String? {
+                                                  stores: URL? = nil, now: Date = Date(), pinsUnverified: Bool = false) -> String? {
+        guard !pinsUnverified else { return nil }
         let accounts = dispatchAccounts(provider: "claude", in: book)
         guard accounts.count >= 2 else { return nil }
         let activeID = active(provider: "claude", in: book).id

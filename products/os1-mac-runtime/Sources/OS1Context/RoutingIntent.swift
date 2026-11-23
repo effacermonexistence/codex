@@ -41,12 +41,18 @@ public struct RoutingIntent: Equatable, Sendable {
     /// Lowercase family token: fable, opus, sonnet, haiku, sol, luna, terra,
     /// astra or daybreak.
     public var modelFamily: String?
+    /// Lead decision S6-L27 (release 6b fix round 2): the exact model id the
+    /// legacy (v1) reading binds when v2's exact-id resolution finds one in
+    /// the owner's words (`RCCNativeCatalogBuilder.v1ExactReading`). Never
+    /// set by `parse`, so the legacy parse is unchanged; with it, the model
+    /// family is nil.
+    public var exactModel: String?
 
-    public init(effort: String? = nil, modelFamily: String? = nil) {
-        self.effort = effort; self.modelFamily = modelFamily
+    public init(effort: String? = nil, modelFamily: String? = nil, exactModel: String? = nil) {
+        self.effort = effort; self.modelFamily = modelFamily; self.exactModel = exactModel
     }
 
-    public var isEmpty: Bool { effort == nil && modelFamily == nil }
+    public var isEmpty: Bool { effort == nil && modelFamily == nil && exactModel == nil }
 
     public static let families = ["fable", "opus", "sonnet", "haiku", "sol", "luna", "terra", "astra", "daybreak"]
 
@@ -58,7 +64,8 @@ public struct RoutingIntent: Equatable, Sendable {
 
     public func admits(model: String, effort: String) -> Bool {
         (self.effort.map { $0 == effort } ?? true) &&
-            (modelFamily.map { Self.model(model, belongsTo: $0) } ?? true)
+            (modelFamily.map { Self.model(model, belongsTo: $0) } ?? true) &&
+            (exactModel.map { $0 == model } ?? true)
     }
 
     // MARK: Lexicon
@@ -292,19 +299,49 @@ extension RoutingIntent {
 
     public static func parseV2Explained(_ text: String, knownModelIDs: Set<String>)
         -> (intent: RCCRuntimeContract.RoutingIntentV2, reason: UnresolvedReason?) {
+        let reading = readV2(text, knownModelIDs: knownModelIDs)
+        return (reading.intent, reading.reason)
+    }
+
+    /// Lead decision S6-L27 (release 6b fix round 2): v2's reading plus
+    /// whether its exact-id resolution engaged: an owner control span (a
+    /// target, a tuple or a `model:` assignment) names an exact model id,
+    /// registered or not (a version-qualified family name counts once it is
+    /// rewritten to its id), or, when an unclosed quote stops the reading, the
+    /// text holds an exact id at all. The legacy (v1) reading applies v2's
+    /// exact-id result only then (`RCCNativeCatalogBuilder.v1ExactReading`);
+    /// `parseV2` and `parseV2Explained` are unchanged.
+    public static func parseV2ExactIDs(_ text: String, knownModelIDs: Set<String>)
+        -> (intent: RCCRuntimeContract.RoutingIntentV2, reason: UnresolvedReason?, namedExactID: Bool) {
+        readV2(text, knownModelIDs: knownModelIDs)
+    }
+
+    private static func readV2(_ text: String, knownModelIDs: Set<String>)
+        -> (intent: RCCRuntimeContract.RoutingIntentV2, reason: UnresolvedReason?, namedExactID: Bool) {
         var result = RCCRuntimeContract.RoutingIntentV2()
         var reason: UnresolvedReason?
+        var namedExactID = false
         func unresolve(_ why: UnresolvedReason) { result.state = "unresolved"; if reason == nil { reason = why } }
-        guard text.utf8.count <= 64_000, !text.contains("\0") else { unresolve(.invalidText); return (result, reason) }
+        guard text.utf8.count <= 64_000, !text.contains("\0") else { unresolve(.invalidText); return (result, reason, false) }
         func matches(_ value: String, _ pattern: String) -> Bool {
             value.range(of: pattern, options: .regularExpression) != nil
         }
         var body = text.precomposedStringWithCanonicalMapping.lowercased()
+        // Lead decision S6-L38 (release 6b fix round 2): an apostrophe inside a
+        // word (an ASCII ' or a curly ’ between a letter or digit and a letter:
+        // "os-1's", "gpt-5's", "don’t") is not a quote opener. A curly one is
+        // read as the ASCII apostrophe (so "don’t" is "don't" to every rule
+        // below, negation included); an ASCII one after a letter never opened
+        // a quote, and one between a digit and a letter no longer does (the
+        // two quote patterns below). Latin letters only (the text is
+        // lowercased): a Korean particle after a closing quote
+        // ('gpt-6.2-sol'로) keeps that quote a quote.
+        body = body.replacingOccurrences(of: #"(?<=[a-z0-9])’(?=[a-z])"#, with: "'", options: .regularExpression)
         // Quoted/document examples are not owner execution directives. Do not
         // normalize a quoted reference model into an actual execution pin.
         body = body.replacingOccurrences(of: #"```[\s\S]*?```"#, with: " ", options: .regularExpression)
         for pattern in [#"`([^`\n]*)`"#, #"\"([^\"\n]*)\""#, #"“([^”\n]*)”"#, #"‘([^’\n]*)’"#,
-                        #"(?<![a-z])'([^'\n]*)'(?![a-z])"#] {
+                        #"(?<![a-z])(?!(?<=[0-9])'[a-z])'([^'\n]*)'(?![a-z])"#] {
             guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
             let ns = body as NSString
             for match in regex.matches(in: body, range: NSRange(location: 0, length: ns.length)).reversed() {
@@ -321,9 +358,9 @@ extension RoutingIntent {
         }
         // Unclosed quoted routing data is ambiguous, never an execution pin.
         // Apostrophes in contractions are intentionally not quote openers.
-        if (["\"", "`", "“", "”", "‘", "’"].contains(where: body.contains) || matches(body, #"(?<![a-z])'"#)) &&
+        if (["\"", "`", "“", "”", "‘", "’"].contains(where: body.contains) || matches(body, #"(?<![a-z])(?!(?<=[0-9])'[a-z])'"#)) &&
             matches(body, #"gpt-|claude-|codex|코덱스|클로드|reasoning|effort|리즈닝|추론|model\s*:"#) {
-            unresolve(.quoted); return (result, reason)
+            unresolve(.quoted); return (result, reason, matches(body, modelIDToken))
         }
         // Follow-up of stage 3a (2026-11-17): a family word named WITH its
         // version ("6.2 아스트라로", "astra 6.2", "gpt 6.2 sol", "fable 5.2",
@@ -488,6 +525,9 @@ extension RoutingIntent {
                 spans(clause, #"\b(?:use|run|execute)\s+(?:the\s+)?((?:strongest|best|top|flagship)\s+model)\b"#, kind: "superlative"))
                 .filter { !taskArgument($0.range) && !informational(clause, $0) }
             settings = settings.filter { !taskArgument($0.range) && !informational(clause, $0) }
+            // S6-L27: an owner span names an exact id (before any exclusion or condition is judged).
+            if settings.contains(where: { $0.kind == "model" ||
+                (["target", "tuple"].contains($0.kind) && matches($0.value, "^" + modelIDToken)) }) { namedExactID = true }
             // Bare exclusions/conditionals are not silently erased: the v2
             // wire has no exclusion/conditional routing representation.
             let mentions = spans(clause, "(" + targetToken + #")(?:\s+[0-9]+(?:\.[0-9]+)*)?(?:\s+(?:cli|app|model))?"# + end, kind: "target") +
@@ -565,7 +605,7 @@ extension RoutingIntent {
         result.modelFamily = families.count == 1 ? families.first : nil
         result.effort = efforts.count == 1 ? efforts.first : nil
         result.requireNativeCeiling = ceiling
-        return (result, reason)
+        return (result, reason, namedExactID)
     }
 
     /// Review fix 1 (D1): an exact model id is read whole, segments joined by

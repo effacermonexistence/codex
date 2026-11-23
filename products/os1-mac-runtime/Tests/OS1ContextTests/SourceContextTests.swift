@@ -57,6 +57,8 @@ final class SourceContextTests {
         if CommandLine.arguments.contains("--stage6b-claude-legacy-only") { try runStage6bClaudeLegacyFixtures(); return }
         if CommandLine.arguments.contains("--stage6b-pin-race-host-only") { try runStage6bPinRaceHostFixtures(); return }
         if CommandLine.arguments.contains("--stage6b-fix1-only") { try runStage6bFixRound1Fixtures(); return }
+        if CommandLine.arguments.contains("--stage6b-fix2-only") { try runStage6bFixRound2Fixtures(); return }
+        if CommandLine.arguments.contains("--stage6b-fix2-pins-only") { try runStage6bFixRound2PinFixtures(); return }
         if CommandLine.arguments.contains("--r9-reference-succession-only") { try runR9ReferenceSuccessionFixtures(); return }
         if CommandLine.arguments.contains("--rcc-routing-intent-ingress-only") { try runRCCRoutingIntentIngressFixtures(); return }
         if CommandLine.arguments.contains("--rcc-admission-facts-only") { try runRCCAdmissionFactsFixtures(); return }
@@ -114,6 +116,8 @@ final class SourceContextTests {
         try runStage6bClaudeLegacyFixtures()
         try runStage6bPinRaceHostFixtures()
         try runStage6bFixRound1Fixtures()
+        try runStage6bFixRound2Fixtures()
+        try runStage6bFixRound2PinFixtures()
         try runR9ReferenceSuccessionFixtures()
         try runRCCRoutingIntentIngressFixtures()
         try runRequestProfileFixtures()

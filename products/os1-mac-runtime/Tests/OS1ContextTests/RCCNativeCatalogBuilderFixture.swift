@@ -1151,13 +1151,14 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     }
     try check(legacyReadingFamilies == ["루나로 돌려", "테라로 돌려", "use terra for this"],
               "S6-3: the legacy reading's family phrases are the ones it has always read: \(legacyReadingFamilies)")
-    // The legacy reading has no exact ids: a version-qualified legacy name reads as its family word there and gets
-    // the family's current model, as a held model's did under D3; v2 binds the exact legacy id (below).
+    // Lead decision S6-L27 (release 6b fix round 2): the legacy reading applies v2's exact-id resolution, so a
+    // version-qualified legacy name (v2 rewrites "5.6 루나" to its id) binds that exact model there too, as v2 does
+    // (below); the bare family word keeps the legacy reading and S6-3 (above). Before S6-L27 the version was dropped
+    // and the request got the family's current model.
     let versionedLegacyReading = try B.build(legacyInput("5.6 루나로 돌려", v2: false))
-    try check(RoutingIntent.parse("5.6 루나로 돌려").modelFamily == "luna" &&
-              !versionedLegacyReading.candidates.contains { $0["model"] as? String == "gpt-5.6-luna" } &&
-              versionedLegacyReading.candidates.contains { $0["model"] as? String == "gpt-6-luna" },
-              "S6-3 residual: the legacy reading of \"5.6 루나로 돌려\" is the family word luna: \(reasons(versionedLegacyReading))")
+    let versionedModels = Set(versionedLegacyReading.candidates.compactMap { $0["model"] as? String })
+    try check(RoutingIntent.parse("5.6 루나로 돌려").modelFamily == "luna" && versionedModels == ["gpt-5.6-luna"],
+              "S6-3 / S6-L27: the legacy reading of \"5.6 루나로 돌려\" binds the exact gpt-5.6-luna, as v2 does: \(versionedModels.sorted())")
     // With the family's current model cooling, the family word holds; it never falls to a legacy sibling.
     var solCooling = legacyInput("솔 써줘"); solCooling.codexQuotaBackoffModels = ["gpt-6.1-sol"]
     let solCoolingOut = try B.build(solCooling)
@@ -1187,12 +1188,12 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     try check(cliMarker == C.RoutingIntentV2.version && cliOut.intentV2?.exactModel == "gpt-5.6-sol" &&
               (try route(cliOut)).hasPrefix("openai_codex/gpt-5.6-sol/low"),
               "S6-L15 B: a new direct CLI task naming gpt-5.6-sol binds gpt-5.6-sol at low: \(try route(cliOut))")
-    // Unmarked (the pre-6b CLI), the v1 reading keeps only the family word "sol": S6-3 drops the named model (live
-    // 2026-11-22 it ran gpt-6.1-sol@low; this read-only lineup has no other sol row at low, so it holds).
+    // Unmarked (the pre-6b CLI), the v1 reading kept only the family word "sol" and S6-3 dropped the named model
+    // (live 2026-11-22 it ran gpt-6.1-sol@low). Lead decision S6-L27 (fix round 2): the v1 reading now applies v2's
+    // exact-id resolution, so the unmarked request binds the named gpt-5.6-sol at low too.
     let unmarkedOut = try B.build(legacyInput(cliRequest, v2: false))
-    try check(unmarkedOut.intentV2 == nil && !(try route(unmarkedOut)).hasPrefix("openai_codex/gpt-5.6-sol/") &&
-              !unmarkedOut.candidates.contains { $0["model"] as? String == "gpt-5.6-sol" },
-              "S6-L15 B: the same request unmarked (the pre-6b CLI) never binds gpt-5.6-sol: \(try route(unmarkedOut)) \(reasons(unmarkedOut))")
+    try check(unmarkedOut.intentV2 == nil && (try route(unmarkedOut)).hasPrefix("openai_codex/gpt-5.6-sol/low"),
+              "S6-L15 B / S6-L27: the same request unmarked binds gpt-5.6-sol at low through the legacy reading: \(try route(unmarkedOut)) \(reasons(unmarkedOut))")
 
     // ---- Stage 6 (S6-4, 2026-11-22): the pool reference is the routing-law reference -----
     // Never "the first frontier model in native order": the policy reference's row (its id, a native suffix,
@@ -1539,7 +1540,11 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     mixedRoutes.claudeModels.append(.init(model: "sonnet", supportedEfforts: ["low", "max"], nativeRank: 1))
     let mixedOut = try B.build(mixedRoutes)
     let mixedData = try B.catalogData(mixedOut, taskID: "task-fixture", requestSHA256: C.digest(Data("r".utf8)))
-    try check(mixedOut.exclusions.allSatisfy { C.Exclusion.informational.contains($0.reason) } &&
+    // Lead decision S6-L20 (release 6b fix round 2): an explicit route test
+    // now records the pool's reference hold too (Fable 5.1's native ultra has
+    // no signed row); each route's own words still decide its route.
+    try check(mixedOut.exclusions.filter { !C.Exclusion.informational.contains($0.reason) }.map { "\($0.provider):\($0.reason)" } ==
+                ["claude:reference_unavailable"] &&
               (try javascriptRoute(mixedData, now: now, explicitRoutes: ["claude", "claude"], routeIndex: 0)) ==
                 "error:no_dispatchable_candidate:read_only:deep" &&
               (try javascriptRoute(mixedData, now: now, explicitRoutes: ["claude", "claude"], routeIndex: 1)) ==
@@ -1759,12 +1764,15 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     let olderCatalog = try C.decodeCatalog(JSONSerialization.data(withJSONObject: older, options: [.sortedKeys]))
     try check(olderCatalog.explicitRouteIntents == nil && olderCatalog.quotaScores == nil,
               "an older catalog without the new fields still decodes")
-    // An explicit route test keeps its former candidate set.
+    // An explicit route test keeps its former candidate set. Lead decision
+    // S6-L20 (release 6b fix round 2): it is no longer exempt from the
+    // reference rule: the pool whose reference row is absent (quota zero)
+    // records reference_unavailable, as Auto does.
     var explicitReference = zeroInput; explicitReference.explicitRouteSurfaces = ["claude"]
     let explicitReferenceOut = try B.build(explicitReference)
     try check(explicitReferenceOut.candidates.contains { $0["model"] as? String == "claude-sonnet-5-5" } &&
-              !reasons(explicitReferenceOut).contains { $0.contains("reference_unavailable") },
-              "an explicit route test is exempt from the reference rule: \(reasons(explicitReferenceOut))")
+              reasons(explicitReferenceOut).contains("claude:reference_unavailable:3"),
+              "an explicit route test records the reference hold (S6-L20): \(reasons(explicitReferenceOut))")
 
     // ---- GPT is never emitted --------------------------------------------
     for preference in ["auto", "codex", "claude", "claude-chat", "gpt-chat", "chatgpt"] {

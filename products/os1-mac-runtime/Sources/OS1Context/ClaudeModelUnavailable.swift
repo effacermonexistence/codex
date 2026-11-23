@@ -9,8 +9,11 @@ import Foundation
 /// resolved id. While it is active the catalog of THAT account excludes the
 /// rows of that model served by that binary as `model_unavailable`
 /// (`RCCNativeCatalogBuilder`), so the next resolution (stage 5's ranked
-/// fallback) never offers it again; another account's rows, or the same model
-/// listed by another binary, are untouched. Listing proves nothing about
+/// fallback) never offers it again. Another account's rows are untouched. No
+/// other binary serves the removed model instead (LEAD-DECISIONS-6 S6-L30,
+/// S6-L17 condition 4): the lineup gives each model to one binary (the
+/// primary keeps every row it lists, `ClaudeCLI.union`), so the secondary pin
+/// never takes over a model a receipt removed. Listing proves nothing about
 /// entitlement (F6-C0: a lineup row is listed regardless of the account's
 /// state); this receipt is the refusal the provider actually gave.
 ///

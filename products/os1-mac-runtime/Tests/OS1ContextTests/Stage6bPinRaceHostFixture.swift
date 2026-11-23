@@ -118,7 +118,7 @@ private final class PinRig: @unchecked Sendable {
                     secondaries: secondaries.map { ClaudeCLI.rows(account.secondary, binary: $0, isSafe: ModelIdentifier.isSafe) }).rows
             }
         case .baseLookup: lookups += 1
-        case .unavailable: break
+        case .unavailable, .pending: break
         }
         return PinProbe(resolution: resolution, plan: plan, login: login, lookups: lookups, rows: rows)
     }
@@ -190,7 +190,7 @@ private func runPinRaceFixtures(check: (Bool, String) throws -> Void) throws {
     // run" (the pins file exists), never the base lookup.
     var oldLookups = 0
     try check(ClaudePinVerifier.inProgress.unavailable && ClaudeCLI.inventoryPlan(ClaudePinVerifier.inProgress) ==
-                .unavailable(ClaudePinVerifier.inProgress.diagnostics) &&
+                .pending(ClaudePinVerifier.inProgress.diagnostics) &&
               ClaudeCLI.probeExecutable(ClaudePinVerifier.inProgress, baseLookup: { oldLookups += 1; return lookupPath }) == nil && oldLookups == 0,
               "S6-L14: the in-progress resolution never runs the base lookup")
 
@@ -203,7 +203,7 @@ private func runPinRaceFixtures(check: (Bool, String) throws -> Void) throws {
               reused.allSatisfy { $0.resolution == first.resolution && $0.lookups == 0 },
               "S6-L14: resolved once before the parallel probes start, every probe reuses that resolution (no second measurement)")
 
-    // A wait that outlasts its limit: that caller gets the in-progress resolution (Claude not run by it), never the base lookup.
+    // A wait that outlasts its limit: that caller gets "still running" (S6-L23; Claude not run by it), never the base lookup.
     let slowGate = ClaudePinVerifier.Gate(waitLimit: 0.05)
     let started = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
     let slow = rig.background(slowGate) { data in started.signal(); release.wait(); return rig.measure(data) }
@@ -211,9 +211,10 @@ private func runPinRaceFixtures(check: (Bool, String) throws -> Void) throws {
     let waited = rig.probe(slowGate)
     release.signal()
     while slow.current == nil { Thread.sleep(forTimeInterval: 0.01) }
-    try check(waited.resolution == ClaudePinVerifier.inProgress && waited.plan == .unavailable(ClaudePinVerifier.inProgress.diagnostics) &&
+    try check(waited.resolution == ClaudeCLI.verificationStillRunning &&
+              waited.plan == .pending(ClaudeCLI.verificationStillRunning.diagnostics) &&
               waited.login == nil && waited.lookups == 0 && slow.current?.primary == p290,
-              "S6-L14: a caller whose wait outlasts the limit runs nothing (never the base lookup); the measuring caller gets the pins")
+              "S6-L14/S6-L23: a caller whose wait outlasts the limit runs nothing (never the base lookup); the measuring caller gets the pins")
     try check(rig.probe(slowGate).resolution.primary == p290, "S6-L14: once published, the measurement is reused")
 
     // G4 holds: a pinned file replaced while another caller measures is waited for and then measured itself, never run unhashed.
@@ -281,7 +282,11 @@ private func runPinRaceFixtures(check: (Bool, String) throws -> Void) throws {
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: ClaudeCLI.pinsURL(home: home).path)
 }
 
-// MARK: S6-L14 — status.json and doctor report what actually ran
+// MARK: S6-L14 / S6-L25 — status.json and doctor report what actually ran, per account
+
+/// Synthetic dispatch-account ids (S6-L30: never a real account id in a fixture).
+private let accountA = "0a1b2c3d-1111-4a4d-8b24-00000000000a"
+private let accountB = "0b2c3d4e-2222-4e0e-9ff5-00000000000b"
 
 private func runPinStatusFixtures(check: (Bool, String) throws -> Void) throws {
     let pinned = ClaudeCLI.Resolution(primary: p290, secondaries: [s325], diagnostics: [], pinsConfigured: true)
@@ -294,27 +299,22 @@ private func runPinStatusFixtures(check: (Bool, String) throws -> Void) throws {
     var status = ClaudeCLI.measuredStatus(pinned, stored: [:], at: "t1")
     try check(status["mode"] as? String == "pinned" && status["primary"] as? String == "2.1.290" &&
               status["secondaries"] as? [String] == ["2.1.325"], "S6-L14: a measurement records mode pinned, the primary and the secondaries")
-    guard let afterInventory = ClaudeCLI.inventoryStatus(stored: status, account: nil, ran: ran, diagnostics: [], at: "t2") else {
-        throw NSError(domain: "Stage6bPinRaceHostFixture", code: 3, userInfo: [NSLocalizedDescriptionKey: "inventory status not written"])
-    }
-    status = afterInventory
-    try check((status["inventory_ran"] as? [String: Any])?["active"] as? [String] == ran && status["inventory_checked_at"] as? String == "t2",
-              "S6-L14: an inventory records what it actually ran, keyed by account")
-    try check(ClaudeCLI.inventoryStatus(stored: status, account: nil, ran: ran, diagnostics: [], at: "t3") == nil,
-              "S6-L14: an unchanged inventory does not rewrite status.json")
+    status = ClaudeCLI.inventoryStatus(stored: status, account: accountA, ran: ran, diagnostics: [], at: "t2")
+    let entryA = (status["accounts"] as? [String: Any])?[accountA] as? [String: Any]
+    try check(entryA?["ran"] as? [String] == ran && entryA?["checked_at"] as? String == "t2" &&
+              status["inventory_checked_at"] as? String == "t2",
+              "S6-L14/S6-L25: an inventory records what it actually ran under its account id, with its own check time")
     let remeasured = ClaudeCLI.measuredStatus(pinned, stored: status, at: "t4")
-    try check((remeasured["inventory_ran"] as? [String: Any])?["active"] as? [String] == ran,
+    try check(((remeasured["accounts"] as? [String: Any])?[accountA] as? [String: Any])?["ran"] as? [String] == ran,
               "S6-L14: a later measurement keeps what the inventories ran")
     try check(ClaudeCLI.doctorLine(pinned, status: status) ==
-                "Claude CLI: pinned 2.1.290 (primary) + 2.1.325 — last inventories ran: active: 2.1.290 pinned primary + 2.1.325 pinned",
+                "Claude CLI: pinned 2.1.290 (primary) + 2.1.325\n  account 0a1b2c3d at t2: ran 2.1.290 pinned primary + 2.1.325 pinned",
               "S6-L14: doctor names the pins and what the last inventory ran: \(ClaudeCLI.doctorLine(pinned, status: status))")
     // The divergence the live check found (mode "pinned" while an account's inventory ran something else) is visible.
-    guard let diverged = ClaudeCLI.inventoryStatus(stored: status, account: "c1dd836c-e9f5-4a4d-bb24-40a368e5236a", ran: [], diagnostics: [],
-                                                   at: "t5") else {
-        throw NSError(domain: "Stage6bPinRaceHostFixture", code: 4, userInfo: [NSLocalizedDescriptionKey: "divergent inventory not written"])
-    }
-    try check(ClaudeCLI.doctorLine(pinned, status: diverged).contains("active: 2.1.290 pinned primary + 2.1.325 pinned; c1dd836c: ran nothing"),
-              "S6-L14: doctor shows an account whose inventory ran nothing next to the pinned mode")
+    let diverged = ClaudeCLI.inventoryStatus(stored: status, account: accountB, ran: [], diagnostics: [], at: "t5")
+    try check(ClaudeCLI.doctorLine(pinned, status: diverged, labels: [accountB: "claude-2"]).contains(
+                "account 0a1b2c3d at t2: ran 2.1.290 pinned primary + 2.1.325 pinned\n  account claude-2 (0b2c3d4e) at t5: ran nothing"),
+              "S6-L14/S6-L25: doctor prints every account (an account whose inventory ran nothing too, under its label)")
     let unavailable = ClaudeCLI.resolve(pinsData: pinsData([p290]), pinsDirectory: pinsDirectory, measure: ClaudePinVerifier.refusing)
     try check(ClaudeCLI.measuredStatus(unavailable, stored: [:], at: "t6")["mode"] as? String == "unavailable" &&
               ClaudeCLI.doctorLine(unavailable, status: nil).hasPrefix("Claude CLI: pins NOT verified — Claude is not run (never the base lookup)") &&
@@ -333,15 +333,23 @@ private func runPinHostSourceFixtures(check: (Bool, String) throws -> Void) thro
     // The catalog resolves the pins once, before its parallel probes start.
     let catalog = main.components(separatedBy: "private func rccNativeCatalog(").dropFirst().first ?? ""
     // S6-L17: the one resolution also records the pin failure for the builder (`claudePinsUnverified`).
-    let preResolve = "if probe.contains(\"claude\") {\n        let pins = await Task.detached { ClaudeCLIHost.resolution() }.value"
+    // Lead decision S6-L29: the resolution is a task only the Claude probes await (the Codex probe never waits).
+    let preResolve = "let pinsResolution = probe.contains(\"claude\") ? Task.detached { ClaudeCLIHost.resolution() } : nil"
     guard let resolved = catalog.range(of: preResolve), let codex = catalog.range(of: "let codexProbe = probe.contains(\"codex\")"),
           let claude = catalog.range(of: "let claudeProbe = probe.contains(\"claude\")"),
-          let accounts = catalog.range(of: "let accountProbes = probe.contains(\"claude\") && multiClaude") else {
+          let accounts = catalog.range(of: "let accountProbes = probe.contains(\"claude\") && multiClaude"),
+          let quota = catalog.range(of: "let accountQuotaProbe = probe.contains(\"claude\") && multiClaude") else {
         throw NSError(domain: "Stage6bPinRaceHostFixture", code: 5, userInfo: [NSLocalizedDescriptionKey: "catalog probe sites not found"])
     }
+    let codexBody = String(catalog[codex.lowerBound..<claude.lowerBound])
+    let claudeBodies = String(catalog[claude.lowerBound..<quota.upperBound]) +
+        (catalog[quota.upperBound...].components(separatedBy: "\n    } : nil").first ?? "")
     try check(main.components(separatedBy: preResolve).count == 2 &&
-              resolved.lowerBound < codex.lowerBound && resolved.lowerBound < claude.lowerBound && resolved.lowerBound < accounts.lowerBound,
-              "S6-L14: the catalog resolves the pins once, before any parallel probe starts")
+              resolved.lowerBound < codex.lowerBound && resolved.lowerBound < claude.lowerBound && resolved.lowerBound < accounts.lowerBound &&
+              !codexBody.contains("pinsResolution") && !catalog[..<codex.lowerBound].contains("await pinsResolution") &&
+              claudeBodies.components(separatedBy: "_ = await pinsResolution?.value").count == 7 &&
+              claudeBodies.contains("if provider == \"claude\" { _ = await pinsResolution?.value }"),
+              "S6-L14/S6-L29: the catalog resolves the pins once; only the Claude probes await it, never the Codex probe")
     // Every caller goes through the one gate; nothing returns the old in-progress fallback.
     try check(host.contains("private static let gate = ClaudePinVerifier.Gate()") && host.contains("return gate.resolution(read:") &&
               !host.contains(".baseLookup") && !host.contains("nonisolated(unsafe) private static var published") &&

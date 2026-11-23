@@ -462,6 +462,27 @@ private actor FleetHealthRefresh {
 }
 private let fleetHealthRefresh = FleetHealthRefresh()
 
+/// Lead decision S6-L29: the heartbeat never waits in the Claude pin gate.
+/// It reads the resolution this process published; while there is none to
+/// read (nothing published yet, or a measurement in progress) it skips that
+/// round's check and keeps the previous round's answer (none yet: no Claude
+/// capacity), and never uses the base lookup.
+private final class FleetClaudeExecutableMemory: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last: Bool? // guarded by lock
+    func answer(_ published: ClaudeCLIHost.PublishedExecutable) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        switch published {
+        case .executable: last = true
+        case .none: last = false
+        case .skip: break
+        }
+        return last ?? false
+    }
+}
+private let fleetClaudeExecutableMemory = FleetClaudeExecutableMemory()
+private func fleetClaudeExecutable() -> Bool { fleetClaudeExecutableMemory.answer(ClaudeCLIHost.publishedExecutable()) }
+
 private func fleetHeartbeatNode(role: String, config: RuntimeConfig) async throws -> FleetNodeHeartbeat {
     guard role == "pro" || role == "air" else { throw OS1Error.message("Fleet role must be pro or air") }
     let exoNodes = await fleetEXONodes(config: config)
@@ -478,7 +499,7 @@ private func fleetHeartbeatNode(role: String, config: RuntimeConfig) async throw
     let capabilities = fleetAdvertisedCapabilities(health: health ?? BackendHealth.load(maxAge: 900),
         // Fix F5: Claude exists when OS-1 can run it (pinned primary, or the base
         // lookup without a pins file: lead decision S6-L14).
-        codexExecutable: (try? findExecutable("codex")) != nil, claudeExecutable: ClaudeCLIHost.primaryExecutable() != nil)
+        codexExecutable: (try? findExecutable("codex")) != nil, claudeExecutable: fleetClaudeExecutable())
     return FleetNodeHeartbeat(
         role: role,
         hostname: ProcessInfo.processInfo.hostName,
@@ -812,7 +833,8 @@ private func executeFleetAssignment(_ assignment: FleetAssignment, role: String,
             claudeSessionID: nil, requireReadOnly: false, taskID: assignment.jobID,
             routingIntentPolicyVersion: RCCRoutingIntentIngress.versionForNewSubmission(provider: surface.rawValue, request: prompt))
         guard fleetNativeRunIsDeliverable(run) else {
-            throw OS1Error.message("Fleet governed execution has not completed")
+            // Lead decision S6-L35: a refused task carries its refusal into the failure result.
+            throw FleetGovernedRunError(refusal: run.rccRuntime?.refusal)
         }
         published = try fleetCommitResult(assignment, workspace: workspace)
     }
@@ -884,12 +906,25 @@ func fleetInterruptedResult(jobID: String) -> [String: String] {
     ]
 }
 
+/// Lead decision S6-L35 (release 6b fix round 2): a governed run that did not
+/// complete; a refused task (the catalog's explained refusal, such as
+/// claude_pins_unverified or intent_unresolved) carries the refusal, which the
+/// failure result records in fields of its own (`refusal_kind`, `refusal`).
+struct FleetGovernedRunError: Error, CustomStringConvertible {
+    let refusal: RCCRuntimeContract.Refusal?
+    var description: String { "Fleet governed execution has not completed" }
+}
+
 func fleetFailureResult(error: Error, jobID: String, notice: BackendFailureNotice?) -> [String: String] {
     var result = [
         "error": String(String(describing: error).prefix(8_000)),
         "job_id": jobID,
         "partial_work": "Inspect this job's native records and checkout before resuming remaining work.",
     ]
+    if let refusal = (error as? FleetGovernedRunError)?.refusal {
+        result["refusal_kind"] = refusal.kind
+        result["refusal"] = String(refusal.message.prefix(2_048))
+    }
     if let notice, let answer = notice.publicProgress?.trimmingCharacters(in: .whitespacesAndNewlines), !answer.isEmpty {
         result["blocker"] = notice.blocker.rawValue
         result["unadopted_answer"] = String(answer.suffix(8_000))
@@ -1617,6 +1652,19 @@ func fleetSelfTest() throws {
     try check(BackendFailureNotice.takeLastEmitted() == nil, "an emitted notice is taken once")
     let bare = fleetFailureResult(error: OS1Error.message("x"), jobID: "job", notice: nil)
     try check(bare["unadopted_answer"] == nil && bare["error"] == "x" && bare["job_id"] == "job", "plain failure invented an answer")
+    // Lead decision S6-L35: a refused task's sentence reaches the Fleet failure result in fields of its own.
+    for (state, error, kind) in [("held", "catalog_failed", "claude_pins_unverified"), ("failed", "intent_unresolved", "intent_unresolved")] {
+        let sentence = "fixture refusal sentence (\(kind))"
+        let snapshot = try RCCRuntimeContract.decodeSnapshot(JSONSerialization.data(withJSONObject: [
+            "schema": 1, "task_id": "t1", "request_sha256": String(repeating: "d", count: 64), "state": state, "revision": 3,
+            "children": [Any](), "result": NSNull(), "error": error, "refusal": ["kind": kind, "message": sentence]]))
+        let refusedJob = fleetFailureResult(error: FleetGovernedRunError(refusal: snapshot.refusal), jobID: "job", notice: nil)
+        try check(refusedJob["refusal_kind"] == kind && refusedJob["refusal"] == sentence &&
+                  refusedJob["error"] == "Fleet governed execution has not completed",
+                  "S6-L35: a refused Fleet job carries its refusal (\(kind)) in fields of its own")
+    }
+    try check(fleetFailureResult(error: FleetGovernedRunError(refusal: nil), jobID: "job", notice: nil)["refusal"] == nil,
+              "S6-L35: a governed run without a refusal records none")
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("os1-fleet-self-test-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: directory) }

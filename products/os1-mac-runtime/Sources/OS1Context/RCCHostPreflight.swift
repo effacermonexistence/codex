@@ -31,6 +31,30 @@ public enum RCCHostPreflight {
     /// Ollama). Any other error propagates at once, as before.
     public static let retriedCodes: [URLError.Code] = [.timedOut, .networkConnectionLost, .cannotConnectToHost]
 
+    /// Lead decision S6-L28 (release 6b fix round 2): one deadline shared by
+    /// every pre-Core loopback read of one configuration, 30 s from its
+    /// first read. Each attempt is bounded by min(10 s, the time left), so
+    /// the reads stay under the App's 45 s bound for status, cancel and
+    /// correct, and the configuration's overall bound is again the seal
+    /// check's.
+    public static let loopbackDeadlineSeconds: TimeInterval = 30
+    public final class LoopbackDeadline: @unchecked Sendable {
+        public let seconds: TimeInterval
+        private let clock: @Sendable () -> Date
+        private let lock = NSLock()
+        private var end: Date? // guarded by lock: set by the first read
+        public init(seconds: TimeInterval = loopbackDeadlineSeconds, clock: @escaping @Sendable () -> Date = { Date() }) {
+            self.seconds = seconds; self.clock = clock
+        }
+        /// The time left; the first call starts the deadline.
+        public func remaining() -> TimeInterval {
+            lock.lock(); defer { lock.unlock() }
+            let now = clock()
+            if end == nil { end = now.addingTimeInterval(seconds) }
+            return end!.timeIntervalSince(now)
+        }
+    }
+
     /// The session configuration of one loopback read.
     public static func loopbackConfiguration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
@@ -46,18 +70,49 @@ public enum RCCHostPreflight {
     /// timed out, else `ollamaUnavailable`).
     public static func read(attempts: Int = loopbackAttempts, pause: () async throws -> Void,
                             fetch: () async throws -> (Data, Int)) async throws -> (data: Data, status: Int) {
+        try await read(attempts: attempts, deadline: nil, pause: pause, attempt: { _ in try await fetch() })
+    }
+    /// Lead decision S6-L28: the same read under a configuration's shared
+    /// `deadline`. `attempt(bound)` makes one request bounded by `bound`
+    /// seconds (`bounded`: min(`attemptBound`, the time left)) and throws
+    /// `URLError(.timedOut)` when it runs out. A read with no time left for
+    /// an attempt fails with its step's own code, `rcc_host_ollama_timeout`.
+    public static func read(attempts: Int = loopbackAttempts, deadline: LoopbackDeadline?,
+                            attemptBound: TimeInterval = loopbackRequestTimeout, pause: () async throws -> Void,
+                            attempt: (TimeInterval) async throws -> (Data, Int)) async throws -> (data: Data, status: Int) {
         var failure = Failure.ollamaUnavailable
-        for attempt in 1...max(1, attempts) {
-            if attempt > 1 { try await pause() }
+        for number in 1...max(1, attempts) {
+            if number > 1 {
+                guard (deadline?.remaining() ?? attemptBound) > 0 else { throw Failure.ollamaTimeout }
+                try await pause()
+            }
+            let left = deadline?.remaining() ?? attemptBound
+            guard left > 0 else { throw Failure.ollamaTimeout }
             do {
-                let (data, status) = try await fetch()
+                let (data, status) = try await attempt(min(attemptBound, left))
                 guard (500...599).contains(status) else { return (data, status) }
                 failure = .ollamaUnavailable
             } catch let error as URLError where retriedCodes.contains(error.code) {
                 failure = error.code == .timedOut ? .ollamaTimeout : .ollamaUnavailable
             }
         }
+        // S6-L28: a read whose time ran out reports the timeout, whatever its last attempt saw.
+        if let deadline, deadline.remaining() <= 0 { throw Failure.ollamaTimeout }
         throw failure
+    }
+    /// S6-L28: one request bounded by `seconds`: its answer, or
+    /// `URLError(.timedOut)` once `seconds` pass (the request is cancelled).
+    /// Any error of the request itself propagates as it is.
+    public static func bounded(_ seconds: TimeInterval,
+                               _ fetch: @escaping @Sendable () async throws -> (Data, Int)) async throws -> (Data, Int) {
+        guard seconds > 0 else { throw URLError(.timedOut) }
+        return try await withThrowingTaskGroup(of: (Data, Int)?.self) { group in
+            group.addTask { try await fetch() }
+            group.addTask { try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)); return nil }
+            defer { group.cancelAll() }
+            guard let first = try await group.next(), let answer = first else { throw URLError(.timedOut) }
+            return answer
+        }
     }
 
     /// A2: a run that never reached Core names the host step that failed,

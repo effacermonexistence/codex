@@ -21,29 +21,56 @@ enum ClaudeCLIHost {
     /// measurement of the current files waits for one, never the base lookup.
     private static let gate = ClaudePinVerifier.Gate()
 
-    static func resolution(home: URL = FileManager.default.homeDirectoryForCurrentUser, now: Date = Date()) -> ClaudeCLI.Resolution {
+    static func resolution(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> ClaudeCLI.Resolution {
         let directory = ClaudeCLI.pinsDirectory(home: home).path
         // S6-L14: a pins file that exists is configured, readable or not;
         // only without one does the base lookup run (B8, narrowed).
         guard ClaudeCLI.pinsConfigured(home: home) else {
             return ClaudeCLI.resolve(pinsData: nil, pinsDirectory: directory, measure: ClaudePinVerifier.refusing)
         }
+        // Lead decision S6-L23: every decision (also after a wait) uses the
+        // current time, and a measurement uses the time at which it starts.
+        return gate.resolution(read: { pinsRead(home: home) }, clock: { Date() },
+                               measure: { data, start in measure(data, directory: directory, home: home, now: start) })
+    }
+    /// The pins file and each pinned file's stamp, read at every decision.
+    private static func pinsRead(home: URL) -> (stamp: String, context: Data?) {
+        let directory = ClaudeCLI.pinsDirectory(home: home).path
         let url = ClaudeCLI.pinsURL(home: home)
-        return gate.resolution(read: { () -> (stamp: String, context: Data?) in
-            // Re-read and re-stat at every call (every inventory refresh) and
-            // after a wait: a pinned file that was replaced or touched has a
-            // new stamp and is verified again.
-            guard let data = boundedRead(url, limit: 16_384) else {
-                return ("unreadable|" + (ClaudePinVerifier.fileStamp(url.path) ?? "missing"), nil)
-            }
-            return (ClaudePinVerifier.stamp(pinsData: data, pinsDirectory: directory, fileStamp: ClaudePinVerifier.fileStamp), data)
-        }, now: { now }, measure: { data in measure(data, directory: directory, home: home, now: now) })
+        // Re-read and re-stat at every call (every inventory refresh) and
+        // after a wait: a pinned file that was replaced or touched has a
+        // new stamp and is verified again.
+        guard let data = boundedRead(url, limit: 16_384) else {
+            return ("unreadable|" + (ClaudePinVerifier.fileStamp(url.path) ?? "missing"), nil)
+        }
+        return (ClaudePinVerifier.stamp(pinsData: data, pinsDirectory: directory, fileStamp: ClaudePinVerifier.fileStamp), data)
+    }
+    /// Lead decision S6-L29: the resolution of the current files as this
+    /// process last published it, never waiting in the gate and never
+    /// measuring. No pins file: the base lookup's resolution (B8). Nil while
+    /// pins are configured and nothing of the current files is published or
+    /// a measurement is in progress: the caller (the Fleet heartbeat, the
+    /// usage probe) skips that round, and never the base lookup.
+    static func publishedResolution(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> ClaudeCLI.Resolution? {
+        guard ClaudeCLI.pinsConfigured(home: home) else {
+            return ClaudeCLI.resolve(pinsData: nil, pinsDirectory: ClaudeCLI.pinsDirectory(home: home).path, measure: ClaudePinVerifier.refusing)
+        }
+        return gate.published(read: { pinsRead(home: home) }, now: Date())
+    }
+    /// S6-L29: `primaryExecutable` from the published resolution only:
+    /// `.skip` when there is none to read (see `publishedResolution`).
+    enum PublishedExecutable: Equatable { case executable(String), none, skip }
+    static func publishedExecutable(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> PublishedExecutable {
+        guard let resolution = publishedResolution(home: home) else { return .skip }
+        return executable(for: resolution, home: home).map { .executable($0) } ?? .none
     }
     /// One measurement (run by the gate for one caller, outside its lock).
     private static func measure(_ data: Data?, directory: String, home: URL, now: Date) -> ClaudePinVerifier.Gate.Measured {
         guard let data else {
-            recordStatus(ClaudeCLI.unreadablePins, home: home)
-            return (ClaudeCLI.unreadablePins, nil)
+            // S6-L24: an lstat error other than "no such file" is named.
+            let unreadable = ClaudeCLI.unreadablePins(problem: ClaudeCLI.pinsCheckProblem(home: home))
+            recordStatus(unreadable, home: home)
+            return (unreadable, nil)
         }
         let previous = (boundedRead(stateURL(home: home), limit: 262_144)
             .flatMap { try? JSONDecoder().decode(ClaudePinVerifier.State.self, from: $0) }) ?? ClaudePinVerifier.State()
@@ -73,7 +100,14 @@ enum ClaudeCLIHost {
     /// only without a pins file; nil while pins are configured and the
     /// primary is not verified (S6-L14: Claude is then not run).
     static func primaryExecutable(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String? {
-        ClaudeCLI.probeExecutable(resolution(home: home), baseLookup: { try? baseLookupExecutable(home: home) })
+        executable(for: resolution(home: home), home: home)
+    }
+    /// `primaryExecutable` for a resolution the caller already holds: doctor
+    /// reports on the one resolution it read (S6-L21), the usage probes on the
+    /// published one (S6-L29). The one place the base lookup is offered.
+    static func executable(for resolution: ClaudeCLI.Resolution,
+                           home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String? {
+        ClaudeCLI.probeExecutable(resolution, baseLookup: { try? baseLookupExecutable(home: home) })
     }
     /// `primaryExecutable`, or why there is none: the pins' own reason
     /// (S6-L14), else the base build's "missing" error.
@@ -83,12 +117,23 @@ enum ClaudeCLIHost {
         guard !resolution.pinsConfigured else { throw OS1Error.message(unavailableReason(resolution)) }
         return try baseLookupExecutable(home: home)
     }
-    /// Why Claude is not run: pins configured and not verified (S6-L14),
+    /// Why Claude is not run: pins configured and not verified (S6-L14), or
+    /// their verification still running (S6-L23, `ClaudeCLI.unavailableReason`),
     /// else no Claude CLI at all (the base build's words).
     static func unavailableReason(_ resolution: ClaudeCLI.Resolution? = nil) -> String {
         let resolution = resolution ?? self.resolution()
         guard resolution.pinsConfigured else { return "claude executable missing" }
-        return "Claude CLI pins not verified; Claude is not run (" + resolution.diagnostics.prefix(4).joined(separator: "; ") + ")"
+        return ClaudeCLI.unavailableReason(resolution)
+    }
+    /// Lead decision S6-L22: the pin failure and its repair while a pins file
+    /// exists and the primary does not verify (`ClaudeCLI.unavailableDetail`);
+    /// nil when Claude may run or no pins file exists. Health, the accounts
+    /// panel and the legacy route reason show it; the pins are global, so no
+    /// account runs Claude then.
+    static func pinsProblem(_ resolution: ClaudeCLI.Resolution? = nil,
+                            home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String? {
+        guard ClaudeCLI.pinsConfigured(home: home) else { return nil }
+        return ClaudeCLI.unavailableDetail(resolution ?? self.resolution(home: home))
     }
 
     /// F6: a pinned copy never updates itself (`ClaudePinVerifier.launchEnvironment`).
@@ -110,22 +155,36 @@ enum ClaudeCLIHost {
         ClaudePinVerifier.IO(stamp: ClaudePinVerifier.fileStamp,
                              pathAllowed: { ClaudePinVerifier.pathInside($0, directory: directory) },
                              sha256: ClaudePinVerifier.hashFile,
-                             signatureVerified: signatureSatisfiesRequirement,
-                             version: { versionRun($0, pinsDirectory: directory) },
+                             signature: signatureCheck,
+                             versionReport: { versionCheck($0, pinsDirectory: directory) },
                              pathProblem: { ClaudePinVerifier.pathProblem($0, directory: directory) })
     }
     /// F4/H1: runs `codesign` with `ClaudePinVerifier.signatureArguments` (the
     /// anchored requirement). Reads the signature only; never executes the file.
-    private static func signatureSatisfiesRequirement(_ path: String) -> Bool {
-        (try? commandOutput("/usr/bin/codesign", ClaudePinVerifier.signatureArguments(path: path), timeout: 60))?.0 == 0
+    /// Lead decision S6-L23: a check stopped by its timeout or a cancel, or
+    /// killed by a signal, is `.aborted` (not a verification result).
+    private static func signatureCheck(_ path: String) -> ClaudePinVerifier.Run<Bool> {
+        var aborted = false
+        let output = try? commandOutput("/usr/bin/codesign", ClaudePinVerifier.signatureArguments(path: path), timeout: 60,
+                                        aborted: { aborted = $0 })
+        return aborted ? .aborted : .done(output?.0 == 0)
     }
     /// G9: every `--version` run (a pin, the base lookup) uses OS-1's own empty
     /// config directory and the auto-updater off (`ClaudePinVerifier.versionEnvironment`).
     private static func versionRun(_ path: String, pinsDirectory: String) -> String? {
-        ClaudePinVerifier.reportedVersion(path, versionHome: ClaudePinVerifier.versionHome(pinsDirectory: pinsDirectory)) {
+        guard case .done(let version) = versionCheck(path, pinsDirectory: pinsDirectory) else { return nil }
+        return version
+    }
+    /// S6-L23: the `--version` run, `.aborted` when stopped by its timeout or
+    /// a cancel, or killed by a signal.
+    private static func versionCheck(_ path: String, pinsDirectory: String) -> ClaudePinVerifier.Run<String?> {
+        var aborted = false
+        let version = ClaudePinVerifier.reportedVersion(path, versionHome: ClaudePinVerifier.versionHome(pinsDirectory: pinsDirectory)) {
             executable, arguments, environment in
-            (try? commandOutput(executable, arguments, timeout: 20, environmentOverrides: environment)).map { ($0.0, $0.1) }
+            (try? commandOutput(executable, arguments, timeout: 20, environmentOverrides: environment,
+                                aborted: { aborted = $0 })).map { ($0.0, $0.1) }
         }
+        return aborted ? .aborted : .done(version)
     }
 
     // MARK: F3 diagnostics the owner can see
@@ -134,6 +193,8 @@ enum ClaudeCLIHost {
     /// binaries OS-1 runs (`mode`: pinned, or unavailable while the pins do not
     /// verify) and why a pin is not used (`ClaudeCLI.measuredStatus`). `os1
     /// doctor` prints it. No path is secret; nothing else is recorded.
+    /// Lead decision S6-L25: every read-modify-write of the file is
+    /// serialized (`ClaudeStatusFile`: the process lock plus flock).
     static func recordStatus(_ resolution: ClaudeCLI.Resolution, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         let pinned = ClaudeCLI.pinsConfigured(home: home)
         for line in pinned ? resolution.diagnostics.map({ "claude-cli: " + $0 }) : [] {
@@ -141,59 +202,58 @@ enum ClaudeCLIHost {
         }
         // The status file exists only with a pins file (no pins: the base build).
         guard pinned else { return }
-        let status = ClaudeCLI.measuredStatus(resolution, stored: storedStatus(home: home), at: ISO8601DateFormatter().string(from: Date()))
-        writePrivate(try? JSONSerialization.data(withJSONObject: status, options: [.sortedKeys]), to: statusURL(home: home), home: home)
+        let at = ISO8601DateFormatter().string(from: Date())
+        ClaudeStatusFile.shared.update(statusURL(home: home)) { ClaudeCLI.measuredStatus(resolution, stored: $0, at: at) }
     }
-    /// Lead decision S6-L14: what one inventory actually ran (`ClaudeCLI.inventoryRan`),
-    /// beside the measured pins, keyed by dispatch account (`active` for the
-    /// active account's probe), and its diagnostics. Every diagnostic and,
-    /// with a pins file, one line naming the binaries go to stderr (the
-    /// catalog's stderr receipt); the file is rewritten only when the entry
-    /// or the diagnostics changed (`ClaudeCLI.inventoryStatus`).
-    static func recordInventory(ran: [String], diagnostics: [String], account: String?,
+    /// Lead decision S6-L14: what one inventory actually ran (`ClaudeCLI.inventoryRan`)
+    /// and its diagnostics, beside the measured pins. Lead decision S6-L25:
+    /// under the dispatch account's own id (the active account's id
+    /// resolved by the caller, never "active"), with its own check time
+    /// (`ClaudeCLI.inventoryStatus`). Every diagnostic and, with a pins
+    /// file, one line naming the binaries go to stderr (the catalog's
+    /// stderr receipt).
+    static func recordInventory(ran: [String], diagnostics: [String], account: String,
                                 home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         for line in diagnostics { FileHandle.standardError.write(Data(("os1 " + line + "\n").utf8)) }
         guard ClaudeCLI.pinsConfigured(home: home) else { return }
-        let who: String = account.map { String($0.prefix(8)) } ?? "active"
         let what: String = ran.isEmpty ? "nothing (pins not verified; never the base lookup)" : ran.joined(separator: " + ")
-        FileHandle.standardError.write(Data("os1 claude-cli: inventory \(who) ran \(what)\n".utf8))
-        guard let status = ClaudeCLI.inventoryStatus(stored: storedStatus(home: home), account: account, ran: ran,
-                                                     diagnostics: diagnostics, at: ISO8601DateFormatter().string(from: Date())) else { return }
-        writePrivate(try? JSONSerialization.data(withJSONObject: status, options: [.sortedKeys]), to: statusURL(home: home), home: home)
-    }
-    private static func storedStatus(home: URL) -> [String: Any] {
-        (boundedRead(statusURL(home: home), limit: 65_536).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) ?? [:]
-    }
-    /// Stage 6b (STAGE6-PLAN S6-5): each binary's lineup report under
-    /// `lineup` in cli/claude/status.json, keyed by the dispatch account
-    /// (`active` for the active account's probe) and the binary version:
-    /// the lineup ids listed (as lineup rows, or covered by a built-in row),
-    /// those missing, and any `disabled` or `unavailable` key verbatim
-    /// (`ClaudeCLI.LineupReport`). Rewritten only when an entry changed; at
-    /// most 8 accounts are kept. Never written without a pins file.
-    static func recordLineup(_ reports: [(String, ClaudeCLI.LineupReport)], account: String?,
-                             home: URL = FileManager.default.homeDirectoryForCurrentUser) {
-        guard ClaudeCLI.pinsConfigured(home: home), !reports.isEmpty else { return }
-        var status = storedStatus(home: home)
-        var lineup = status["lineup"] as? [String: Any] ?? [:]
-        let key = account ?? "active"
-        var entry: [String: Any] = [:]
-        for (version, report) in reports { entry[version] = report.json }
-        guard let old = lineup[key], let a = try? JSONSerialization.data(withJSONObject: old, options: [.sortedKeys]),
-              let b = try? JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys]), a == b else {
-            lineup[key] = entry
-            if lineup.count > 8 { for extra in lineup.keys.sorted().filter({ $0 != key }).prefix(lineup.count - 8) { lineup[extra] = nil } }
-            status["lineup"] = lineup
-            status["lineup_checked_at"] = ISO8601DateFormatter().string(from: Date())
-            writePrivate(try? JSONSerialization.data(withJSONObject: status, options: [.sortedKeys]), to: statusURL(home: home), home: home)
-            return
+        FileHandle.standardError.write(Data("os1 claude-cli: inventory \(account.prefix(8)) ran \(what)\n".utf8))
+        let at = ISO8601DateFormatter().string(from: Date())
+        ClaudeStatusFile.shared.update(statusURL(home: home)) {
+            ClaudeCLI.inventoryStatus(stored: $0, account: account, ran: ran, diagnostics: diagnostics, at: at)
         }
     }
-    /// The owner-facing summary line for `os1 doctor` (`ClaudeCLI.doctorLine`):
-    /// the measured pins, what the last inventories actually ran (S6-L14),
-    /// every note, and the repair while Claude is not run (S6-L17).
-    static func doctorLine(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
-        ClaudeCLI.doctorLine(resolution(home: home), status: ClaudeCLI.pinsConfigured(home: home) ? storedStatus(home: home) : nil)
+    /// Lead decision S6-L23: an inventory whose pin verification has no
+    /// result yet (aborted, or still running past the gate's wait) ran
+    /// nothing and failed nothing: its reason goes to stderr, and status.json
+    /// keeps that account's previous record (no "ran nothing" entry).
+    static func noteInventoryPending(_ reasons: [String], account: String) {
+        for line in reasons {
+            FileHandle.standardError.write(Data("os1 claude-cli: inventory \(account.prefix(8)) waited: \(line)\n".utf8))
+        }
+    }
+    /// Stage 6b (STAGE6-PLAN S6-5): each binary's lineup report, keyed by the
+    /// binary version: the lineup ids listed (as lineup rows, or covered by a
+    /// built-in row), those missing, and any `disabled` or `unavailable` key
+    /// verbatim (`ClaudeCLI.LineupReport`). Lead decision S6-L25: under the
+    /// dispatch account's own id, with its own check time
+    /// (`ClaudeCLI.lineupStatus`). Never written without a pins file.
+    static func recordLineup(_ reports: [(String, ClaudeCLI.LineupReport)], account: String,
+                             home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+        guard ClaudeCLI.pinsConfigured(home: home), !reports.isEmpty else { return }
+        let at = ISO8601DateFormatter().string(from: Date())
+        ClaudeStatusFile.shared.update(statusURL(home: home)) {
+            ClaudeCLI.lineupStatus(stored: $0, account: account, reports: reports, at: at)
+        }
+    }
+    /// The owner-facing report for `os1 doctor` (`ClaudeCLI.doctorLine`):
+    /// the measured pins, the repair while Claude is not run (S6-L17), and
+    /// (S6-L25) every account's last inventory with its label.
+    static func doctorLine(home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                           labels: [String: String] = [:]) -> String {
+        ClaudeCLI.doctorLine(resolution(home: home),
+                             status: ClaudeCLI.pinsConfigured(home: home) ? ClaudeStatusFile.shared.read(statusURL(home: home)) : nil,
+                             labels: labels)
     }
 
     // MARK: F7/F11 the base lookup's version (no pins)

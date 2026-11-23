@@ -32,6 +32,18 @@ public struct BackendSetupProvider: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public extension BackendSetup {
+    /// Lead decision S6-L22 (release 6b fix round 2): the Claude row while a
+    /// pins file exists and the primary does not verify: the existing
+    /// `unverified` state (never `missing`, so never "Installation needed"),
+    /// with the pin failure and its repair as the detail the accounts panel
+    /// shows. The pins are global: no Claude account runs until they verify.
+    static func pinsUnverified(accountID: String, checkedAt: Date, detail: String) -> BackendSetupProvider {
+        BackendSetupProvider(provider: "claude", executablePath: nil, state: .unverified, checkedAt: checkedAt,
+                             accountID: accountID, detail: detail)
+    }
+}
+
 public struct BackendSetupSnapshot: Codable, Equatable, Sendable {
     public let book: BackendAccountBook
     public let providers: [BackendSetupProvider]

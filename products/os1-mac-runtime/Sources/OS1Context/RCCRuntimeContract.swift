@@ -403,7 +403,10 @@ public enum RCCRuntimeContract {
             // Owner order 2026-11-05: a build that bound without its provider
             // probes (RCCNativeCatalogBuilder.defersProviderProbes); Core binds
             // a full catalog before planning anything but a local answer.
-            "probes_deferred"]
+            "probes_deferred",
+            // Lead decision S6-L33 (release 6b fix round 2): every Claude profile
+            // while the Claude CLI pins do not verify (Claude is not run).
+            "claude_pins_unverified"]
         public static let informational: Set<String> = ["unclassified_model", "unprofiled_native_model"]
         public static let providers: Set<String> = ["codex", "claude"]
         public var provider: String
@@ -426,12 +429,18 @@ public enum RCCRuntimeContract {
         public static let efforts: Set<String> = ["low", "medium", "high", "xhigh", "max", "ultra"]
         public var effort: String?
         public var modelFamily: String?
-        public init(effort: String?, modelFamily: String?) { self.effort = effort; self.modelFamily = modelFamily }
-        enum CodingKeys: String, CodingKey { case effort, modelFamily = "model_family" }
+        /// Lead decision S6-L27 (release 6b fix round 2): the exact model the
+        /// legacy reading binds; written only when set (with a nil family).
+        public var exactModel: String? = nil
+        public init(effort: String?, modelFamily: String?, exactModel: String? = nil) {
+            self.effort = effort; self.modelFamily = modelFamily; self.exactModel = exactModel
+        }
+        enum CodingKeys: String, CodingKey { case effort, modelFamily = "model_family", exactModel = "exact_model" }
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(effort, forKey: .effort)
             try container.encode(modelFamily, forKey: .modelFamily)
+            try container.encodeIfPresent(exactModel, forKey: .exactModel)
         }
     }
     /// R10 v2 is a host-opted semantic contract, not an admission certificate.
@@ -918,6 +927,18 @@ public enum RCCRuntimeContract {
         /// Claude account is dispatchable. A pool instance resumes that
         /// session only on this account; absent = no instance resumes it.
         public var claudeSessionAccountID: String? = nil
+        /// Optional (release 6b fix round 2, lead decision S6-L20): each
+        /// offering pool's reference model names, keyed by the wire quota
+        /// pool (family or instance): the routing-law reference with the names
+        /// of its native row, or R9's stand-in; an empty list states that the
+        /// pool has no reference row. Core's reference path takes rows only
+        /// from these names. Absent in older catalogs (former routing).
+        public var referenceModels: [String: [String]]? = nil
+        /// Optional (S6-L26): in an explicit route test, the offered models a
+        /// route's own family word never binds (S6-3 legacy models and the
+        /// models held from family words, R9's stand-in excepted). Absent
+        /// elsewhere.
+        public var familyWordExcludedModels: [String]? = nil
         public init(schema: Int = 1, taskID: String, requestSHA256: String, candidates: [Candidate],
                     exclusions: [Exclusion]? = nil, routingIntent: RoutingIntentConstraint? = nil,
                     modelTiers: [String: String]? = nil, explicitRouteIntents: [RoutingIntentConstraint?]? = nil,
@@ -948,6 +969,7 @@ public enum RCCRuntimeContract {
             case capabilityRoutes = "capability_routes", routingLaw = "routing_law"
             case referenceSuccession = "reference_succession"
             case claudeSessionAccountID = "claude_session_account_id"
+            case referenceModels = "reference_models", familyWordExcludedModels = "family_word_excluded_models"
         }
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -976,6 +998,8 @@ public enum RCCRuntimeContract {
             routingLaw = try c.decodeIfPresent(RoutingLaw.self, forKey: .routingLaw)
             referenceSuccession = try c.decodeIfPresent([ReferenceSuccession].self, forKey: .referenceSuccession)
             claudeSessionAccountID = try c.decodeIfPresent(String.self, forKey: .claudeSessionAccountID)
+            referenceModels = try c.decodeIfPresent([String: [String]].self, forKey: .referenceModels)
+            familyWordExcludedModels = try c.decodeIfPresent([String].self, forKey: .familyWordExcludedModels)
         }
     }
     /// R9: one entry of a catalog's `reference_succession`.
@@ -1760,8 +1784,14 @@ public enum RCCRuntimeContract {
     /// Lead decision S6-L17 (release 6b fix round 1): `claude_pins_unverified`,
     /// a request only Claude could serve while the Claude CLI pins do not
     /// verify, is held like the two builder failures (`catalog_failed`).
+    /// Fix round 2 (S6-L27): `explicit_constraint_unavailable`, an exact
+    /// model the owner named outside the task's provider scope, held the same
+    /// way with a sentence naming the model.
+    /// Fix round 2 (S6-L34): `claude_pins_verifying`, the pin verification
+    /// still running (Core retries it at refresh, then holds with its sentence).
     public static let catalogRefusalKinds: Set<String> = ["intent_unresolved", "exceeds_bound", "unexplained_empty_catalog",
-                                                          "claude_pins_unverified"]
+                                                          "claude_pins_unverified", "explicit_constraint_unavailable",
+                                                          "claude_pins_verifying"]
     /// What the owner reads for a validated snapshot that carries a refusal:
     /// the sentence itself (already in the request's language), else nil.
     public static func ownerRefusalText(_ snapshot: Snapshot) -> String? {
@@ -1774,6 +1804,27 @@ public enum RCCRuntimeContract {
         snapshot.refusal?.kind == "intent_unresolved"
             ? os1Tr("모델 호출 없음 · 사용량 없음 · 다시 시도하지 않음", "No model was called · no usage · not retried")
             : os1Tr("모델 호출 없음 · 작업 보류됨", "No model was called · task held")
+    }
+    /// Lead decision S6-L35 (release 6b fix round 2): the lines `os1 run`
+    /// prints for a Core task (`printRunSummary`, text output): a partial
+    /// answer's coverage and the output, the state line, then a refusal's
+    /// own sentence (already in the request's language) and its receipt
+    /// note, before "Preserved state:". S6-L33: a held no_routable_candidate
+    /// that includes claude_pins_unverified names the pin failure and its
+    /// repair (`ClaudeCLI.pinsHoldText`).
+    public static func runSummaryLines(_ core: Snapshot) -> [String] {
+        var lines: [String] = []
+        if let partial = core.result?.partial { lines.append("[" + partial.coverage.label() + "]") }
+        if let result = core.result, !result.output.isEmpty { lines.append(result.output) }
+        lines.append("\n[OpenClaw task \(core.state.rawValue) · execution/quality/reference parity recorded separately]")
+        if let refusal = ownerRefusalText(core) {
+            lines.append(refusal)
+            lines.append(refusalReceiptNote(core))
+        } else if core.state == .held, let pins = ClaudeCLI.pinsHoldText(core.error) {
+            lines.append(pins)
+        }
+        if let error = core.error { lines.append("Preserved state: " + error) }
+        return lines
     }
     public struct Event: Codable, Equatable, Sendable {
         public var schema: Int
@@ -1968,9 +2019,11 @@ public enum RCCRuntimeContract {
                       (1...10_000).contains($0.count) && validExclusionModels($0) && validExclusionPools($0) }) else { throw Rejection.invalidObservation }
         }
         func validIntent(_ intent: RoutingIntentConstraint) -> Bool {
-            (intent.effort != nil || intent.modelFamily != nil) &&
+            (intent.effort != nil || intent.modelFamily != nil || intent.exactModel != nil) &&
                 (intent.effort.map({ RoutingIntentConstraint.efforts.contains($0) }) ?? true) &&
-                (intent.modelFamily.map({ $0.range(of: "^[a-z][a-z0-9]{1,31}$", options: .regularExpression) != nil }) ?? true)
+                (intent.modelFamily.map({ $0.range(of: "^[a-z][a-z0-9]{1,31}$", options: .regularExpression) != nil }) ?? true) &&
+                // S6-L27: an exact model is a bounded name and never comes with a family.
+                (intent.exactModel.map({ text($0, max: 256) && intent.modelFamily == nil }) ?? true)
         }
         if let v2 = value.routingIntentV2 {
             guard v2.valid, v2.state == "resolved", value.routingIntent == nil,
@@ -1980,10 +2033,30 @@ public enum RCCRuntimeContract {
         } else if request?.routingIntentPolicyVersion != nil { throw Rejection.invalidObservation }
         if let intent = value.routingIntent, !validIntent(intent) { throw Rejection.invalidObservation }
         if let intents = value.explicitRouteIntents {
-            // One entry per route of the explicit route test (at most 8).
-            guard (1...8).contains(intents.count), intents.allSatisfy({ $0.map(validIntent) ?? true }),
+            // One entry per route of the explicit route test (at most 8); a
+            // route's own words never carry an exact model (S6-L27 reads the
+            // whole request only).
+            guard (1...8).contains(intents.count), intents.allSatisfy({ $0.map { validIntent($0) && $0.exactModel == nil } ?? true }),
                   request.map({ $0.mode == .explicitRoutingTest && $0.hostContext?.explicitRoutes?.count == intents.count }) ?? true
             else { throw Rejection.invalidObservation }
+        }
+        // Lead decision S6-L20: one entry per offering provider pool (family
+        // or instance), each a set of that pool's own offered model names.
+        if let named = value.referenceModels {
+            var offered: [String: Set<String>] = [:]
+            for candidate in value.candidates where [.openAICodex, .anthropicShared].contains(candidate.quotaPool) {
+                offered[candidate.quotaPoolField.wire, default: []].insert(candidate.model)
+            }
+            guard !value.candidates.isEmpty, Set(named.keys) == Set(offered.keys), named.allSatisfy({ pool, names in
+                names.count <= 32 && Set(names).count == names.count && names.allSatisfy { offered[pool]?.contains($0) == true }
+            }) else { throw Rejection.invalidObservation }
+        }
+        // S6-L26: only in an explicit route test, offered models only.
+        if let excluded = value.familyWordExcludedModels {
+            let models = Set(value.candidates.map(\.model))
+            guard value.explicitRouteIntents != nil, !excluded.isEmpty, excluded.count <= 64, Set(excluded).count == excluded.count,
+                  excluded.allSatisfy({ text($0, max: 256) && models.contains($0) }),
+                  request.map({ $0.mode == .explicitRoutingTest }) ?? true else { throw Rejection.invalidObservation }
         }
         if let scores = value.quotaScores {
             let models = Set(value.candidates.map(\.model))
@@ -2749,7 +2822,7 @@ public enum RCCRuntimeContract {
     private static let exclusionShape = Shape.object(["provider", "reason", "count", "models", "pools"])
     private static let referenceSuccessionShape = Shape.object(["pool", "outgoing", "successor", "reason"])
     private static let routingIntentV2Shape = Shape.object(["version", "allowed_surfaces", "exact_model", "model_family", "effort", "require_native_ceiling", "quality_target", "state"])
-    private static let routingIntentShape = Shape.object(["effort", "model_family"])
+    private static let routingIntentShape = Shape.object(["effort", "model_family", "exact_model"])
     private static let collectionObligationShape = Shape.object(["id", "instruction", "request_utf8_start", "request_utf8_end", "source_paths", "source_sha256s", "contract_sha256", "verifier_sha256", "required_check_ids", "valid_until_ms"])
     private static let collectionShape = Shape.object(["schema", "kind", "manifest_sha256", "obligations"], ["obligations": .array(collectionObligationShape)])
     private static let taskContractShape = Shape.object(["coverage", "scope", "objective_sha256", "contract_sha256", "context_sha256", "source_sha256", "start_tree_sha256", "reference_policy_sha256", "valid_until_ms", "bindings_checked", "execution_isolation", "execution_isolation_sha256", "staged_writer_envelope_sha256", "staged_writer_base_sha256", "owner_collection"], ["owner_collection": collectionShape])
@@ -2758,7 +2831,7 @@ public enum RCCRuntimeContract {
     private static let capabilityRoutesShape = Shape.object(["schema", "policy", "table_sha256", "category", "choice", "marker", "pools", "broad", "references", "price_basis"], ["pools": .map(.array(.object(["model", "effort"]))), "broad": .map(.array(.object(["model", "effort"]))), "references": .map(.leaf), "price_basis": .object(["table", "active", "compiled"])])
     private static let routingLawPoolShape = Shape.object(["observed_at_ms", "valid_until_ms", "windows", "plan", "plan_source", "plan_label", "account_label", "ordinary_usage_allowed"], ["windows": .array(.object(["used_percent", "resets_at_ms", "window_minutes", "bucket", "applies_to", "scope_label", "share_of_weekly"]))])
     private static let routingLawShape = Shape.object(["schema", "policy", "table_sha256", "reader", "reading", "reference_request", "pools"], ["reading": .object(["task_type", "difficulty", "needs_tools", "domain", "intent", "skills"]), "pools": .map(routingLawPoolShape)])
-    private static let catalogShape = Shape.object(["schema", "task_id", "request_sha256", "candidates", "exclusions", "routing_intent", "routing_intent_v2", "model_tiers", "explicit_route_intents", "quota_scores", "native_reference_efforts", "owner_scope", "chat_lane_eligible", "request_class", "task_contract", "class_certificates", "class_provider_pins", "request_profile", "capability_routes", "routing_law", "reference_succession", "claude_session_account_id"], ["reference_succession": .array(referenceSuccessionShape), "routing_law": routingLawShape, "candidates": .array(candidateShape, maximum: 1024), "exclusions": .array(exclusionShape), "routing_intent": routingIntentShape, "routing_intent_v2": routingIntentV2Shape, "explicit_route_intents": .array(routingIntentShape), "task_contract": taskContractShape, "class_certificates": .map(classCertificateShape), "request_profile": requestProfileShape, "capability_routes": capabilityRoutesShape])
+    private static let catalogShape = Shape.object(["schema", "task_id", "request_sha256", "candidates", "exclusions", "routing_intent", "routing_intent_v2", "model_tiers", "explicit_route_intents", "quota_scores", "native_reference_efforts", "owner_scope", "chat_lane_eligible", "request_class", "task_contract", "class_certificates", "class_provider_pins", "request_profile", "capability_routes", "routing_law", "reference_succession", "claude_session_account_id", "reference_models", "family_word_excluded_models"], ["reference_models": .map(.array(.leaf, maximum: 32)), "family_word_excluded_models": .array(.leaf, maximum: 64), "reference_succession": .array(referenceSuccessionShape), "routing_law": routingLawShape, "candidates": .array(candidateShape, maximum: 1024), "exclusions": .array(exclusionShape), "routing_intent": routingIntentShape, "routing_intent_v2": routingIntentV2Shape, "explicit_route_intents": .array(routingIntentShape), "task_contract": taskContractShape, "class_certificates": .map(classCertificateShape), "request_profile": requestProfileShape, "capability_routes": capabilityRoutesShape])
     private static let nodeShape = Shape.object(["id", "instruction", "dependencies", "kind", "candidate_id", "scope", "owned_paths", "context_refs"])
     private static let planShape = Shape.object(["schema", "task_id", "request_sha256", "nodes", "final_node_id"], ["nodes": .array(nodeShape)])
     private static let handbackShape = Shape.object(["kind", "native_session_id", "protected_root", "source_head", "protected_source_sha256", "source_fingerprint", "request_sha256", "parent_attempt_id", "exit_code", "cancelled", "adoption"])

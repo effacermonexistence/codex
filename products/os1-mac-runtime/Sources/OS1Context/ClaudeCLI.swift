@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// Release 3c (LEAD-DECISION-3B decisions 13-16, IMPLEMENT-BRIEF-3C part B):
 /// the Claude CLI rows OS-1 may dispatch, the family-alias pins, the pinned
@@ -158,19 +159,47 @@ public enum ClaudeCLI {
         public var fallback: Bool { mode == .baseLookup }
         /// Pins are configured and no primary verified: Claude is not run.
         public var unavailable: Bool { mode == .unavailable }
+        /// Lead decision S6-L23: no result yet (a measurement was aborted, or
+        /// a wait outlasted the gate's limit): Claude is not run by this
+        /// caller, and nothing failed; the next caller measures again.
+        public var verificationPending: Bool {
+            self == ClaudeCLI.verificationInProgress || self == ClaudeCLI.verificationStillRunning
+        }
     }
 
     /// Lead decision S6-L14: pins are configured while a pins file exists.
     /// The path is checked without following a final link, so a dangling
     /// link counts, and an unreadable or oversized file counts too. While
     /// it holds, OS-1 never runs the base lookup.
+    /// Lead decision S6-L24 (release 6b fix round 2): only "no such file"
+    /// (ENOENT) and "a path component is not a folder" (ENOTDIR) mean no
+    /// pins file. Any other lstat error (an unsearchable folder, a link
+    /// loop) counts as configured: OS-1 fails closed, never runs the owner's
+    /// CLI, and `pinsCheckProblem` names the error.
     public static func pinsConfigured(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
-        (try? FileManager.default.attributesOfItem(atPath: pinsURL(home: home).path)) != nil
+        pinsLstatError(home: home).map { $0 != ENOENT && $0 != ENOTDIR } ?? true
+    }
+    /// The errno of lstat on the pins file, or nil when lstat succeeds.
+    static func pinsLstatError(home: URL) -> Int32? {
+        var value = stat()
+        return lstat(pinsURL(home: home).path, &value) == 0 ? nil : errno
+    }
+    /// S6-L24: why a pins file that may exist could not be checked (nil when
+    /// lstat succeeds or the file does not exist).
+    public static func pinsCheckProblem(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String? {
+        guard let code = pinsLstatError(home: home), code != ENOENT, code != ENOTDIR else { return nil }
+        return "claude pins: cli/claude/pins.json could not be checked (\(String(cString: strerror(code)))); " +
+            "counted as configured (Claude is not run; never the base lookup)"
     }
     /// S6-L14: a pins file exists but cannot be read within 16 KiB.
     public static let unreadablePins = Resolution(primary: nil, secondaries: [],
         diagnostics: ["claude pins: pins file unreadable or larger than 16 KiB (Claude is not run; never the base lookup)"],
         pinsConfigured: true)
+    /// S6-L24: `unreadablePins` with the lstat problem, when there is one.
+    public static func unreadablePins(problem: String?) -> Resolution {
+        guard let problem else { return unreadablePins }
+        return Resolution(primary: nil, secondaries: [], diagnostics: [problem] + unreadablePins.diagnostics, pinsConfigured: true)
+    }
 
     /// B2/B8: verify each pin (path inside the pins folder, sha256, signature,
     /// `--version`, in that order: fix F4). A failed secondary drops only that
@@ -241,9 +270,14 @@ public enum ClaudeCLI {
         case baseLookup
         /// A pins file without a verified primary: nothing runs; the reasons.
         case unavailable([String])
+        /// Lead decision S6-L23: the verification has no result yet (aborted,
+        /// or still running past the gate's wait): nothing runs, and the
+        /// inventory records no failure and no "ran nothing" entry.
+        case pending([String])
     }
     public static func inventoryPlan(_ resolution: Resolution) -> InventoryPlan {
         if let primary = resolution.primary { return .pinned(primary: primary, secondaries: resolution.secondaries) }
+        if resolution.verificationPending { return .pending(resolution.diagnostics) }
         return resolution.pinsConfigured ? .unavailable(resolution.diagnostics) : .baseLookup
     }
     /// What a usage, login, status or existence probe runs (B4, F5): the
@@ -271,6 +305,19 @@ public enum ClaudeCLI {
             return rowBinary.path
         }
         return current.pinsConfigured ? nil : baseLookup()
+    }
+    /// Lead decision S6-L37 (release 6b fix round 2): why `dispatchExecutable`
+    /// refused a row, for stderr: the row's binary (or none: a base-lookup
+    /// row) and the current verified primary and secondaries (or none), and
+    /// the pins' reason while Claude is not run.
+    public static func dispatchRefusalReason(rowBinary: Binary?, current: Resolution) -> String {
+        let row = rowBinary.map { "\($0.version) (\($0.primary ? "primary" : "secondary"))" } ?? "none (a base-lookup row)"
+        let primary = current.primary?.version ?? "none"
+        let secondaries = current.secondaries.isEmpty ? "none" : current.secondaries.map(\.version).joined(separator: ", ")
+        var text = "dispatch refused: the row's binary \(row) is not in the current verification (verified primary \(primary), " +
+            "secondaries \(secondaries))"
+        if current.unavailable { text += "; " + unavailableReason(current) }
+        return text
     }
     /// What one inventory ran, for `status.json` and `os1 doctor` (S6-L14:
     /// the binary that actually ran, beside the measured pins): each binary's
@@ -306,71 +353,196 @@ public enum ClaudeCLI {
     /// failed yet.
     public static let verificationInProgress = Resolution(primary: nil, secondaries: [],
         diagnostics: ["claude pins: verification in progress (Claude waits for it; never the base lookup)"], pinsConfigured: true)
+    /// Lead decision S6-L23: the resolution of a caller whose wait for
+    /// another caller's measurement outlasted the gate's limit. Nothing
+    /// failed: this caller does not run Claude, and the next build measures
+    /// or reuses again. Never worded as unverified pins.
+    public static let verificationStillRunning = Resolution(primary: nil, secondaries: [],
+        diagnostics: ["claude pins: verification still running; retried next build (Claude is not run by this request; never the base lookup)"],
+        pinsConfigured: true)
     /// The repair to show for a resolution: `pinRepair` while a pins file
-    /// exists whose primary is not verified (not while a measurement is in
-    /// progress: nothing failed yet); else nil.
+    /// exists whose primary is not verified (not while a verification has
+    /// no result yet: nothing failed); else nil.
+    /// Lead decision S6-L33 (M-1): also while the primary verifies and a
+    /// configured secondary did not (its "claude pin <version>: …" line):
+    /// the same repair, and Claude still runs on the primary.
     public static func repair(_ resolution: Resolution) -> String? {
-        resolution.unavailable && resolution != verificationInProgress ? pinRepair : nil
+        if resolution.unavailable { return resolution.verificationPending ? nil : pinRepair }
+        return resolution.primary != nil && resolution.diagnostics.contains(where: { $0.hasPrefix("claude pin ") }) ? pinRepair : nil
     }
+    /// S6-L23: why Claude is not run, in one sentence (stderr, refusals,
+    /// thrown errors): the pending wording while the verification has no
+    /// result yet, else the unverified pins and their first reasons.
+    public static let verificationPendingReason =
+        "Claude CLI pin verification still running; Claude is not run by this request (retried next build)"
+    public static func unavailableReason(_ resolution: Resolution) -> String {
+        if resolution.verificationPending { return verificationPendingReason }
+        return "Claude CLI pins not verified; Claude is not run (" + resolution.diagnostics.prefix(4).joined(separator: "; ") + ")"
+    }
+    /// Lead decision S6-L22 (release 6b fix round 2): what health, the
+    /// accounts panel and the legacy route reason show while a pins file
+    /// exists and the primary does not verify: the pin failure and its repair
+    /// (never "executable missing" or "Installation needed"); the pending
+    /// wording while the verification has no result yet. Nil when the
+    /// primary verified or no pins file exists.
+    public static func unavailableDetail(_ resolution: Resolution) -> String? {
+        guard resolution.pinsConfigured, resolution.primary == nil else { return nil }
+        if resolution.verificationPending {
+            return os1Tr("Claude CLI 고정본(pin) 검증이 아직 진행 중이라 이번 요청은 Claude를 실행하지 않음 · 다음 빌드에서 다시 확인",
+                         "Claude CLI pin verification is still running, so this request does not run Claude · retried next build")
+        }
+        // Health keeps at most 600 characters of a detail: the reasons are
+        // bounded and the repair is the short form (doctor prints the full one).
+        var reasons = resolution.diagnostics.prefix(3).joined(separator: "; ")
+        if reasons.count > 240 { reasons = String(reasons.prefix(239)) + "…" }
+        return os1Tr("Claude CLI 고정본(pins)이 검증되지 않아 어느 계정으로도 Claude를 실행하지 않음 (\(reasons)) · 복구: " + pinRepairShortKorean,
+                     "Claude CLI pins not verified, so no account runs Claude (\(reasons)) · repair: " + pinRepairShort)
+    }
+    /// Lead decision S6-L33 (release 6b fix round 2): what the App and the CLI
+    /// show for a `no_routable_candidate` hold that includes
+    /// `claude_pins_unverified`: the pin failure and its repair, with every
+    /// other exclusion (Codex's own, such as quota_zero) stated as it is.
+    /// Never "usage used up", never a sign-in. Nil for any other hold.
+    public static func pinsHoldText(_ error: String?) -> String? {
+        guard let error, error.hasPrefix("no_routable_candidate:") else { return nil }
+        let reasons = error.dropFirst("no_routable_candidate:".count).split(separator: ",").map(String.init)
+        guard reasons.contains("claude_pins_unverified") else { return nil }
+        let others = reasons.filter { $0 != "claude_pins_unverified" }
+        return os1Tr("지금 보낼 수 있는 모델이 없어요 · Claude CLI 고정본(pin)이 검증될 때까지 Claude를 실행하지 않음 · 복구: " +
+                        pinRepairShortKorean + (others.isEmpty ? "" : " · 다른 제외 사유: " + others.joined(separator: ", ")),
+                     "No model can take this now · Claude is not run until its pinned CLI verifies · repair: " +
+                        pinRepairShort + (others.isEmpty ? "" : " · other exclusions: " + others.joined(separator: ", ")))
+    }
+    /// S6-L22: `pinRepair` in short (health, the accounts panel and the
+    /// legacy route reason; `os1 doctor` prints the full repair).
+    public static let pinRepairShort = "OS-1 re-checks a failed pin after its backoff (1 min, doubling to 1 h); a changed, missing or " +
+        "unsigned copy, or an unreadable pins.json, stays failed until an operator re-pins with scripts/pin-claude-cli.mjs " +
+        "(os1 doctor has the details)."
+    public static let pinRepairShortKorean = "실패한 고정본은 백오프(1분, 두 배씩 최대 1시간) 뒤 OS-1이 다시 검증합니다. 바뀌었거나 없거나 " +
+        "서명이 맞지 않는 사본, 읽을 수 없는 pins.json은 운영자가 scripts/pin-claude-cli.mjs로 다시 고정할 때까지 실패로 남습니다(자세한 내용은 os1 doctor)."
+    /// `pinRepair` in Korean (same content).
+    public static let pinRepairKorean = "실패한 고정본은 백오프(1분, 두 배씩 최대 1시간) 뒤 OS-1이 스스로 다시 검증합니다. " +
+        "바뀌었거나 없거나 서명이 맞지 않는 고정본, 읽을 수 없는 pins.json은 운영자가 OS-1 저장소의 scripts/pin-claude-cli.mjs로 " +
+        "다시 고정할 때까지 실패로 남습니다(cli/claude/<버전>에 있는 다른 사본은 먼저 옮겨 두세요: 스크립트는 그것을 덮어쓰지 않습니다). " +
+        "OS-1을 다시 설치해도 고정본은 바뀌지 않으며, 앱에는 복구 명령이 없습니다."
 
     /// The status after a measurement: the measured mode, primary,
     /// secondaries and diagnostics, and S6-L17's `repair` while Claude is not
-    /// run. What the inventories ran (`inventory_ran`, their diagnostics) and
-    /// the lineup are kept from the stored file.
+    /// run. Each account's inventory record (`accounts`) and the two keys the
+    /// 6a build reads or writes (`inventory_diagnostics`, `inventory_checked_at`)
+    /// are kept from the stored file; the role-keyed records of the 6b
+    /// development builds (`inventory_ran`, `lineup`, `lineup_checked_at`) are dropped.
     public static func measuredStatus(_ resolution: Resolution, stored: [String: Any], at: String) -> [String: Any] {
         var status: [String: Any] = ["schema": 1, "checked_at": at, "mode": resolution.mode.rawValue,
                                      "primary": resolution.primary?.version ?? NSNull(),
                                      "secondaries": resolution.secondaries.map(\.version),
                                      "diagnostics": Array(resolution.diagnostics.prefix(16))]
         if let repair = repair(resolution) { status["repair"] = repair }
-        for key in ["inventory_diagnostics", "inventory_ran", "inventory_checked_at", "lineup", "lineup_checked_at"] {
+        for key in ["inventory_diagnostics", "inventory_checked_at", "accounts"] {
             if let kept = stored[key] { status[key] = kept }
         }
         return status
     }
-    /// The status after one inventory: what it actually ran (`inventoryRan`),
-    /// keyed by dispatch account (`active` for the active account's probe;
-    /// at most 8 kept), and its diagnostics. nil: nothing changed, so the
-    /// file is not rewritten.
-    public static func inventoryStatus(stored: [String: Any], account: String?, ran: [String], diagnostics: [String],
-                                       at: String) -> [String: Any]? {
-        let key = account ?? "active"
-        var entries = stored["inventory_ran"] as? [String: Any] ?? [:]
-        let lines = Array(diagnostics.prefix(16))
-        guard entries[key] as? [String] != ran || stored["inventory_diagnostics"] as? [String] != lines else { return nil }
-        entries[key] = ran
-        if entries.count > 8 { for extra in entries.keys.sorted().filter({ $0 != key }).prefix(entries.count - 8) { entries[extra] = nil } }
+    /// Lead decision S6-L25 (release 6b fix round 2): at most this many
+    /// accounts keep an inventory record (the least recently checked go first).
+    public static let maximumStatusAccounts = 8
+    /// S6-L25: the status after one inventory of one dispatch account (its
+    /// id, the active account's resolved: never a role such as "active"):
+    /// that account's own record under `accounts` (what the inventory
+    /// actually ran, `inventoryRan`; its diagnostics; its own check time),
+    /// its lineup report kept. Every other account's record is untouched.
+    /// The 6a build's keys keep their types: `inventory_diagnostics` (the
+    /// 6a doctor prints it) is every account's latest notes, deduplicated,
+    /// at most 16; `inventory_checked_at` is this inventory's time.
+    public static func inventoryStatus(stored: [String: Any], account: String, ran: [String], diagnostics: [String],
+                                       at: String) -> [String: Any] {
+        var accounts = storedAccounts(stored)
+        var entry = accounts[account] ?? [:]
+        entry["ran"] = ran
+        entry["diagnostics"] = Array(diagnostics.prefix(16))
+        entry["checked_at"] = at
+        accounts[account] = entry
+        return withAccounts(stored, accounts, keeping: account, inventoryAt: at)
+    }
+    /// S6-L25: the status after one inventory's lineup reports (S6-5), under
+    /// that account's own record (`lineup`: each binary version's report;
+    /// `lineup_checked_at`). Every other account's record is untouched.
+    public static func lineupStatus(stored: [String: Any], account: String, reports: [(String, LineupReport)],
+                                    at: String) -> [String: Any] {
+        var accounts = storedAccounts(stored)
+        var entry = accounts[account] ?? [:]
+        var lineup: [String: Any] = [:]
+        for (version, report) in reports { lineup[version] = report.json }
+        entry["lineup"] = lineup
+        entry["lineup_checked_at"] = at
+        accounts[account] = entry
+        return withAccounts(stored, accounts, keeping: account, inventoryAt: nil)
+    }
+    static func storedAccounts(_ stored: [String: Any]) -> [String: [String: Any]] {
+        (stored["accounts"] as? [String: Any] ?? [:]).compactMapValues { $0 as? [String: Any] }
+    }
+    static func withAccounts(_ stored: [String: Any], _ accounts: [String: [String: Any]], keeping: String,
+                             inventoryAt: String?) -> [String: Any] {
+        var accounts = accounts
+        // The least recently checked records go first; the account just written always stays.
+        func time(_ entry: [String: Any]) -> String {
+            max(entry["checked_at"] as? String ?? "", entry["lineup_checked_at"] as? String ?? "")
+        }
+        while accounts.count > maximumStatusAccounts,
+              let oldest = accounts.filter({ $0.key != keeping }).min(by: { (time($0.value), $0.key) < (time($1.value), $1.key) })?.key {
+            accounts[oldest] = nil
+        }
         var status = stored
-        status["inventory_ran"] = entries
-        status["inventory_diagnostics"] = lines
-        status["inventory_checked_at"] = at
+        for legacy in ["inventory_ran", "lineup", "lineup_checked_at"] { status[legacy] = nil }
+        status["accounts"] = accounts
+        var notes: [String] = []
+        for key in accounts.keys.sorted() {
+            for line in accounts[key]?["diagnostics"] as? [String] ?? [] where !notes.contains(line) { notes.append(line) }
+        }
+        status["inventory_diagnostics"] = Array(notes.prefix(16))
+        if let inventoryAt { status["inventory_checked_at"] = inventoryAt }
         return status
     }
-    /// What each recorded inventory ran, for `os1 doctor`: "active: 2.1.290
-    /// pinned primary + 2.1.325 pinned"; "ran nothing" for an inventory that
-    /// ran no binary. An account id is shortened to 8 characters.
-    public static func inventoryRanSummary(_ status: [String: Any]?) -> String? {
-        guard let entries = status?["inventory_ran"] as? [String: Any], !entries.isEmpty else { return nil }
-        return entries.keys.sorted().map { key in
-            let ran = entries[key] as? [String] ?? []
-            return String(key.prefix(8)) + ": " + (ran.isEmpty ? "ran nothing" : ran.joined(separator: " + "))
-        }.joined(separator: "; ")
+    /// S6-L25: each account's last inventory, for `os1 doctor`: its label
+    /// (when known) and id, its check time, what it ran ("ran nothing" for
+    /// an inventory that ran no binary), and its own notes. Sorted by id.
+    public static func inventoryAccountLines(_ status: [String: Any]?, labels: [String: String] = [:]) -> [String] {
+        guard let status else { return [] }
+        let accounts = storedAccounts(status)
+        return accounts.keys.sorted().map { key in
+            let entry = accounts[key] ?? [:]
+            let name = labels[key].map { "\($0) (\(key.prefix(8)))" } ?? String(key.prefix(8))
+            let when = (entry["checked_at"] as? String).map { " at \($0)" } ?? ""
+            let ran: String
+            if let lines = entry["ran"] as? [String] {
+                ran = lines.isEmpty ? "ran nothing" : "ran " + lines.joined(separator: " + ")
+            } else { ran = "no inventory recorded" }
+            let notes = entry["diagnostics"] as? [String] ?? []
+            return "account \(name)\(when): \(ran)" + (notes.isEmpty ? "" : " — notes: " + notes.joined(separator: "; "))
+        }
     }
-    /// The owner-facing summary line for `os1 doctor`: the measured pins
-    /// (or that the base lookup runs, without a pins file), what the last
-    /// inventories actually ran, every note, and S6-L17's repair while
-    /// Claude is not run.
-    public static func doctorLine(_ resolution: Resolution, status: [String: Any]?) -> String {
+    /// The owner-facing report for `os1 doctor`: the measured pins (or that
+    /// the base lookup runs, without a pins file), every note of the
+    /// measurement, S6-L17's repair while Claude is not run, and (S6-L25)
+    /// one line per account: what its last inventory actually ran, when,
+    /// and its own notes. S6-L23: a verification with no result yet is
+    /// reported as still running, never as unverified pins.
+    public static func doctorLine(_ resolution: Resolution, status: [String: Any]?, labels: [String: String] = [:]) -> String {
         guard resolution.pinsConfigured else { return "Claude CLI: base lookup (no pins file)" }
-        let inventory = status?["inventory_diagnostics"] as? [String] ?? []
-        let notes = (resolution.diagnostics + inventory).joined(separator: "; ")
-        let ran = inventoryRanSummary(status).map { " — last inventories ran: \($0)" } ?? ""
-        guard let primary = resolution.primary else {
-            return "Claude CLI: pins NOT verified — Claude is not run (never the base lookup)" + ran + (notes.isEmpty ? "" : " — \(notes)") +
+        let notes = resolution.diagnostics.joined(separator: "; ")
+        let head: String
+        if let primary = resolution.primary {
+            // S6-L33 (M-1): a failed secondary names its repair; Claude still runs.
+            head = "Claude CLI: pinned \(primary.version) (primary)" + resolution.secondaries.map { " + \($0.version)" }.joined() +
+                (notes.isEmpty ? "" : " — \(notes)") + (repair(resolution).map { " — repair: \($0)" } ?? "")
+        } else if resolution.verificationPending {
+            head = "Claude CLI: pin verification still running — Claude is not run by this check (retried next build)" +
+                (notes.isEmpty ? "" : " — \(notes)")
+        } else {
+            head = "Claude CLI: pins NOT verified — Claude is not run (never the base lookup)" + (notes.isEmpty ? "" : " — \(notes)") +
                 (repair(resolution).map { " — repair: \($0)" } ?? "")
         }
-        return "Claude CLI: pinned \(primary.version) (primary)" + resolution.secondaries.map { " + \($0.version)" }.joined() +
-            ran + (notes.isEmpty ? "" : " — \(notes)")
+        return ([head] + inventoryAccountLines(status, labels: labels).map { "  " + $0 }).joined(separator: "\n")
     }
 
     /// `[...]` (a context suffix such as `[1m]`) removed: the id compared with pins.
@@ -826,4 +998,73 @@ public final class ClaudeInventoryCache: @unchecked Sendable {
         while order.count > Self.maximumEntries { entries[order.removeFirst()] = nil }
     }
     public func clear() { lock.lock(); entries = [:]; order = []; lock.unlock() }
+}
+
+/// Lead decision S6-L25 (release 6b fix round 2): the read-modify-write of
+/// `cli/claude/status.json`, serialized. One lock per process (`shared`) plus
+/// flock on status.json itself, so parallel probes and concurrent os1
+/// processes never lose each other's records. Every write stays an atomic
+/// replace (a reader never sees a partial file), so the lock is taken on the
+/// file the path names and taken again if a writer replaced it meanwhile
+/// (lock, then check that the locked file is still the one at the path).
+/// A writer that keeps meeting a replaced file retries until `waitLimit`
+/// (a fixed number of attempts starved under constant contention).
+public final class ClaudeStatusFile: @unchecked Sendable {
+    public static let shared = ClaudeStatusFile()
+    /// The largest file read back (the 6a build reads at most 64 KiB; this
+    /// build's records stay well below it).
+    public static let readLimit = 262_144
+    private let lock = NSLock()
+    public let waitLimit: TimeInterval
+    public init(waitLimit: TimeInterval = 10) { self.waitLimit = waitLimit }
+
+    /// Reads the stored object (empty when missing or unreadable), applies
+    /// `transform` and writes its result (nil: nothing is written), all under
+    /// the process lock and the file lock. False when the file could not be
+    /// opened, locked or written.
+    @discardableResult
+    public func update(_ url: URL, _ transform: ([String: Any]) -> [String: Any]?) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let directory = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let deadline = Date().addingTimeInterval(waitLimit)
+        while Date() < deadline {
+            let fd = open(url.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { return false }
+            guard flock(fd, LOCK_EX) == 0 else { close(fd); return false }
+            var locked = stat(), named = stat()
+            guard fstat(fd, &locked) == 0, lstat(url.path, &named) == 0,
+                  locked.st_dev == named.st_dev, locked.st_ino == named.st_ino else {
+                // Another writer replaced the file while this one waited: lock the current file.
+                flock(fd, LOCK_UN); close(fd); continue
+            }
+            defer { flock(fd, LOCK_UN); close(fd) }
+            let stored = Self.read(fd).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+            guard let next = transform(stored) else { return true }
+            guard let data = try? JSONSerialization.data(withJSONObject: next, options: [.sortedKeys]) else { return false }
+            let temporary = directory.appendingPathComponent(".status-\(UUID().uuidString).json")
+            guard FileManager.default.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+                return false
+            }
+            guard rename(temporary.path, url.path) == 0 else { try? FileManager.default.removeItem(at: temporary); return false }
+            return true
+        }
+        return false
+    }
+    /// The stored object, read without locking (doctor, the 6a reader's way).
+    public func read(_ url: URL) -> [String: Any] {
+        guard let data = try? Data(contentsOf: url), data.count <= Self.readLimit else { return [:] }
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+    private static func read(_ fd: Int32) -> Data? {
+        var data = Data(), buffer = [UInt8](repeating: 0, count: 65_536)
+        guard lseek(fd, 0, SEEK_SET) == 0 else { return nil }
+        while true {
+            let count = Darwin.read(fd, &buffer, buffer.count)
+            if count < 0 { return nil }
+            if count == 0 { return data }
+            data.append(buffer, count: count)
+            if data.count > readLimit { return nil }
+        }
+    }
 }

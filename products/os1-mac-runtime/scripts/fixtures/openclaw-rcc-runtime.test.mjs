@@ -2356,6 +2356,31 @@ test('a failed native catalog probe before dispatch is retried, and bounded', as
   assert.equal(failingCalls, 4);
 });
 
+// Stage 6b fix round 2 (LEAD-DECISIONS-6 S6-L34): a pins refusal at a catalog refresh is not a transient probe
+// failure: it holds at once with its sentence (no rebuilds). A verification still running stays transient within
+// MAX_TRANSIENT_REFRESH_FAILURES and then holds with the "still running" sentence. Other refusal kinds keep today's.
+test('stage 6b S6-L34: refusals at refresh: pins hold at once with the sentence; still running retries then holds; others unchanged', async t => {
+  const dir = await fixture(t);
+  const cases = [
+    ['unverified', {kind: 'claude_pins_unverified', message: 'PIN SENTENCE'}, 2, 'catalog_failed', true],
+    ['verifying', {kind: 'claude_pins_verifying', message: 'STILL RUNNING SENTENCE'}, 4, 'catalog_failed', true],
+    ['exceeds', {kind: 'exceeds_bound', message: 'BOUND SENTENCE'}, 4, 'catalog_refresh_failed', false]];
+  for (const [label, refusal, expectedCalls, error, carried] of cases) {
+    const request = task(dir, `Explain one function (${label})`);
+    let calls = 0, executed = 0;
+    const runtime = await createRCCRuntime({stateDir: join(dir, label),
+      catalog: async value => { calls++; return calls > 1 ? {catalog_refusal: {schema: 1, ...refusal}} : catalog(value, routingCatalog()); },
+      plan: async () => plan(request, [graded('n', 'standard')]),
+      execute: async () => { executed++; throw Error('must not dispatch'); }});
+    t.after(async () => { await runtime.close(); });
+    await runtime.submit(request);
+    const held = await wait(runtime, request);
+    assert.equal(held.state, 'held', label); assert.equal(held.error, error, label);
+    if (carried) assert.deepEqual(held.refusal, refusal, label); else assert.equal(held.refusal, undefined, label);
+    assert.equal(executed, 0, label); assert.equal(calls, expectedCalls, label);
+  }
+});
+
 // ---- Review fixes (2026-10-13) ------------------------------------------
 const shortLived = (value, ms) => ({...value, availability_valid_until_ms: Date.now() + ms,
   quota_valid_until_ms: value.quota_valid_until_ms === null ? null : Date.now() + ms});

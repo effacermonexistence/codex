@@ -393,13 +393,20 @@ func runRelease3cClaudeCLIFixtures() throws {
         // login, status, usage and existence site; `requiredExecutable` throws the pins' reason instead of looking up.
         ("BackendAccountCommands.swift", #"provider == "claude" ? ClaudeCLIHost.primaryExecutable() : (try? findExecutable(provider))"#, 1),
         ("BackendAccountCommands.swift", #"let executable = try provider == "claude" ? ClaudeCLIHost.requiredExecutable() : findExecutable(provider)"#, 1),
-        ("Fleet.swift", "claudeExecutable: ClaudeCLIHost.primaryExecutable() != nil", 1),
-        ("ModelAvailability.swift", "guard let executable = ClaudeCLIHost.primaryExecutable() else { return (.executableMissing, nil) }", 1),
-        ("ModelAvailability.swift", "guard let executable = ClaudeCLIHost.primaryExecutable() else { return .missing }", 1),
+        // Release 6b fix round 2, lead decision S6-L29: Fleet's capability flag and the usage probes read the
+        // published resolution (`publishedExecutable`), never waiting in the pin gate.
+        ("Fleet.swift", "claudeExecutable: fleetClaudeExecutable())", 1),
+        ("Fleet.swift", "fleetClaudeExecutableMemory.answer(ClaudeCLIHost.publishedExecutable())", 1),
+        ("ModelAvailability.swift", "let executable = ClaudeCLIHost.publishedExecutable()", 1),
+        ("ModelAvailability.swift", "let executable = fetch ? ClaudeCLIHost.publishedExecutable() : .skip", 1),
+        ("ModelAvailability.swift", "guard case .executable(let executable) = published else { return (.executableMissing, nil) }", 1),
+        // S6-L22: the login probe names the pins' problem when they do not verify.
+        ("ModelAvailability.swift", "guard let executable = ClaudeCLIHost.primaryExecutable() else {\n            return ClaudeCLIHost.pinsProblem().map { .pinsUnverified($0) } ?? .missing", 1),
         ("main.swift", "guard let executable = ClaudeCLIHost.primaryExecutable(),", 1),
         ("main.swift", "let claude = try ClaudeCLIHost.requiredExecutable()", 2),
         ("main.swift", "guard ClaudeCLIHost.primaryExecutable() != nil else {\n            throw OS1Error.backendBlocked(.capabilityUnavailable)", 1),
-        ("main.swift", "guard ClaudeCLIHost.primaryExecutable() != nil else { throw OS1Error.message(ClaudeCLIHost.unavailableReason()) }", 1),
+        // S6-L21: doctor checks the one resolution it read (and reports instead of stopping while pins exist).
+        ("main.swift", "claudeExecutable: { ClaudeCLIHost.executable(for: $0) },", 1),
         // The two base-lookup sites, both through the one lookup that refuses while a pins file exists (S6-L14): a
         // base-lookup row dispatches on the lookup (F3; refused with pins), the no-pins inventory probes it.
         // S6-L17: checked against the resolution at dispatch (a cached row never runs once the primary stopped verifying).
@@ -420,10 +427,12 @@ func runRelease3cClaudeCLIFixtures() throws {
         ("main.swift", #"[[ "${3:-}" == pinned ]] && export DISABLE_AUTOUPDATER=1"#, 1),
         // Fix H1/G9/H2 (REVIEW-FIX2 S1): the host's two processes (codesign with the built arguments, a version run
         // with the built environment), both version runs going through it, and the path-problem wiring.
-        ("ClaudeCLIHost.swift", #"commandOutput("/usr/bin/codesign", ClaudePinVerifier.signatureArguments(path: path), timeout: 60)"#, 1),
-        ("ClaudeCLIHost.swift", "(try? commandOutput(executable, arguments, timeout: 20, environmentOverrides: environment)).map { ($0.0, $0.1) }", 1),
+        // S6-L23: both report a run stopped by its timeout, a cancel or a signal (`aborted`).
+        ("ClaudeCLIHost.swift", #"commandOutput("/usr/bin/codesign", ClaudePinVerifier.signatureArguments(path: path), timeout: 60,"#, 1),
+        ("ClaudeCLIHost.swift", "(try? commandOutput(executable, arguments, timeout: 20, environmentOverrides: environment,\n                                aborted: { aborted = $0 })).map { ($0.0, $0.1) }", 1),
         ("ClaudeCLIHost.swift", "commandOutput(", 2),
-        ("ClaudeCLIHost.swift", "version: { versionRun($0, pinsDirectory: directory) },", 1),
+        ("ClaudeCLIHost.swift", "versionReport: { versionCheck($0, pinsDirectory: directory) },", 1),
+        ("ClaudeCLIHost.swift", "guard case .done(let version) = versionCheck(path, pinsDirectory: pinsDirectory) else { return nil }", 1),
         ("ClaudeCLIHost.swift", "run: { versionRun(real, pinsDirectory: directory.path) })", 1),
         ("ClaudeCLIHost.swift", "pathProblem: { ClaudePinVerifier.pathProblem($0, directory: directory) })", 1),
         // Fix G5 (REVIEW-FIX2 S1): the early row and the dispatched (re-read) row ask the lookup; the session records it.
@@ -431,15 +440,18 @@ func runRelease3cClaudeCLIFixtures() throws {
         ("main.swift", "lookupVersion: lookup.binary(forRow: nativeModel.binary)?.version)) else {", 1),
         ("main.swift", "ClaudeCLIHost.recordSession(activeSessionID, binary: nativeModel.binary ?? lookup.binary(forRow: nil))", 1),
     ]
+    // S6-L21/S6-L29: the published and held-resolution lookups are existence sites too; each one is named.
+    let siteTokens = ["ClaudeCLIHost.primaryExecutable()", "ClaudeCLIHost.launchEnvironment(", "ClaudeCLIHost.publishedExecutable()",
+                      "ClaudeCLIHost.executable(for:"]
     var siteTotals: [String: Int] = [:]
     for site in launchSites {
         let found = try hostSource(site.file).components(separatedBy: site.text).count - 1
         try check(found == site.count, "F5/F6: \(site.file) has \(found) of \(site.count) × \(site.text)")
-        for token in ["ClaudeCLIHost.primaryExecutable()", "ClaudeCLIHost.launchEnvironment("] where site.text.contains(token) {
+        for token in siteTokens where site.text.contains(token) {
             siteTotals[token, default: 0] += site.count
         }
     }
-    for token in ["ClaudeCLIHost.primaryExecutable()", "ClaudeCLIHost.launchEnvironment("] {
+    for token in siteTokens {
         let all = try ["BackendAccountCommands.swift", "Fleet.swift", "ModelAvailability.swift", "main.swift"]
             .map { try hostSource($0).components(separatedBy: token).count - 1 }.reduce(0, +)
         try check(all == siteTotals[token], "F5/F6: every \(token) site is named (\(all) found, \(siteTotals[token] ?? 0) named)")

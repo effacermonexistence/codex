@@ -48,6 +48,14 @@ public enum ClaudePinVerifier {
     /// Retry backoff after the n-th consecutive failure of the same file: 60 s doubling, at most 1 h.
     public static func retryDelay(failures: Int) -> TimeInterval { min(3_600, 60 * pow(2, Double(max(0, min(failures, 16) - 1)))) }
 
+    /// Lead decision S6-L23 (release 6b fix round 2): what one `codesign` or
+    /// `--version` run answered, or that it was aborted: cancelled, killed
+    /// or timed out. An aborted run is not a verification result.
+    public enum Run<Value: Equatable>: Equatable {
+        case done(Value)
+        case aborted
+    }
+
     /// What measuring reads and runs (fix F4 order, all injected).
     public struct IO {
         /// The file's own (device, inode, size, mtime, ctime) stamp; nil unless a regular file.
@@ -56,16 +64,26 @@ public enum ClaudePinVerifier {
         public var pathAllowed: (String) -> Bool
         public var sha256: (String) -> String?
         /// The anchored code requirement (`codesign --verify -R`); never runs the file.
-        public var signatureVerified: (String) -> Bool
+        /// S6-L23: `.aborted` when the check was cancelled, killed or timed out.
+        public var signature: (String) -> Run<Bool>
         /// Runs the file's `--version`: asked only after its hash and signature verified.
-        public var version: (String) -> String?
+        /// S6-L23: `.aborted` when the run was cancelled, killed or timed out.
+        public var versionReport: (String) -> Run<String?>
         /// Fix H2: why a refused path is refused (`pathProblem`); nil = outside the folder.
         public var pathProblem: (String) -> String?
+        /// Runs that always finish (fixtures; a run's own negative answer is a result).
         public init(stamp: @escaping (String) -> String?, pathAllowed: @escaping (String) -> Bool,
                     sha256: @escaping (String) -> String?, signatureVerified: @escaping (String) -> Bool,
                     version: @escaping (String) -> String?, pathProblem: @escaping (String) -> String? = { _ in nil }) {
+            self.init(stamp: stamp, pathAllowed: pathAllowed, sha256: sha256, signature: { .done(signatureVerified($0)) },
+                      versionReport: { .done(version($0)) }, pathProblem: pathProblem)
+        }
+        /// S6-L23: runs that report an abort separately from a negative answer.
+        public init(stamp: @escaping (String) -> String?, pathAllowed: @escaping (String) -> Bool,
+                    sha256: @escaping (String) -> String?, signature: @escaping (String) -> Run<Bool>,
+                    versionReport: @escaping (String) -> Run<String?>, pathProblem: @escaping (String) -> String? = { _ in nil }) {
             self.stamp = stamp; self.pathAllowed = pathAllowed; self.sha256 = sha256
-            self.signatureVerified = signatureVerified; self.version = version; self.pathProblem = pathProblem
+            self.signature = signature; self.versionReport = versionReport; self.pathProblem = pathProblem
         }
     }
 
@@ -97,9 +115,9 @@ public enum ClaudePinVerifier {
         return same ? .reuse : .wait
     }
     /// The resolution written to `status.json` while a measurement does real
-    /// work (G11), and the one a caller gets if its wait outlasts
-    /// `Gate.waitLimit`: pins configured, no primary, so Claude is not run by
-    /// that caller (S6-L14: never the base lookup).
+    /// work (G11), and (lead decision S6-L23) the one the measuring caller
+    /// gets when its measurement was aborted: pins configured, no primary, so
+    /// Claude is not run by that caller (S6-L14: never the base lookup).
     /// (Defined in `ClaudeCLI` since S6-L17, which reads it without this type.)
     public static let inProgress = ClaudeCLI.verificationInProgress
 
@@ -123,6 +141,10 @@ public enum ClaudePinVerifier {
 
         /// `read` re-reads the pins file and re-stats every pinned file at
         /// each decision (also after a wait); `measure` verifies what it read.
+        /// Lead decision S6-L23: a measurement that was aborted (it returns
+        /// `inProgress`) is not published: only its caller gets "verification
+        /// in progress", and the next caller measures again. A wait that
+        /// outlasts `waitLimit` gets `ClaudeCLI.verificationStillRunning`.
         public func resolution<Context>(read: () -> (stamp: String, context: Context), now: () -> Date,
                                         measure: (Context) -> Measured) -> ClaudeCLI.Resolution {
             let deadline = Date().addingTimeInterval(waitLimit)
@@ -138,28 +160,54 @@ public enum ClaudePinVerifier {
                     measuring = true; condition.unlock()
                     let result = measure(current.context)
                     condition.lock()
-                    published = (current.stamp, result.resolution, result.validUntil); measuring = false
+                    if result.resolution != ClaudePinVerifier.inProgress {
+                        published = (current.stamp, result.resolution, result.validUntil)
+                    }
+                    measuring = false
                     condition.broadcast(); condition.unlock()
                     return result.resolution
                 case .wait:
                     while measuring, condition.wait(until: deadline) {}
                     let outlasted = measuring
                     condition.unlock()
-                    if outlasted { return ClaudePinVerifier.inProgress }
+                    if outlasted { return ClaudeCLI.verificationStillRunning }
                 }
             }
+        }
+        /// Lead decision S6-L23: every decision, also the one after a wait,
+        /// uses `clock`'s current time, and `measure` gets the time at which
+        /// the measurement starts (never the time the caller entered).
+        public func resolution<Context>(read: () -> (stamp: String, context: Context), clock: () -> Date,
+                                        measure: (Context, Date) -> Measured) -> ClaudeCLI.Resolution {
+            resolution(read: read, now: clock, measure: { measure($0, clock()) })
+        }
+        /// Lead decision S6-L29: the published measurement of the current
+        /// files, read without waiting and without measuring. Nil while a
+        /// measurement is in progress, when none is published, when the
+        /// published one is of other files, or when a pin's retry time has
+        /// passed (a caller that may wait would then measure again).
+        public func published<Context>(read: () -> (stamp: String, context: Context), now: Date) -> ClaudeCLI.Resolution? {
+            let current = read()
+            condition.lock(); defer { condition.unlock() }
+            guard !measuring, let published, published.stamp == current.stamp,
+                  published.validUntil.map({ now < $0 }) ?? true else { return nil }
+            return published.resolution
         }
     }
 
     // MARK: F3 / F4 / G3 — one measurement
 
     public struct Measurement: Equatable {
+        /// Lead decision S6-L23: `inProgress` when a run was aborted (the
+        /// measurement is then not a result and is not published).
         public let resolution: ClaudeCLI.Resolution
         public let state: State
         /// Fix G11: the earliest retry time of a pin in its backoff (failed now
         /// or skipped); the measurement is not reused after it. Nil: reused
         /// until the stamp changes.
         public let validUntil: Date?
+        /// S6-L23: a `codesign` or `--version` run was cancelled, killed or timed out.
+        public var aborted: Bool { resolution == ClaudePinVerifier.inProgress }
     }
 
     /// Whether `pin` is still in its own retry backoff (same file, retry time ahead).
@@ -192,6 +240,7 @@ public enum ClaudePinVerifier {
                                state: State(), validUntil: nil)
         }
         var outcomes: [ClaudeCLI.PinOutcome] = []
+        var aborted = false
         for pin in pins {
             let current = io.stamp(pin.path)
             if let failure = backoff(pin, state: state, stamp: current, now: now) {
@@ -200,12 +249,28 @@ public enum ClaudePinVerifier {
             }
             // A verified entry of the same file stands for its hash, signature and version (no re-measure).
             let entry = reusable(pin, state: state, stamp: current)
+            // Lead decision S6-L23: a run that was cancelled, killed or timed out is not a result.
+            var pinAborted = false
             var measurer = ClaudeCLI.Measurer(pathAllowed: io.pathAllowed,
                 sha256: { entry?.sha256 ?? io.sha256($0) },
-                signatureVerified: { entry != nil || io.signatureVerified($0) },
-                version: { entry?.version ?? io.version($0) })
+                signatureVerified: { path in
+                    if entry != nil { return true }
+                    switch io.signature(path) {
+                    case .done(let verified): return verified
+                    case .aborted: pinAborted = true; return false
+                    }
+                },
+                version: { path in
+                    if let version = entry?.version { return version }
+                    switch io.versionReport(path) {
+                    case .done(let version): return version
+                    case .aborted: pinAborted = true; return nil
+                    }
+                })
             measurer.pathProblem = io.pathProblem
             let outcome = ClaudeCLI.check(pin, measure: measurer)
+            // S6-L23: record nothing for an aborted pin: no failure, no backoff, its verified entry kept.
+            if pinAborted { aborted = true; outcomes.append(.skipped("verification aborted")); continue }
             outcomes.append(outcome)
             let key = current ?? "missing"
             switch outcome {
@@ -224,6 +289,9 @@ public enum ClaudePinVerifier {
         for path in Set(state.verified.keys).union(state.failed.keys) where !pins.contains(where: { $0.path == path }) {
             state.verified[path] = nil; state.failed[path] = nil
         }
+        // S6-L23: an aborted measurement is not a verification result: its caller gets "verification in
+        // progress" and nothing publishes it; the other pins' own results (verified or failed) are kept.
+        if aborted { return Measurement(resolution: inProgress, state: state, validUntil: nil) }
         let waiting = zip(pins, outcomes).compactMap { pin, outcome -> Date? in
             if case .verified = outcome { return nil }
             return state.failed[pin.path]?.retryAt

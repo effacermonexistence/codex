@@ -7012,6 +7012,10 @@ private func rccCoreBoundaryHeadline(_ core: RCCRuntimeContract.Snapshot) -> Str
         return os1Tr("일반 ChatGPT 경로 연결 불가 · 원래 요청과 작업 분기는 보존됨",
                      "Ordinary ChatGPT route unavailable · original request and task branches preserved")
     }
+    // Lead decision S6-L33: a hold that includes claude_pins_unverified names
+    // the pin failure and its repair (never "usage used up" or a sign-in);
+    // every other exclusion is stated as it is.
+    if core.state == .held, let pins = ClaudeCLI.pinsHoldText(core.error) { return pins }
     // 2026-11-07: every provider pool excluded with quota_zero (Claude's week
     // and Codex's week both used up) is Core's explained empty-catalog hold.
     // Say so in the owner's words instead of the raw code.

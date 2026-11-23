@@ -1663,6 +1663,23 @@ enum RCCOperationalQuality {
             }
             catalog.nativeReferenceEfforts = filtered
         }
+        // Release 6b fix round 2 (S6-L20, S6-L26): the stated reference names
+        // and the family-word exclusions close over the surviving rows too: a
+        // pool that lost every row is not named, a name that lost its rows drops.
+        if let named = catalog.referenceModels {
+            var kept: [String: [String]] = [:]
+            for candidate in catalog.candidates where [.openAICodex, .anthropicShared].contains(candidate.quotaPool) {
+                let pool = candidate.quotaPoolField.wire
+                guard kept[pool] == nil else { continue }
+                let represented = Set(catalog.candidates.filter { $0.quotaPoolField.wire == pool }.map(\.model))
+                kept[pool] = (named[pool] ?? []).filter { represented.contains($0) }
+            }
+            catalog.referenceModels = kept.isEmpty ? nil : kept
+        }
+        if let excluded = catalog.familyWordExcludedModels {
+            let survivors = excluded.filter { models.contains($0) }
+            catalog.familyWordExcludedModels = survivors.isEmpty ? nil : survivors
+        }
         try C.validate(catalog, request: request)
         return try C.encode(catalog)
     }

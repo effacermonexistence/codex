@@ -284,6 +284,41 @@ test('S5-D7: four ranked candidates: the first three refused before execution, t
   }
 });
 
+// Stage 6b fix round 2 (LEAD-DECISIONS-6 S6-L30, REVIEW-6B N1): a model refusal (S6-10, native_model_unavailable)
+// follows the quota refusal on the paths only the quota fixtures covered.
+const modelRefused = (ticket, extra = {}) => refused(ticket, {error: 'native_model_unavailable', ...extra});
+test('S6-L30: quota and model refusals alternating on one node stop at four candidates (and the fourth may run)', async t => {
+  for (const write of [false, true]) {
+    const scope = write ? 'workspace_write' : 'read_only';
+    const four = () => [row(A, {scope}), row(B, {scope}), row(CODEX, {codex: true, scope}), row(A, {scope, model: 'claude-opus-5-5'})];
+    const alternate = (ticket, n) => n % 2 === 1 ? refused(ticket) : modelRefused(ticket);
+    {
+      const h = await harness(t);
+      let refusedIDs = [];
+      const value = await h.submit({write, tiers: FOUR_TIERS, rows: () => four().filter(r => !refusedIDs.includes(r.id)), execute: (ticket, n) => {
+        if (n <= 3) { refusedIDs.push(ticket.candidate_id); return alternate(ticket, n); }
+        return written(ticket);
+      }});
+      const done = await h.wait(value);
+      assert.equal(done.state, 'returned_unverified', `${scope}: ${done.error}`);
+      assert.equal(h.mine(value).length, 4, scope);
+      assert.equal(h.snapshot(value).children[0].re_resolutions, 3);
+    }
+    {
+      const h = await harness(t);
+      let refusedIDs = [];
+      const value = await h.submit({write, tiers: FOUR_TIERS, rows: () => four().filter(r => !refusedIDs.includes(r.id)),
+        execute: (ticket, n) => { refusedIDs.push(ticket.candidate_id); return alternate(ticket, n); }});
+      const done = await h.wait(value);
+      assert.equal(done.state, 'failed', scope);
+      assert.equal(done.error, 'verified_not_dispatched_re_resolution_exhausted', scope);
+      assert.equal(h.mine(value).length, 4, `${scope}: never a fifth`);
+      const history = h.snapshot(value).children[0].attempt_history.map(entry => entry.error);
+      assert.ok(history.includes('native_model_unavailable') && history.some(error => error !== 'native_model_unavailable'), scope);
+    }
+  }
+});
+
 test('X19: with one attempt, a host-resolved node still reaches its fourth candidate; a planner-chosen node gets one free attempt', async t => {
   const four = () => [row(A), row(B), row(CODEX, {codex: true}), row(A, {model: 'claude-opus-5-5'})];
   {
@@ -435,6 +470,19 @@ test('G1: a quality correction refused before execution, or not dispatchable, is
     assert.equal(kept.output, null); assert.equal(kept.quality_disclosure ?? null, null);
     assert.equal(older.done.state, 'held'); assert.equal(older.done.error, 'quality_correction_not_dispatched');
     assert.equal(older.done.result ?? null, null, 'nothing bare is delivered');
+  }
+});
+
+test('S6-L30: a model-refused correction is held after exactly one corrective dispatch; its write refusal after the earlier attempt is not attested', async t => {
+  for (const hostAuto of [false, true]) {
+    const run = await qualityRun(t, {hostAuto, correctionRecord: ticket => modelRefused(ticket)});
+    const where = hostAuto ? 'hostAutoPlan' : 'planner';
+    assert.equal(run.tickets.length, 2, where);
+    assert.ok(run.tickets[1].quality_continuation, `${where}: the second ticket is the correction`);
+    assert.deepEqual(run.tickets[1].selected_config, run.tickets[0].selected_config, `${where}: the same row`);
+    assert.equal(run.snapshot.children[0].state, 'effects_uncertain', where);
+    assert.equal(run.done.error, 'write_refusal_after_earlier_attempt', `${where}: never attested after an earlier dispatched attempt`);
+    assert.equal(run.events.some(event => ['candidate_re_resolved', 'safe_subset_replanned'].includes(event.kind)), false, where);
   }
 });
 

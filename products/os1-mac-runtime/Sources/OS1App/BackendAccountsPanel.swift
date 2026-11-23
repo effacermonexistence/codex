@@ -277,6 +277,13 @@ struct BackendAccountsPanel: View {
                     Text(os1Tr("API/외부 제공사 인증 · 해당 제공사의 청구 설정 사용", "API/external-provider authentication · provider billing applies"))
                         .foregroundStyle(Color.orange)
                 }
+                // Lead decision S6-L22: why the status is unconfirmed (for
+                // Claude with unverified pins: the pin failure and its repair).
+                if state == .unverified, let detail = connection?.detail, !detail.isEmpty {
+                    Text(detail).foregroundStyle(Color.orange).fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("os1.setup.\(provider).detail")
+                }
             }.font(.system(size: 11)).foregroundStyle(state == .signedIn ? BackendAccountsStyle.tint(provider) : muted)
             Spacer()
             if model.busy == provider {

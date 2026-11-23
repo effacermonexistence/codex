@@ -85,6 +85,20 @@ test('stage 6b S6-L17: a request only Claude could serve while the pins do not v
   assert.deepEqual(hostCatalogRefusal(refusal('claude_pins_unverified', 'x')), {kind: 'claude_pins_unverified', message: 'x'});
 });
 
+// Release 6b fix round 2 (LEAD-DECISIONS-6 S6-L27): an exact model the owner named that the task's provider scope
+// cannot run (a Codex id on the Claude tile) is an explained hold naming it, never a silent substitute.
+test('stage 6b S6-L27: an exact model outside the task\'s provider scope is held/catalog_failed with a sentence naming it', async t => {
+  const dir = await fixture(t);
+  const message = 'gpt-5.6-sol은(는) 이 작업의 제공자(Claude)에서 실행할 수 없는 모델이라 아무 모델도 실행하지 않았어. ' +
+    '그 모델로 실행하려면 그 제공자를 고르거나 Auto로 다시 보내 줘.';
+  const {done, calls} = await run(t, dir, task(dir, 'gpt-5.6-sol로 돌려줘'), refusal('explicit_constraint_unavailable', message));
+  assert.equal(done.state, 'held');
+  assert.equal(done.error, 'catalog_failed');
+  assert.deepEqual(done.refusal, {kind: 'explicit_constraint_unavailable', message});
+  assert.deepEqual(done.children, []);
+  assert.deepEqual([calls.catalog, calls.plan, calls.execute], [1, 0, 0]);
+});
+
 test('part D: a catalog failure with no refusal stays the plain catalog_failed hold (no refusal field)', async t => {
   const dir = await fixture(t);
   const {done} = await run(t, dir, task(dir, 'What does the interval rule mean?'), Error('native_operation_failed'));

@@ -34,13 +34,16 @@ public enum RCCRoutingIntentIngress {
     /// (no task id) now reads the owner's words as a new App task does, through
     /// `versionForNewSubmission` and its exclusions. A run with a task id is an
     /// App run or a replay and keeps the marker it was created with (a persisted
-    /// legacy nil is never upgraded); read-only readbacks, agent and fan-out
-    /// children and direct corrections keep the legacy path.
+    /// legacy nil is never upgraded); read-only readbacks and agent and
+    /// fan-out children keep the legacy path. Lead decision S6-L27 (release
+    /// 6b fix round 2, REVIEW-6B M1): a correction phrasing ("그게 아니라",
+    /// "actually,") is stamped too: with no task id there is no running task
+    /// it could amend, so it is a new task.
     public static func versionForDirectRun(existing: String?, taskID: String?, requireReadOnly: Bool, agentChild: Bool,
                                            fanoutChild: Bool, provider: String, request: String,
                                            hostEnabled: Bool = enableRoutingIntentV2) -> String? {
         guard existing == nil else { return existing }
-        guard taskID == nil, !requireReadOnly, !agentChild, !fanoutChild, !ExecutionSteering.isDirectCorrection(request) else { return nil }
+        guard taskID == nil, !requireReadOnly, !agentChild, !fanoutChild else { return nil }
         return versionForNewSubmission(provider: provider, request: request, hostEnabled: hostEnabled)
     }
 

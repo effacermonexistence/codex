@@ -19,15 +19,32 @@ import OS1Context
 /// The S6-L16 table gates and the S6-L19 (b) entry points are checked by the
 /// routing-law Node tests and the runtime wiring test.
 func runStage6bFixRound1Fixtures() throws {
-    var checks = 0
+    var checks = 0, failed = 0, group = ""
+    // Release 6b fix round 2 (S6-L40, FX1-R1): with OS1_FIXTURE_COLLECT_FAILURES=1 a mutation run lists every
+    // failing check, per group, instead of stopping at the first (the run still fails at its end).
+    let collect = ProcessInfo.processInfo.environment["OS1_FIXTURE_COLLECT_FAILURES"] == "1"
     func check(_ pass: Bool, _ label: String) throws {
-        guard pass else { throw NSError(domain: "Stage6bFixRound1Fixture", code: 1, userInfo: [NSLocalizedDescriptionKey: label]) }
+        guard pass else {
+            guard collect else { throw NSError(domain: "Stage6bFixRound1Fixture", code: 1, userInfo: [NSLocalizedDescriptionKey: label]) }
+            failed += 1; FileHandle.standardError.write(Data("FAILED CHECK [\(group)] \(label)\n".utf8)); return
+        }
         checks += 1
     }
-    try runPinsUnverifiedCatalogFixtures(check: check)
-    try runPinRepairFixtures(check: check)
-    try runSecondaryNeverTakesOverFixtures(check: check)
-    try runFixRound1HostSourceFixtures(check: check)
+    let groups: [(String, ((Bool, String) throws -> Void) throws -> Void)] = [
+        ("S6-L17 conditions 1-2: catalog", runPinsUnverifiedCatalogFixtures),
+        ("S6-L17 condition 3: repair", runPinRepairFixtures),
+        ("S6-L17 condition 4: secondary", runSecondaryNeverTakesOverFixtures),
+        ("fix round 1 host sources", runFixRound1HostSourceFixtures),
+    ]
+    for (name, body) in groups {
+        group = name
+        let before = checks + failed
+        do { try body(check) } catch let error where collect {
+            failed += 1; FileHandle.standardError.write(Data("FAILED GROUP [\(name)] stopped: \(error)\n".utf8))
+        }
+        if collect { FileHandle.standardError.write(Data("GROUP [\(name)] \(checks + failed - before) checks\n".utf8)) }
+    }
+    if failed > 0 { throw NSError(domain: "Stage6bFixRound1Fixture", code: 1, userInfo: [NSLocalizedDescriptionKey: "\(failed) checks failed"]) }
     print("Stage 6b fix round 1 (S6-L17): \(checks) checks OK")
 }
 
@@ -63,7 +80,8 @@ private func pinsInput(_ request: String, preference: String = "auto", plan: C.C
     value.codexModels = [.init(slug: "gpt-6-sol", supportedEfforts: ["low", "medium", "high", "xhigh"], priority: 0),
                          .init(slug: "gpt-5.6-luna", supportedEfforts: ["low", "medium", "high"], priority: 1)]
     value.claudeModels = []
-    value.auth = ["codex": .subscription, "claude": .subscription]
+    // Lead decision S6-L33: the host leaves Claude's sign-in unobserved (nil) while the pins do not verify.
+    value.auth = unverified ? ["codex": .subscription] : ["codex": .subscription, "claude": .subscription]
     value.accountIDs = ["codex": "acct-codex", "claude": "acct-claude"]
     if unverified { value.claudePinsUnverified = pinReason }
     if v2 { value.routingIntentPolicyVersion = C.RoutingIntentV2.version; value.enableRoutingIntentV2 = true }
@@ -80,7 +98,8 @@ private func runPinsUnverifiedCatalogFixtures(check: (Bool, String) throws -> Vo
     for (request, v2) in [("Fix the login bug in Sources/App.swift", false), ("이 문단을 더 짧게 다듬어 줘", true)] {
         let output = try B.build(pinsInput(request, v2: v2))
         try check(!output.candidates.isEmpty && providers(output) == ["codex"] &&
-                  output.exclusions.contains { $0.provider == "claude" && $0.reason == "model_unavailable" },
+                  output.exclusions.contains { $0.provider == "claude" && $0.reason == "claude_pins_unverified" } &&
+                  !output.exclusions.contains { $0.provider == "claude" && ["signed_out", "model_unavailable"].contains($0.reason) },
                   "S6-L17 (1): Auto with unverified pins routes to Codex only (\(request)): \(providers(output))")
     }
     // A request naming a Codex model is unaffected.
@@ -107,10 +126,18 @@ private func runPinsUnverifiedCatalogFixtures(check: (Bool, String) throws -> Vo
     var deferred = pinsInput("claude-opus-5-5로 이 문단 다듬어 줘", v2: true)
     deferred.providerProbesDeferred = true
     try check(!refused(deferred), "S6-L17 (2): a deferred-probe build is never refused (the full catalog decides)")
-    // An explicit route test is never refused whole: each route holds on its own.
-    var explicit = pinsInput("Claude로 1+1 답해줘")
-    explicit.explicitRouteSurfaces = ["claude"]
-    try check(!refused(explicit), "S6-L17 (2): an explicit route test is not refused whole")
+    // An explicit route test is never refused whole: each route holds on its own. Lead decision S6-L36: Codex
+    // hidden, or at 0 %, so that only the explicitRouteSurfaces guard prevents the refusal; build returns normally.
+    for (label, variant) in [("Codex hidden", pinsInput("Claude로 1+1 답해줘", showCodex: false)),
+                             ("Codex at 0 %", pinsInput("Claude로 1+1 답해줘", plan: .init(codex: 0, claude: 100)))] {
+        var explicit = variant
+        explicit.explicitRouteSurfaces = ["claude"]
+        let output = try B.build(explicit)
+        try check(output.candidates.isEmpty &&
+                  output.exclusions.contains { $0.provider == "claude" && $0.reason == "claude_pins_unverified" } &&
+                  output.exclusions.contains { $0.provider == "codex" && ["codex_hidden", "capacity_zero"].contains($0.reason) },
+                  "S6-L17 (2) / S6-L36: an explicit route test is not refused whole (\(label)): each route holds on its own")
+    }
 
     // The sentence names the pin failure in the request's language; never a generic error.
     // The request's own language (a response language pinned in the owner's settings is not read here).
@@ -158,16 +185,19 @@ private func runPinRepairFixtures(check: (Bool, String) throws -> Void) throws {
               ClaudeCLI.pinRepair.contains("the app has no repair command") &&
               [1, 2, 7].map(ClaudePinVerifier.retryDelay) == [60, 120, 3_600],
               "S6-L17 (3): the repair text matches what exists (retry schedule included)")
-    let status = ClaudeCLI.measuredStatus(broken, stored: ["inventory_ran": ["active": [String]()]], at: "t1")
+    // Lead decision S6-L25 (fix round 2): the inventory records live under `accounts`, keyed by account id.
+    let status = ClaudeCLI.measuredStatus(broken, stored: ["accounts": ["0a1b2c3d-1111-4a4d-8b24-00000000000a": ["ran": [String]()]]],
+                                          at: "t1")
     try check(status["mode"] as? String == "unavailable" && status["repair"] as? String == ClaudeCLI.pinRepair &&
-              (status["inventory_ran"] as? [String: Any]) != nil,
+              (status["accounts"] as? [String: Any]) != nil,
               "S6-L17 (3): status.json carries the repair while Claude is not run (the inventory record kept)")
     try check(ClaudeCLI.measuredStatus(pinned, stored: ["repair": "stale"], at: "t2")["repair"] == nil &&
               ClaudeCLI.measuredStatus(ClaudePinVerifier.inProgress, stored: [:], at: "t3")["repair"] == nil,
               "S6-L17 (3): a verified or in-progress measurement drops the repair")
     let doctor = ClaudeCLI.doctorLine(broken, status: status)
+    // S6-L25: one line per account follows the pin line.
     try check(doctor.hasPrefix("Claude CLI: pins NOT verified — Claude is not run (never the base lookup)") &&
-              doctor.hasSuffix(" — repair: " + ClaudeCLI.pinRepair),
+              doctor.components(separatedBy: "\n").first?.hasSuffix(" — repair: " + ClaudeCLI.pinRepair) == true,
               "S6-L17 (3): os1 doctor names the repair: \(doctor)")
     try check(!ClaudeCLI.doctorLine(pinned, status: nil).contains("repair") && !ClaudeCLI.doctorLine(noPins, status: nil).contains("repair"),
               "S6-L17 (3): doctor names no repair when nothing failed")
@@ -241,6 +271,6 @@ private func runFixRound1HostSourceFixtures(check: (Bool, String) throws -> Void
               !main.contains("dispatchExecutable(rowBinary: nativeModel.binary, pinsConfigured:"),
               "S6-L17 (4): Claude dispatch checks the row's binary against the resolution now")
     try check(availability.contains("do { probedPrimary = try primaryRows.get() } catch {") &&
-              availability.contains("ClaudeCLIHost.recordInventory(ran: ran, diagnostics: notes, account: account?.id)\n            throw error"),
+              availability.contains("ClaudeCLIHost.recordInventory(ran: ran, diagnostics: notes, account: statusAccount)\n            throw error"),
               "S6-L17 (4): a failed primary inventory fails the whole inventory: no secondary row is served in its place")
 }

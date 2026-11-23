@@ -71,21 +71,33 @@ check("rccHostFailureCode(error) ?? \"rcc_connection_or_policy_unavailable\"" in
       "a run that never reached Core names the failed host step with a closed enum code")
 preflight_body = section(BRIDGE, "private static func preflight(", "private struct GatewayPolicy {")
 check("timeoutIntervalForRequest = 2" not in preflight_body and "timeoutIntervalForRequest = 2" not in BRIDGE and
-      'let (tagsData, tagsStatus) = try await loopbackRead("/api/tags")' in BRIDGE and
-      'let (versionData, versionStatus) = try await loopbackRead("/api/version")' in BRIDGE and
-      'let (bytes, status) = try await loopbackRead("/api/version")' in BRIDGE and
+      'let (tagsData, tagsStatus) = try await loopbackRead("/api/tags", deadline: deadline)' in BRIDGE and
+      'let (versionData, versionStatus) = try await loopbackRead("/api/version", deadline: deadline)' in BRIDGE and
+      'let (bytes, status) = try await loopbackRead("/api/version", deadline: deadline)' in BRIDGE and
       "session.data(from: URL(string:" not in BRIDGE and
       "public static let loopbackRequestTimeout: TimeInterval = 10" in HOST_PREFLIGHT and
       "public static let loopbackAttempts = 2" in HOST_PREFLIGHT and
-      "try await RCCHostPreflight.read(pause:" in BRIDGE,
+      "try await RCCHostPreflight.read(deadline: deadline," in BRIDGE,
       "the task preflight reads loopback Ollama within a wider bound and retries a slow or dropped read once")
+# Release 6b fix round 2 (S6-L28): one 30 s deadline per configuration for its loopback reads, each attempt bounded
+# by min(10 s, the time left); the Gateway's version read only when the preflight did not verify that version.
+# S6-L39: the catalog's local-readiness probe is one attempt of 2 s (3 s per resource) again.
+check("public static let loopbackDeadlineSeconds: TimeInterval = 30" in HOST_PREFLIGHT and
+      BRIDGE.count("let loopbackDeadline = RCCHostPreflight.LoopbackDeadline()") == 2 and
+      BRIDGE.count("if !checked.ollamaVersionVerified { try await verifyGatewayOllamaVersion(deadline: loopbackDeadline) }") == 2 and
+      "static func localModelReady(timeout: TimeInterval = 2) -> Bool" in BRIDGE and
+      "return installedModelReady(timeout: timeout)" in BRIDGE and
+      "(loopbackInventory(timeout: timeout, url: url) ?? []).contains {" in BRIDGE,
+      "S6-L28/S6-L39: one loopback deadline per configuration; the catalog's local probe is one 2 s attempt")
 cli_args = section(MAIN, '            case "run":', "try RCCRoutingIntentIngress.validate(routingIntentPolicyVersion, mode: .auto,")
 check("routingIntentPolicyVersion = RCCRoutingIntentIngress.versionForDirectRun(existing: routingIntentPolicyVersion," in cli_args and
       "taskID: rccTaskID, requireReadOnly: requireReadOnly, agentChild: parallelAgentChild," in cli_args and
       "fanoutChild: parallelFanoutChild, provider: surface.rawValue, request: prompt)" in cli_args and
-      "guard taskID == nil, !requireReadOnly, !agentChild, !fanoutChild, !ExecutionSteering.isDirectCorrection(request) else { return nil }" in INGRESS and
+      # Release 6b fix round 2 (S6-L27): a correction phrasing without a task id is a new task, stamped too.
+      "guard taskID == nil, !requireReadOnly, !agentChild, !fanoutChild else { return nil }" in INGRESS and
+      "isDirectCorrection" not in section(INGRESS, "public static func versionForDirectRun(", "public static func acceptCLIOption(") and
       "return versionForNewSubmission(provider: provider, request: request, hostEnabled: hostEnabled)" in INGRESS,
-      "a new direct CLI task reads owner words with the App's v2 ingress; a task with an id keeps its marker")
+      "a new direct CLI task (correction phrasings included) reads owner words with the App's v2 ingress; a task with an id keeps its marker")
 # Release 6b fix round 1, lead decision S6-L19 (b) (DIAG-CONCURRENCY-CLI classes A and B, the rest):
 # every other entry point that starts a new task gets the App's v2 marker (a stored, monitored or
 # child run keeps its own), and the catalog's local-model probe uses the preflight's bounded read.
@@ -103,10 +115,13 @@ check("routingIntentPolicyVersion: RCCRoutingIntentIngress.versionForNewSubmissi
 rcc_calls = [chunk.split(")\n", 1)[0] for chunk in (MAIN + FLEET).split("await runOpenClawRCCTask(prompt:")[1:]]
 check(len(rcc_calls) == 4 and all("routingIntentPolicyVersion:" in call for call in rcc_calls),
       "every runOpenClawRCCTask call site passes its routing-intent marker (none silently defaults to v1)")
-ready = section(BRIDGE, "static func localModelReady() async -> Bool {", "static func installedModelNames(")
-check('try? await loopbackRead("/api/tags")' in ready and "loopbackInventory(timeout:" not in ready and
-      "static func localModelReady(timeout:" not in BRIDGE and "let ready = await LocalRouterBridge.localModelReady()" in MAIN,
-      "the catalog's local-model probe reads loopback Ollama with the preflight's bounded read (no 2 s cut)")
+# Release 6b fix round 2 (S6-L39, replacing S6-L19 b's check): the catalog's local-model probe is one attempt again
+# (2 s per request, 3 s per resource, no retry, no pause), and a deferred (zero-model) build offers the row
+# unavailable without probing it.
+ready = section(BRIDGE, "static func localModelReady(timeout: TimeInterval = 2) -> Bool {", "static func installedModelNames(")
+check("loopbackInventory(timeout: timeout, url: url)" in ready and "loopbackRead(" not in ready and
+      "let ready = probesDeferred ? false : await Task.detached { LocalRouterBridge.localModelReady() }.value" in MAIN,
+      "S6-L39: the catalog's local-model probe is one bounded attempt; a deferred build does not probe")
 warmup = section(MAIN, 'case "rcc-warmup":', 'case "rcc-quiesce":')
 check("loadCurrentOwnerPolicy()" in warmup and "OwnerPolicyContext.$snapshot.withValue(owner)" in warmup and
       "LocalRouterBridge.rccRuntimeConfiguration()" in warmup and "RCCRuntimeGatewayClient.warm(" in warmup,
@@ -1198,7 +1213,8 @@ check("const local = profile.classifier.startsWith('local_llm:');" in capability
       "return profile.difficulty === 'deep' || designOrWrite ? routes.category : null;" in capability_admission and
       "{class: 'capability', source: CAPABILITY_SOURCE, certificate_id: null, category}" in RUNTIME and
       "capability:(?:knowledge|science|math|coding|writing|tool_use|broad)" in RUNTIME and
-      "'request_profile', 'capability_routes', 'routing_law', 'reference_succession'];" in RUNTIME and "kind: 'capability'" in RUNTIME and
+      # Release 6b fix round 2 (S6-L20, S6-L26): two more optional catalog keys follow.
+      "'request_profile', 'capability_routes', 'routing_law', 'reference_succession',\n    'reference_models', 'family_word_excluded_models'];" in RUNTIME and "kind: 'capability'" in RUNTIME and
       "routeClass: CAPABILITY_CLASS" in RUNTIME and "const cheaper = typeof cheapUSD === 'number' && typeof referenceUSD === 'number' && cheapUSD < referenceUSD;" in RUNTIME and
       "const ladder = writer ? null : {source: 'tier', admitted_by: CAPABILITY_SOURCE, category," in RUNTIME and
       'node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-capability-routes.test.mjs"' in RELEASE and
@@ -1454,8 +1470,9 @@ SWIFT_REASONS = string_set(TICKET_CONTRACT, "public static let reasons: Set<Stri
 # Owner order 2026-11-05: probes_deferred, a host build bound without its
 # provider probes (a zero-model first reading); Core binds the full catalog
 # before it plans anything but that local answer.
+# Release 6b fix round 2 (S6-L33): claude_pins_unverified, every Claude profile while the pins do not verify.
 check(JS_REASONS == SWIFT_REASONS and "unclassified_model" in JS_REASONS and "probes_deferred" in JS_REASONS and
-      len(JS_REASONS) == 16 and {"unprofiled_native_model", "quota_evidence_expired"} <= JS_REASONS,
+      len(JS_REASONS) == 17 and {"unprofiled_native_model", "quota_evidence_expired", "claude_pins_unverified"} <= JS_REASONS,
       "JS EXCLUSION_REASONS and Swift Exclusion.reasons are the same set (K14)")
 check(string_set(RUNTIME, "const INFORMATIONAL_EXCLUSIONS = new Set([") ==
       string_set(TICKET_CONTRACT, "public static let informational: Set<String> = [") == {"unclassified_model", "unprofiled_native_model"},
@@ -2144,7 +2161,7 @@ check(APP.index("        prewarmRCCGatewayForRun()\n") < APP.index("_ = try pagi
       "an admitted run warms the Gateway beside the App's capture, at most one at a time")
 # The seal check runs beside the runtime checks; its result is read after they pass.
 check("let nativeCheck = Task.detached(priority: .userInitiated)" in BRIDGE
-      and BRIDGE.index("let checked = try await preflight()") < BRIDGE.index("guard let nativeIdentity = try await nativeCheck.value")
+      and BRIDGE.index("let checked = try await preflight(deadline: loopbackDeadline)") < BRIDGE.index("guard let nativeIdentity = try await nativeCheck.value")
       and BRIDGE.index("throw OS1Error.message(\"Installed RCC task-runtime modules differ from the sealed source\")")
           < BRIDGE.index("guard let nativeIdentity = try await nativeCheck.value"),
       "the installed seal check overlaps the runtime checks without reordering their errors")

@@ -212,6 +212,11 @@ public enum RCCNativeCatalogBuilder {
         /// only Claude could serve is refused with this reason
         /// (`Failure.claudePinsUnverified`), never a generic empty hold.
         public var claudePinsUnverified: String? = nil
+        /// Lead decision S6-L33 (M-1, release 6b fix round 2): the primary pin
+        /// verified but a configured secondary did not (its diagnostics). A
+        /// request naming an exact Claude model missing from the catalog is
+        /// then refused with both facts, unlinked (`claudeSecondaryPinMessage`).
+        public var claudeSecondaryPinsUnverified: String? = nil
         /// Stage 5: every signed-in Claude dispatch account while more than
         /// one is (`BackendAccounts.dispatchAccounts`): each is its own pool
         /// instance and the single-account Claude fields above are unused.
@@ -343,6 +348,14 @@ public enum RCCNativeCatalogBuilder {
         public var referenceSuccession: [RoutingLaw.Succession] = []
         /// Stage 5: catalog `claude_session_account_id` (multi-account only).
         public var claudeSessionAccountID: String? = nil
+        /// Lead decision S6-L20 (release 6b fix round 2): each offering pool's
+        /// reference model names, keyed by quota pool (catalog
+        /// `reference_models`; empty list = the pool has no reference row).
+        public var referenceModels: [String: [String]] = [:]
+        /// Lead decision S6-L26: an explicit route test's offered models that
+        /// a route's own family word never binds (catalog
+        /// `family_word_excluded_models`; empty elsewhere).
+        public var familyWordExcludedModels: [String] = []
     }
 
     /// Stage 5: the Claude family as one inventory, for what is judged per
@@ -414,6 +427,18 @@ public enum RCCNativeCatalogBuilder {
         /// Claude tile, or Codex hidden or at 0 % capacity): an explained
         /// refusal that names the pin failure (`claudePinsUnverifiedMessage`).
         case claudePinsUnverified
+        /// Lead decisions S6-L23/S6-L34: the pin verification has no result
+        /// yet (still running): `claude_pins_verifying`, which Core retries at
+        /// refresh and then holds with the "still running" sentence.
+        case claudePinsVerifying
+        /// Lead decision S6-L33 (M-1): a named exact Claude model missing from
+        /// the catalog while a configured secondary pin does not verify.
+        case claudeSecondaryPinUnverified(String)
+        /// Lead decision S6-L27: the owner named one exact model the task's
+        /// provider scope cannot run (a Codex id on the Claude tile): an
+        /// explained `explicit_constraint_unavailable` refusal naming it
+        /// (`explicitConstraintMessage`), held like the builder failures.
+        case explicitConstraintUnavailable(String)
     }
 
     // MARK: Preference
@@ -466,17 +491,94 @@ public enum RCCNativeCatalogBuilder {
     }
     /// The owner-text intent the builder applies. An explicit route test has
     /// none: each route's payload is not a routing constraint for every route.
+    /// Lead decision S6-L27 (release 6b fix round 2): an exact id the owner
+    /// names binds on the legacy reading too (see `v1ExactReading`); family
+    /// words keep the legacy parse and S6-3.
     public static func intent(_ input: Input) -> RoutingIntent {
         if input.routingIntentPolicyVersion != nil { return RoutingIntent() }
-        return input.explicitRouteSurfaces == nil ? RoutingIntent.parse(input.request) : RoutingIntent()
+        guard input.explicitRouteSurfaces == nil else { return RoutingIntent() }
+        let legacy = RoutingIntent.parse(input.request)
+        if case .exact(let model) = v1ExactReading(input) { return RoutingIntent(effort: legacy.effort, exactModel: model) }
+        return legacy
+    }
+    /// The model ids the host knows (execution profiles and native
+    /// inventories): v2's exact-id resolution reads only these.
+    static func knownModelIDs(_ input: Input) -> Set<String> {
+        Set(input.profiles.map(\.model) + input.codexModels.map(\.slug) + input.claudeModels.map(\.model) +
+            input.claudeAccounts.flatMap(\.models).map(\.model))
     }
     static func intentV2(_ input: Input) -> RCCRuntimeContract.RoutingIntentV2? {
         guard input.enableRoutingIntentV2,
               input.routingIntentPolicyVersion == RCCRuntimeContract.RoutingIntentV2.version,
               input.explicitRouteSurfaces == nil else { return nil }
-        let known = Set(input.profiles.map(\.model) + input.codexModels.map(\.slug) + input.claudeModels.map(\.model) +
-                        input.claudeAccounts.flatMap(\.models).map(\.model))
-        return RoutingIntent.parseV2(input.request, knownModelIDs: known)
+        return RoutingIntent.parseV2(input.request, knownModelIDs: knownModelIDs(input))
+    }
+
+    /// Lead decision S6-L27 (release 6b fix round 2; REVIEW-6B L15-B-1, M1,
+    /// L15-B-2): a named exact model id is never silently dropped on the
+    /// legacy (v1) reading: a provider tile, an explicit `--provider` run, a
+    /// Fleet profile, a correction follow-up (configured Auto included), a
+    /// read-only readback, a stored task. v2's exact-id resolution
+    /// (`RoutingIntent.parseV2ExactIDs`, the host's known ids and aliases) is
+    /// applied to the owner text:
+    /// - one exact model inside the task's provider scope binds, as v2 binds
+    ///   it (`exact`: the catalog keeps only its rows, `routing_intent.exact_model`);
+    /// - a model outside that scope is held as an explained
+    ///   `explicit_constraint_unavailable` refusal naming it (`outOfScope`);
+    /// - text v2 would refuse as unresolved is refused the same way
+    ///   (`unresolved`, with the text that decided, for the sentence).
+    /// A correction's latest segment decides first; if it names no exact id,
+    /// the original request decides (`ExecutionSteering.continuationParts`).
+    /// Text that names no exact id (family words, effort words, nothing) keeps
+    /// the legacy reading and S6-3 unchanged (`none`). Never in an explicit
+    /// route test (each route keeps its own words) or on the v2 path.
+    public enum V1ExactReading: Equatable, Sendable {
+        case none
+        case exact(String)
+        case outOfScope(String)
+        case unresolved(String)
+    }
+    public static func v1ExactReading(_ input: Input) -> V1ExactReading {
+        guard input.routingIntentPolicyVersion == nil, input.explicitRouteSurfaces == nil else { return .none }
+        let known = knownModelIDs(input)
+        func provider(_ model: String) -> String? {
+            if let profiled = input.profiles.first(where: { $0.model == model && ["codex", "claude"].contains($0.provider) }) {
+                return profiled.provider
+            }
+            if input.codexModels.contains(where: { $0.slug == model }) { return "codex" }
+            if (input.claudeModels + input.claudeAccounts.flatMap(\.models)).contains(where: { $0.model == model }) { return "claude" }
+            return model.hasPrefix("gpt-") ? "codex" : model.hasPrefix("claude-") ? "claude" : nil
+        }
+        func read(_ text: String, depth: Int) -> V1ExactReading {
+            if depth < 8, let parts = ExecutionSteering.continuationParts(text) {
+                let latest = read(parts.correction, depth: depth + 1)
+                return latest == .none ? read(parts.original, depth: depth + 1) : latest
+            }
+            let reading = RoutingIntent.parseV2ExactIDs(text, knownModelIDs: known)
+            guard reading.intent.valid, reading.intent.state == "resolved" else { return reading.namedExactID ? .unresolved(text) : .none }
+            guard let model = reading.intent.exactModel else { return .none }
+            let scoped = provider(model).map { providerSurfaces($0).contains(where: { admits(preference: input.providerPreference, surface: $0) }) }
+            return scoped == true ? .exact(model) : .outOfScope(model)
+        }
+        return read(input.request, depth: 0)
+    }
+    /// S6-L27: the owner-facing sentence for an exact model outside the
+    /// task's provider scope (`Failure.explicitConstraintUnavailable`), in the
+    /// request's language: the model, that nothing ran, and how to run it.
+    public static func explicitConstraintMessage(_ input: Input, model: String,
+                                                 outputLanguage: String = OS1Localization.outputLanguage) -> String {
+        let scope: String
+        switch normalizedPreference(input.providerPreference) {
+        case "codex": scope = "Codex"
+        case "claude", "claude-chat": scope = "Claude"
+        default: scope = "auto"
+        }
+        return OS1ReplyLanguage.pick(
+            "\(model)은(는) 이 작업의 제공자(\(scope))에서 실행할 수 없는 모델이라 아무 모델도 실행하지 않았어. " +
+                "그 모델로 실행하려면 그 제공자를 고르거나 Auto로 다시 보내 줘.",
+            "\(model) cannot run on this task's provider (\(scope)), so no model was run. " +
+                "To run that model, choose its provider or send the request again in Auto.",
+            language: OS1ReplyLanguage.forRequest(input.request, outputLanguage: outputLanguage))
     }
 
     // MARK: Admission
@@ -524,7 +626,7 @@ public enum RCCNativeCatalogBuilder {
             if !reference, let effort = v2.effort, effort != profile.effort { return .intentFiltered }
         }
         guard effortOrder.contains(profile.effort) else { return .excluded("model_unavailable") }
-        let constraint = reference ? RoutingIntent(modelFamily: intent.modelFamily) : intent
+        let constraint = reference ? RoutingIntent(modelFamily: intent.modelFamily, exactModel: intent.exactModel) : intent
         if !constraint.admits(model: profile.model, effort: profile.effort) { return .intentFiltered }
         if let family = constraint.modelFamily, ModelTiers.heldFromFamilyWord(profile.model, family: family),
            !standIns.contains(profile.model) { return .intentFiltered }
@@ -729,9 +831,11 @@ public enum RCCNativeCatalogBuilder {
     /// language, the unregistered id and the family's registered ids, never
     /// another version and never the error's default text.
     public static func unresolvedIntentMessage(_ input: Input) -> String {
-        let known = Set(input.profiles.map(\.model) + input.codexModels.map(\.slug) + input.claudeModels.map(\.model) +
-                        input.claudeAccounts.flatMap(\.models).map(\.model))
-        return RoutingIntent.unresolvedMessage(input.request, knownModelIDs: known)
+        // S6-L27: on the legacy reading, the text that decided (a correction's latest segment, else the original).
+        if case .unresolved(let text) = v1ExactReading(input) {
+            return RoutingIntent.unresolvedMessage(text, knownModelIDs: knownModelIDs(input))
+        }
+        return RoutingIntent.unresolvedMessage(input.request, knownModelIDs: knownModelIDs(input))
     }
 
     /// Lead decision D-C (2026-11-17): the profiles of a model pending
@@ -744,7 +848,7 @@ public enum RCCNativeCatalogBuilder {
         for profile in input.profiles where ["codex", "claude"].contains(profile.provider) &&
             ModelTiers.isPendingRouteCore(profile.model, in: input.pendingRouteCore) {
             if intent.modelFamily.map({ RoutingIntent.model(profile.model, belongsTo: $0) }) == true ||
-                v2?.exactModel == profile.model ||
+                intent.exactModel == profile.model || v2?.exactModel == profile.model ||
                 v2?.modelFamily.map({ RoutingIntent.model(profile.model, belongsTo: $0) }) == true {
                 named[profile.provider, default: 0] += 1
             }
@@ -782,6 +886,13 @@ public enum RCCNativeCatalogBuilder {
             guard let v2, v2.valid else { throw Failure.intentPolicyUnavailable }
             guard v2.state == "resolved" else { throw Failure.intentUnresolved }
         }
+        // Lead decision S6-L27: the legacy reading refuses what v2 would refuse
+        // when the owner names an exact id, and holds one outside its scope.
+        switch v1ExactReading(input) {
+        case .unresolved: throw Failure.intentUnresolved
+        case .outOfScope(let model): throw Failure.explicitConstraintUnavailable(model)
+        case .none, .exact: break
+        }
         let intent = intent(input)
         let named = namedPending(input, intent, v2)
         let constrained = try build(input, intent: intent, v2: v2, namedPending: named)
@@ -795,11 +906,51 @@ public enum RCCNativeCatalogBuilder {
         // A build whose probes were deferred (a zero-model first reading) is
         // not refused: Core answers locally or binds the full catalog, which
         // refuses then.
-        if output.candidates.isEmpty, input.claudePinsUnverified != nil, !input.providerProbesDeferred,
-           admitsOnlyClaude(input, intent, v2) {
-            throw Failure.claudePinsUnverified
+        // Lead decision S6-L32 (release 6b fix round 2): decided on the
+        // non-local candidates, as the D-C branch decides: a local worker row,
+        // ready or not, never stops the refusal. A zero-model request (the
+        // self_test and check_in families, `defersProviderProbes`) that names
+        // no model keeps its local answer.
+        let nonLocal = output.candidates.contains(where: { ($0["surface"] as? String) != "local" })
+        if !nonLocal, !input.providerProbesDeferred {
+            if let reason = input.claudePinsUnverified, admitsOnlyClaude(input, intent, v2),
+               !keepsZeroModelAnswer(input, intent, v2) {
+                throw reason == ClaudeCLI.verificationPendingReason ? Failure.claudePinsVerifying : Failure.claudePinsUnverified
+            }
+            if input.claudePinsUnverified == nil, input.claudeSecondaryPinsUnverified != nil,
+               let model = namedExactClaudeModel(input, intent, v2),
+               !output.candidates.contains(where: { ($0["model"] as? String) == model }) {
+                throw Failure.claudeSecondaryPinUnverified(model)
+            }
         }
         return output
+    }
+
+    /// S6-L32: a request the host treats as zero-model (a self_test, which
+    /// includes the confirmed ask-back, or a check_in reading:
+    /// `defersProviderProbes`' families) that names no model.
+    static func keepsZeroModelAnswer(_ input: Input, _ intent: RoutingIntent, _ v2: RCCRuntimeContract.RoutingIntentV2?) -> Bool {
+        guard let family = input.routingLaw?.reading?.intent, ["self_test", "check_in"].contains(family) else { return false }
+        return intent.modelFamily == nil && intent.exactModel == nil && v2?.modelFamily == nil && v2?.exactModel == nil
+    }
+    /// S6-L33 (M-1): the exact Claude model the owner named (v2 or the v1
+    /// reading), if any.
+    static func namedExactClaudeModel(_ input: Input, _ intent: RoutingIntent, _ v2: RCCRuntimeContract.RoutingIntentV2?) -> String? {
+        guard let model = v2?.exactModel ?? intent.exactModel else { return nil }
+        let provider = input.profiles.first(where: { $0.model == model })?.provider ?? (model.hasPrefix("claude-") ? "claude" : nil)
+        return provider == "claude" ? model : nil
+    }
+    /// S6-L33 (M-1): the refusal sentence: the secondary pin (its version and
+    /// diagnostic) did not verify, and the named model is not in the current
+    /// catalog. Two facts, deliberately not linked.
+    public static func claudeSecondaryPinMessage(_ input: Input, model: String, outputLanguage: String = OS1Localization.outputLanguage) -> String {
+        let diagnostic = input.claudeSecondaryPinsUnverified ?? ""
+        return OS1ReplyLanguage.pick(
+            "Claude CLI 보조 고정본(pin)이 검증되지 않았어 (\(diagnostic)). 요청한 모델 \(model)은(는) 현재 카탈로그에 없어. " +
+                "아무 모델도 실행하지 않았어. 복구 방법은 os1 doctor에 있어.",
+            "A secondary pinned Claude CLI did not verify (\(diagnostic)). The requested model \(model) is not in the current catalog. " +
+                "No model was run. os1 doctor names the repair.",
+            language: OS1ReplyLanguage.forRequest(input.request, outputLanguage: outputLanguage))
     }
 
     /// Lead decision S6-L17: the request admits Claude profiles and no Codex
@@ -820,6 +971,16 @@ public enum RCCNativeCatalogBuilder {
     /// `ClaudeCLI.pinRepair`).
     public static func claudePinsUnverifiedMessage(_ input: Input, outputLanguage: String = OS1Localization.outputLanguage) -> String {
         let reason = input.claudePinsUnverified ?? "Claude CLI pins not verified; Claude is not run"
+        // Lead decision S6-L23: a verification that is only still running is
+        // never worded as unverified pins.
+        if reason == ClaudeCLI.verificationPendingReason {
+            return OS1ReplyLanguage.pick(
+                "Claude CLI 고정본(pin) 검증이 아직 진행 중이라 이번 요청은 Claude를 실행하지 않았어. 아무 모델도 실행하지 않았어. " +
+                    "다음 요청에서 다시 확인해.",
+                "The pinned Claude CLI is still being verified, so this request did not run Claude. No model was run. " +
+                    "The next request checks again.",
+                language: OS1ReplyLanguage.forRequest(input.request, outputLanguage: outputLanguage))
+        }
         return OS1ReplyLanguage.pick(
             "Claude CLI 고정본(pin)이 검증되지 않아 OS-1이 Claude를 실행하지 않았어. 아무 모델도 실행하지 않았어. " +
                 "OS-1이 잠시 뒤 다시 검증하고, 계속 실패하면 고정본을 다시 만들어야 해 (os1 doctor에 방법이 있어). 사유: " + reason,
@@ -924,6 +1085,13 @@ public enum RCCNativeCatalogBuilder {
             case .admitted: break
             }
             for (unitIndex, unit) in units.enumerated() where unit.provider == profile.provider {
+            // Lead decision S6-L33 (release 6b fix round 2): while the Claude CLI
+            // pins do not verify, no Claude profile of any account can run. Its
+            // own reason, before any cooldown and before the sign-in (which the
+            // host cannot observe then): never signed_out or model_unavailable.
+            if profile.provider == "claude", input.claudePinsUnverified != nil {
+                exclude(profile.provider, "claude_pins_unverified"); continue
+            }
             // Stage 5: an instance's own cooldowns (one account's are in staticAdmission).
             if unit.instance, unit.backoff || unit.backoffFamilies.contains(BackendRecovery.claudeModelFamily(profile.model)) {
                 exclude(profile.provider, "quota_backoff"); continue
@@ -1016,6 +1184,31 @@ public enum RCCNativeCatalogBuilder {
         // but no admitted ultra row exists. Native-rank aliases describe one
         // Claude model, so any observed name can supply that same ceiling.
         // Explicit effort remains exact and is not raised to the Auto ceiling.
+        // Stage 6 (S6-4): the pool reference is the routing-law reference
+        // (`policyReferences`) or R9's stand-in, never the first frontier
+        // model in native order: the pool's first routing-law reference name
+        // in native order, with the names of that native row (only aliases
+        // with an actual shared native row; equal Codex priority is not alias
+        // evidence). Nil without one in this pool's inventory.
+        func policyReference(_ index: Int) -> (model: String, names: Set<String>)? {
+            let unit = units[index], provider = unit.provider
+            let inventory: [(model: String, efforts: [String], rank: Int)] = provider == "codex"
+                ? input.codexModels.map { ($0.slug, $0.supportedEfforts, $0.priority) }
+                : unit.claudeModels.enumerated().map { ($0.element.model, $0.element.supportedEfforts, $0.element.nativeRank ?? $0.offset) }
+            let frontiers = inventory.filter { Self.namesPolicyReference(provider: provider, model: $0.model,
+                                                                         references: input.policyReferences) }.sorted { a, b in
+                if a.rank != b.rank { return a.rank < b.rank }
+                let aCeiling = nativeMaximum(provider, a.model, unit).flatMap { effortOrder.firstIndex(of: $0) } ?? -1
+                let bCeiling = nativeMaximum(provider, b.model, unit).flatMap { effortOrder.firstIndex(of: $0) } ?? -1
+                return aCeiling != bCeiling ? aCeiling > bCeiling : a.model < b.model
+            }
+            guard let frontier = frontiers.first else { return nil }
+            if provider == "claude", let native = unit.claudeModels.first(where: { $0.model == frontier.model }),
+               let rank = native.nativeRank {
+                return (frontier.model, Set(unit.claudeModels.filter { $0.nativeRank == rank }.map(\.model)))
+            }
+            return (frontier.model, [frontier.model])
+        }
         func referenceAvailable(_ index: Int) -> Bool {
             let unit = units[index], provider = unit.provider
             // R9: the successor's row at its reference effort is the pool's reference row.
@@ -1024,32 +1217,30 @@ public enum RCCNativeCatalogBuilder {
                       nativeEfforts(provider, succession.successor, unit).contains(ceiling) else { return false }
                 return rows.contains { $0.unit == index && $0.model == succession.successor && $0.effort == ceiling }
             }
-            let inventory: [(model: String, efforts: [String], rank: Int)] = provider == "codex"
-                ? input.codexModels.map { ($0.slug, $0.supportedEfforts, $0.priority) }
-                : unit.claudeModels.enumerated().map { ($0.element.model, $0.element.supportedEfforts, $0.element.nativeRank ?? $0.offset) }
-            // Stage 6 (S6-4): the pool reference is the routing-law reference
-            // (`policyReferences`) or R9's stand-in above, never the first
-            // frontier model in native order; without its row the pool records
-            // reference_unavailable and another frontier model never serves.
-            let frontiers = inventory.filter { Self.namesPolicyReference(provider: provider, model: $0.model,
-                                                                         references: input.policyReferences) }.sorted { a, b in
-                if a.rank != b.rank { return a.rank < b.rank }
-                let aCeiling = nativeMaximum(provider, a.model, unit).flatMap { effortOrder.firstIndex(of: $0) } ?? -1
-                let bCeiling = nativeMaximum(provider, b.model, unit).flatMap { effortOrder.firstIndex(of: $0) } ?? -1
-                return aCeiling != bCeiling ? aCeiling > bCeiling : a.model < b.model
-            }
-            guard let frontier = frontiers.first else { return false }
+            // Without its row the pool records reference_unavailable and
+            // another frontier model never serves.
+            guard let frontier = policyReference(index) else { return false }
             let supported = nativeEfforts(provider, frontier.model, unit)
             guard let ceiling = v2?.effort ?? intent.effort ?? nativeMaximum(provider, frontier.model, unit),
                   supported.contains(ceiling) else { return false }
-            // Only aliases with an actual shared native row may satisfy this
-            // model's ceiling; equal Codex priority is not alias evidence.
-            let names: Set<String>
-            if provider == "claude", let native = unit.claudeModels.first(where: { $0.model == frontier.model }),
-               let rank = native.nativeRank {
-                names = Set(unit.claudeModels.filter { $0.nativeRank == rank }.map(\.model))
-            } else { names = [frontier.model] }
-            return rows.contains { $0.unit == index && names.contains($0.model) && $0.effort == ceiling }
+            return rows.contains { $0.unit == index && frontier.names.contains($0.model) && $0.effort == ceiling }
+        }
+        // Lead decision S6-L20 (release 6b fix round 2): each offering pool's
+        // reference model names, stated for every request mode (Auto, an
+        // effort word, a named family, an explicit route test): R9's stand-in
+        // while the catalog states the family's succession, else the
+        // routing-law reference with the names of its native row
+        // (`policyReference`), each only when the pool offers a row of it.
+        // Core's reference path takes rows only from these names (catalog
+        // `reference_models`), so another frontier model (the tiered legacy
+        // Fable 5) never serves as a reference, whatever the intent; a pool
+        // without its reference row states none.
+        var referenceModels: [String: [String]] = [:]
+        for (index, unit) in units.enumerated() {
+            let offered = Set(rows.filter { $0.unit == index }.map(\.model))
+            guard !offered.isEmpty else { continue }
+            let names: Set<String> = successions[unit.provider].map { [$0.successor] } ?? policyReference(index)?.names ?? []
+            referenceModels[unit.pool] = names.intersection(offered).sorted()
         }
         // Stage 5: the pools of a provider whose own reference is held while
         // another of its pools has one (`Exclusion.pools`).
@@ -1057,7 +1248,11 @@ public enum RCCNativeCatalogBuilder {
         // Lower tiers remain usable for cheap work. Only automatic deep work
         // and REVAS reference escalation are held by this existing exclusion.
         // No model/effort is fabricated and candidate identities are unchanged.
-        if input.explicitRouteSurfaces == nil, intent.modelFamily == nil, v2?.exactModel == nil, v2?.modelFamily == nil {
+        // Lead decision S6-L20: an explicit route test holds such a pool too
+        // (a route without its own effort or family word binds the pool
+        // reference at its native ceiling; a route's own words decide below
+        // in Core, on the stated reference names only).
+        if intent.modelFamily == nil, intent.exactModel == nil, v2?.exactModel == nil, v2?.modelFamily == nil {
             for provider in ["codex", "claude"] {
                 let offering = units.indices.filter { index in units[index].provider == provider && rows.contains { $0.unit == index } }
                 let held = offering.filter { !referenceAvailable($0) }
@@ -1066,6 +1261,9 @@ public enum RCCNativeCatalogBuilder {
                     held.map { max(1, referenceProfiles[units[$0].pool] ?? 0) }.reduce(0, +)
                 if held.count < offering.count { referencePools[provider] = held.map { units[$0].pool } }
             }
+        }
+        if input.explicitRouteSurfaces == nil, intent.modelFamily == nil, intent.exactModel == nil, v2?.exactModel == nil,
+           v2?.modelFamily == nil {
             // K14, informational only: an offered model OS-1 cannot classify.
             // Counted from rows, so it never stands alone in an empty catalog.
             for provider in ["codex", "claude"] {
@@ -1224,6 +1422,20 @@ public enum RCCNativeCatalogBuilder {
                     RoutingIntent(effort: routeIntent.effort, modelFamily: nil)
             }
         }
+        // Lead decision S6-L26 (release 6b fix round 2; REVIEW-6A N5): S6-3
+        // governs an explicit route test too. Its catalog is not filtered per
+        // route, so the offered models a route's own family word never binds
+        // travel with it (catalog `family_word_excluded_models`): every S6-3
+        // legacy model of a family a route names, and every model held from
+        // family words (`ModelTiers.heldFromFamilyWord`) except R9's
+        // stand-in, in either pool. Core's family narrowing skips them.
+        var familyWordExcluded = Set<String>()
+        for family in Set((routeIntents ?? []).compactMap(\.modelFamily)) {
+            for model in Set(rows.map(\.model)) where ModelTiers.legacyFromFamilyWord(model, family: family) ||
+                (ModelTiers.heldFromFamilyWord(model, family: family) && !standIns.contains(model)) {
+                familyWordExcluded.insert(model)
+            }
+        }
         if rows.isEmpty, !intent.isEmpty || v2 != nil {
             for (provider, count) in intentFiltered where count > 0 && excluded[provider]?["explicit_constraint_unavailable"] == nil {
                 excluded[provider, default: [:]]["explicit_constraint_unavailable", default: 0] += count
@@ -1270,7 +1482,8 @@ public enum RCCNativeCatalogBuilder {
                       explicitRouteIntents: routeIntents,
                       admission: admissionFacts(input, references: references),
                       referenceSuccession: ["codex", "claude"].compactMap { successions[$0] },
-                      claudeSessionAccountID: multiClaude ? input.claudeSessionAccountID : nil)
+                      claudeSessionAccountID: multiClaude ? input.claudeSessionAccountID : nil,
+                      referenceModels: referenceModels, familyWordExcludedModels: familyWordExcluded.sorted())
     }
 
     /// Build 441 part 2: one row's estimated USD for a typical call, or null.
@@ -1369,8 +1582,12 @@ public enum RCCNativeCatalogBuilder {
             object["routing_intent_v2"] = try JSONSerialization.jsonObject(with: RCCRuntimeContract.encode(v2))
         }
         if !output.intent.isEmpty {
-            object["routing_intent"] = ["effort": output.intent.effort.map { $0 as Any } ?? NSNull(),
-                                        "model_family": output.intent.modelFamily.map { $0 as Any } ?? NSNull()]
+            var constraint: [String: Any] = ["effort": output.intent.effort.map { $0 as Any } ?? NSNull(),
+                                             "model_family": output.intent.modelFamily.map { $0 as Any } ?? NSNull()]
+            // Lead decision S6-L27: the legacy reading's exact model, only when
+            // it binds one (otherwise the two-key shape, byte for byte).
+            if let exact = output.intent.exactModel { constraint["exact_model"] = exact }
+            object["routing_intent"] = constraint
         }
         // A routing-intent v2 catalog always carries model_tiers (both
         // validators require it beside routing_intent_v2), even when every
@@ -1384,6 +1601,9 @@ public enum RCCNativeCatalogBuilder {
         // rows, including named-family and fan-out routes. Older stored
         // catalogs remain valid without this optional field.
         object["native_reference_efforts"] = output.nativeReferenceEfforts
+        // Lead decision S6-L20: each offering pool's reference model names
+        // (possibly none), whenever a provider row is offered.
+        if !output.referenceModels.isEmpty, !output.candidates.isEmpty { object["reference_models"] = output.referenceModels }
         // Stage 5: the Claude session's owning account (multi-account only).
         if let owner = output.claudeSessionAccountID, !output.candidates.isEmpty { object["claude_session_account_id"] = owner }
         // R9: present only while a pool's reference is delisted and a declared
@@ -1402,6 +1622,8 @@ public enum RCCNativeCatalogBuilder {
                 intent.isEmpty ? NSNull() : ["effort": intent.effort.map { $0 as Any } ?? NSNull(),
                                              "model_family": intent.modelFamily.map { $0 as Any } ?? NSNull()]
             }
+            // Lead decision S6-L26: beside the routes' own words only.
+            if !output.familyWordExcludedModels.isEmpty { object["family_word_excluded_models"] = output.familyWordExcludedModels }
         }
         // Build 407, all optional: the admission facts always together, a
         // contract/certificate/pin only when one exists for this request.

@@ -119,6 +119,22 @@ public struct ExecutionSteering: Sendable {
         return ["자료", "문서", "r2", "github", "file", "document", "source"].contains(where: value.contains) &&
             ["가져와", "가져 와", "찾아", "읽어", "조회", "fetch", "retrieve", "read ", "find "].contains(where: value.contains)
     }
+    /// Lead decision S6-L27 (release 6b fix round 2): the two parts of a
+    /// `continuation` text, exactly as it writes them (nil for any other
+    /// text): the original request (itself possibly an earlier continuation)
+    /// and the latest correction. Split at the last correction header, so a
+    /// header quoted inside the original never moves the split.
+    public static let continuationOriginalHeader = "\n\nORIGINAL USER REQUEST:\n"
+    public static let continuationCorrectionHeader =
+        "\n\nLATEST USER CORRECTION (takes precedence where it changes the requested behavior):\n"
+    public static func continuationParts(_ text: String) -> (original: String, correction: String)? {
+        guard let preamble = continuation(original: "", correction: "").components(separatedBy: continuationOriginalHeader).first,
+              text.hasPrefix(preamble + continuationOriginalHeader),
+              let split = text.range(of: continuationCorrectionHeader, options: .backwards) else { return nil }
+        let start = text.index(text.startIndex, offsetBy: preamble.count + continuationOriginalHeader.count)
+        guard start <= split.lowerBound else { return nil }
+        return (String(text[start..<split.lowerBound]), String(text[split.upperBound...]))
+    }
     public static func continuation(original: String, correction: String) -> String {
         """
 Continue the user's existing task with the latest correction below. This is an amendment, not a new standalone explanation request. Retain the original authorized scope and prohibitions; do not repeat already executed changes. Inspect actual state before further changes, and do not treat an older source snapshot as proof of the current deployed release.
