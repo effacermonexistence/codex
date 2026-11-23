@@ -90,6 +90,18 @@ import Foundation
 /// 2027-04-16, Opus 4.6 2027-02-05, Sonnet 5 2027-06-30, Sonnet 4.6
 /// 2027-02-17. Each enters `knownUntiered`; it moves into `table` at its
 /// line's tier only when its preview passes gate G6-T (release 6b C6).
+/// G6-T (release 6b C6, 2026-11-23): `claude-fable-5` passed at frontier
+/// (owner gate PASS in all 8 regimes, byte-identical to the untiered
+/// baseline; no tripwire offender; no hand-label change; 0/270 fixture and
+/// 0/3,700 corpus route changes; no TIER_ROUTES/GRADED_LISTS first-row
+/// change). It is priced at or above Fable 5.1 in every column, sorts after
+/// it within the tier, and is never the reference (S6-4). The other six stay
+/// known untiered: of the 54 Claude legacy admission cells only T1
+/// claude-fable-5@max passes, so none of them is a tier candidate; tiered,
+/// Opus 4.8/4.7/4.6 and Sonnet 5/4.6 would fill empty workhorse / efficient
+/// first rows while the line's current model cools, and Opus 5 would also
+/// take fixture question 27 and 24 corpus decisions with a new W2 hand-label
+/// failure. Re-evaluated at every evidence refresh.
 ///
 /// Claude, the CLI `initialize` model inventory (value, resolved ID and family
 /// alias of one native row share its tier):
@@ -139,6 +151,8 @@ public enum ModelTiers {
         // stage 6 (G6-T, 2026-11-22): legacy models at their line's tier (see the type comment)
         "gpt-6-sol": .workhorse, "gpt-5.6-sol": .workhorse, "gpt-5.6-luna": .fast,
         "claude-fable-5-1": .frontier, "fable": .frontier,
+        // stage 6b (G6-T, 2026-11-23): Fable 5 at the Fable line's tier, never the reference (see the type comment)
+        "claude-fable-5": .frontier,
         "claude-opus-5-5": .workhorse, "opus": .workhorse,
         "claude-sonnet-5-5": .efficient, "sonnet": .efficient,
         "haiku": .fast, "claude-haiku-4-5-20251001": .fast,
@@ -178,10 +192,10 @@ public enum ModelTiers {
         // pages, 2026-11-22); should a CLI inventory list it, it is known (never K14 unclassified_model) and,
         // unsigned, never offered
         "claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2",
-        // stage 6b (S6-1/S6-2, 2026-11-22): the Claude legacy models, profiled and listed as lineup rows; each
-        // waits on its G6-T preview (see the type comment): Fable line (frontier, never the reference), Opus line
-        // (workhorse), Sonnet line (efficient)
-        "claude-fable-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
+        // stage 6b (S6-1/S6-2, 2026-11-22): the Claude legacy models, profiled and listed as lineup rows; G6-T
+        // (2026-11-23, see the type comment) moved claude-fable-5 to `table`; the Opus line (workhorse) and the
+        // Sonnet line (efficient) stay: none of their admission cells passes
+        "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
         "claude-sonnet-5", "claude-sonnet-4-6",
     ]
 

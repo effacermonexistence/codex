@@ -541,12 +541,16 @@ func runR9ReferenceSuccessionFixtures() throws {
                   lineupDelta(out, base) && out.referenceSuccession == base.referenceSuccession &&
                   (try successionWire(out)) == (try successionWire(base)) &&
                   Set(models(out)).intersection(claudeLegacyIDs) == claudeLegacyIDs &&
-                  claudeLegacyIDs.allSatisfy { out.modelTiers[$0] == nil } &&
+                  claudeLegacyIDs.allSatisfy { out.modelTiers[$0] == ModelTiers.tier(of: $0)?.rawValue } &&
                   firstClaude == base.candidates.first { $0["quota_pool"] as? String == "anthropic_shared" }?["model"] as? String,
                   "D-2 6b \(label): with the lineup rows, current rows, K11, reference_unavailable and the succession unchanged " +
-                  "(\(reasons(out)))")
+                  "(\(reasons(out)) first \(firstClaude ?? "none") tiers \(claudeLegacyIDs.sorted().map { "\($0)=\(out.modelTiers[$0] ?? "-")" }))")
     }
-    // Fable 5.1 absent and Fable 5 offered: the reference is unavailable, or R9's stand-in, never Fable 5.
+    // Fable 5.1 absent and Fable 5 offered: the reference is unavailable, or R9's stand-in, never Fable 5. Since
+    // G6-T (release 6b C6, 2026-11-23) Fable 5 is tiered frontier, so with Fable 5.1 absent it is the first Claude
+    // row; the builder's reference_unavailable (or R9's stand-in) still withholds the pool's reference from it: Core
+    // binds no reference, deep or escalation route under reference_unavailable (openclaw-rcc-tier-routing.test.mjs,
+    // "stage 6b: the tiered legacy Fable 5 is never the Claude pool reference").
     let noFable51 = os1v290.filter { $0["resolvedModel"] as? String != "claude-fable-5-1" }
     for (label, primaryRows, secondary) in [("with the 2.1.325 secondary", noFable51 + lineup290, Optional(os1v325 + lineup325)),
                                             ("primary alone", noFable51 + lineup290, nil)] {
@@ -559,10 +563,12 @@ func runR9ReferenceSuccessionFixtures() throws {
         let firstClaude = out.candidates.first { $0["quota_pool"] as? String == "anthropic_shared" }?["model"] as? String
         try check(models(out).contains("claude-fable-5") && !models(out).contains("claude-fable-5-1") &&
                   !successors.contains("claude-fable-5") && out.referenceSuccession == base.referenceSuccession &&
-                  out.admission == base.admission && lineupDelta(out, base) && out.modelTiers["claude-fable-5"] == nil &&
-                  firstClaude != "claude-fable-5" &&
+                  out.admission == base.admission && lineupDelta(out, base) &&
+                  out.modelTiers["claude-fable-5"] == ModelTiers.tier(of: "claude-fable-5")?.rawValue &&
+                  (firstClaude != "claude-fable-5" || reasons(out).contains("claude:reference_unavailable") ||
+                   (!successors.isEmpty && !successors.contains("claude-fable-5"))) &&
                   (reasons(out).contains("claude:reference_unavailable") || successors.contains { $0 != "claude-fable-5" }),
-                  "D-2 6b, Fable 5.1 absent (\(label)): reference_unavailable or the stand-in \(successors), never Fable 5 (\(reasons(out)))")
+                  "D-2 6b, Fable 5.1 absent (\(label)): reference_unavailable or the stand-in \(successors), never Fable 5 (\(reasons(out)) first \(firstClaude ?? "none"))")
     }
     print("R9 reference succession fixtures: \(checks) checks OK; model calls 0")
 }

@@ -202,6 +202,32 @@ test('an admitted but unavailable highest effort holds: no lower effort stands i
   assert.equal(held.done.result, null);
 });
 
+// Stage 6b (G6-T, release 6b C6, 2026-11-23; STAGE6-PLAN S6-2 "frontier, never the reference"): claude-fable-5 is
+// tiered frontier. Listed after Fable 5.1 (the builder sorts a legacy model after the current ones of its tier), the
+// Claude reference stays Fable 5.1. Without Fable 5.1 the native builder states reference_unavailable for the Claude
+// pool (S6-4), and that blocks the pool reference and its descents: the tiered legacy frontier never stands in.
+test('stage 6b: the tiered legacy Fable 5 is never the Claude pool reference', async t => {
+  const dir = await fixture(t);
+  const request = task(dir, 'Use admitted scope and the real reference ceiling');
+  const tiers = {...TIERS, 'claude-fable-5': 'frontier'};
+  const fable5 = ['claude-fable-5', ['low', 'medium', 'high', 'xhigh', 'max']];
+  const listed = tierCatalog(request, {codex: [], claude: [CLAUDE[0], CLAUDE[1], fable5, ...CLAUDE.slice(2)], tiers});
+  assert.equal(listed.model_tiers['claude-fable-5'], 'frontier');
+  assert.equal(route(resolve(request, listed).decisions.n), 'anthropic_shared/claude-fable-5-1/max',
+    'with Fable 5.1 listed first, the Claude reference is Fable 5.1');
+  const absent = {...tierCatalog(request, {codex: [], claude: [fable5, ...CLAUDE.slice(2)], tiers}),
+    exclusions: [{provider: 'claude', reason: 'reference_unavailable', count: 1}]};
+  assert.equal(absent.candidates[0].model, 'claude-fable-5', 'without Fable 5.1 the tiered Fable 5 is the first Claude row');
+  assert.throws(() => resolve(request, absent), /no_dispatchable_candidate/,
+    'reference_unavailable withholds the Claude reference: Fable 5 never stands in');
+  assert.throws(() => resolve(request, absent, 'certified'), /no_dispatchable_candidate/,
+    'no descent runs under a withheld reference either');
+  const otherPool = {...tierCatalog(request, {claude: [fable5, ...CLAUDE.slice(2)], tiers}),
+    exclusions: [{provider: 'claude', reason: 'reference_unavailable', count: 1}]};
+  assert.equal(route(resolve(request, otherPool).decisions.n), 'openai_codex/gpt-6-astra/max',
+    'the other pool reference serves; never claude-fable-5');
+});
+
 test('native reference_unavailable blocks that pool reference and its descents; another pool reference serves both', async t => {
   const dir = await fixture(t);
   const exclude = catalog => ({...catalog,

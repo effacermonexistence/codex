@@ -619,7 +619,9 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         ("claude-opus-5-5", .workhorse), ("sonnet", .efficient), ("claude-sonnet-5-5", .efficient), ("haiku", .fast),
         ("claude-haiku-4-5-20251001", .fast),
         // stage 6 (G6-T, 2026-11-22): the legacy models that passed, at their lines' tiers
-        ("gpt-6-sol", .workhorse), ("gpt-5.6-sol", .workhorse), ("gpt-5.6-luna", .fast)]
+        ("gpt-6-sol", .workhorse), ("gpt-5.6-sol", .workhorse), ("gpt-5.6-luna", .fast),
+        // stage 6b (G6-T, 2026-11-23): Fable 5, the one Claude legacy model that passed
+        ("claude-fable-5", .frontier)]
     try check(observedTiers.allSatisfy { ModelTiers.tier(of: $0.0) == $0.1 } && ModelTiers.table.count == observedTiers.count,
               "every observed alias and resolved ID has its provider-stated tier, and nothing else is listed")
     // Owner order 2026-11-16: gpt-6.1-terra (efficient by OpenAI's wording) is held untiered, never
@@ -823,9 +825,9 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         try check(ModelTiers.classification(of: model) == .unclassified && ModelTiers.tier(of: model) == nil,
                   "a model in neither table is unclassified: \(model)")
     }
-    try check(ModelTiers.knownUntiered.isDisjoint(with: ModelTiers.table.keys) && ModelTiers.knownUntiered.count == 21 &&
-              ModelTiers.table.count == 14,
-              "the known untiered set and the tier table are disjoint (2026-11-16: gpt-6.1-terra known untiered; stage 3a 2026-11-17: + gpt-6.2-astra, gpt-6.2-sol, claude-fable-5-2, claude-haiku-5-5; stage 6 2026-11-22: + the claude-mythos-5, -5-1, -5-2 guard, and G6-T moved gpt-6-sol, gpt-5.6-sol and gpt-5.6-luna to the table; stage 6b: + the seven Claude legacy models, knownUntiered first)")
+    try check(ModelTiers.knownUntiered.isDisjoint(with: ModelTiers.table.keys) && ModelTiers.knownUntiered.count == 20 &&
+              ModelTiers.table.count == 15,
+              "the known untiered set and the tier table are disjoint (2026-11-16: gpt-6.1-terra known untiered; stage 3a 2026-11-17: + gpt-6.2-astra, gpt-6.2-sol, claude-fable-5-2, claude-haiku-5-5; stage 6 2026-11-22: + the claude-mythos-5, -5-1, -5-2 guard, and G6-T moved gpt-6-sol, gpt-5.6-sol and gpt-5.6-luna to the table; stage 6b: + the seven Claude legacy models, knownUntiered first, then G6-T moved claude-fable-5 to the table)")
     func offering(_ base: B.Input, _ provider: String, _ model: String, _ efforts: [String], rank: Int) -> B.Input {
         var value = base
         for effort in efforts {
