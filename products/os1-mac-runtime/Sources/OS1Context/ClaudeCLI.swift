@@ -14,12 +14,18 @@ public struct ClaudeNativeRow: Equatable, Sendable {
     // Metadata only: invocation may be an alias, coverage names the resolved ID.
     public var resolvedModel: String?
     /// Release 3c: the pinned binary that listed this row; nil = the base
-    /// build's `~/.local/bin/claude` lookup (no pins, or a failed primary pin).
+    /// build's `~/.local/bin/claude` lookup, which since lead decision S6-L14
+    /// runs only without a pins file.
     public var binary: ClaudeCLI.Binary?
+    /// Stage 6b (STAGE6-PLAN S6-5, Path 1): `ClaudeCLI.listedByLineup` for a
+    /// row the CLI listed only because OS-1's inventory probe passed its
+    /// `modelPicker` lineup (`ClaudeCLI.lineupSettings`); nil for a row of the
+    /// CLI's built-in lineup. R9 never reads lineup rows (`listedIDs`).
+    public var listedBy: String?
     public init(model: String, invocation: String, efforts: [String], resolvedModel: String? = nil,
-                binary: ClaudeCLI.Binary? = nil) {
+                binary: ClaudeCLI.Binary? = nil, listedBy: String? = nil) {
         self.model = model; self.invocation = invocation; self.efforts = efforts
-        self.resolvedModel = resolvedModel; self.binary = binary
+        self.resolvedModel = resolvedModel; self.binary = binary; self.listedBy = listedBy
     }
 }
 
@@ -120,27 +126,67 @@ public enum ClaudeCLI {
     }
     /// The executables OS-1 may run, and why any pin was not used.
     public struct Resolution: Equatable, Sendable {
-        /// The verified primary, or nil: then the base build's lookup is used
-        /// for everything (decision B8) and no secondary runs.
+        /// The verified primary, or nil. Nil without a pins file: the base
+        /// build's lookup is used for everything (decision B8) and no
+        /// secondary runs. Nil while a pins file exists (lead decision
+        /// S6-L14): Claude is not run at all, and the base lookup never is.
         public var primary: Binary?
         public var secondaries: [Binary]
         public var diagnostics: [String]
-        public init(primary: Binary?, secondaries: [Binary], diagnostics: [String]) {
+        /// Lead decision S6-L14: a pins file exists, well formed or not
+        /// (`ClaudeCLI.pinsConfigured`). While it does, OS-1 never runs the
+        /// base lookup (the owner's own `~/.local/bin/claude`).
+        public var pinsConfigured: Bool
+        /// `pinsConfigured` defaults to whether a primary verified: a
+        /// resolution with a primary always comes from a pins file, and one
+        /// without a primary, unless stated, is the no-pins base lookup.
+        public init(primary: Binary?, secondaries: [Binary], diagnostics: [String], pinsConfigured: Bool? = nil) {
             self.primary = primary; self.secondaries = secondaries; self.diagnostics = diagnostics
+            self.pinsConfigured = pinsConfigured ?? (primary != nil)
         }
-        public var fallback: Bool { primary == nil }
+        /// What OS-1 runs under this resolution (`cli/claude/status.json` "mode").
+        public enum Mode: String, Sendable {
+            /// The verified primary (and any verified secondary).
+            case pinned
+            /// No pins file: the base build's lookup (B8, narrowed by S6-L14).
+            case baseLookup = "base_lookup"
+            /// A pins file without a verified primary: nothing (S6-L14).
+            case unavailable
+        }
+        public var mode: Mode { primary != nil ? .pinned : (pinsConfigured ? .unavailable : .baseLookup) }
+        /// The base lookup runs: no pins file only (S6-L14 narrows B8).
+        public var fallback: Bool { mode == .baseLookup }
+        /// Pins are configured and no primary verified: Claude is not run.
+        public var unavailable: Bool { mode == .unavailable }
     }
 
+    /// Lead decision S6-L14: pins are configured while a pins file exists.
+    /// The path is checked without following a final link, so a dangling
+    /// link counts, and an unreadable or oversized file counts too. While
+    /// it holds, OS-1 never runs the base lookup.
+    public static func pinsConfigured(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: pinsURL(home: home).path)) != nil
+    }
+    /// S6-L14: a pins file exists but cannot be read within 16 KiB.
+    public static let unreadablePins = Resolution(primary: nil, secondaries: [],
+        diagnostics: ["claude pins: pins file unreadable or larger than 16 KiB (Claude is not run; never the base lookup)"],
+        pinsConfigured: true)
+
     /// B2/B8: verify each pin (path inside the pins folder, sha256, signature,
-    /// `--version`, in that order: fix F4). A failed primary means the base
-    /// build's behaviour (no pinned binary at all); a failed secondary drops
-    /// only that binary.
+    /// `--version`, in that order: fix F4). A failed secondary drops only that
+    /// binary. No pins file (`pinsData` nil): the base build's behaviour.
+    /// Lead decision S6-L14: a pins file that is malformed, or whose primary
+    /// fails, means Claude is not run at all; never the base lookup.
     public static func resolve(pinsData: Data?, pinsDirectory: String, measure: Measurer) -> Resolution {
         guard let pinsData else { return Resolution(primary: nil, secondaries: [], diagnostics: ["claude pins: none (base lookup)"]) }
         let pins: [Pin]
         do { pins = try parsePins(pinsData, pinsDirectory: pinsDirectory) } catch PinError.malformed(let why) {
-            return Resolution(primary: nil, secondaries: [], diagnostics: ["claude pins: \(why) (base lookup)"])
-        } catch { return Resolution(primary: nil, secondaries: [], diagnostics: ["claude pins: unreadable (base lookup)"]) }
+            return Resolution(primary: nil, secondaries: [], diagnostics: ["claude pins: \(why) (Claude is not run; never the base lookup)"],
+                              pinsConfigured: true)
+        } catch {
+            return Resolution(primary: nil, secondaries: [], diagnostics: ["claude pins: unreadable (Claude is not run; never the base lookup)"],
+                              pinsConfigured: true)
+        }
         return assemble(pins: pins, outcomes: pins.map { check($0, measure: measure) })
     }
     /// Fix G3: what happened to one pin in one measurement.
@@ -164,6 +210,8 @@ public enum ClaudeCLI {
     }
     /// B8 from per-pin outcomes: without a verified primary no secondary runs;
     /// a secondary that verified is then named as unused, never as failed (G3).
+    /// Lead decision S6-L14: nor does the base lookup (the pins file exists):
+    /// Claude is not run until the primary verifies.
     public static func assemble(pins: [Pin], outcomes: [PinOutcome]) -> Resolution {
         var verified: [Binary] = [], diagnostics: [String] = []
         for (pin, outcome) in zip(pins, outcomes) {
@@ -176,10 +224,110 @@ public enum ClaudeCLI {
             for binary in verified where !binary.primary {
                 diagnostics.append("claude pin \(binary.version): verified; unused until the primary verifies")
             }
-            diagnostics.append("claude pins: primary not verified (base lookup)")
-            return Resolution(primary: nil, secondaries: [], diagnostics: diagnostics)
+            diagnostics.append("claude pins: primary not verified (Claude is not run; never the base lookup)")
+            return Resolution(primary: nil, secondaries: [], diagnostics: diagnostics, pinsConfigured: true)
         }
-        return Resolution(primary: primary, secondaries: verified.filter { !$0.primary }, diagnostics: diagnostics)
+        return Resolution(primary: primary, secondaries: verified.filter { !$0.primary }, diagnostics: diagnostics,
+                          pinsConfigured: true)
+    }
+
+    // MARK: Lead decision S6-L14: what runs, from one resolution
+
+    /// The binaries one inventory runs (B3, B8 narrowed by S6-L14).
+    public enum InventoryPlan: Equatable, Sendable {
+        /// The verified primary and every verified secondary, probed in parallel (B3).
+        case pinned(primary: Binary, secondaries: [Binary])
+        /// No pins file: the base lookup, as the base build (B8).
+        case baseLookup
+        /// A pins file without a verified primary: nothing runs; the reasons.
+        case unavailable([String])
+    }
+    public static func inventoryPlan(_ resolution: Resolution) -> InventoryPlan {
+        if let primary = resolution.primary { return .pinned(primary: primary, secondaries: resolution.secondaries) }
+        return resolution.pinsConfigured ? .unavailable(resolution.diagnostics) : .baseLookup
+    }
+    /// What a usage, login, status or existence probe runs (B4, F5): the
+    /// verified primary; the base lookup only without a pins file; nil while
+    /// a pins file exists and no primary verified. `baseLookup` is asked
+    /// only in base-lookup mode.
+    public static func probeExecutable(_ resolution: Resolution, baseLookup: () -> String?) -> String? {
+        if let primary = resolution.primary { return primary.path }
+        return resolution.pinsConfigured ? nil : baseLookup()
+    }
+    /// What a dispatched row runs (B4): its own pinned binary. A row without
+    /// one (a base-lookup row) runs the base lookup only without a pins file;
+    /// while a pins file exists it is refused (nil), never run on the base
+    /// lookup. `baseLookup` is asked only for such a row without pins.
+    public static func dispatchExecutable(rowBinary: Binary?, pinsConfigured: Bool, baseLookup: () -> String?) -> String? {
+        if let rowBinary { return rowBinary.path }
+        return pinsConfigured ? nil : baseLookup()
+    }
+    /// What one inventory ran, for `status.json` and `os1 doctor` (S6-L14:
+    /// the binary that actually ran, beside the measured pins): each binary's
+    /// version and role, and "inventory failed" for a binary whose probe
+    /// failed. Empty: nothing ran (a pins file without a verified primary).
+    public static func inventoryRan(primary: Binary?, secondaries: [(Binary, failed: Bool)], primaryFailed: Bool = false) -> [String] {
+        guard let primary else { return [] }
+        return ["\(primary.version) pinned primary" + (primaryFailed ? " (inventory failed)" : "")] +
+            secondaries.map { "\($0.0.version) pinned" + ($0.failed ? " (inventory failed)" : "") }
+    }
+
+    // MARK: S6-L14 `cli/claude/status.json` and `os1 doctor` (pure: the host reads and writes the file)
+
+    /// The status after a measurement: the measured mode, primary,
+    /// secondaries and diagnostics. What the inventories ran (`inventory_ran`,
+    /// their diagnostics) and the lineup are kept from the stored file.
+    public static func measuredStatus(_ resolution: Resolution, stored: [String: Any], at: String) -> [String: Any] {
+        var status: [String: Any] = ["schema": 1, "checked_at": at, "mode": resolution.mode.rawValue,
+                                     "primary": resolution.primary?.version ?? NSNull(),
+                                     "secondaries": resolution.secondaries.map(\.version),
+                                     "diagnostics": Array(resolution.diagnostics.prefix(16))]
+        for key in ["inventory_diagnostics", "inventory_ran", "inventory_checked_at", "lineup", "lineup_checked_at"] {
+            if let kept = stored[key] { status[key] = kept }
+        }
+        return status
+    }
+    /// The status after one inventory: what it actually ran (`inventoryRan`),
+    /// keyed by dispatch account (`active` for the active account's probe;
+    /// at most 8 kept), and its diagnostics. nil: nothing changed, so the
+    /// file is not rewritten.
+    public static func inventoryStatus(stored: [String: Any], account: String?, ran: [String], diagnostics: [String],
+                                       at: String) -> [String: Any]? {
+        let key = account ?? "active"
+        var entries = stored["inventory_ran"] as? [String: Any] ?? [:]
+        let lines = Array(diagnostics.prefix(16))
+        guard entries[key] as? [String] != ran || stored["inventory_diagnostics"] as? [String] != lines else { return nil }
+        entries[key] = ran
+        if entries.count > 8 { for extra in entries.keys.sorted().filter({ $0 != key }).prefix(entries.count - 8) { entries[extra] = nil } }
+        var status = stored
+        status["inventory_ran"] = entries
+        status["inventory_diagnostics"] = lines
+        status["inventory_checked_at"] = at
+        return status
+    }
+    /// What each recorded inventory ran, for `os1 doctor`: "active: 2.1.290
+    /// pinned primary + 2.1.325 pinned"; "ran nothing" for an inventory that
+    /// ran no binary. An account id is shortened to 8 characters.
+    public static func inventoryRanSummary(_ status: [String: Any]?) -> String? {
+        guard let entries = status?["inventory_ran"] as? [String: Any], !entries.isEmpty else { return nil }
+        return entries.keys.sorted().map { key in
+            let ran = entries[key] as? [String] ?? []
+            return String(key.prefix(8)) + ": " + (ran.isEmpty ? "ran nothing" : ran.joined(separator: " + "))
+        }.joined(separator: "; ")
+    }
+    /// The owner-facing summary line for `os1 doctor`: the measured pins
+    /// (or that the base lookup runs, without a pins file), what the last
+    /// inventories actually ran, and every note.
+    public static func doctorLine(_ resolution: Resolution, status: [String: Any]?) -> String {
+        guard resolution.pinsConfigured else { return "Claude CLI: base lookup (no pins file)" }
+        let inventory = status?["inventory_diagnostics"] as? [String] ?? []
+        let notes = (resolution.diagnostics + inventory).joined(separator: "; ")
+        let ran = inventoryRanSummary(status).map { " — last inventories ran: \($0)" } ?? ""
+        guard let primary = resolution.primary else {
+            return "Claude CLI: pins NOT verified — Claude is not run (never the base lookup)" + ran + (notes.isEmpty ? "" : " — \(notes)")
+        }
+        return "Claude CLI: pinned \(primary.version) (primary)" + resolution.secondaries.map { " + \($0.version)" }.joined() +
+            ran + (notes.isEmpty ? "" : " — \(notes)")
     }
 
     /// `[...]` (a context suffix such as `[1m]`) removed: the id compared with pins.
@@ -189,6 +337,104 @@ public enum ClaudeCLI {
     }
     static let families = ["fable", "sonnet", "opus", "haiku"]
 
+    // MARK: Stage 6b (STAGE6-PLAN S6-5, F6-C0 Path 1): the legacy lineup
+
+    /// The S6-5 `modelPicker` lineup, in its order (Haiku 4.5 last). It never
+    /// holds a pool reference or a declared successor (claude-fable-5-1,
+    /// claude-fable-5-2), so R9 keeps the meaning decisions 17a and 23 gave it.
+    public static let lineupIDs = ["claude-fable-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7",
+                                   "claude-opus-4-6", "claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"]
+    /// Byte for byte the S6-5 `--settings` string (the F6-C0 probes'). The
+    /// CLI reads `modelPicker` "from managed settings, `--settings`, and user
+    /// settings" (settings-reference, v2.1.242+) and adds its options after
+    /// the built-in lineup, each only when no existing row covers its id. A
+    /// flag, not a file: no owner or account file is written.
+    public static let lineupSettings = #"{"modelPicker":{"options":[{"model":"claude-fable-5"},{"model":"claude-opus-5"},{"model":"claude-opus-4-8"},{"model":"claude-opus-4-7"},{"model":"claude-opus-4-6"},{"model":"claude-sonnet-5"},{"model":"claude-sonnet-4-6"},{"model":"claude-haiku-4-5-20251001"}]}}"#
+    /// What the inventory probe appends to its argv (`ModelAvailability`).
+    public static let lineupArguments = ["--settings", lineupSettings]
+    /// `ClaudeNativeRow.listedBy` of a lineup row.
+    public static let listedByLineup = "lineup"
+
+    /// The raw rows of one probe that are lineup rows: the row's `value` is a
+    /// lineup id and no other row of the same probe (a built-in row) covers
+    /// that id, by its value or its resolved id (`[...]` suffix removed). The
+    /// CLI never lists a lineup row a built-in row covers (F6-C0
+    /// static-gates.md step 4: on 2.1.290 the built-in `haiku` row resolves to
+    /// claude-haiku-4-5-20251001, so that id gets no row of its own).
+    public static func lineupRowIndices(_ rows: [[String: Any]]) -> Set<Int> {
+        func names(_ row: [String: Any]) -> [String] {
+            [row["value"] as? String, row["resolvedModel"] as? String].compactMap { $0 }.map(baseID)
+        }
+        var lineup = Set<Int>()
+        for (index, row) in rows.enumerated() {
+            guard let value = row["value"] as? String, lineupIDs.contains(value) else { continue }
+            let covered = rows.indices.contains { other in other != index && names(rows[other]).contains(value) }
+            if !covered { lineup.insert(index) }
+        }
+        return lineup
+    }
+
+    /// Stage 6b (S6-5): what one binary's inventory said about the lineup,
+    /// for `cli/claude/status.json` (`ClaudeCLIHost.recordLineup`): each
+    /// lineup id with a lineup row of its own, covered by a built-in row, or
+    /// missing (not listed: an entitlement deny, an `absent` or a `disabled`
+    /// model drops a row silently, never as an error), and any `disabled` or
+    /// `unavailable` key recorded verbatim (bounded).
+    public struct LineupReport: Equatable, Sendable {
+        public var lineupRows: [String]
+        public var coveredByBuiltIn: [String]
+        public var missing: [String]
+        /// One entry per row that carries a `disabled` key: its value and the key's JSON, verbatim.
+        public var disabled: [String]
+        /// The response's `unavailable` key as JSON, verbatim; nil when absent.
+        public var unavailable: String?
+        public init(lineupRows: [String], coveredByBuiltIn: [String], missing: [String], disabled: [String], unavailable: String?) {
+            self.lineupRows = lineupRows; self.coveredByBuiltIn = coveredByBuiltIn; self.missing = missing
+            self.disabled = disabled; self.unavailable = unavailable
+        }
+        /// The listed lineup ids, in lineup order.
+        public var listed: [String] { lineupIDs.filter { lineupRows.contains($0) || coveredByBuiltIn.contains($0) } }
+        public var json: [String: Any] {
+            var value: [String: Any] = ["listed": listed, "lineup_rows": lineupRows, "covered_by_builtin": coveredByBuiltIn,
+                                        "missing": missing]
+            if !disabled.isEmpty { value["disabled"] = disabled }
+            if let unavailable { value["unavailable"] = unavailable }
+            return value
+        }
+        /// The inventory diagnostic lines (stderr, `os1 doctor`), only when
+        /// something is not listed or carries a flag; empty otherwise.
+        public func diagnostics(version: String) -> [String] {
+            var lines: [String] = []
+            if !missing.isEmpty { lines.append("claude cli: \(version) lineup: not listed: \(missing.joined(separator: ", "))") }
+            if !disabled.isEmpty || unavailable != nil {
+                lines.append("claude cli: \(version) lineup: disabled/unavailable keys recorded verbatim in status.json")
+            }
+            return lines
+        }
+    }
+    /// The verbatim JSON of one value (bounded); nil when it cannot be written.
+    static func verbatim(_ value: Any, limit: Int) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .fragmentsAllowed]),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        return text.utf8.count <= limit ? text : String(decoding: Data(text.utf8.prefix(limit)), as: UTF8.self) + "…"
+    }
+    public static func lineupReport(rows: [[String: Any]], body: [String: Any]) -> LineupReport {
+        let lineup = lineupRowIndices(rows)
+        // A disabled lineup row is not listed (not offered); its key is recorded below.
+        let lineupValues = lineup.sorted().filter { rows[$0]["disabled"] as? Bool != true }.compactMap { rows[$0]["value"] as? String }
+        let builtIn = rows.indices.filter { !lineup.contains($0) }.map { rows[$0] }
+        let builtInNames = Set(builtIn.flatMap { [$0["value"] as? String, $0["resolvedModel"] as? String].compactMap { $0 }.map(baseID) })
+        let lineupRows = lineupIDs.filter(lineupValues.contains)
+        let covered = lineupIDs.filter { !lineupRows.contains($0) && builtInNames.contains($0) }
+        let missing = lineupIDs.filter { !lineupRows.contains($0) && !covered.contains($0) }
+        let disabled = rows.compactMap { row -> String? in
+            guard let flag = row["disabled"] else { return nil }
+            return verbatim(["value": row["value"] ?? NSNull(), "disabled": flag], limit: 2_048)
+        }
+        return LineupReport(lineupRows: lineupRows, coveredByBuiltIn: covered, missing: missing,
+                            disabled: Array(disabled.prefix(16)), unavailable: body["unavailable"].flatMap { verbatim($0, limit: 4_096) })
+    }
+
     /// Fix F13 (LEAD-DECISION-3B decision 23): the ids one binary's native
     /// inventory lists, before every parse rule, alias guard, union or
     /// minimum-version filter: each row's `value` and `resolvedModel` that
@@ -196,9 +442,12 @@ public enum ClaudeCLI {
     /// could name any model: an alias (a family word, `default` or any other
     /// value that is not a `claude-` id) without a `claude-` resolved id.
     /// `RoutingLaw.delisted` judges R9 on the verified primary pin's list only.
+    /// Stage 6b (S6-5): built-in rows only. A lineup row
+    /// (`lineupRowIndices`) is never read: R9 judges the CLI's own lineup.
     public static func listedIDs(_ rows: [[String: Any]]) -> [String]? {
         var ids: [String] = []
-        for row in rows {
+        let lineup = lineupRowIndices(rows)
+        for (index, row) in rows.enumerated() where !lineup.contains(index) {
             let named = [row["value"] as? String, row["resolvedModel"] as? String].compactMap { $0 }.filter { $0.hasPrefix("claude-") }
             guard !named.isEmpty else { return nil }
             for id in named where !ids.contains(id) { ids.append(id) }
@@ -212,9 +461,19 @@ public enum ClaudeCLI {
     /// known only by its own ids (its value when that is not a family word,
     /// its resolved id and that id's base). Otherwise identical to the base
     /// build's `claudeRows` (same order, same efforts rules).
+    /// Stage 6b (S6-5 Path 1): a lineup row (`lineupRowIndices`) is kept with
+    /// its own efforts (Opus 4.6 and Sonnet 4.6: low, medium, high, max),
+    /// marked `listedBy` lineup, and known only by its own id: it never takes a
+    /// family word (the alias pins name built-in rows only). Built-in rows are
+    /// exactly as before.
     public static func rows(_ rows: [[String: Any]], binary: Binary?, isSafe: (String) -> Bool) -> [ClaudeNativeRow] {
         var result: [ClaudeNativeRow] = []
-        for row in rows {
+        let lineup = lineupRowIndices(rows)
+        for (index, row) in rows.enumerated() {
+            let lineupRow = lineup.contains(index)
+            // A lineup row the CLI marks disabled is not offered (print mode
+            // drops such rows today; `lineupReport` records the key verbatim).
+            if lineupRow, row["disabled"] as? Bool == true { continue }
             guard let value = row["value"] as? String, value != "default", value.count <= 128,
                   value.range(of: #"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]*$"#, options: .regularExpression) != nil else { continue }
             let efforts: [String]
@@ -227,7 +486,7 @@ public enum ClaudeCLI {
             } else { continue }
             let resolved = row["resolvedModel"] as? String ?? value
             let base = baseID(resolved)
-            let alias = families.first { family in
+            let alias = lineupRow ? nil : families.first { family in
                 value == family || value.hasPrefix(family + "[") || resolved.hasPrefix("claude-" + family + "-")
             }
             let pinned = alias.map { ModelTiers.claudeAliasPins[$0] == base } ?? false
@@ -239,7 +498,8 @@ public enum ClaudeCLI {
                 where !names.contains(name) { names.append(name) }
             for model in names where isSafe(model) {
                 if !result.contains(where: { $0.model == model }) {
-                    result.append(ClaudeNativeRow(model: model, invocation: value, efforts: efforts, resolvedModel: resolved, binary: binary))
+                    result.append(ClaudeNativeRow(model: model, invocation: value, efforts: efforts, resolvedModel: resolved, binary: binary,
+                                                  listedBy: lineupRow ? listedByLineup : nil))
                 }
             }
         }
@@ -310,7 +570,36 @@ public enum ClaudeCLI {
     /// does not list (B3), each only where it meets its minimum. Every moved or
     /// dropped model is a diagnostic. On OS-1's own lists today nothing moves
     /// or drops: the result is exactly `union`.
+    /// Stage 6b (S6-5 Path 1): the built-in rows are served exactly as before
+    /// (`servedBuiltIn`), and every lineup row follows them, after every
+    /// built-in row of every binary, so no existing row's rank or order moves.
+    /// Lineup rows unite by the same rule: the primary's first, then a
+    /// secondary's only for a base id nothing before it lists.
     public static func served(primary: [ClaudeNativeRow], secondaries: [[ClaudeNativeRow]?]) -> (rows: [ClaudeNativeRow], diagnostics: [String]) {
+        func base(_ row: ClaudeNativeRow) -> String { baseID(row.resolvedModel ?? row.model) }
+        // B3 (the primary keeps every row it lists): a secondary's built-in row
+        // never serves a model the primary lists through its lineup.
+        let primaryLineup = Set(primary.filter { $0.listedBy == listedByLineup }.map(base))
+        let builtIn = servedBuiltIn(primary: primary.filter { $0.listedBy == nil },
+            secondaries: secondaries.map { $0?.filter { $0.listedBy == nil && !primaryLineup.contains(base($0)) } })
+        return (appendingLineup(builtIn.rows, from: [primary] + secondaries.compactMap { $0 }), builtIn.diagnostics)
+    }
+    /// The lineup rows of `sources` (in order) after `rows`: each only when no
+    /// row so far lists its base id or its name, and only where its binary
+    /// may serve it (F11; no lineup id has a minimum today).
+    static func appendingLineup(_ rows: [ClaudeNativeRow], from sources: [[ClaudeNativeRow]]) -> [ClaudeNativeRow] {
+        func base(_ row: ClaudeNativeRow) -> String { baseID(row.resolvedModel ?? row.model) }
+        var result = rows
+        for source in sources {
+            let listed = Set(result.map(base))
+            for row in source where row.listedBy == listedByLineup && !listed.contains(base(row)) &&
+                mayServe(row, version: row.binary?.version) && !result.contains(where: { $0.model == row.model }) {
+                result.append(row)
+            }
+        }
+        return result
+    }
+    static func servedBuiltIn(primary: [ClaudeNativeRow], secondaries: [[ClaudeNativeRow]?]) -> (rows: [ClaudeNativeRow], diagnostics: [String]) {
         func base(_ row: ClaudeNativeRow) -> String { baseID(row.resolvedModel ?? row.model) }
         func may(_ row: ClaudeNativeRow) -> Bool { mayServe(row, version: row.binary?.version) }
         var result = primary.filter(may), diagnostics: [String] = [], unserved: [String] = []
@@ -342,7 +631,9 @@ public enum ClaudeCLI {
     /// Fix F11 in fallback mode (no pins): the base lookup's rows its found
     /// binary may serve, by that binary's version (cached as in F7); unknown
     /// version: every row, as the base build.
-    public static func served(lookup rows: [ClaudeNativeRow], version: String?) -> (rows: [ClaudeNativeRow], diagnostics: [String]) {
+    public static func served(lookup unordered: [ClaudeNativeRow], version: String?) -> (rows: [ClaudeNativeRow], diagnostics: [String]) {
+        // Stage 6b: lineup rows after every built-in row (the CLI already lists them last).
+        let rows = unordered.filter { $0.listedBy == nil } + unordered.filter { $0.listedBy != nil }
         var dropped: [String] = []
         for row in rows where !mayServe(row, version: version) && !dropped.contains(baseID(row.resolvedModel ?? row.model)) {
             dropped.append(baseID(row.resolvedModel ?? row.model))

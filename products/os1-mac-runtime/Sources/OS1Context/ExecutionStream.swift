@@ -15,6 +15,13 @@ public final class ExecutionStream {
     private var claudeExecutionObserved = false
     private var claudeStreamDamaged = false
     private var quotaRejectionSession: String?
+    /// Stage 6b (S6-10): model output, a stream event or a tool call (a
+    /// synthetic zero-usage API-error message is the CLI's own report, not work).
+    private var claudeModelWorkObserved = false
+    /// Stage 6b: the session of the first synthetic API-error message, and
+    /// whether a task hook (not session setup) ran before it.
+    private var apiErrorSession: String?
+    private var claudeTaskHookBeforeAPIError = false
     private let expectedClaudeSessionID: String?
     private let invalidClaudeBinding: Bool
     private let observedTime: () -> Date
@@ -96,6 +103,31 @@ public final class ExecutionStream {
               Self.zeroClaudeUsage(o["usage"]),
               UnifiedExecution.claudeTerminalBlocker(status: 1, object: o) == .quotaExhausted else { return false }
         return true
+    }
+    /// Stage 6b (STAGE6-PLAN S6-10): the provider's own proof that it refused
+    /// the dispatched model before any work, and which request-error family
+    /// it stated: exactly one result, for this session, an error result
+    /// (`is_error`) with at most one turn, zero usage and no permission
+    /// denial, whose text states a family (`BackendRecovery.claudeModelRefusal`);
+    /// no model output, stream event or tool call on the stream (a synthetic,
+    /// zero-usage API-error message for this session is allowed: it is the
+    /// CLI's own report); an undamaged stream. Nil otherwise: the same words
+    /// after work started are never a refusal.
+    public func claudeModelRefusedBeforeExecution(sessionID: String) -> ClaudeModelRefusal? {
+        guard !claudeModelWorkObserved, !claudeStreamDamaged, resultCount == 1, quotaRejectionSession == nil,
+              apiErrorSession == nil || apiErrorSession == sessionID, let result,
+              let o = try? JSONSerialization.jsonObject(with: result) as? [String: Any],
+              o["session_id"] as? String == sessionID,
+              o["is_error"] as? Bool == true,
+              let turns = o["num_turns"] as? Int, (0...1).contains(turns),
+              Self.zeroClaudeUsage(o["usage"]) else { return nil }
+        return BackendRecovery.claudeModelRefusal(status: 1, object: o)
+    }
+    /// Stage 6b (Part W's rule for a write): also no task hook run reported
+    /// before the refusal (session setup hooks, which every attempt repeats,
+    /// do not count; `claudeSessionSetupHookEvents`).
+    public func claudeModelRefusedBeforeAnyWork(sessionID: String) -> ClaudeModelRefusal? {
+        claudeTaskHookBeforeAPIError ? nil : claudeModelRefusedBeforeExecution(sessionID: sessionID)
     }
     private static func zeroClaudeUsage(_ value: Any?) -> Bool {
         guard let usage = value as? [String: Any] else { return false }
@@ -534,6 +566,9 @@ public final class ExecutionStream {
             // session setup does not.
             if ["hook_started", "hook_progress", "hook_response"].contains(subtype), quotaRejectionSession == nil,
                !Self.claudeSessionSetupHookEvents.contains(o["hook_event"] as? String ?? "") { claudeTaskHookRunObserved = true }
+            // Stage 6b (S6-10): the same rule before a model refusal's API-error report.
+            if ["hook_started", "hook_progress", "hook_response"].contains(subtype), apiErrorSession == nil,
+               !Self.claudeSessionSetupHookEvents.contains(o["hook_event"] as? String ?? "") { claudeTaskHookBeforeAPIError = true }
             if subtype == "init" { observeOnce("claude:" + scope + ":init", kind: .ready, scope: scope) }
             if ["task_started", "task_progress"].contains(subtype) { claudeTaskEvent(o, subtype: subtype) }
             if scope == "main", subtype == "status" {
@@ -612,11 +647,16 @@ public final class ExecutionStream {
                m["model"] as? String == "<synthetic>", Self.zeroClaudeUsage(m["usage"]) {
                 quotaRejectionSession = o["session_id"] as? String
             } else { claudeExecutionObserved = true }
+            // Stage 6b (S6-10): any synthetic, zero-usage API-error message is
+            // the CLI's own report, not model work; everything else is work.
+            if o["is_api_error_message"] as? Bool == true, m["model"] as? String == "<synthetic>", Self.zeroClaudeUsage(m["usage"]) {
+                if apiErrorSession == nil { apiErrorSession = o["session_id"] as? String ?? "" }
+            } else { claudeModelWorkObserved = true }
         }
-        if o["type"] as? String == "stream_event" { claudeExecutionObserved = true }
+        if o["type"] as? String == "stream_event" { claudeExecutionObserved = true; claudeModelWorkObserved = true }
         if let content = (o["message"] as? [String: Any])?["content"] as? [[String: Any]],
            content.contains(where: { ["tool_use", "tool_result", "server_tool_use"].contains($0["type"] as? String ?? "") }) {
-            claudeExecutionObserved = true
+            claudeExecutionObserved = true; claudeModelWorkObserved = true
         }
         guard o["parent_tool_use_id"] == nil || o["parent_tool_use_id"] is NSNull else { return }
         if type == "result" {

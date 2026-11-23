@@ -178,6 +178,33 @@ public struct BackendFailureNotice: Codable, Equatable, Sendable {
     }
 }
 
+/// Stage 6b (STAGE6-PLAN S6-10): the Claude Code error reference's "Request
+/// errors" that refuse the selected MODEL (code.claude.com/docs/en/errors.md,
+/// read 2026-11-22T20:29Z), one case per family, matched on the CLI's own
+/// words (`BackendRecovery.claudeModelRefusal`):
+/// - "There's an issue with the selected model (claude-...). It may not exist
+///   or you may not have access to it."
+/// - `Model "Sonnet5" is not a recognized model id.`
+/// - `Model 'claude-opus-9' not found`
+/// - `Couldn't confirm model "claude-sonnet-5" with the API.`
+/// - "API Error: 400 Claude Code 2.1.219 does not support this model; version
+///   2.1.255 or newer is required."
+/// - `Model "claude-opus-4-8" is restricted by your organization's settings.`
+/// - `Model '<name>' is not available. Your organization restricts model selection.`
+/// A family is a refusal only where the stream proves it came before any work
+/// (`ExecutionStream.claudeModelRefusedBeforeExecution`): the same words after
+/// work started (the restriction notice also announces a substitute model the
+/// session then runs on) are never a refusal.
+public enum ClaudeModelRefusal: String, CaseIterable, Codable, Sendable {
+    case selectedModelIssue = "selected_model_issue"
+    case notRecognizedModelID = "not_a_recognized_model_id"
+    case modelNotFound = "model_not_found"
+    case couldNotConfirm = "could_not_confirm_model"
+    case unsupportedByCLI = "cli_does_not_support_model"
+    case organizationRestricted = "restricted_by_organization"
+    case notAvailable = "model_not_available"
+}
+
 /// Where a Claude quota rejection applies. `.model` is carried only when every
 /// limit sentence of the CLI names the dispatched model's own allowance, or the
 /// CLI gates that model with "Switch to another model"; everything else stays
@@ -278,6 +305,42 @@ public enum BackendRecovery {
             if group(4) != nil { return .credits(gated: group(5) != nil) }
             return .named((group(1) ?? group(3) ?? "").split(separator: " ").map(String.init), gated: group(2) != nil)
         }
+    }
+    /// Stage 6b (S6-10): the model-refusal family the text states, each at the
+    /// start of a line as the CLI prints it (an "API Error: <status> " prefix
+    /// allowed), straight or curly quotes and apostrophes alike; nil for any
+    /// other text. Fixed order: the first family that matches.
+    public static func claudeModelRefusal(in text: String) -> ClaudeModelRefusal? {
+        let normalized = text.replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "‘", with: "'")
+            .replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\"")
+        let range = NSRange(normalized.startIndex..., in: normalized)
+        for (family, pattern) in claudeModelRefusalPatterns where pattern?.firstMatch(in: normalized, range: range) != nil {
+            return family
+        }
+        return nil
+    }
+    private static let claudeModelRefusalPatterns: [(ClaudeModelRefusal, NSRegularExpression?)] = {
+        let prefix = #"^(?:api error:\s*[0-9]{3}\s+)?"#
+        let families: [(ClaudeModelRefusal, String)] = [
+            (.selectedModelIssue, #"there's an issue with the selected model\b"#),
+            (.unsupportedByCLI, #"claude code \S{1,40} does not support this model\b"#),
+            (.couldNotConfirm, #"couldn't confirm model .{1,200}? with the api\b"#),
+            (.notRecognizedModelID, #"model .{1,200}? is not a recognized model id\b"#),
+            (.organizationRestricted, #"model .{1,200}? is restricted by your organization's settings\b"#),
+            (.notAvailable, #"model .{1,200}? is not available\b"#),
+            (.modelNotFound, #"model .{1,200}? not found\b"#)]
+        return families.map { ($0.0, try? NSRegularExpression(pattern: prefix + $0.1, options: [.caseInsensitive, .anchorsMatchLines])) }
+    }()
+    /// Stage 6b (S6-10): protocol error data only, like `claudeQuotaFailure`:
+    /// a failed result (non-zero exit or `is_error`) with no permission denial
+    /// whose `result` or `errors` text states a model-refusal family. Quoted
+    /// refusal text in a successful answer is never one. Whether it came
+    /// before any work is the stream's proof, not this function's.
+    public static func claudeModelRefusal(status: Int32, object: [String: Any]) -> ClaudeModelRefusal? {
+        guard status != 0 || object["is_error"] as? Bool == true,
+              (object["permission_denials"] as? [Any] ?? []).isEmpty else { return nil }
+        let text = ([object["result"] as? String ?? ""] + (object["errors"] as? [String] ?? [])).joined(separator: "\n")
+        return claudeModelRefusal(in: text)
     }
     /// "fable", "fable[1m]" and "claude-fable-5-1[1m]" share one allowance family.
     public static func claudeModelFamily(_ model: String) -> String {

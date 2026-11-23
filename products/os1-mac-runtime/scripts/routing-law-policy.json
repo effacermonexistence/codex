@@ -279,7 +279,13 @@
         "claude-opus-5-5",
         "claude-sonnet-5-5",
         "claude-haiku-4-5-20251001",
-        "claude-haiku-5-5"
+        "claude-haiku-5-5",
+        "claude-opus-5",
+        "claude-opus-4-8",
+        "claude-opus-4-7",
+        "claude-opus-4-6",
+        "claude-sonnet-5",
+        "claude-sonnet-4-6"
       ]
     }
   },
@@ -287,6 +293,16 @@
     "gpt-daybreak-blue-latest": "gpt-5.6-sol"
   },
   "price_aliases_source": "Stage 6 (STAGE6-PLAN S6-6b, lead decisions 2026-11-22): a price alias prices a model at another model's list row because the provider prices it so and lists no row of its own; the alias never has a row of its own and its target always has one (compileQuota, snapshotQuota and Swift ModelPriceTable.priceAliases check it). gpt-daybreak-blue-latest is not on the API pricing page (developers.openai.com/api/docs/pricing, read 2026-11-22 17:03Z and 17:04Z); the Codex pricing page (learn.chatgpt.com/docs/pricing.md, read the same times) says \"Daybreak Blue uses GPT-5.6 Sol credit rates\" (100/10/500 credits per 1M tokens, equal to GPT-5.6 Sol's row), and the API alias page (developers.openai.com/api/docs/models/gpt-daybreak-blue-latest.md) says \"Status: Deprecated\" and \"Default snapshot: `gpt-5.6-sol`\"",
+  "noise_floor_excluded_models": [
+    "claude-fable-5",
+    "claude-opus-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+    "claude-opus-4-6",
+    "claude-sonnet-5",
+    "claude-sonnet-4-6"
+  ],
+  "noise_floor_excluded_models_source": "Stage 6b (LEAD-DECISIONS-6 S6-L7, IMPLEMENT-BRIEF-6B option B, 2026-11-23): the Claude legacy models of STAGE6-PLAN S6-1 are left out of rule E2's noise-floor median (noiseFloor): their Vals and Epoch rows carry published SEs and would move five Claude-pool tolerances (VibeCode, FM-T4-Epoch, LegalRes, TaxAgent, MysteryMech's n); the tolerances stay as shipped (decisions 5 and 22, frozen calibration), and the legacy rows are judged against them without widening them. The Codex legacy rows already shipped in stage 6a's tolerances are not listed, so no existing tolerance changes (I-2).",
   "plan_keys": {
     "claude:max:default_claude_max_20x": {
       "allowance": "included",

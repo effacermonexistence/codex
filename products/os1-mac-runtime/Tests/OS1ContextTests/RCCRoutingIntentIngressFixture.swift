@@ -30,10 +30,33 @@ func runRCCRoutingIntentIngressFixtures() throws {
         try check(I.versionForNewSubmission(provider: "auto", request: request, hostEnabled: true) == version,
                   "bare provider stays a typed v2 request on configured Auto")
     }
+    // Stage 6 live check: the exact legacy id the CLI substituted is a v2 request.
+    try check(I.versionForNewSubmission(provider: "auto", request: "gpt-5.6-sol로 돌려. 리즈닝 low. 안녕이라고만 답해줘.",
+                                        hostEnabled: true) == version,
+              "an exact legacy model id with an effort word is a typed v2 request on configured Auto")
     for request in ["1+1 Codex한테. 2+2 Claude Code한테.", "다 라우팅 해봐. 1+1", "로컬한테 1+1 시켜봐"] {
         try check(I.versionForNewSubmission(provider: "auto", request: request, hostEnabled: true) == nil,
                   "fanout, route-all and local requests remain unmarked legacy paths: " + request)
     }
+    // Release 6b, lead decision S6-L15 B: a NEW direct `os1 run` (no task id) gets the App's marker; before 6b it
+    // sent none, and "gpt-5.6-sol로 돌려" ran gpt-6.1-sol. A run with a task id keeps the marker it was created with.
+    let cliRequest = "gpt-5.6-sol로 돌려. 리즈닝 low. 안녕이라고만 답해줘."
+    func direct(_ request: String = cliRequest, existing: String? = nil, taskID: String? = nil, readOnly: Bool = false,
+                agentChild: Bool = false, fanoutChild: Bool = false, provider: String = "auto", host: Bool = true) -> String? {
+        I.versionForDirectRun(existing: existing, taskID: taskID, requireReadOnly: readOnly, agentChild: agentChild,
+                              fanoutChild: fanoutChild, provider: provider, request: request, hostEnabled: host)
+    }
+    try check(direct() == version, "S6-L15 B: a new direct CLI task naming an exact legacy id gets the v2 marker")
+    try check(direct(taskID: "8b1f4c2e-0000-4000-8000-000000000001") == nil &&
+              direct(existing: version, taskID: "8b1f4c2e-0000-4000-8000-000000000001") == version,
+              "S6-L15 B: an App run or a replay (a task id) keeps its marker; a persisted legacy nil is never upgraded")
+    try check(direct(readOnly: true) == nil && direct(agentChild: true) == nil && direct(fanoutChild: true) == nil &&
+              direct("그게 아니라 gpt-5.6-sol로 돌려") == nil,
+              "S6-L15 B: readbacks, agent and fan-out children and direct corrections keep the legacy path")
+    try check(direct(provider: "codex") == nil && direct("1+1 Codex한테. 2+2 Claude Code한테.") == nil &&
+              direct("다 라우팅 해봐. 1+1") == nil && direct("로컬한테 1+1 시켜봐") == nil && direct(host: false) == nil,
+              "S6-L15 B: the App's own exclusions apply (explicit provider, fan-out, route-all, local, host switch off)")
+    try I.validate(direct(), mode: .auto, provider: "auto")
     try I.validate(nil, mode: .auto, hostEnabled: false)
     try I.validate(nil, mode: .auto, hostEnabled: true)
     try rejects(.hostCapabilityDisabled) { try I.validate(version, mode: .auto, hostEnabled: false) }

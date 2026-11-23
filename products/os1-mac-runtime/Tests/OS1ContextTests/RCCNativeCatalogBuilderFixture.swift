@@ -817,13 +817,15 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         try check(ModelTiers.classification(of: model) == .knownUntiered && ModelTiers.tier(of: model) == nil,
                   "known untiered model has no tier: \(model)")
     }
-    for model in ["gpt-6-astra-mini", "claude-opus-5", "fable-6", "gpt-7-astra"] {
+    // stage 6b (2026-11-23): claude-opus-5 joined `knownUntiered` (the Claude legacy lineup), so an
+    // older Opus no plan lists stands in for it here.
+    for model in ["gpt-6-astra-mini", "claude-opus-4-1", "fable-6", "gpt-7-astra"] {
         try check(ModelTiers.classification(of: model) == .unclassified && ModelTiers.tier(of: model) == nil,
                   "a model in neither table is unclassified: \(model)")
     }
-    try check(ModelTiers.knownUntiered.isDisjoint(with: ModelTiers.table.keys) && ModelTiers.knownUntiered.count == 14 &&
+    try check(ModelTiers.knownUntiered.isDisjoint(with: ModelTiers.table.keys) && ModelTiers.knownUntiered.count == 21 &&
               ModelTiers.table.count == 14,
-              "the known untiered set and the tier table are disjoint (2026-11-16: gpt-6.1-terra known untiered; stage 3a 2026-11-17: + gpt-6.2-astra, gpt-6.2-sol, claude-fable-5-2, claude-haiku-5-5; stage 6 2026-11-22: + the claude-mythos-5, -5-1, -5-2 guard, and G6-T moved gpt-6-sol, gpt-5.6-sol and gpt-5.6-luna to the table)")
+              "the known untiered set and the tier table are disjoint (2026-11-16: gpt-6.1-terra known untiered; stage 3a 2026-11-17: + gpt-6.2-astra, gpt-6.2-sol, claude-fable-5-2, claude-haiku-5-5; stage 6 2026-11-22: + the claude-mythos-5, -5-1, -5-2 guard, and G6-T moved gpt-6-sol, gpt-5.6-sol and gpt-5.6-luna to the table; stage 6b: + the seven Claude legacy models, knownUntiered first)")
     func offering(_ base: B.Input, _ provider: String, _ model: String, _ efforts: [String], rank: Int) -> B.Input {
         var value = base
         for effort in efforts {
@@ -1171,6 +1173,24 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         try check(out.intentV2?.exactModel == model && (try route(out)).hasPrefix("openai_codex/\(model)/"),
                   "S6-3: \"\(request)\" binds \(model): \(out.intentV2?.exactModel ?? "none")")
     }
+
+    // Release 6b (lead decision S6-L15 B): the marker of a new direct `os1 run`. Before 6b the CLI sent none: the
+    // catalog read the v1 family word "sol" and S6-3 removed the named model, so it ran gpt-6.1-sol@low.
+    let cliRequest = "gpt-5.6-sol로 돌려. 리즈닝 low. 안녕이라고만 답해줘."
+    let cliMarker = RCCRoutingIntentIngress.versionForDirectRun(existing: nil, taskID: nil, requireReadOnly: false, agentChild: false,
+                                                                fanoutChild: false, provider: "auto", request: cliRequest)
+    var cliInput = legacyInput(cliRequest, v2: false)
+    cliInput.routingIntentPolicyVersion = cliMarker; cliInput.enableRoutingIntentV2 = true
+    let cliOut = try B.build(cliInput)
+    try check(cliMarker == C.RoutingIntentV2.version && cliOut.intentV2?.exactModel == "gpt-5.6-sol" &&
+              (try route(cliOut)).hasPrefix("openai_codex/gpt-5.6-sol/low"),
+              "S6-L15 B: a new direct CLI task naming gpt-5.6-sol binds gpt-5.6-sol at low: \(try route(cliOut))")
+    // Unmarked (the pre-6b CLI), the v1 reading keeps only the family word "sol": S6-3 drops the named model (live
+    // 2026-11-22 it ran gpt-6.1-sol@low; this read-only lineup has no other sol row at low, so it holds).
+    let unmarkedOut = try B.build(legacyInput(cliRequest, v2: false))
+    try check(unmarkedOut.intentV2 == nil && !(try route(unmarkedOut)).hasPrefix("openai_codex/gpt-5.6-sol/") &&
+              !unmarkedOut.candidates.contains { $0["model"] as? String == "gpt-5.6-sol" },
+              "S6-L15 B: the same request unmarked (the pre-6b CLI) never binds gpt-5.6-sol: \(try route(unmarkedOut)) \(reasons(unmarkedOut))")
 
     // ---- Stage 6 (S6-4, 2026-11-22): the pool reference is the routing-law reference -----
     // Never "the first frontier model in native order": the policy reference's row (its id, a native suffix,

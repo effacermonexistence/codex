@@ -67,6 +67,10 @@ private final class MetadataCommandResult: @unchecked Sendable {
         guard let rowsResult else { throw OS1Error.message("Native metadata command did not finish") }
         return try rowsResult.get()
     }
+    // Stage 6b (S6-5): the same probe's lineup report (status diagnostics only).
+    private var lineupResult: ClaudeCLI.LineupReport?
+    func storeLineup(_ value: ClaudeCLI.LineupReport?) { lock.lock(); lineupResult = value; lock.unlock() }
+    func lineup() -> ClaudeCLI.LineupReport? { lock.lock(); defer { lock.unlock() }; return lineupResult }
 }
 
 /// Fixed native metadata protocol only: initialize, then get_usage. No user
@@ -643,44 +647,83 @@ enum ModelAvailability {
     /// Fix F13 (decision 23): `primaryListed` is the verified primary pin's
     /// raw listed ids, nil on the base lookup (no verified primary pin: Claude
     /// R9 stays dormant, so a newer owner CLI never fires it).
+    /// Stage 6b (S6-5 Path 1): every inventory probe passes the lineup
+    /// (`ClaudeCLI.lineupArguments`), so the legacy models are listed as
+    /// lineup rows after every built-in row; R9 still reads the built-in rows
+    /// only (`ClaudeCLI.listedIDs`). Each binary's lineup report (listed,
+    /// missing, any `disabled`/`unavailable` key verbatim) goes to
+    /// cli/claude/status.json, and a missing or flagged id to the inventory
+    /// diagnostics.
+    /// Lead decision S6-L14: the binaries come from the one resolution
+    /// (`ClaudeCLI.inventoryPlan`): the pinned primary and secondaries, the
+    /// base lookup only without a pins file, and nothing while a pins file
+    /// exists whose primary does not verify (the inventory then fails with the
+    /// reason; the base lookup is never run). What ran is recorded beside the
+    /// measured pins (`ClaudeCLIHost.recordInventory`).
     private static func probeClaudeModels(workspace: String, account: BackendAccount? = nil) throws -> (rows: [NativeClaudeModel], primaryListed: [String]?) {
         let resolution = ClaudeCLIHost.resolution()
-        guard let primary = resolution.primary else {
+        let primary: ClaudeCLI.Binary, secondaryBinaries: [ClaudeCLI.Binary]
+        switch ClaudeCLI.inventoryPlan(resolution) {
+        case .unavailable(let reasons):
+            ClaudeCLIHost.recordInventory(ran: [], diagnostics: reasons.map { "claude-cli: " + $0 }, account: account?.id)
+            throw OS1Error.message(ClaudeCLIHost.unavailableReason(resolution))
+        case .baseLookup:
             // Fix F11 (no pins): the found binary serves only the models its
             // version may run (its version cached as in F7; unknown: all).
-            let rows = try probeClaudeModels(workspace: workspace, executable: try findExecutable("claude"), binary: nil, checkAuth: true, account: account).rows
-            let served = ClaudeCLI.served(lookup: rows, version: ClaudeCLIHost.lookupBinary()?.version)
-            ClaudeCLIHost.recordStatus(resolution, inventory: served.diagnostics)
+            let probed = try probeClaudeModels(workspace: workspace, executable: try ClaudeCLIHost.baseLookupExecutable(), binary: nil,
+                                               checkAuth: true, account: account)
+            let version = ClaudeCLIHost.lookupBinary()?.version
+            let served = ClaudeCLI.served(lookup: probed.rows, version: version)
+            ClaudeCLIHost.recordInventory(ran: [], diagnostics: served.diagnostics + probed.lineup.diagnostics(version: version ?? "lookup"),
+                                          account: account?.id)
+            ClaudeCLIHost.recordLineup([(version ?? "lookup", probed.lineup)], account: account?.id)
             return (served.rows, nil)
+        case .pinned(let verified, let secondaries):
+            primary = verified; secondaryBinaries = secondaries
         }
-        let secondaryRows = resolution.secondaries.map { _ in MetadataCommandResult() }
+        let secondaryRows = secondaryBinaries.map { _ in MetadataCommandResult() }
         let group = DispatchGroup()
-        for (index, binary) in resolution.secondaries.enumerated() {
+        for (index, binary) in secondaryBinaries.enumerated() {
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async {
                 defer { group.leave() }
-                secondaryRows[index].storeRows(Result { try probeClaudeModels(workspace: workspace, executable: binary.path,
-                                                                             binary: binary, checkAuth: false, account: account).rows })
+                let probed = Result { try probeClaudeModels(workspace: workspace, executable: binary.path,
+                                                            binary: binary, checkAuth: false, account: account) }
+                secondaryRows[index].storeRows(probed.map(\.rows))
+                secondaryRows[index].storeLineup(try? probed.get().lineup)
             }
         }
         let primaryRows = Result { try probeClaudeModels(workspace: workspace, executable: primary.path, binary: primary, checkAuth: true,
                                                          account: account) }
         group.wait()
         var secondaries: [[NativeClaudeModel]?] = [], notes: [String] = []
-        for (index, binary) in resolution.secondaries.enumerated() {
+        var lineups: [(String, ClaudeCLI.LineupReport)] = []
+        for (index, binary) in secondaryBinaries.enumerated() {
             do { secondaries.append(try secondaryRows[index].rows()) } catch {
                 notes.append("claude cli: \(binary.version) inventory failed; its rows are dropped")
                 secondaries.append(nil)
             }
+            if let report = secondaryRows[index].lineup() { lineups.append((binary.version, report)) }
         }
-        let probedPrimary = try primaryRows.get()
+        let ran = ClaudeCLI.inventoryRan(primary: primary,
+                                         secondaries: zip(secondaryBinaries, secondaries).map { binary, rows in (binary, failed: rows == nil) },
+                                         primaryFailed: (try? primaryRows.get()) == nil)
+        let probedPrimary: (rows: [NativeClaudeModel], listed: [String]?, lineup: ClaudeCLI.LineupReport)
+        do { probedPrimary = try primaryRows.get() } catch {
+            ClaudeCLIHost.recordInventory(ran: ran, diagnostics: notes, account: account?.id)
+            throw error
+        }
+        lineups.insert((primary.version, probedPrimary.lineup), at: 0)
         let served = ClaudeCLI.served(primary: probedPrimary.rows, secondaries: secondaries)
-        ClaudeCLIHost.recordStatus(resolution, inventory: notes + served.diagnostics)
+        ClaudeCLIHost.recordInventory(ran: ran, diagnostics: notes + served.diagnostics + lineups.flatMap { $0.1.diagnostics(version: $0.0) },
+                                      account: account?.id)
+        ClaudeCLIHost.recordLineup(lineups, account: account?.id)
         return (served.rows, probedPrimary.listed)
     }
 
     private static func probeClaudeModels(workspace: String, executable: String, binary: ClaudeCLI.Binary?,
-                                          checkAuth: Bool, account: BackendAccount? = nil) throws -> (rows: [NativeClaudeModel], listed: [String]?) {
+                                          checkAuth: Bool, account: BackendAccount? = nil) throws
+        -> (rows: [NativeClaudeModel], listed: [String]?, lineup: ClaudeCLI.LineupReport) {
         let id = UUID().uuidString
         let input = try JSONSerialization.data(withJSONObject: ["type": "control_request", "request_id": id,
             "request": ["subtype": "initialize"]]) + Data([10])
@@ -702,9 +745,10 @@ enum ModelAvailability {
         finished.enter()
         DispatchQueue.global(qos: .userInitiated).async {
             defer { finished.leave() }
+            // Stage 6b (S6-5 Path 1): plus the legacy lineup, byte for byte.
             modelResult.store(Result { try commandOutput(executable, ["--print", "--input-format", "stream-json",
                 "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--mcp-config",
-                "{\"mcpServers\":{}}", "--tools", "", "--no-session-persistence"], input: input,
+                "{\"mcpServers\":{}}", "--tools", "", "--no-session-persistence"] + ClaudeCLI.lineupArguments, input: input,
                 timeout: 12, currentDirectory: workspace, isProvider: true,
                 environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, accountEnvironment)) })
         }
@@ -728,7 +772,7 @@ enum ModelAvailability {
                   response["request_id"] as? String == id, response["subtype"] as? String == "success",
                   let body = response["response"] as? [String: Any], let rows = body["models"] as? [[String: Any]],
                   rows.count <= 128 else { continue }
-            return (claudeRows(rows, binary: binary), ClaudeCLI.listedIDs(rows))
+            return (claudeRows(rows, binary: binary), ClaudeCLI.listedIDs(rows), ClaudeCLI.lineupReport(rows: rows, body: body))
         }
         throw OS1Error.message("Claude did not return a model inventory")
     }

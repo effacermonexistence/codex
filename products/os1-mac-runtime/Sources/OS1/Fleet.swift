@@ -476,7 +476,8 @@ private func fleetHeartbeatNode(role: String, config: RuntimeConfig) async throw
     // While a refresh runs, a record up to 15 minutes old is still the best
     // evidence; a node with no record at all advertises no backend capacity.
     let capabilities = fleetAdvertisedCapabilities(health: health ?? BackendHealth.load(maxAge: 900),
-        // Fix F5: Claude exists when OS-1 can run it (pinned primary or base lookup).
+        // Fix F5: Claude exists when OS-1 can run it (pinned primary, or the base
+        // lookup without a pins file: lead decision S6-L14).
         codexExecutable: (try? findExecutable("codex")) != nil, claudeExecutable: ClaudeCLIHost.primaryExecutable() != nil)
     return FleetNodeHeartbeat(
         role: role,

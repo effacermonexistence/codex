@@ -138,6 +138,8 @@ node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-bind-catalo
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-bind-time-quota.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-two-claude-accounts.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-write-fallback.test.mjs"
+# Stage 6b (S6-10): a Claude model refused before any work re-resolves like a quota refusal (writes attested only).
+node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-model-unavailable.test.mjs"
 # Part W (stage 5 fix round 1): a pre-execution write refusal over a discarded stage re-resolves.
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-staged-writer.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-capacity-receipts.test.mjs"

@@ -1,0 +1,83 @@
+{
+ "files": {
+  "claude-2-2.1.290-lineup.stdout.jsonl": {
+   "account": "claude-2",
+   "argv_tail": [
+    "--settings",
+    "{\"modelPicker\":{\"options\":[{\"model\":\"claude-fable-5\"},{\"model\":\"claude-opus-5\"},{\"model\":\"claude-opus-4-8\"},{\"model\":\"claude-opus-4-7\"},{\"model\":\"claude-opus-4-6\"},{\"model\":\"claude-sonnet-5\"},{\"model\":\"claude-sonnet-4-6\"},{\"model\":\"claude-haiku-4-5-20251001\"}]}}"
+   ],
+   "binary": "2.1.290",
+   "bytes": 5453,
+   "lineup": true,
+   "sha256": "51d91e2704df4ed130bdbf5005658ba8fd51daf212308960a6de0dd39fba7d97"
+  },
+  "claude-2-2.1.290-no-lineup.stdout.jsonl": {
+   "account": "claude-2",
+   "argv_tail": [],
+   "binary": "2.1.290",
+   "bytes": 3507,
+   "lineup": false,
+   "sha256": "cc1203e2ab8b8f50e8a37fee84151ae660becba14616f82b72839c173529bd19"
+  },
+  "claude-2-2.1.325-lineup.stdout.jsonl": {
+   "account": "claude-2",
+   "argv_tail": [
+    "--settings",
+    "{\"modelPicker\":{\"options\":[{\"model\":\"claude-fable-5\"},{\"model\":\"claude-opus-5\"},{\"model\":\"claude-opus-4-8\"},{\"model\":\"claude-opus-4-7\"},{\"model\":\"claude-opus-4-6\"},{\"model\":\"claude-sonnet-5\"},{\"model\":\"claude-sonnet-4-6\"},{\"model\":\"claude-haiku-4-5-20251001\"}]}}"
+   ],
+   "binary": "2.1.325",
+   "bytes": 6375,
+   "lineup": true,
+   "sha256": "3d36b7076a653637c33375fa4a01538b73dfe9c1f76b4eb17998415fa4ba88ef"
+  },
+  "claude-2-2.1.325-no-lineup.stdout.jsonl": {
+   "account": "claude-2",
+   "argv_tail": [],
+   "binary": "2.1.325",
+   "bytes": 4047,
+   "lineup": false,
+   "sha256": "8d3810066ce3da0816caebf3c5d6975124b2b97fb0d45ec8c0aca542e937b12c"
+  },
+  "lua-2.1.290-lineup.stdout.jsonl": {
+   "account": "lua",
+   "argv_tail": [
+    "--settings",
+    "{\"modelPicker\":{\"options\":[{\"model\":\"claude-fable-5\"},{\"model\":\"claude-opus-5\"},{\"model\":\"claude-opus-4-8\"},{\"model\":\"claude-opus-4-7\"},{\"model\":\"claude-opus-4-6\"},{\"model\":\"claude-sonnet-5\"},{\"model\":\"claude-sonnet-4-6\"},{\"model\":\"claude-haiku-4-5-20251001\"}]}}"
+   ],
+   "binary": "2.1.290",
+   "bytes": 5449,
+   "lineup": true,
+   "sha256": "27f721ba7273eb6eacf494f22058c2bcb62faab48006aba02c2faa1cf2dc44ac"
+  },
+  "lua-2.1.290-no-lineup.stdout.jsonl": {
+   "account": "lua",
+   "argv_tail": [],
+   "binary": "2.1.290",
+   "bytes": 3503,
+   "lineup": false,
+   "sha256": "4b25f64072bfc7ef05b00440280a4793c53159bb7ae3fbbbf4f1b31bd67984ab"
+  },
+  "lua-2.1.325-lineup.stdout.jsonl": {
+   "account": "lua",
+   "argv_tail": [
+    "--settings",
+    "{\"modelPicker\":{\"options\":[{\"model\":\"claude-fable-5\"},{\"model\":\"claude-opus-5\"},{\"model\":\"claude-opus-4-8\"},{\"model\":\"claude-opus-4-7\"},{\"model\":\"claude-opus-4-6\"},{\"model\":\"claude-sonnet-5\"},{\"model\":\"claude-sonnet-4-6\"},{\"model\":\"claude-haiku-4-5-20251001\"}]}}"
+   ],
+   "binary": "2.1.325",
+   "bytes": 6351,
+   "lineup": true,
+   "sha256": "da1cdafbcb6fea8e2d1a6ff72e629082bec5361fde1267fe7933d38aa5b39f70"
+  },
+  "lua-2.1.325-no-lineup.stdout.jsonl": {
+   "account": "lua",
+   "argv_tail": [],
+   "binary": "2.1.325",
+   "bytes": 4023,
+   "lineup": false,
+   "sha256": "25825454f3f1a2eb93e123ef633b39a049ec3f677dc0cfb7feda931dee4e81fd"
+  }
+ },
+ "from": "stage6-20261122/f6-c0/signed-in/runs/<run>/stdout.reduced.jsonl (F6-C0, 2026-11-22T17:20:34Z-17:22:22Z)",
+ "note": "OS-1's own initialize probe (ModelAvailability, d01fffc4 argv) on each Claude dispatch account home and pinned binary, without and with the S6-5 lineup (--settings). Emails redacted before anything was written; account, commands and agents reduced to shapes. No user message, no turn. Used by Stage6bClaudeLegacyFixture (release 6b C1).",
+ "schema": 1
+}

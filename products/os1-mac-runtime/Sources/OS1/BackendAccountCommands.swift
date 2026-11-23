@@ -115,10 +115,12 @@ enum BackendAccountCommands {
     static func setupProbe(provider: String, home: URL, isDefault: Bool,
                            accountID: String, checkedAt: Date = Date()) -> BackendSetupProvider {
         // Fix F5: Claude's status runs on the verified pinned primary when the
-        // pins are valid (the CLI OS-1 runs), else the base lookup.
+        // pins are valid (the CLI OS-1 runs), else (no pins file only, lead
+        // decision S6-L14) the base lookup; with unverified pins it does not run.
         guard let executable = provider == "claude" ? ClaudeCLIHost.primaryExecutable() : (try? findExecutable(provider)) else {
             return BackendSetupProvider(provider: provider, executablePath: nil, state: .missing,
-                checkedAt: checkedAt, accountID: accountID, detail: "The native executable was not found.")
+                checkedAt: checkedAt, accountID: accountID,
+                detail: provider == "claude" && ClaudeCLI.pinsConfigured() ? ClaudeCLIHost.unavailableReason() : "The native executable was not found.")
         }
         let environment = accountEnvironment(provider: provider, home: home, isDefault: isDefault)
         let arguments = provider == "claude" ? ["auth", "status", "--json"] : ["login", "status"]
@@ -291,8 +293,9 @@ enum BackendAccountCommands {
 
     private static func signOut(provider: String, home: URL, isDefault: Bool) throws -> Bool {
         let environment = accountEnvironment(provider: provider, home: home, isDefault: isDefault)
-        // Fix F5: sign-out uses the same Claude CLI as status and runs.
-        let executable = try (provider == "claude" ? ClaudeCLIHost.primaryExecutable() : nil) ?? findExecutable(provider)
+        // Fix F5: sign-out uses the same Claude CLI as status and runs (S6-L14:
+        // never the base lookup while a pins file exists).
+        let executable = try provider == "claude" ? ClaudeCLIHost.requiredExecutable() : findExecutable(provider)
         let arguments = provider == "claude" ? ["auth", "logout"] : ["logout"]
         let output = try? commandOutput(executable, arguments, timeout: 30,
                                         environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, environment))

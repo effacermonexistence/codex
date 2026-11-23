@@ -115,7 +115,7 @@ enum LocalRouterBridge {
                 "OS1_RCC_NATIVE_SHA256": nativeHash, "OS1_RCC_NATIVE_HOME": FileManager.default.homeDirectoryForCurrentUser.path,
                 "OS1_RCC_PUBLIC_POLICY": publicPolicy])
     }
-    static let rccRuntimeModuleSHA256 = "f3021c355f474a129dcf799138851fd1d4878b8fece633fb496618e3f6dde826"
+    static let rccRuntimeModuleSHA256 = "f2e9696fe376f02d15612ffdeef8d5df4b06577aeeb2dd1f58541a5a0860bcef"
     static let rccRuntimePluginSHA256 = "0ff340b6254716f2acccbef97f5dc4f8fa91ae3e93bde1e94571c2f8fab2e281"
     static let rccResourceUsageSHA256 = "d8c34361d9b0a7453e88691ab7166e9bbc165909d1c14345083f84c38813435f"
     // Exact reviewed companion bytes; any resource change requires a new source pin.
@@ -251,6 +251,27 @@ enum LocalRouterBridge {
         return try Data(contentsOf: url)
     }
 
+    /// Release 6b, lead decision S6-L15 A1 (DIAG-CONCURRENCY-CLI.md): the
+    /// task preflight's loopback Ollama reads are bounded at 10 s per attempt
+    /// and a slow or dropped read is retried once (`RCCHostPreflight.read`,
+    /// fixture-tested); after that a typed `PreflightFailure` names the step
+    /// (`rcc_host_ollama_timeout` / `rcc_host_ollama_unavailable`). A definite
+    /// answer returns at once, and each caller keeps its exact checks and
+    /// messages (status 200, digest present, version 0.35.1), so the check
+    /// still fails closed. Normal path: one request, unchanged.
+    typealias PreflightFailure = RCCHostPreflight.Failure
+    static let loopbackAttempts = RCCHostPreflight.loopbackAttempts
+    static let loopbackRequestTimeout = RCCHostPreflight.loopbackRequestTimeout
+    private static func loopbackRead(_ path: String) async throws -> (data: Data, status: Int) {
+        let session = URLSession(configuration: RCCHostPreflight.loopbackConfiguration())
+        defer { session.invalidateAndCancel() }
+        let url = URL(string: "http://127.0.0.1:11434" + path)!
+        return try await RCCHostPreflight.read(pause: { try await Task.sleep(nanoseconds: RCCHostPreflight.loopbackPauseNanoseconds) }) {
+            let (data, response) = try await session.data(from: url)
+            return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        }
+    }
+
     private static func preflight() async throws -> (manifest: [String: Any], runtime: RuntimeLocation) {
         let manifestData = try boundedFile(root.appendingPathComponent("manifest.json"), limit: 16_384)
         guard let m = try JSONSerialization.jsonObject(with: manifestData) as? [String: Any],
@@ -270,20 +291,16 @@ enum LocalRouterBridge {
               let browser = c["browser"] as? [String: Any], browser["enabled"] as? Bool == false else {
             throw OS1Error.message("Local router is not the tools-disabled loopback-only configuration")
         }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 2; configuration.timeoutIntervalForResource = 3
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
-        let (tagsData, response) = try await session.data(from: URL(string: "http://127.0.0.1:11434/api/tags")!)
-        guard (response as? HTTPURLResponse)?.statusCode == 200, tagsData.count <= 128_000,
+        let (tagsData, tagsStatus) = try await loopbackRead("/api/tags")
+        guard tagsStatus == 200, tagsData.count <= 128_000,
               let tags = try JSONSerialization.jsonObject(with: tagsData) as? [String: Any],
               let installed = tags["models"] as? [[String: Any]],
               installed.contains(where: { $0["name"] as? String == model && $0["digest"] as? String == modelDigest }) else {
             throw OS1Error.message("Local router model digest is not present in the live Ollama inventory")
         }
         if m["provisioning_version"] as? Int == 1 {
-            let (versionData, versionResponse) = try await session.data(from: URL(string: "http://127.0.0.1:11434/api/version")!)
-            guard (versionResponse as? HTTPURLResponse)?.statusCode == 200, versionData.count <= 4_096,
+            let (versionData, versionStatus) = try await loopbackRead("/api/version")
+            guard versionStatus == 200, versionData.count <= 4_096,
                   let versionJSON = try JSONSerialization.jsonObject(with: versionData) as? [String: Any],
                   versionJSON["version"] as? String == "0.35.1" else {
                 throw OS1Error.message("Managed local router Ollama runtime version differs from the activation contract")
@@ -436,13 +453,8 @@ enum LocalRouterBridge {
     }
 
     private static func verifyGatewayOllamaVersion() async throws {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 2
-        configuration.timeoutIntervalForResource = 3
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
-        let (bytes, response) = try await session.data(from: URL(string: "http://127.0.0.1:11434/api/version")!)
-        guard (response as? HTTPURLResponse)?.statusCode == 200, bytes.count <= 4_096,
+        let (bytes, status) = try await loopbackRead("/api/version")
+        guard status == 200, bytes.count <= 4_096,
               let value = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
               value["version"] as? String == "0.35.1" else {
             throw OS1Error.message("Local Gateway requires exact verified Ollama 0.35.1")

@@ -20,6 +20,10 @@ import Foundation
 /// (effects uncertain): a write is never re-dispatched on a provider's word alone.
 public enum RCCNativeAttemptOutcome {
     public static let providerQuotaRejectedBeforeExecution = RCCRuntimeContract.providerQuotaRejectedBeforeExecution
+    /// Stage 6b (S6-10): the provider refused the dispatched model before any
+    /// work (`ExecutionStream.claudeModelRefusedBeforeExecution`); reported
+    /// exactly like a quota refusal before execution (`failure`).
+    public static let nativeModelUnavailable = RCCRuntimeContract.nativeModelUnavailable
     public static let outcomeUncertain = "native_outcome_uncertain_preserved"
     public static let configurationUnavailable = "native_configuration_or_authorization_unavailable"
     /// A successfully observed provider catalog no longer admits the exact
@@ -81,10 +85,16 @@ public enum RCCNativeAttemptOutcome {
     ///   Core classification holds opaque authentication/authorization failures.
     /// - writeRefusal: Part W, the workspace attestation of a write
     ///   (`writeRefusal(...)`); nil for a read-only attempt.
+    /// - modelRefusedBeforeExecution: stage 6b (S6-10), the provider's own
+    ///   stream proved it refused the dispatched model before any work; the
+    ///   same evidence rules as the quota refusal (read-only with the
+    ///   workspace part of the proof, a write only with `writeRefusal`), and
+    ///   the reason `native_model_unavailable`.
     public static func failure(knownFinishedCandidate: Bool, dispatched: Bool, scope: RCCRuntimeContract.Scope,
                                quotaRejectedBeforeExecution: Bool, workspaceUnchanged: Bool,
                                authorizationRefused: Bool = false,
-                               writeRefusal: RCCRuntimeContract.WriteRefusal? = nil) -> Report {
+                               writeRefusal: RCCRuntimeContract.WriteRefusal? = nil,
+                               modelRefusedBeforeExecution: Bool = false) -> Report {
         if quotaRejectedBeforeExecution, !knownFinishedCandidate, scope == .readOnly, workspaceUnchanged {
             return .init(status: .failed, dispatchStage: .notDispatched, sideEffects: .none,
                          error: providerQuotaRejectedBeforeExecution)
@@ -92,6 +102,12 @@ public enum RCCNativeAttemptOutcome {
         if quotaRejectedBeforeExecution, !knownFinishedCandidate, scope == .workspaceWrite, writeRefusal != nil {
             return .init(status: .failed, dispatchStage: .notDispatched, sideEffects: .none,
                          error: providerQuotaRejectedBeforeExecution)
+        }
+        if modelRefusedBeforeExecution, !knownFinishedCandidate, scope == .readOnly, workspaceUnchanged {
+            return .init(status: .failed, dispatchStage: .notDispatched, sideEffects: .none, error: nativeModelUnavailable)
+        }
+        if modelRefusedBeforeExecution, !knownFinishedCandidate, scope == .workspaceWrite, writeRefusal != nil {
+            return .init(status: .failed, dispatchStage: .notDispatched, sideEffects: .none, error: nativeModelUnavailable)
         }
         if authorizationRefused, !dispatched, !knownFinishedCandidate {
             return .init(status: .failed, dispatchStage: .notDispatched, sideEffects: .none,

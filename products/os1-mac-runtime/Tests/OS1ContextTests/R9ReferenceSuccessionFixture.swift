@@ -84,7 +84,7 @@ func runR9ReferenceSuccessionFixtures() throws {
               windows: [.init(bucket: "primary", usedPercent: used, resetsAt: now.addingTimeInterval(48 * 3600))])
     }
     // Fix F13 (decision 23): `primary` is the verified primary pin's raw inventory (nil: no verified
-    // primary, the base lookup); R9 judges delisting on its listed ids and on every Codex id listed.
+    // primary pin, the base lookup without a pins file); R9 judges delisting on its listed ids and on every Codex id listed.
     func input(_ request: String, claude: [ClaudeNativeRow], primary: [[String: Any]]?, codex: [B.CodexModel] = codexListed) -> B.Input {
         var value = B.Input(taskID: "task-r9", requestSHA256: C.digest(Data(request.utf8)), request: request,
             providerPreference: "auto", requireReadOnly: true, hasMaterialRefs: false, capacityPlan: nil,
@@ -241,12 +241,13 @@ func runR9ReferenceSuccessionFixtures() throws {
               "F13: an alias without a claude- resolved id makes the list unknown; a full id without one is still listed")
     let aliasRows = ClaudeCLI.served(primary: ClaudeCLI.rows(aliasFable, binary: p290, isSafe: safe),
                                      secondaries: [ClaudeCLI.rows(os1v325, binary: s325, isSafe: safe)]).rows
-    // Unverified pins (the base lookup) with a newer found binary that lists 5.2 and not 5.1.
+    // No pins file (the base lookup) with a newer found binary that lists 5.2 and not 5.1. Since lead decision
+    // S6-L14 (release 6b) unverified pins never fall back to the base lookup: they list nothing.
     let newerLookup = ClaudeCLI.served(lookup: ClaudeCLI.rows(os1v325, binary: nil, isSafe: safe), version: "2.1.325").rows
     // The reference listed but absent from this run only (a profile, context or stage filter): the union minus 5.1.
     let droppedThisRun = unionRows.filter { ClaudeCLI.baseID($0.resolvedModel ?? $0.model) != "claude-fable-5-1" && $0.model != "fable" }
     for (label, rows, primary) in [("alias row without a resolved id", aliasRows, Optional(aliasFable)),
-                                   ("unverified pins, newer fallback binary", newerLookup, nil),
+                                   ("no pins file, newer base-lookup binary", newerLookup, nil),
                                    ("reference dropped for this run only", droppedThisRun, Optional(os1v290))] {
         let out = try B.build(input(explain, claude: rows, primary: primary))
         try check(rows.contains { ClaudeCLI.baseID($0.resolvedModel ?? $0.model) == "claude-fable-5-2" } &&
@@ -486,7 +487,82 @@ func runR9ReferenceSuccessionFixtures() throws {
                       legacyIDs.allSatisfy { model in out.modelTiers[model] == ModelTiers.tier(of: model)?.rawValue },
                       "D-2 \(label), legacy rows listed \(place): current rows, K11, reference_unavailable and the succession unchanged " +
                       "(\(reasons(out)) leaders \(outLeaders.sorted()))")
+            // Stage 6b (S6-L13, REVIEW-6A S2): even listed first, a legacy model never leads its tier in the Codex pool.
+            let codexRows = out.candidates.filter { $0["quota_pool"] as? String == "openai_codex" }.compactMap { $0["model"] as? String }
+            for (tier, current) in [(ModelTier.workhorse, "gpt-6.1-sol"), (.fast, "gpt-6-luna")] where codexRows.contains(current) {
+                try check(codexRows.first { ModelTiers.tier(of: $0) == tier } == current,
+                          "D-2 \(label), legacy rows listed \(place): \(current) leads the Codex \(tier.rawValue) rows")
+            }
         }
+    }
+    // ---- Stage 6b (S6-8 D-2, S6-5 Path 1): the Claude lineup rows change no reference ------------------------
+    // Each probe also lists the legacy lineup (`--settings`): as the F6-C0 runs show, 2.1.290 lists 7 lineup rows
+    // (its built-in haiku covers Haiku 4.5) and 2.1.325 all 8, after every built-in row. In the dormant, Claude-flip
+    // and Codex-delisted states: every current row (bytes and order), K11, reference_unavailable, the succession
+    // and its wire field (the stand-in's rows and prices) are the catalog's without the lineup; the seven legacy
+    // models are offered untiered and never lead the Claude pool.
+    let claudeLegacyIDs: Set<String> = ["claude-fable-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
+                                        "claude-sonnet-5", "claude-sonnet-4-6"]
+    let noXhigh = ["low", "medium", "high", "max"]
+    let lineup290 = ["claude-fable-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-5",
+                     "claude-sonnet-4-6"].map { id in row(id, id, efforts: id.hasSuffix("-4-6") ? noXhigh : all) }
+    let lineup325 = lineup290 + [row("claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", efforts: nil)]
+    let withLineup = (union: ClaudeCLI.served(primary: ClaudeCLI.rows(os1v290 + lineup290, binary: p290, isSafe: safe),
+                                              secondaries: [ClaudeCLI.rows(os1v325 + lineup325, binary: s325, isSafe: safe)]).rows,
+                      flip: ClaudeCLI.served(primary: ClaudeCLI.rows(defaultHome290 + lineup290, binary: p290, isSafe: safe),
+                                             secondaries: [ClaudeCLI.rows(os1v325 + lineup325, binary: s325, isSafe: safe)]).rows,
+                      dormant: ClaudeCLI.rows(os1v290 + lineup290, binary: nil, isSafe: safe))
+    try check(Array(withLineup.union.prefix(unionRows.count)) == unionRows && Array(withLineup.flip.prefix(flipRows.count)) == flipRows &&
+              Array(withLineup.dormant.prefix(dormantRows.count)) == dormantRows &&
+              [withLineup.union, withLineup.flip, withLineup.dormant].allSatisfy { rows in
+                  Set(rows.filter { $0.listedBy == ClaudeCLI.listedByLineup }.map(\.model)) == claudeLegacyIDs },
+              "D-2 6b: every Claude row list keeps its rows and order; the seven lineup rows follow")
+    // The catalog without the lineup (the 6a listing) counts the 33 legacy profiles `model_unavailable`
+    // (claude); listed, they leave that count, and every other exclusion is identical.
+    func lineupDelta(_ out: B.Output, _ base: B.Output) -> Bool {
+        let expected = base.exclusions.compactMap { item -> C.Exclusion? in
+            guard item.provider == "claude", item.reason == "model_unavailable" else { return item }
+            var value = item; value.count -= 33
+            return value.count > 0 ? value : nil
+        }
+        return base.exclusions.contains { $0.provider == "claude" && $0.reason == "model_unavailable" && $0.count >= 33 } &&
+            out.exclusions == expected
+    }
+    for (label, claude, primary, codex) in [("dormant", withLineup.union, Optional(os1v290 + lineup290), codexListed),
+                                            ("Claude flip", withLineup.flip, Optional(defaultHome290 + lineup290), codexListed),
+                                            ("Codex delisted", withLineup.dormant, Optional(os1v290 + lineup290), codexDelisted)] {
+        let baseClaude = claude.filter { $0.listedBy == nil }
+        let basePrimary = primary.map { $0.filter { !lineup325.map { $0["value"] as! String }.contains($0["value"] as? String ?? "") } }
+        let base = try B.build(input(explain, claude: baseClaude, primary: basePrimary, codex: codex))
+        let out = try B.build(input(explain, claude: claude, primary: primary, codex: codex))
+        let kept = out.candidates.filter { !claudeLegacyIDs.contains($0["model"] as? String ?? "") }
+        let firstClaude = out.candidates.first { $0["quota_pool"] as? String == "anthropic_shared" }?["model"] as? String
+        try check(try kept.map(rowText) == base.candidates.map(rowText) && out.admission == base.admission &&
+                  lineupDelta(out, base) && out.referenceSuccession == base.referenceSuccession &&
+                  (try successionWire(out)) == (try successionWire(base)) &&
+                  Set(models(out)).intersection(claudeLegacyIDs) == claudeLegacyIDs &&
+                  claudeLegacyIDs.allSatisfy { out.modelTiers[$0] == nil } &&
+                  firstClaude == base.candidates.first { $0["quota_pool"] as? String == "anthropic_shared" }?["model"] as? String,
+                  "D-2 6b \(label): with the lineup rows, current rows, K11, reference_unavailable and the succession unchanged " +
+                  "(\(reasons(out)))")
+    }
+    // Fable 5.1 absent and Fable 5 offered: the reference is unavailable, or R9's stand-in, never Fable 5.
+    let noFable51 = os1v290.filter { $0["resolvedModel"] as? String != "claude-fable-5-1" }
+    for (label, primaryRows, secondary) in [("with the 2.1.325 secondary", noFable51 + lineup290, Optional(os1v325 + lineup325)),
+                                            ("primary alone", noFable51 + lineup290, nil)] {
+        let claude = ClaudeCLI.served(primary: ClaudeCLI.rows(primaryRows, binary: p290, isSafe: safe),
+                                      secondaries: secondary.map { [ClaudeCLI.rows($0, binary: s325, isSafe: safe)] } ?? []).rows
+        let baseClaude = claude.filter { $0.listedBy == nil }
+        let base = try B.build(input(explain, claude: baseClaude, primary: noFable51))
+        let out = try B.build(input(explain, claude: claude, primary: primaryRows))
+        let successors = out.referenceSuccession.map(\.successor)
+        let firstClaude = out.candidates.first { $0["quota_pool"] as? String == "anthropic_shared" }?["model"] as? String
+        try check(models(out).contains("claude-fable-5") && !models(out).contains("claude-fable-5-1") &&
+                  !successors.contains("claude-fable-5") && out.referenceSuccession == base.referenceSuccession &&
+                  out.admission == base.admission && lineupDelta(out, base) && out.modelTiers["claude-fable-5"] == nil &&
+                  firstClaude != "claude-fable-5" &&
+                  (reasons(out).contains("claude:reference_unavailable") || successors.contains { $0 != "claude-fable-5" }),
+                  "D-2 6b, Fable 5.1 absent (\(label)): reference_unavailable or the stand-in \(successors), never Fable 5 (\(reasons(out)))")
     }
     print("R9 reference succession fixtures: \(checks) checks OK; model calls 0")
 }

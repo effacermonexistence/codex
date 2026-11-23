@@ -54,6 +54,8 @@ final class SourceContextTests {
         if CommandLine.arguments.contains("--rcc-native-catalog-builder-only") { try runRCCNativeCatalogBuilderFixtures(); return }
         if CommandLine.arguments.contains("--stage5-two-claude-accounts-only") { try runStage5TwoClaudeAccountsFixtures(); return }
         if CommandLine.arguments.contains("--release-3c-claude-cli-only") { try runRelease3cClaudeCLIFixtures(); return }
+        if CommandLine.arguments.contains("--stage6b-claude-legacy-only") { try runStage6bClaudeLegacyFixtures(); return }
+        if CommandLine.arguments.contains("--stage6b-pin-race-host-only") { try runStage6bPinRaceHostFixtures(); return }
         if CommandLine.arguments.contains("--r9-reference-succession-only") { try runR9ReferenceSuccessionFixtures(); return }
         if CommandLine.arguments.contains("--rcc-routing-intent-ingress-only") { try runRCCRoutingIntentIngressFixtures(); return }
         if CommandLine.arguments.contains("--rcc-admission-facts-only") { try runRCCAdmissionFactsFixtures(); return }
@@ -108,6 +110,8 @@ final class SourceContextTests {
         try runRCCNativeCatalogBuilderFixtures()
         try runStage5TwoClaudeAccountsFixtures()
         try runRelease3cClaudeCLIFixtures()
+        try runStage6bClaudeLegacyFixtures()
+        try runStage6bPinRaceHostFixtures()
         try runR9ReferenceSuccessionFixtures()
         try runRCCRoutingIntentIngressFixtures()
         try runRequestProfileFixtures()

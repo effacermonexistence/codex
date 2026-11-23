@@ -138,10 +138,16 @@ public enum RCCNativeCatalogBuilder {
         public var quota: BackendHealth.QuotaSnapshot?
         public var accountQuotaBackoff: Bool
         public var quotaBackoffFamilies: Set<String>
+        /// Stage 6b (S6-10): the model names this account's active
+        /// `ClaudeModelUnavailable` receipts refuse (every name of each
+        /// refused native row): their rows are `model_unavailable` here only.
+        public var unavailableModels: Set<String> = []
         public init(id: String, label: String, auth: Auth?, models: [ClaudeModel], nativeIDs: [String]? = nil,
-                    quota: BackendHealth.QuotaSnapshot? = nil, accountQuotaBackoff: Bool = false, quotaBackoffFamilies: Set<String> = []) {
+                    quota: BackendHealth.QuotaSnapshot? = nil, accountQuotaBackoff: Bool = false, quotaBackoffFamilies: Set<String> = [],
+                    unavailableModels: Set<String> = []) {
             self.id = id; self.label = label; self.auth = auth; self.models = models; self.nativeIDs = nativeIDs
             self.quota = quota; self.accountQuotaBackoff = accountQuotaBackoff; self.quotaBackoffFamilies = quotaBackoffFamilies
+            self.unavailableModels = unavailableModels
         }
     }
 
@@ -196,6 +202,9 @@ public enum RCCNativeCatalogBuilder {
         /// (`BackendRecovery.claudeModelFamily`) cools only that family.
         public var claudeAccountQuotaBackoff = false
         public var claudeQuotaBackoffFamilies: Set<String> = []
+        /// Stage 6b (S6-10): the single Claude account's refused model names
+        /// (`ClaudeModelUnavailable`; per account in `claudeAccounts`).
+        public var claudeUnavailableModels: Set<String> = []
         /// Stage 5: every signed-in Claude dispatch account while more than
         /// one is (`BackendAccounts.dispatchAccounts`): each is its own pool
         /// instance and the single-account Claude fields above are unused.
@@ -785,10 +794,15 @@ public enum RCCNativeCatalogBuilder {
         let multiClaude = input.claudeAccounts.count >= 2
         let units: [Unit] = [Unit(provider: "codex", account: input.accountIDs["codex"] ?? "", pool: pool("codex"), claudeModels: [],
                                   auth: input.auth["codex"], quota: input.codexQuota, backoff: false, backoffFamilies: [], instance: false)] +
-            (multiClaude ? input.claudeAccounts.map {
-                Unit(provider: "claude", account: $0.id, pool: pool("claude") + "@" + $0.id, claudeModels: $0.models, auth: $0.auth,
-                     quota: $0.quota, backoff: $0.accountQuotaBackoff, backoffFamilies: $0.quotaBackoffFamilies, instance: true)
-            } : [Unit(provider: "claude", account: input.accountIDs["claude"] ?? "", pool: pool("claude"), claudeModels: input.claudeModels,
+            // Stage 6b (S6-10): a model this account's provider refused before
+            // any work has no native row here while its receipt is active
+            // (`ClaudeModelUnavailable`): its profiles are model_unavailable.
+            (multiClaude ? input.claudeAccounts.map { account in
+                Unit(provider: "claude", account: account.id, pool: pool("claude") + "@" + account.id,
+                     claudeModels: account.models.filter { !account.unavailableModels.contains($0.model) }, auth: account.auth,
+                     quota: account.quota, backoff: account.accountQuotaBackoff, backoffFamilies: account.quotaBackoffFamilies, instance: true)
+            } : [Unit(provider: "claude", account: input.accountIDs["claude"] ?? "", pool: pool("claude"),
+                      claudeModels: input.claudeModels.filter { !input.claudeUnavailableModels.contains($0.model) },
                       auth: input.auth["claude"], quota: input.claudeQuota, backoff: false, backoffFamilies: [], instance: false)])
         var rows: [Row] = []
         var seen = Set<String>()
@@ -1038,6 +1052,18 @@ public enum RCCNativeCatalogBuilder {
             let aReference = Self.namesPolicyReference(provider: a.provider, model: a.model, references: input.policyReferences)
             let bReference = Self.namesPolicyReference(provider: b.provider, model: b.model, references: input.policyReferences)
             if aReference != bReference { return aReference }
+            // Stage 6b (LEAD-DECISIONS-6 S6-L13, REVIEW-6A S2): within a tier
+            // a legacy model (`ModelTiers.legacyFromFamilyWords`) sorts after
+            // the tier's current models, so a provider reorder (a models_cache
+            // or CLI list order) never puts a legacy model first in its tier
+            // on the catalog-order paths (`TIER_ROUTES`, the unpriced graded
+            // fallback). Untiered rows (no tier) keep the provider's order.
+            // Nothing moves on today's inventories.
+            if ModelTiers.tier(of: a.model) != nil {
+                let aLegacy = ModelTiers.legacyFromFamilyWords.contains(ModelTiers.suffixBase(a.model) ?? a.model)
+                let bLegacy = ModelTiers.legacyFromFamilyWords.contains(ModelTiers.suffixBase(b.model) ?? b.model)
+                if aLegacy != bLegacy { return bLegacy }
+            }
             if modelRank(a) != modelRank(b) { return modelRank(a) < modelRank(b) }
             let aCeiling = nativeMaximum(a.provider, a.model, units[a.unit]).flatMap { effortOrder.firstIndex(of: $0) } ?? -1
             let bCeiling = nativeMaximum(b.provider, b.model, units[b.unit]).flatMap { effortOrder.firstIndex(of: $0) } ?? -1

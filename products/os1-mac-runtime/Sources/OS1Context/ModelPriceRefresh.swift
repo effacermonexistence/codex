@@ -53,8 +53,14 @@ public enum ModelPriceRefresh {
     /// (models_cache, client 0.169.0, 2026-11-22): gpt-6-sol "Legacy model for
     /// coding and everyday work.", gpt-5.6-sol the same, gpt-5.6-terra "Legacy
     /// balanced model for agentic coding.", gpt-5.6-luna "Legacy fast model for
-    /// simpler tasks."
-    public static let legacyRows: Set<String> = ["gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]
+    /// simpler tasks." Stage 6b (S6-6e; LEAD-DECISIONS-6 S6-L13, REVIEW-6A
+    /// N11): the seven Claude legacy rows too; the Claude models pages call
+    /// Opus 5, 4.8, 4.7 and 4.6 legacy ("Claude Opus 5.5 is the current Opus
+    /// model"), and Fable 5, Sonnet 5 and Sonnet 4.6 are earlier versions of
+    /// their lines (pricing page, read 2026-11-22).
+    public static let legacyRows: Set<String> = ["gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
+        "claude-fable-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
+        "claude-sonnet-5", "claude-sonnet-4-6"]
 
     /// Anthropic's table names models for people; these are the exact names
     /// of the compiled models. OpenAI's table names them by model ID.
@@ -65,6 +71,14 @@ public enum ModelPriceRefresh {
         "claude-sonnet-5-5": "Claude Sonnet 5.5",
         "claude-haiku-5-5": "Claude Haiku 5.5",
         "claude-haiku-4-5-20251001": "Claude Haiku 4.5",
+        // Stage 6b (S6-6a): the seven Claude legacy rows, as the pricing page names them (2026-11-22).
+        "claude-fable-5": "Claude Fable 5",
+        "claude-opus-5": "Claude Opus 5",
+        "claude-opus-4-8": "Claude Opus 4.8",
+        "claude-opus-4-7": "Claude Opus 4.7",
+        "claude-opus-4-6": "Claude Opus 4.6",
+        "claude-sonnet-5": "Claude Sonnet 5",
+        "claude-sonnet-4-6": "Claude Sonnet 4.6",
     ]
 
     public struct Prices: Equatable, Sendable {

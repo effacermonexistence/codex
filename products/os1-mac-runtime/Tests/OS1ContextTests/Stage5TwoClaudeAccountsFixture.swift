@@ -610,7 +610,10 @@ func runStage5FixRound1Fixtures(check: (Bool, String) throws -> Void, now: Date,
         ("main.swift", "let rejection = ClaudeQuotaBackoff.activeLastAccountRejection(dispatchActiveID: BackendAccounts.claudeReceiptActiveID(in: book),"),
         ("main.swift", "let limited = ClaudeQuotaBackoff.activeLimitedFamilies(dispatchActiveID: BackendAccounts.claudeReceiptActiveID()).joined(separator: \", \")"),
         ("main.swift", "t.selectedConfig.scope == .workspaceWrite { record.writeRefusal = writeRefusal }"),
-        ("main.swift", "quotaRejectedBeforeExecution: beforeExecution || writeRefusal != nil, workspaceUnchanged: unchanged,"),
+        // Stage 6b (S6-10): a model refusal reports native_model_unavailable, never the quota error; for a
+        // quota failure modelRefusal is nil (the Claude dispatch records a refusal only when the blocker is not
+        // a quota), so the quota flag is exactly the stage 5 expression.
+        ("main.swift", "quotaRejectedBeforeExecution: modelRefusal == nil && (beforeExecution || writeRefusal != nil), workspaceUnchanged: unchanged,"),
         // Part W, W1: the provider's own pre-work proof reaches a write in either scope (Codex's writer evidence too);
         // the legacy runner's read-only field is unchanged.
         // Fix round 2 (G6), round 3 (S5-D9): and no hook of the owner's other than session setup ran in the Codex turn.

@@ -1451,3 +1451,49 @@ test('R9 (fix G8, decision 29): a node bound by candidate id to the stand-in nam
   const dormant = tierCatalog(request, {codex: R9_CODEX, claude: []});
   assert.equal(reasonOf(dormant, row('gpt-6.2-astra').id), 'adapter_bound', 'no field, no stand-in');
 });
+
+// Stage 6b (S6-L13, REVIEW-6A N6, 2026-11-23): the 5.6 tiers in Core. G6-T (stage 6a) tiered gpt-6-sol and
+// gpt-5.6-sol workhorse and gpt-5.6-luna fast; no committed catalog lists the 5.6 rows, so this one synthesizes
+// them in the builder's order (REVIEW-6A S2, stage 6b `modelKeyLess`: within a tier the current models first, then
+// the legacy ones, each group in the provider's priority). Core binds a tier's first dispatchable row in catalog
+// order, so a legacy row serves its tier only after every current model of that tier is out.
+test('stage 6b: the 5.6 tiers in Core: a legacy row serves its tier only when the current models of the tier cannot', () => {
+  const request = task('/tmp', 'Answer one question');
+  const FIVE = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const tiers = {...TIERS, 'gpt-6-sol': 'workhorse', 'gpt-5.6-sol': 'workhorse', 'gpt-5.6-luna': 'fast'};
+  const codex = [['gpt-6-astra', FIVE], ['gpt-6.1-sol', FIVE], ['gpt-6-sol', FIVE], ['gpt-5.6-sol', FIVE],
+    ['gpt-6-luna', FIVE], ['gpt-5.6-luna', FIVE], ['gpt-5.6-terra', FIVE], ['gpt-daybreak-blue-latest', ['low', 'max']]];
+  const out = models => model => models.includes(model) ? {quota: 0} : {};
+  const at = (change, order = codex) => {
+    const catalog = tierCatalog(request, {codex: order, claude: [], tiers, change});
+    return {certified: resolve(request, catalog, 'certified').decisions.n, reference: resolve(request, catalog).decisions.n,
+      tiers: catalog.model_tiers};
+  };
+  const all = at(() => ({}));
+  assert.deepEqual(all.tiers, {'gpt-6-astra': 'frontier', 'gpt-6.1-sol': 'workhorse', 'gpt-6-luna': 'fast',
+    'gpt-6-sol': 'workhorse', 'gpt-5.6-sol': 'workhorse', 'gpt-5.6-luna': 'fast'},
+    'the three G6-T tiers reach Core; 5.6 Terra and Daybreak stay untiered (S6-L9)');
+  const steps = [
+    [[], 'openai_codex/gpt-6-luna/low', /;tier_list_0;tier_fast;pool_rank_0;/],
+    [['gpt-6-luna'], 'openai_codex/gpt-5.6-luna/low', /;tier_list_0;tier_fast;pool_rank_0;/],
+    [['gpt-6-luna', 'gpt-5.6-luna'], 'openai_codex/gpt-6.1-sol/low', /;tier_list_2;tier_workhorse;pool_rank_0;/],
+    [['gpt-6-luna', 'gpt-5.6-luna', 'gpt-6.1-sol'], 'openai_codex/gpt-6-sol/low', /;tier_list_2;tier_workhorse;pool_rank_0;/],
+    [['gpt-6-luna', 'gpt-5.6-luna', 'gpt-6.1-sol', 'gpt-6-sol'], 'openai_codex/gpt-5.6-sol/low',
+      /;tier_list_2;tier_workhorse;pool_rank_0;/],
+  ];
+  for (const [gone, expected, reason] of steps) {
+    const {certified, reference} = at(out(gone));
+    assert.equal(route(certified), expected, 'certified descent with ' + (gone.join(', ') || 'every row') + ' out');
+    assert.match(certified.reason, reason);
+    assert.deepEqual(certified.ladder, {cheap_model: expected.split('/')[1], cheap_effort: 'low',
+      reference_model: 'gpt-6-astra', reference_effort: 'max'}, 'the descent escalates to the frontier reference');
+    assert.equal(route(reference), 'openai_codex/gpt-6-astra/max', 'a legacy tier never moves the reference');
+  }
+  // With no fast or workhorse row left, the descent has no cheap tier: the node binds the reference.
+  const none = at(out(['gpt-6-luna', 'gpt-5.6-luna', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-5.6-sol']));
+  assert.equal(route(none.certified), 'openai_codex/gpt-6-astra/max');
+  // Why the builder sorts: Core follows catalog order, so a catalog that listed a legacy model first (what a
+  // provider reorder produced before stage 6b) would let it lead its tier while the current model is available.
+  const reordered = [codex[0], codex[3], codex[2], codex[1], codex[5], codex[4], codex[6], codex[7]];
+  assert.equal(route(at(() => ({}), reordered).certified), 'openai_codex/gpt-5.6-luna/low');
+});

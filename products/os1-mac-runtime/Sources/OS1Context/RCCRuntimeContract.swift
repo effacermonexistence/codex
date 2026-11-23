@@ -20,6 +20,17 @@ public enum RCCRuntimeContract {
     /// not among the dispatched accounts). Nothing ran, in either scope. Valid
     /// only on a not-dispatched, no-effect report with a receipt.
     public static let nativeAccountUnavailable = "native_account_unavailable"
+    /// Stage 6b (STAGE6-PLAN S6-10): the provider refused the dispatched
+    /// Claude MODEL before any model or tool work, in its own words (one of
+    /// the Claude Code error reference's "Request errors",
+    /// `BackendRecovery.claudeModelRefusal`; `ExecutionStream`'s stream proof).
+    /// Like a quota refusal before execution: valid only on a not-dispatched,
+    /// no-effect report with a receipt, and on a workspace_write record only
+    /// with the host's workspace attestation (`ExecutionRecord.writeRefusal`).
+    /// The adapter also writes the account-keyed receipt
+    /// (`ClaudeModelUnavailable`) that makes the next catalog exclude that row
+    /// as `model_unavailable`; Core re-resolves the node.
+    public static let nativeModelUnavailable = "native_model_unavailable"
     /// The routing server refused to authorize this exact (provider, model,
     /// effort) before any ticket, lease or backend process existed (its opaque
     /// HTTP 400 from /v1/execution-authorizations). Nothing ran, in either
@@ -2321,7 +2332,8 @@ public enum RCCRuntimeContract {
                 // Part W: a provider refusal before any work may also discard the stage.
                 guard value.nativeTurnTerminated == true, value.sideEffects == .none, !value.taskVerified,
                       value.error == "native_staged_writer_discarded" ||
-                        (value.error == providerQuotaRejectedBeforeExecution && value.writeRefusal?.basis == .stagedCopyDiscarded)
+                        ([providerQuotaRejectedBeforeExecution, nativeModelUnavailable].contains(value.error) &&
+                         value.writeRefusal?.basis == .stagedCopyDiscarded)
                 else { throw Rejection.invalidExecutionRecord }
             }
             if let ticket { guard ticket.stagedWriterEnvelopeSHA256 != nil else { throw Rejection.invalidExecutionRecord } }
@@ -2366,7 +2378,8 @@ public enum RCCRuntimeContract {
         if value.status == .effectsUncertain && value.sideEffects == .none { throw Rejection.invalidExecutionRecord }
         // A write is never re-dispatched on a provider's word alone (Part W):
         // the reason on a workspace_write record needs the host's attestation.
-        if value.error == providerQuotaRejectedBeforeExecution {
+        // Stage 6b (S6-10): a model refusal before any work is held to the same rule.
+        if value.error == providerQuotaRejectedBeforeExecution || value.error == nativeModelUnavailable {
             guard value.status == .failed, value.dispatchStage == .notDispatched, value.sideEffects == .none,
                   !value.executionVerified, value.nativeReceipt != nil else { throw Rejection.invalidExecutionRecord }
             switch value.selectedConfig.scope {

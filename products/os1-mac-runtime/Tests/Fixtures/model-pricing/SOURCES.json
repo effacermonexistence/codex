@@ -1,16 +1,16 @@
 {
   "excerpts": {
-    "claude-pricing.20261117.excerpt.html": {
-      "bytes": 15753,
-      "cut": "the base price <table> verbatim from its start up to its Claude Mythos 5.2 row (thead, the four lead rows, the 'Additional models' group header and the next <tbody> opening), then its Claude Fable 5.1, Claude Opus 5 and Claude Haiku 4.5 rows and '</tbody></table>'; a newline; the batch <table> through its Claude Fable 5.2 row and '</tbody></table>'; a newline",
+    "claude-pricing.20261123.excerpt.html": {
+      "bytes": 19253,
+      "cut": "the base price <table> verbatim from its start up to its Claude Mythos 5.2 row (thead, the four lead rows, the 'Additional models' group header and the next <tbody> opening), then its Claude Fable 5.1, Claude Fable 5, Claude Opus 5, Claude Opus 4.8, Claude Opus 4.7, Claude Opus 4.6, Claude Sonnet 5, Claude Sonnet 4.6 and Claude Haiku 4.5 rows and '</tbody></table>'; a newline; the batch <table> through its Claude Fable 5.2 row and '</tbody></table>'; a newline (stage 6b, 2026-11-23: the stage 3a recipe with the seven legacy rows added; the Claude Sonnet 5 row keeps its input and output cells as footnote buttons, $2 and $10)",
       "from": "https://platform.claude.com/docs/en/about-claude/pricing",
-      "sha256": "71898b9990284bc0b543513b7833817fb1225f977fd22884733eb9f8ccd0b9bd"
+      "sha256": "6c8c7d1edc9dda8c30d3e8c9fd70482e1b730eb8d4e1c1c9142ad8a8023cf28a"
     },
-    "claude-pricing.20261117.excerpt.md": {
-      "bytes": 3953,
-      "cut": "lines 11-16 (heading and table header) with rows 17, 19, 23, 24, 29, 31, 36, 37, 38 (Fable 5.2, Fable 5.1, Opus 5.5, Opus 5, Opus 4.1, Sonnet 5.5, Haiku 5.5 x2, Haiku 4.5), a blank line, then lines 214-220 (batch table head and first row), verbatim",
+    "claude-pricing.20261123.excerpt.md": {
+      "bytes": 2127,
+      "cut": "lines 11-16 (heading and table header) with rows 17, 19, 21, 23, 24, 25, 26, 27, 29, 31, 32, 33, 36, 37, 38 (Claude Fable 5.2, Claude Fable 5.1, Claude Fable 5, Claude Opus 5.5, Claude Opus 5, Claude Opus 4.8, Claude Opus 4.7, Claude Opus 4.6, Claude Opus 4.1, Claude Sonnet 5.5, Claude Sonnet 5, Claude Sonnet 4.6, Claude Haiku 5.5, Claude Haiku 5.5, Claude Haiku 4.5), a blank line, then lines 220-226 (batch table head and first row), verbatim (stage 6b, 2026-11-23: the stage 3a recipe with the seven legacy rows added; the page's Markdown table is no longer column-padded; the Claude Sonnet 5 row carries footnote 3 on its input and output cells)",
       "from": "https://platform.claude.com/docs/en/about-claude/pricing.md",
-      "sha256": "fae486a6280ee8a92dac71b92d8721cfd92c5199378af52da472fa6d3eacc947"
+      "sha256": "83f7ee09000d351b67f3e39a961e265c8a1809a0b95a23aa3c393113047142d5"
     },
     "openai-pricing.20261122.excerpt.html": {
       "bytes": 6288,
@@ -25,7 +25,7 @@
       "sha256": "dd80c0e8b3978a59b723f50d8d1b0c43180089959ea010fa0a6051c2fafbeadb"
     }
   },
-  "note": "Minimal verbatim excerpts of the providers' own pricing pages for the os1 pricing refresh parser fixtures. Stage 6a (2026-11-22) re-cut the OpenAI excerpts from the pages read that day at 17:03Z (a second independent read at 17:04Z parsed to the same rows); the compiled table gained gpt-5.6-sol, gpt-5.6-terra and gpt-5.6-luna, which the 20261117 excerpts already carried. The Claude excerpts are the stage 3a (2026-11-17) cut. The full pages are not kept here; their hashes identify the copies the excerpts were cut from (stage6-20261122/impl-6a/fetch/prices-1 for OpenAI, stage3-20261117 evidence-research fetches for Claude). Earlier records: 'previous_20261117' (OpenAI, 2026-11-17) and 'previous' (2026-10-27).",
+  "note": "Minimal verbatim excerpts of the providers' own pricing pages for the os1 pricing refresh parser fixtures. Stage 6b (2026-11-23) re-cut the Claude excerpts from the pages read that day at 00:06Z (a second independent read at 00:06Z parsed to the same rows, and both equal the 6b prep's reads of 2026-11-22; the Markdown reads are byte-identical); the compiled table gained the seven Claude legacy models. Stage 6a re-cut the OpenAI excerpts from the pages read 2026-11-22 at 17:03Z. The full pages are not kept here; their hashes identify the copies the excerpts were cut from (stage6-20261122/impl-6b/c3/prices/fetch-1 for Claude, stage6-20261122/impl-6a/fetch/prices-1 for OpenAI). Earlier records: 'previous_claude_20261117' (Claude, 2026-11-17), 'previous_20261117' (OpenAI, 2026-11-17) and 'previous' (2026-10-27).",
   "pages": [
     {
       "bytes": 639551,
@@ -40,15 +40,15 @@
       "url": "https://developers.openai.com/api/docs/pricing.md"
     },
     {
-      "bytes": 876966,
-      "fetched_at": "2026-11-17T19:49:47Z",
-      "sha256": "bc3588229f442dcf7af7584c57a6c04b42b46140686f5387a5b0bf3ddd8e3a95",
+      "bytes": 793400,
+      "fetched_at": "2026-11-23T00:06:50Z",
+      "sha256": "21bca5aba0472b99ddfeda6fde48456ab7d82f13cee8b60c09ebe1f0388faa3d",
       "url": "https://platform.claude.com/docs/en/about-claude/pricing"
     },
     {
-      "bytes": 55573,
-      "fetched_at": "2026-11-17T19:49:48Z",
-      "sha256": "048ccb65c7aa39a16f8475d92bec1730bc9e42c63b79085e2f0f1e6e5f867cd1",
+      "bytes": 40637,
+      "fetched_at": "2026-11-23T00:06:50Z",
+      "sha256": "488e03e9cc17c794593348133aa9869d650964d599af58604a9838a0ae47e816",
       "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
     }
   ],
@@ -137,5 +137,36 @@
       }
     ]
   },
-  "schema": 1
+  "schema": 1,
+  "previous_claude_20261117": {
+    "excerpts": {
+      "claude-pricing.20261117.excerpt.html": {
+        "bytes": 15753,
+        "cut": "the base price <table> verbatim from its start up to its Claude Mythos 5.2 row (thead, the four lead rows, the 'Additional models' group header and the next <tbody> opening), then its Claude Fable 5.1, Claude Opus 5 and Claude Haiku 4.5 rows and '</tbody></table>'; a newline; the batch <table> through its Claude Fable 5.2 row and '</tbody></table>'; a newline",
+        "from": "https://platform.claude.com/docs/en/about-claude/pricing",
+        "sha256": "71898b9990284bc0b543513b7833817fb1225f977fd22884733eb9f8ccd0b9bd"
+      },
+      "claude-pricing.20261117.excerpt.md": {
+        "bytes": 3953,
+        "cut": "lines 11-16 (heading and table header) with rows 17, 19, 23, 24, 29, 31, 36, 37, 38 (Fable 5.2, Fable 5.1, Opus 5.5, Opus 5, Opus 4.1, Sonnet 5.5, Haiku 5.5 x2, Haiku 4.5), a blank line, then lines 214-220 (batch table head and first row), verbatim",
+        "from": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+        "sha256": "fae486a6280ee8a92dac71b92d8721cfd92c5199378af52da472fa6d3eacc947"
+      }
+    },
+    "pages": [
+      {
+        "bytes": 876966,
+        "fetched_at": "2026-11-17T19:49:47Z",
+        "sha256": "bc3588229f442dcf7af7584c57a6c04b42b46140686f5387a5b0bf3ddd8e3a95",
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing"
+      },
+      {
+        "bytes": 55573,
+        "fetched_at": "2026-11-17T19:49:48Z",
+        "sha256": "048ccb65c7aa39a16f8475d92bec1730bc9e42c63b79085e2f0f1e6e5f867cd1",
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md"
+      }
+    ],
+    "note": "The Claude excerpts and pages of stage 3a (2026-11-17), unreferenced since stage 6b re-cut the Claude excerpts from the pages read 2026-11-23 (the compiled table gained claude-fable-5, claude-opus-5, claude-opus-4-8, claude-opus-4-7, claude-opus-4-6, claude-sonnet-5 and claude-sonnet-4-6)."
+  }
 }

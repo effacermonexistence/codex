@@ -80,8 +80,10 @@ private func modelPriceRefreshChecks() async throws -> Int {
     // gpt-6.2-astra, gpt-6.2-sol and claude-fable-5-2); SOURCES.json keeps the 2026-10-27 record.
     // Stage 6a (2026-11-22): the OpenAI excerpts re-cut from the pages read that day (the compiled table
     // gained gpt-5.6-sol, gpt-5.6-terra and gpt-5.6-luna); SOURCES.json keeps the 2026-11-17 record.
+    // Stage 6b (2026-11-23): the Claude excerpts re-cut from the pages read that day (the compiled table
+    // gained the seven Claude legacy models); SOURCES.json keeps the Claude 2026-11-17 record.
     let openAIPage = fixtures["openai-pricing.20261122.excerpt.html"]!, openAIMarkdown = fixtures["openai-pricing.20261122.excerpt.md"]!
-    let claudePage = fixtures["claude-pricing.20261117.excerpt.html"]!, claudeMarkdown = fixtures["claude-pricing.20261117.excerpt.md"]!
+    let claudePage = fixtures["claude-pricing.20261123.excerpt.html"]!, claudeMarkdown = fixtures["claude-pricing.20261123.excerpt.md"]!
 
     let compiled = ModelPriceTable.compiled
     func expected(_ id: String) -> ModelPriceRefresh.Prices {
@@ -91,8 +93,14 @@ private func modelPriceRefreshChecks() async throws -> Int {
     let openAIModels = compiled.models.filter { $0.value.provider == "openai" }.keys.sorted()
     let claudeNames = ["claude-fable-5-2": "Claude Fable 5.2", "claude-fable-5-1": "Claude Fable 5.1", "claude-opus-5-5": "Claude Opus 5.5",
                        "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5",
-                       "claude-haiku-4-5-20251001": "Claude Haiku 4.5"]
-    try check(openAIModels.count == 10 && claudeNames.count == 6 && compiled.models.count == 16, "sixteen compiled models")
+                       "claude-haiku-4-5-20251001": "Claude Haiku 4.5",
+                       // stage 6b (2026-11-23): the seven Claude legacy models
+                       "claude-fable-5": "Claude Fable 5", "claude-opus-5": "Claude Opus 5", "claude-opus-4-8": "Claude Opus 4.8",
+                       "claude-opus-4-7": "Claude Opus 4.7", "claude-opus-4-6": "Claude Opus 4.6", "claude-sonnet-5": "Claude Sonnet 5",
+                       "claude-sonnet-4-6": "Claude Sonnet 4.6"]
+    try check(openAIModels.count == 10 && claudeNames.count == 13 && compiled.models.count == 23 &&
+              Set(claudeNames.keys) == Set(compiled.models.filter { $0.value.provider == "anthropic" }.keys),
+              "twenty-three compiled models (13 Claude)")
 
     // Parsers, each read on its own.
     let fromOpenAIPage = ModelPriceRefresh.parseOpenAIPage(openAIPage)
@@ -122,6 +130,12 @@ private func modelPriceRefreshChecks() async throws -> Int {
     try check(fromClaudePage.recognized, "Anthropic page: base table found")
     for (id, name) in claudeNames { try check(fromClaudePage.rows[name] == expected(id), "Anthropic page row \(name)") }
     try check(fromClaudePage.rows["Claude Opus 5"]?.input == 5, "Anthropic page: Claude Opus 5 is not Claude Opus 5.5")
+    try check(fromClaudePage.rows["Claude Sonnet 5"] == .init(input: 2, cachedInput: 0.2, cacheWrite: 2.5, output: 10) &&
+              ModelPriceRefresh.parseAnthropicMarkdown(claudeMarkdown).rows["Claude Sonnet 5"] ==
+                .init(input: 2, cachedInput: 0.2, cacheWrite: 2.5, output: 10),
+              "Anthropic reads: Sonnet 5's footnoted input and output cells read their first dollar amount ($2, $10)")
+    try check(fromClaudePage.rows["Claude Fable 5"]?.cachedInput == 1 && fromClaudePage.rows["Claude Fable 5.1"]?.cachedInput == 0.25,
+              "Anthropic page: Claude Fable 5 ($1 hits) is not Claude Fable 5.1 ($0.25)")
     try check(fromClaudePage.rows["Claude Haiku 5.5"]?.output == 0.5, "Anthropic page: Haiku 5.5 uses the prompts-up-to-100k row")
     try check(fromClaudePage.rows["Claude Fable 5.1"]?.output == 50, "Anthropic page: the base table, never batch ($25)")
     try check(fromClaudePage.rows["Claude Fable 5.2"]?.output == 40 && fromClaudePage.rows["Claude Fable 5.2"]?.cachedInput == 0.2,
@@ -188,7 +202,7 @@ private func modelPriceRefreshChecks() async throws -> Int {
     let day = String(decoding: written, as: UTF8.self).components(separatedBy: "\"retrieved_on\":\"").dropFirst().first?.prefix(10) ?? ""
     try check(Data(String(decoding: written, as: UTF8.self)
         .replacingOccurrences(of: "\"retrieved_on\":\"\(day)\"", with: "\"retrieved_on\":\"\(compiled.retrievedOn)\"").utf8) == ModelPriceTable.compiledBytes &&
-        compiled.retrievedOn == "2026-11-22", "unchanged prices reproduce the compiled bytes except the date")
+        compiled.retrievedOn == "2026-11-23", "unchanged prices reproduce the compiled bytes except the date")
     try check(first.receipt.keptRows == nil, "every legacy row was read: nothing kept")
     try check(mode(tableURL) == 0o600 && mode(receiptURL) == 0o600 && mode(tableURL.deletingLastPathComponent()) == 0o700,
               "table and receipt are 0600 in a 0700 directory")
@@ -303,9 +317,14 @@ private func modelPriceRefreshChecks() async throws -> Int {
 
     // 5b. Stage 6 (S6-6e, lead decision 2026-11-22): a legacy row a read does not list keeps its last
     //     validated price and the receipt records legacy_row_missing; the refresh is not refused for it.
-    try check(ModelPriceRefresh.legacyRows == ["gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"] &&
-              ModelPriceRefresh.legacyRows.allSatisfy { compiled.models[$0]?.provider == "openai" },
-              "S6-6e: the legacy set is the four Codex legacy rows, all compiled")
+    // Stage 6b (LEAD-DECISIONS-6 S6-L13, REVIEW-6A N11): the seven Claude legacy rows join the set.
+    let codexLegacy: Set<String> = ["gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]
+    let claudeLegacy: Set<String> = ["claude-fable-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
+                                     "claude-sonnet-5", "claude-sonnet-4-6"]
+    try check(ModelPriceRefresh.legacyRows == codexLegacy.union(claudeLegacy) &&
+              codexLegacy.allSatisfy { compiled.models[$0]?.provider == "openai" } &&
+              claudeLegacy.allSatisfy { compiled.models[$0]?.provider == "anthropic" },
+              "S6-6e: the legacy set is the four Codex and the seven Claude legacy rows, all compiled")
     let lunaIsland = "[1,[[0,&quot;gpt-5.6-luna&quot;],[0,0.2],[0,0.02],[0,0.25],[0,1.2]]],"
     let lunaRow = "| gpt-5.6-luna | $0.20 | $1.20 | $0.02 | $0.25 | $0.50 | $0.40 | $1.80 | $0.04 | $0.50 | $1.00 |\n"
     let noLunaPage = try replaced(openAIPage, lunaIsland, ""), noLunaMarkdown = try replaced(openAIMarkdown, lunaRow, "")
@@ -322,6 +341,19 @@ private func modelPriceRefreshChecks() async throws -> Int {
         try check(ModelPriceRefresh.lastReceipt(home: retired)?.keptRows == report.receipt.keptRows,
                   "S6-6e: the receipt on disk records the kept row (\(label))")
     }
+    // Stage 6b (REVIEW-6A N11): a Claude legacy row the Anthropic reads no longer list is kept the same way,
+    // so one retired Claude legacy model never refuses every refresh.
+    let claudePageText = String(decoding: claudePage, as: UTF8.self)
+    let opus46Row = claudePageText.components(separatedBy: "<tr>").first { $0.contains(">Claude Opus 4.6</a>") }
+        .flatMap { $0.components(separatedBy: "</tr>").first }.map { "<tr>" + $0 + "</tr>" } ?? "missing"
+    let opus46Markdown = "| Claude Opus 4.6 | $5 / MTok | $6.25 / MTok | $10 / MTok | $0.50 / MTok | $25 / MTok |\n"
+    let retiredOpus = try temporaryHome(); homes.append(retiredOpus)
+    let opusReport = await ModelPriceRefresh.run(home: retiredOpus, now: now, dryRun: false, transport: transport(pages(openAIPage,
+        openAIMarkdown, try replaced(claudePage, opus46Row, ""), try replaced(claudeMarkdown, opus46Markdown, ""))))
+    try check(opusReport.receipt.outcome == "written" && opusReport.receipt.refusals.isEmpty && opusReport.table?.models == compiled.models &&
+              opusReport.receipt.keptRows?.map(\.model) == ["claude-opus-4-6"] &&
+              opusReport.receipt.keptRows?.first?.code == "legacy_row_missing",
+              "S6-6e: claude-opus-4-6 missing from both Anthropic reads is kept, not refused: \(codes(opusReport))")
     // The last validated price is the table in use (a refreshed one), never the compiled row behind it.
     let movedLunaHome = try temporaryHome(); homes.append(movedLunaHome)
     let doubled = await ModelPriceRefresh.run(home: movedLunaHome, now: now, dryRun: false, transport: transport(pages(

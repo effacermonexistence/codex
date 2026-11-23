@@ -1520,6 +1520,18 @@ struct RejectedProviderExecution: Error, CustomStringConvertible {
     var providerRejectedBeforeWork: Bool = false
     /// Scope of a Claude quota rejection; nil when unclassified (treated as account-wide).
     var quotaScope: ClaudeQuotaScope? = nil
+    /// Stage 6b (S6-10): the request-error family of a Claude model refusal
+    /// the provider's own stream places before any model or tool work
+    /// (`ExecutionStream.claudeModelRefusedBeforeExecution`), with the
+    /// refused row's base resolved id and listing binary version (nil: the
+    /// base lookup) for its `ClaudeModelUnavailable` receipt. Only the RCC
+    /// adapter reads them.
+    var modelRefusal: ClaudeModelRefusal? = nil
+    /// The same proof with no task hook run before the refusal
+    /// (`claudeModelRefusedBeforeAnyWork`), what a write's attestation needs.
+    var modelRefusedBeforeWork: Bool = false
+    var refusedModel: String? = nil
+    var refusedBinaryVersion: String? = nil
     /// Release 3c (B6): the reset a Claude limit sentence states, if any.
     var quotaResetsAt: Date? = nil
     /// The provider's own retry hint for a limit rejection, in seconds
@@ -3470,8 +3482,9 @@ private func claudeLoginAlreadyRunning() -> Bool {
 }
 
 func runClaudeLoginInTerminal(home: URL? = nil, deadlineSeconds: Int = 300) throws -> (Int32, Data, Data) {
-    // Release 3c (B4): login and auth probes use the primary pinned binary.
-    let claude = try ClaudeCLIHost.primaryExecutable() ?? findExecutable("claude")
+    // Release 3c (B4): login and auth probes use the primary pinned binary
+    // (S6-L14: the base lookup only without a pins file).
+    let claude = try ClaudeCLIHost.requiredExecutable()
     // Which account signs in: an added account has its own config directory,
     // and the default one keeps the CLI's own.
     let configDirectory = home?.path ?? backendAccountEnvironment("claude")["CLAUDE_CONFIG_DIR"]
@@ -3729,7 +3742,7 @@ private func verifyClaudeConnection() throws -> String {
 /// on its own; `withConnectionRecovery` decides whether a fresh `claude auth
 /// login` is warranted after this throws `.authentication`.
 private func existingClaudeConnection(home: URL? = nil) throws -> String {
-    let claude = try ClaudeCLIHost.primaryExecutable() ?? findExecutable("claude")
+    let claude = try ClaudeCLIHost.requiredExecutable()
     let environment = home.map { ["CLAUDE_CONFIG_DIR": $0.path] } ?? backendAccountEnvironment("claude")
     let result = try commandOutput(claude, ["auth", "status", "--json"], timeout: 15,
                                    environmentOverrides: ClaudeCLIHost.launchEnvironment(claude, environment))
@@ -10181,9 +10194,10 @@ private func execute(
                 conversationID: memoryTurn.conversationID, workspace: workspace, boundProjectID: memoryTurn.projectID)
         }
     } else {
-        // Release 3c (B4/B8): the base lookup stays the fallback; the run
-        // itself uses the pinned binary that listed the dispatched row.
-        guard let lookedUpClaude = ClaudeCLIHost.primaryExecutable() else {
+        // Release 3c (B4/B8): the run uses the pinned binary that listed the
+        // dispatched row. Lead decision S6-L14: with unverified pins nothing
+        // runs, and the base lookup runs only without a pins file.
+        guard ClaudeCLIHost.primaryExecutable() != nil else {
             throw OS1Error.backendBlocked(.capabilityUnavailable)
         }
         let sourceOnly = rccSnapshotOnlySource(preloadedR2Evidence) && ticket.permissionProfile == "read_only"
@@ -10304,9 +10318,13 @@ private func execute(
                                      lookupVersion: lookup.binary(forRow: nativeModel.binary)?.version)) else {
             throw OS1Error.backendBlocked(.capabilityUnavailable)
         }
-        // Fix F3: a row the base lookup listed runs on the base lookup itself
-        // (the inventory may have been taken while a pin was being verified).
-        let claude = nativeModel.binary?.path ?? (try? findExecutable("claude")) ?? lookedUpClaude
+        // Fix F3: a row the base lookup listed runs on the base lookup itself.
+        // Lead decision S6-L14: only without a pins file; while one exists a
+        // row without its pinned binary is refused, never run on the base lookup.
+        guard let claude = ClaudeCLI.dispatchExecutable(rowBinary: nativeModel.binary, pinsConfigured: ClaudeCLI.pinsConfigured(),
+                                                        baseLookup: { try? ClaudeCLIHost.baseLookupExecutable() }) else {
+            throw OS1Error.backendBlocked(.capabilityUnavailable)
+        }
         // Fix F7: a base-lookup session records the lookup's CLI version.
         ClaudeCLIHost.recordSession(activeSessionID, binary: nativeModel.binary ?? lookup.binary(forRow: nil))
         // Live steering: with an owning OS-1 submission, the run reads
@@ -10515,6 +10533,15 @@ private func execute(
             // repeats (ExecutionStream.claudeTaskHookRunObserved).
             rejection.providerRejectedBeforeWork = backendBlocker(error) == .quotaExhausted &&
                 stream.claudeRejectedBeforeAnyWork(sessionID: activeSessionID)
+            // Stage 6b (S6-10): a refusal of the model itself, before any work,
+            // in one of the Claude Code error reference's request-error families.
+            if backendBlocker(error) != .quotaExhausted,
+               let refusal = stream.claudeModelRefusedBeforeExecution(sessionID: activeSessionID) {
+                rejection.modelRefusal = refusal
+                rejection.modelRefusedBeforeWork = stream.claudeModelRefusedBeforeAnyWork(sessionID: activeSessionID) != nil
+                rejection.refusedModel = ClaudeCLI.baseID(nativeModel.resolvedModel ?? nativeModel.model)
+                rejection.refusedBinaryVersion = nativeModel.binary?.version
+            }
             // The CLI already exited: this is its own result being parsed.
             rejection.nativeTurnTerminated = true
             if backendBlocker(error) == .quotaExhausted, var scoped = object {
@@ -15505,8 +15532,9 @@ func doctor() throws {
     }
     _ = try findExecutable("codex")
     // Fix F5: Claude exists when OS-1 can run it (the verified pinned primary,
-    // else the base lookup), not only when ~/.local/bin/claude exists.
-    guard ClaudeCLIHost.primaryExecutable() != nil else { throw OS1Error.message("claude executable missing") }
+    // else, without a pins file only (S6-L14), the base lookup), not only when
+    // ~/.local/bin/claude exists.
+    guard ClaudeCLIHost.primaryExecutable() != nil else { throw OS1Error.message(ClaudeCLIHost.unavailableReason()) }
     let key = try SigningKey.loadOrCreate()
     _ = try deviceID()
     _ = try findExecutable("gh")
@@ -20225,7 +20253,8 @@ struct OS1Main {
                 } catch {
                     // Only an enum code crosses the GUI boundary. Provider
                     // stderr, configuration, source and credentials do not.
-                    let code = (error as? RCCRuntimeGatewayClient.Failure)?.rawValue ?? "rcc_connection_or_policy_unavailable"
+                    let code = (error as? RCCRuntimeGatewayClient.Failure)?.rawValue
+                        ?? rccHostFailureCode(error) ?? "rcc_connection_or_policy_unavailable"
                     let receipt: [String: Any] = ["schema": 1, "state": "unavailable", "ready": false,
                         "gateway_identity_verified": false, "task_submitted": false, "provider_calls": 0,
                         "failure": code]
@@ -20745,6 +20774,16 @@ struct OS1Main {
                 if parallelFanoutChild, ![ProviderSurface.gptChat, .codex, .claude, .claudeChat, .chatgpt].contains(surface) {
                     throw OS1Error.message("Fan-out child requires an executable native surface")
                 }
+                // Release 6b (lead decision S6-L15 B): a NEW direct CLI task (no
+                // --rcc-task-id) reads the owner's words as a new App task does
+                // (`versionForNewSubmission` and its exclusions), so "gpt-5.6-sol로
+                // 돌려" binds gpt-5.6-sol from the CLI too. Every App run passes
+                // --rcc-task-id and keeps the marker it was created with (a
+                // persisted legacy nil is never upgraded); children, fan-out and
+                // readbacks keep the legacy path.
+                routingIntentPolicyVersion = RCCRoutingIntentIngress.versionForDirectRun(existing: routingIntentPolicyVersion,
+                    taskID: rccTaskID, requireReadOnly: requireReadOnly, agentChild: parallelAgentChild,
+                    fanoutChild: parallelFanoutChild, provider: surface.rawValue, request: prompt)
                 // A version is not a request-text hint. Reject a marked task
                 // without the independently reviewed host capability, before
                 // policy, catalog metadata or any native model can be touched.
@@ -20779,7 +20818,8 @@ struct OS1Main {
                     } catch {
                         // Transport/policy failure is NOT permission for an old
                         // OS-1 coordinator to redispatch this request.
-                        let code = (error as? RCCRuntimeGatewayClient.Failure)?.rawValue ?? "rcc_connection_or_policy_unavailable"
+                        let code = (error as? RCCRuntimeGatewayClient.Failure)?.rawValue
+                            ?? rccHostFailureCode(error) ?? "rcc_connection_or_policy_unavailable"
                         summary = RunSummary(status: "rcc_transport_preserved", steps: [],
                             workflowBlocker: "OpenClaw task connection unavailable (" + code + "); request preserved; no alternate route",
                             rccTransportFailure: code)
@@ -21222,6 +21262,12 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // observation, each provider's sign-in status). One after another they
     // cost 4.2-6.3 s per build, twice per task (2026-10-19); together a
     // build costs about its slowest probe. Nothing below depends on order.
+    // Lead decision S6-L14 (release 6b): the Claude pins are resolved once,
+    // here, before any parallel probe below starts (measured and published,
+    // or reused). Every Claude inventory, sign-in and usage probe of this
+    // build then reuses that one resolution; none can meet a measurement in
+    // progress, and none runs the owner's own CLI while a pins file exists.
+    if probe.contains("claude") { _ = await Task.detached { ClaudeCLIHost.resolution() }.value }
     // Owner order 2026-11-07: the Codex probe gets the catalog's own reading
     // window (the reader may take as long), never the probe's 12 s cap: a
     // slow app-server right after the App's launch would drop every Codex row.
@@ -21330,6 +21376,8 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         input.claudeModels = (native.map { ModelAvailability.inventoryOrdered(claude, native: $0.map(\.model)) } ?? claude)
             .map { model in .init(model: model.model, supportedEfforts: model.supportedEfforts, nativeRank: ranks[model.model],
                 resolvedModel: native?.first(where: { $0.model == model.model })?.resolvedModel) }
+        // Stage 6b (S6-10): rows this account's provider refused before any work.
+        input.claudeUnavailableModels = rccClaudeRefusedModels(account: input.accountIDs["claude"] ?? "", native: native)
     }
     if !probesDeferred, !accountProbes.isEmpty {
         // Stage 5: the same reading, per account (its own cached inventory).
@@ -21346,6 +21394,8 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
             input.claudeAccounts[index].models = (native.map { ModelAvailability.inventoryOrdered(claude, native: $0.map(\.model)) } ?? claude)
                 .map { model in .init(model: model.model, supportedEfforts: model.supportedEfforts, nativeRank: ranks[model.model],
                     resolvedModel: native?.first(where: { $0.model == model.model })?.resolvedModel) }
+            // Stage 6b (S6-10): this account's own refusal receipts only.
+            input.claudeAccounts[index].unavailableModels = rccClaudeRefusedModels(account: claudeDispatch[index].id, native: native)
             if let observed = await probe.auth.value {
                 input.claudeAccounts[index].auth = observed.signedIn == false ? .signedOut
                     : observed.mode == .subscription && observed.billing == .includedSubscription ? .subscription : .nonSubscription
@@ -21530,6 +21580,16 @@ func rccLocalClassification(taskID: String, requestSHA256: String, request: Stri
                                                         overallDeadline: readsIntent ? nil : deadline)
     LocalRequestClassifier.store(receipt, key: key, directory: directory)
     return receipt
+}
+
+/// Stage 6b (STAGE6-PLAN S6-10): the Claude model names one account's active
+/// refusal receipts exclude now (`ClaudeModelUnavailable`, keyed by the
+/// account, the row's listing binary version and its base resolved id). Local
+/// receipt files only; no provider call. Empty without an inventory.
+func rccClaudeRefusedModels(account: String, native: [NativeClaudeModel]?) -> Set<String> {
+    guard let native, !account.isEmpty else { return [] }
+    return ClaudeModelUnavailable.unavailableModels(account: account,
+        rows: native.map { (model: $0.model, resolved: $0.resolvedModel ?? $0.model, binaryVersion: $0.binary?.version) })
 }
 
 /// Owner order 2026-11-05: a catalog build that binds without its provider
@@ -22513,6 +22573,17 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
             model: t.selectedConfig.model) {
             try? RCCNativeAttemptOutcome.recordCodexBackoff(model: model, retryAfter: rejected?.quotaRetryAfter)
         }
+        // Stage 6b (S6-10): a Claude model the provider refused before any
+        // work leaves the account-keyed receipt (account, binary version,
+        // model) the next catalog of THAT account reads, so the node's
+        // re-resolution (and every later catalog until it expires) never
+        // offers that row again; another account's row stays.
+        let modelRefusal = provider == "claude" && !knownFinishedCandidate ? rejected?.modelRefusal : nil
+        if let modelRefusal, let model = rejected?.refusedModel {
+            try? ClaudeModelUnavailable.record(account: t.selectedConfig.accountID,
+                binaryVersion: rejected?.refusedBinaryVersion ?? ClaudeModelUnavailable.unpinned,
+                model: model, family: modelRefusal)
+        }
         // A quota rejection the provider's own stream places before any work
         // (Claude's stream attestation; Codex's turn items and notification
         // stream: a rate/usage-limit failure with no agent message, reasoning
@@ -22525,8 +22596,10 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         // anything, and must not turn the move into effects_uncertain.
         let rejectedBeforeWork = quotaExhausted && rejected?.quotaRejectedBeforeExecution == true
         let beforeExecution = rejectedBeforeWork && t.selectedConfig.scope == .readOnly
+        // Stage 6b (S6-10): the same no-effect proof for a model refusal.
+        let modelRefusedReadOnly = modelRefusal != nil && t.selectedConfig.scope == .readOnly
         let isolated = executionWorkspace != h.workspace
-        let unchanged = beforeExecution && executionWorkspace != nil &&
+        let unchanged = (beforeExecution || modelRefusedReadOnly) && executionWorkspace != nil &&
             RCCNativeAttemptOutcome.workspaceEvidenceHolds(isolatedWorkspace: isolated, before: executionWorkspaceBefore,
                 after: isolated ? executionWorkspace.map(workspaceHash) : nil)
         // Part W (stage 5 fix round 1, the owner's ranked fallback for writes):
@@ -22554,7 +22627,10 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         // The proof that the refusal came before any work, in either scope
         // (`providerRejectedBeforeWork`: Codex's writer evidence too).
         var stagedDiscarded = false
-        let writeRejectedBeforeWork = quotaExhausted && rejected?.providerRejectedBeforeWork == true
+        // Stage 6b (S6-10): a write's model refusal needs the same attestation
+        // (no task hook before the refusal, and the workspace below).
+        let writeRejectedBeforeWork = quotaExhausted && rejected?.providerRejectedBeforeWork == true ||
+            (modelRefusal != nil && rejected?.modelRefusedBeforeWork == true)
         // Fix round 2 (G1): never for a continuation (a quality correction, a
         // permission or source continuation): the node's earlier attempt may
         // have written the workspace this attempt's own hashes start from.
@@ -22578,8 +22654,9 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         // invented lost/uncertain execution, or being erased by strict decode.
         let observedReport = RCCNativeAttemptOutcome.failure(knownFinishedCandidate: knownFinishedCandidate,
             dispatched: dispatched, scope: t.selectedConfig.scope,
-            quotaRejectedBeforeExecution: beforeExecution || writeRefusal != nil, workspaceUnchanged: unchanged,
-            writeRefusal: writeRefusal)
+            quotaRejectedBeforeExecution: modelRefusal == nil && (beforeExecution || writeRefusal != nil), workspaceUnchanged: unchanged,
+            writeRefusal: writeRefusal,
+            modelRefusedBeforeExecution: modelRefusal != nil && (modelRefusedReadOnly || writeRefusal != nil))
         let report = RCCNativePreparation.preserveFailureBoundary(observedReport,
             knownFinishedCandidate: knownFinishedCandidate, dispatched: dispatched,
             catalogProvedUnavailable: catalogProvedUnavailable)
@@ -22587,7 +22664,8 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         record.dispatchStage = report.dispatchStage
         record.sideEffects = report.sideEffects
         record.error = report.error
-        if report.error == RCCNativeAttemptOutcome.providerQuotaRejectedBeforeExecution,
+        if report.error == RCCNativeAttemptOutcome.providerQuotaRejectedBeforeExecution ||
+            report.error == RCCNativeAttemptOutcome.nativeModelUnavailable,
            t.selectedConfig.scope == .workspaceWrite { record.writeRefusal = writeRefusal }
         if !dispatched, let protectionError = error as? OS1SourceConfinement.ReadOnlyProtectionError {
             switch protectionError {
@@ -23325,6 +23403,12 @@ private func rccFreshR2Binding(prompt: String, context: String?, selectionContex
     return (bound, source)
 }
 
+/// Release 6b, lead decision S6-L15 A2: a run that never reached Core names the
+/// host step that failed, still as a closed enum code (`RCCHostPreflight.failureCode`):
+/// provider stderr, paths and messages never cross the GUI boundary. nil keeps
+/// the generic code for anything not classified here.
+func rccHostFailureCode(_ error: Error) -> String? { RCCHostPreflight.failureCode(error) }
+
 func runOpenClawRCCTask(prompt: String, workspace: String, context: String?, surface requestedSurface: ProviderSurface,
     codexSessionID: String?, claudeSessionID: String?, requireReadOnly: Bool, taskID: String?,
     forbidModelGeneration: Bool = false, maxNativeDispatches: Int? = nil, maxParallel: Int? = nil,
@@ -23392,7 +23476,14 @@ func runOpenClawRCCTask(prompt: String, workspace: String, context: String?, sur
     let request = candidateRequest
     let data = try RCCRuntimeContract.encode(request)
     _ = try RCCRuntimeContract.decodeRequest(data)
-    let configuration = try await OwnerPolicyContext.$snapshot.withValue(owner) { try await LocalRouterBridge.rccRuntimeConfiguration() }
+    let configuration: RCCRuntimeGatewayClient.Configuration
+    do {
+        configuration = try await OwnerPolicyContext.$snapshot.withValue(owner) { try await LocalRouterBridge.rccRuntimeConfiguration() }
+    } catch {
+        // The latency record names the failed host step (a phase name only).
+        AttemptLatencyTrace.mark("configuration_failed_" + (rccHostFailureCode(error) ?? "unclassified"))
+        throw error
+    }
     AttemptLatencyTrace.mark("configuration_ready")
     // No model is named yet: Core may answer with no model at all (RCCPlannerActivityGate).
     RuntimeActivity.emit(.routing, provider: "local", publicText: "OpenClaw RCC Runtime owns this task · automatic exact configuration")

@@ -62,7 +62,34 @@ import Foundation
 ///   TIER_ROUTES.trivial's [efficient, low] bind it whenever 6 Luna cannot
 ///   dispatch, where the descent now takes gpt-6.1-sol@low, which costs no
 ///   more in any price column (output $10 vs $12 per 1M) and is the current
-///   workhorse: re-evaluated once gpt-6.1-terra is tiered (stage 3b).
+///   workhorse: re-evaluated once gpt-6.1-terra is tiered (stage 3b;
+///   LEAD-DECISIONS-6 S6-L9).
+///   REVIEW-6A S1 (LEAD-DECISIONS-6 S6-L12, 2026-11-22): the routing law
+///   prices a row by its compiled quota cells, not its list price, and
+///   gpt-6-sol's measured answers are shorter than gpt-6.1-sol's (489 against
+///   1,217 output tokens at xhigh), so its answer cells cost less at every
+///   effort. With the Codex tile selected, or Claude unavailable, a light
+///   request the reader marks `tool_automation` (a non-agentic shape) binds
+///   gpt-6-sol@xhigh instead of gpt-6.1-sol@medium (516 of 89,100 probe
+///   decisions; none while Claude is available). That is the law working as
+///   designed: every model is a candidate, and the cheapest admitted one
+///   wins. The tier stays; openclaw-rcc-routing-law.test.mjs pins the move,
+///   so the next evidence refresh re-evaluates it visibly.
+///
+/// Stage 6b (STAGE6-PLAN S6-1/S6-2, 2026-11-22): the Claude legacy models
+/// gain profiles (cl_fable5_*, cl_opus5_*, cl_opus48_*, cl_opus47_*,
+/// cl_opus46_*, cl_sonnet5_*, cl_sonnet46_*), listed by the pinned CLIs as
+/// lineup rows (`ClaudeCLI.lineupSettings`). The provider's role words for
+/// their lines: Fable ("Most capable for your hardest and longest-running
+/// tasks", the CLI's Fable row; frontier, and never the reference: S6-4);
+/// Opus ("Best for everyday, complex tasks"; the model pages call Opus 5, 4.8,
+/// 4.7 and 4.6 legacy: "Claude Opus 5.5 is the current Opus model";
+/// workhorse); Sonnet ("Efficient for routine tasks"; efficient). All seven
+/// are Active on the deprecations page (2026-11-22): retiring no sooner than
+/// Fable 5 2027-06-09, Opus 5 2027-07-24, Opus 4.8 2027-05-28, Opus 4.7
+/// 2027-04-16, Opus 4.6 2027-02-05, Sonnet 5 2027-06-30, Sonnet 4.6
+/// 2027-02-17. Each enters `knownUntiered`; it moves into `table` at its
+/// line's tier only when its preview passes gate G6-T (release 6b C6).
 ///
 /// Claude, the CLI `initialize` model inventory (value, resolved ID and family
 /// alias of one native row share its tier):
@@ -151,6 +178,11 @@ public enum ModelTiers {
         // pages, 2026-11-22); should a CLI inventory list it, it is known (never K14 unclassified_model) and,
         // unsigned, never offered
         "claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2",
+        // stage 6b (S6-1/S6-2, 2026-11-22): the Claude legacy models, profiled and listed as lineup rows; each
+        // waits on its G6-T preview (see the type comment): Fable line (frontier, never the reference), Opus line
+        // (workhorse), Sonnet line (efficient)
+        "claude-fable-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
+        "claude-sonnet-5", "claude-sonnet-4-6",
     ]
 
     /// Stage 6 (S6-3, STAGE6-PLAN 2026-11-22): legacy models a family word

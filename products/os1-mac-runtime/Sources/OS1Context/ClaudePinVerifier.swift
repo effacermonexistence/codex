@@ -77,25 +77,79 @@ public enum ClaudePinVerifier {
         return RCCRuntimeContract.digest(pinsData) + "|" + pins.map { fileStamp($0.path) ?? "missing" }.joined(separator: "|")
     }
 
-    // MARK: F3 / G4 / G11 — reuse, measure, or the base lookup
+    // MARK: F3 / G4 / G11 / S6-L14 — reuse, measure, or wait
 
     /// What one caller does with the published measurement.
-    public enum Step: Equatable, Sendable { case reuse, measure, baseLookup }
+    public enum Step: Equatable, Sendable { case reuse, measure, wait }
     /// Reuse the published measurement while its stamp is the current one and
     /// no pin's backoff has passed (G11: a long-lived process re-measures after
     /// the retry time); else measure, unless another caller is measuring: then
-    /// never wait (F3) and reuse only a measurement of the same files, else the
-    /// base lookup (G4: a replaced file is never run before its hash is compared).
+    /// reuse a measurement of the same files (F3: never wait for those), else
+    /// wait for that measurement and decide again. Lead decision S6-L14: a
+    /// caller with no measurement of the current files never takes the base
+    /// lookup (before 6b it did, and a fresh catalog's parallel probes ran the
+    /// owner's own CLI); G4 holds: a replaced file is never run before its
+    /// hash is compared.
     public static func step(publishedStamp: String?, validUntil: Date?, stamp: String, measuring: Bool, now: Date) -> Step {
         let same = publishedStamp == stamp
         if same, validUntil.map({ now < $0 }) ?? true { return .reuse }
         guard measuring else { return .measure }
-        return same ? .reuse : .baseLookup
+        return same ? .reuse : .wait
     }
-    /// The resolution a caller gets while another caller verifies changed pins
-    /// (G11: also written to `status.json` while a measurement does real work).
+    /// The resolution written to `status.json` while a measurement does real
+    /// work (G11), and the one a caller gets if its wait outlasts
+    /// `Gate.waitLimit`: pins configured, no primary, so Claude is not run by
+    /// that caller (S6-L14: never the base lookup).
     public static let inProgress = ClaudeCLI.Resolution(primary: nil, secondaries: [],
-        diagnostics: ["claude pins: verification in progress (base lookup)"])
+        diagnostics: ["claude pins: verification in progress (Claude waits for it; never the base lookup)"], pinsConfigured: true)
+
+    /// Lead decision S6-L14: one process's published measurement (the host
+    /// holds one instance; a new instance is a fresh process). A caller reuses
+    /// the published measurement of the current files; else it measures,
+    /// outside the lock (F3: a caller that can reuse never waits behind it),
+    /// and publishes; while another caller measures other files it waits for
+    /// that measurement and decides again with a fresh stamp. The catalog
+    /// also resolves once before its parallel probes start, so they reuse.
+    public final class Gate: @unchecked Sendable {
+        public typealias Measured = (resolution: ClaudeCLI.Resolution, validUntil: Date?)
+        private let condition = NSCondition()
+        private var published: (stamp: String, resolution: ClaudeCLI.Resolution, validUntil: Date?)? // guarded by condition
+        private var measuring = false // guarded by condition
+        /// How long a caller waits for another caller's measurement: longer
+        /// than one measurement can take (two pins, each a hash, a 60 s
+        /// signature check and a 20 s `--version`).
+        public let waitLimit: TimeInterval
+        public init(waitLimit: TimeInterval = 180) { self.waitLimit = waitLimit }
+
+        /// `read` re-reads the pins file and re-stats every pinned file at
+        /// each decision (also after a wait); `measure` verifies what it read.
+        public func resolution<Context>(read: () -> (stamp: String, context: Context), now: () -> Date,
+                                        measure: (Context) -> Measured) -> ClaudeCLI.Resolution {
+            let deadline = Date().addingTimeInterval(waitLimit)
+            while true {
+                let current = read()
+                condition.lock()
+                switch ClaudePinVerifier.step(publishedStamp: published?.stamp, validUntil: published?.validUntil,
+                                              stamp: current.stamp, measuring: measuring, now: now()) {
+                case .reuse:
+                    let value = published?.resolution ?? ClaudePinVerifier.inProgress
+                    condition.unlock(); return value
+                case .measure:
+                    measuring = true; condition.unlock()
+                    let result = measure(current.context)
+                    condition.lock()
+                    published = (current.stamp, result.resolution, result.validUntil); measuring = false
+                    condition.broadcast(); condition.unlock()
+                    return result.resolution
+                case .wait:
+                    while measuring, condition.wait(until: deadline) {}
+                    let outlasted = measuring
+                    condition.unlock()
+                    if outlasted { return ClaudePinVerifier.inProgress }
+                }
+            }
+        }
+    }
 
     // MARK: F3 / F4 / G3 — one measurement
 

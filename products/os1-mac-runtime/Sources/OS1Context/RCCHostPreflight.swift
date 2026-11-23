@@ -1,0 +1,73 @@
+import Foundation
+
+/// Release 6b, lead decision S6-L15 A1/A2 (DIAG-CONCURRENCY-CLI.md): the task
+/// preflight's loopback Ollama reads and the closed enum code of a host step
+/// that failed before Core. Pure: `LocalRouterBridge` supplies the one request
+/// (`fetch`) and the pause, so fixtures run every outcome without a network.
+///
+/// Stage 6 live check (2026-11-22): of 3-8 App submissions sent within
+/// seconds, 3 failed before Core. With several tasks starting, the local
+/// planner running and 16 GiB under memory pressure, the loopback Ollama
+/// answered `/api/tags` later than the former 2 s cap (each request reached its
+/// handler 1.2-1.5 s after it was sent; Ollama logs a client that hung up as a
+/// 500). A slow or dropped loopback read is retried once within a wider bound.
+/// A definite answer (any non-5xx status, with its body) returns at once, and
+/// the caller judges it exactly as before. Build 449 learned the same for the
+/// classifier's inventory read.
+public enum RCCHostPreflight {
+    /// A loopback read that still failed after its retry.
+    public enum Failure: String, Error, Sendable {
+        case ollamaTimeout = "rcc_host_ollama_timeout"
+        case ollamaUnavailable = "rcc_host_ollama_unavailable"
+    }
+    public static let loopbackAttempts = 2
+    /// Per attempt: 10 s per request, 12 s per resource (the former 2 s / 3 s).
+    public static let loopbackRequestTimeout: TimeInterval = 10
+    public static let loopbackResourceTimeout: TimeInterval = loopbackRequestTimeout + 2
+    /// Between the two attempts.
+    public static let loopbackPauseNanoseconds: UInt64 = 1_000_000_000
+    /// Only these transport failures are retried: a timeout, a dropped
+    /// connection, a refused connection (for example while launchd restarts
+    /// Ollama). Any other error propagates at once, as before.
+    public static let retriedCodes: [URLError.Code] = [.timedOut, .networkConnectionLost, .cannotConnectToHost]
+
+    /// The session configuration of one loopback read.
+    public static func loopbackConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = loopbackRequestTimeout
+        configuration.timeoutIntervalForResource = loopbackResourceTimeout
+        return configuration
+    }
+
+    /// One loopback read with its retry. `fetch` makes one request and returns
+    /// its body and HTTP status (0: no HTTP response); `pause` waits between
+    /// attempts. A 5xx or a retried transport failure is tried again; after the
+    /// last attempt it throws `Failure` (`ollamaTimeout` when the last attempt
+    /// timed out, else `ollamaUnavailable`).
+    public static func read(attempts: Int = loopbackAttempts, pause: () async throws -> Void,
+                            fetch: () async throws -> (Data, Int)) async throws -> (data: Data, status: Int) {
+        var failure = Failure.ollamaUnavailable
+        for attempt in 1...max(1, attempts) {
+            if attempt > 1 { try await pause() }
+            do {
+                let (data, status) = try await fetch()
+                guard (500...599).contains(status) else { return (data, status) }
+                failure = .ollamaUnavailable
+            } catch let error as URLError where retriedCodes.contains(error.code) {
+                failure = error.code == .timedOut ? .ollamaTimeout : .ollamaUnavailable
+            }
+        }
+        throw failure
+    }
+
+    /// A2: a run that never reached Core names the host step that failed,
+    /// still as a closed enum code: provider stderr, paths and messages never
+    /// cross the GUI boundary. nil keeps the generic code for anything else.
+    public static func failureCode(_ error: Error) -> String? {
+        if let failure = error as? Failure { return failure.rawValue }
+        if let failure = error as? URLError {
+            return failure.code == .timedOut ? "rcc_host_loopback_timeout" : "rcc_host_loopback_unavailable"
+        }
+        return nil
+    }
+}

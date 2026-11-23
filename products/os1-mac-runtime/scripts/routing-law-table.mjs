@@ -86,7 +86,11 @@ export const INPUTS = Object.freeze({
   // Stage 6a (STAGE6-PLAN S6-7, 2026-11-22): the legacy evidence re-read live
   // (R1) into capability-evidence-20261122.json through tiers-20261122, the
   // same frozen fields (routing-law-evidence-frozen-20261122.json).
-  evidence: 'scripts/routing-law-evidence-20261122.json',
+  // Stage 6b (STAGE6-PLAN S6-7, C4, 2026-11-23): the Claude legacy evidence
+  // (85 rows, 82 compiled) re-read on the ingest day (R1) into
+  // capability-evidence-20261123.json through tiers-20261123, the same frozen
+  // fields (routing-law-evidence-frozen-20261123.json).
+  evidence: 'scripts/routing-law-evidence-20261123.json',
   // Stage 6 (STAGE6-PLAN section 4.3): the 2026-10-29 quota build with every
   // proxy-priced Codex legacy turn re-priced at its own list row (Daybreak at
   // its price alias's), every other cell as in 20261117-fix1.
@@ -359,6 +363,17 @@ export function checkPriceAliases(models, policy) {
       throw new Error('price alias and target are not grouped in one pool: ' + alias + ' -> ' + target);
   }
 }
+/** Stage 6b (LEAD-DECISIONS-6 S6-L7): the policy's noise-floor exclusion
+ * list is a list of distinct model ids, each grouped in a pool (model_groups),
+ * so a typo can never silently leave a legacy row in rule E2's median. */
+export function checkNoiseFloorExcluded(policy) {
+  const list = policy?.noise_floor_excluded_models;
+  if (list === undefined) return;
+  const grouped = new Set(Object.values(policy.model_groups ?? {}).flatMap(groups => Object.values(groups).flat()));
+  if (!Array.isArray(list) || new Set(list).size !== list.length ||
+      !list.every(model => typeof model === 'string' && grouped.has(model)))
+    throw new Error('bad noise_floor_excluded_models');
+}
 /** Stage 6 (STAGE6-PLAN section 4.3, S6-6a/b): a Codex turn the 2026-10-29
  * quota build priced at a named sibling's row (`price_basis` 'proxy:<sibling>')
  * re-priced at its model's own list row, or its price alias's target, when the
@@ -498,6 +513,14 @@ export function snapshotQuota(quotaDir, pricesBytes = readFileSync(join(ROOT, IN
  * Disagreements are reported, never substituted into the compiler's USD.
  * Direct measured cells are checked against cost_median on the preserved
  * legacy quota grid. Anchored/derived cells are not raw-median estimands. */
+// Stage 6b (LEAD-DECISIONS-6 S6-L6, option Q2): a measured Claude quota cell
+// the 2026-10-29 build priced at a sibling's list row ('proxy:<model>') is
+// unmeasured: compileQuota prices its tuple with the token model at the
+// model's own row and never from the sibling's dollars. Codex proxy turns are
+// re-priced in the snapshot (stage 6a), so they are not covered here.
+export const unmeasuredProxy = cell => cell?.provider === 'anthropic' && typeof cell.price_basis === 'string' &&
+  cell.price_basis.startsWith('proxy:');
+
 export function validateIdentityCostBasis(snapshot, policy, compiledQuota) {
   const report = {checked: 0, differences: [], ungrouped: [], compiled_checked: 0,
     compiled_non_median: [], tolerance: '0.5e-6/k_legacy + 0.5e-6 USD + floating-point slack'};
@@ -524,9 +547,11 @@ export function validateIdentityCostBasis(snapshot, policy, compiledQuota) {
       if (!cell) continue;
       // Independently select the measured source rather than trusting the
       // compiled basis string (a changed basis cannot bypass this check).
+      // Stage 6b (S6-L6): a proxy-priced Claude snapshot cell is unmeasured,
+      // as in compileQuota; it is judged on the snapshot's own price_basis.
       const hit = ['os1', 'owner'].map(source => snapshot.cells.find(c => c.source === source &&
         c.provider === provider && c.model === row.model && c.effort === row.effort && c.shape === shape &&
-        c.n >= policy.measured_min_n)).find(Boolean);
+        c.n >= policy.measured_min_n)).find(c => c && !unmeasuredProxy(c));
       if (shape === 'answer' || !hit) {
         report.compiled_non_median.push({cell: key + '|' + shape, basis: cell.basis,
           reason: shape === 'answer' ? 'common-context anchor, not raw cost_median' : 'derived, no eligible measured cell'});
@@ -806,8 +831,12 @@ export function measuredDeficit(benchmark, score) {
  * percentage evaluations), or whose bar cell carries none, has no floor: its
  * unit's tau (null here). Lead decision D-A (2026-11-17): the floor decides
  * admission only (Core lawDeficit's `floor`; compileAdmission's pass); every
- * price stays in the unit's tau. Returns {tolerance, basis} or null. Pure. */
-export function noiseFloor(pool, benchmark, unitTau, source, tuples, reference, referenceEfforts = []) {
+ * price stays in the unit's tau. Stage 6b (LEAD-DECISIONS-6 S6-L7): the
+ * policy's `noise_floor_excluded_models` (the Claude legacy models) never
+ * enter the median: their rows are judged against the tolerance, never widen
+ * it (decisions 5 and 22, frozen calibration). Returns {tolerance, basis} or
+ * null. Pure. */
+export function noiseFloor(pool, benchmark, unitTau, source, tuples, reference, referenceEfforts = [], excluded = null) {
   const declared = pool.benchmarks.find(b => b.alias === benchmark.alias)?.uncertainty;
   const halfOf = cell => cell?.half_width_95?.[benchmark.alias];
   if (typeof declared !== 'string' || !Number.isFinite(unitTau) || !Number.isFinite(halfOf(source))) return null;
@@ -816,6 +845,7 @@ export function noiseFloor(pool, benchmark, unitTau, source, tuples, reference, 
     const key = cell.model + '@' + cell.effort;
     if (!DISPATCHABLE.has(cell.effort) || !tuples.has(key) || !Number.isFinite(cell.scores[benchmark.alias])) continue;
     if (cell.model === reference && referenceEfforts.includes(cell.effort)) continue;
+    if (excluded?.has(cell.model)) continue;
     if (Number.isFinite(halfOf(cell))) combined.push(Math.sqrt(hRef ** 2 + halfOf(cell) ** 2));
   }
   if (!combined.length) return null;
@@ -900,6 +930,7 @@ const clampToUnit = (unit, value) => {
  * The cells are the profiles' dispatchable model@effort tuples whose model the
  * tier and pool measure at all; the effort order is the pool's profiles' own. */
 export function compileCapability(evidence, tau, policy, profiles) {
+  checkNoiseFloorExcluded(policy);
   const tiers = {};
   const efforts = {};
   for (const [provider, poolName] of Object.entries(policy.pools)) {
@@ -962,7 +993,7 @@ export function compileCapability(evidence, tau, policy, profiles) {
       // prices every deficit in the unit's tau (lead decision D-A).
       for (const b of benchmarks) {
         const floor = noiseFloor(pool, b, tauOfUnit(tau, b.unit), sources.get(b.alias) ?? null, new Set(tuples), reference,
-          policy.reference_efforts?.[poolName] ?? []);
+          policy.reference_efforts?.[poolName] ?? [], new Set(policy.noise_floor_excluded_models ?? []));
         if (floor !== null) { b.tolerance = floor.tolerance; b.tolerance_basis = floor.basis; }
       }
       const cells = {};
@@ -1474,7 +1505,25 @@ export function compileQuota(quota, evidence, policy, prices, profiles) {
         const mono = outMono(provider, model, effort, shape);
         const measured = source => quota.cells.find(c => c.source === source && c.provider === provider && c.model === model &&
           c.effort === effort && c.shape === shape && c.n >= policy.measured_min_n);
-        const hit = measured('os1') ?? measured('owner');
+        // Stage 6b (LEAD-DECISIONS-6 S6-L6, IMPLEMENT-BRIEF-6B option Q2): a
+        // measured Claude cell whose dollars the 2026-10-29 build priced at a
+        // sibling's row (snapshot price_basis 'proxy:...') is not a
+        // measurement of this model's cost, and claude_turns.csv cannot
+        // re-price it (neither the per-call model nor the 5-minute/1-hour
+        // write split; see snapshotQuota): the tuple is unmeasured, never
+        // re-priced from a sibling, and the token model prices it at its own
+        // list row (the turns' own measured output still counts where n >=
+        // output_min_n). The compiled cell records the skipped proxy cell in
+        // its basis. A Codex proxy turn is re-priced in the snapshot instead
+        // (stage 6a), so a Codex proxy cell that would price a row still
+        // refuses below. Every other cell is unchanged (I-1).
+        const skipped = [];
+        const ownMeasured = source => {
+          const cell = measured(source);
+          if (unmeasuredProxy(cell)) { skipped.push(cell.source + ':' + cell.price_basis); return undefined; }
+          return cell;
+        };
+        const hit = ownMeasured('os1') ?? ownMeasured('owner');
         if (proxyPriced(hit)) throw new Error('a proxy-priced quota cell would price ' + provider + ' ' + model + '@' + effort + ' ' + shape +
           ' (' + hit.price_basis + '): re-derive it at the model\'s own list price first');
         const premium = hit ? premiumOf(hit) : null;
@@ -1490,7 +1539,8 @@ export function compileQuota(quota, evidence, policy, prices, profiles) {
           const derived = derivedOutput(provider, pool, model, effort, shape);
           output = ANCHORED.has(shape) ? Math.max(derived.output, mono ?? 0) : derived.output;
           usd = dollars(price, anchor?.uncached_median, anchor?.cached_median, output) * calibration[provider][shape].factor;
-          basis = 'token_model:' + derived.basis + ':calibrated_' + calibration[provider][shape].from;
+          basis = 'token_model:' + derived.basis + ':calibrated_' + calibration[provider][shape].from +
+            (skipped.length ? ':unmeasured_' + skipped.map(s => s.replace(/:/g, '_')).join('_') : '');
         }
         for (const surface of surfacesOf[provider]) {
           // OS-1's Claude answers (claude-chat and the Claude Code surface)

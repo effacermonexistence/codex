@@ -27,7 +27,8 @@ public enum RCCNativePreparation {
     public static func preserveFailureBoundary(_ report: RCCNativeAttemptOutcome.Report,
         knownFinishedCandidate: Bool, dispatched: Bool, catalogProvedUnavailable: Bool) -> RCCNativeAttemptOutcome.Report {
         guard !knownFinishedCandidate, !dispatched,
-              report.error != RCCNativeAttemptOutcome.providerQuotaRejectedBeforeExecution else { return report }
+              report.error != RCCNativeAttemptOutcome.providerQuotaRejectedBeforeExecution,
+              report.error != RCCNativeAttemptOutcome.nativeModelUnavailable else { return report }
         var result = report
         result.error = catalogProvedUnavailable ? RCCNativeAttemptOutcome.verifiedConfigurationUnavailable :
             RCCNativeAttemptOutcome.preDispatchFailed

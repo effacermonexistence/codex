@@ -4481,10 +4481,11 @@ test('stage 3a (D6): rows of the new untiered models, first or last in each pool
 });
 
 test('release 3c fix F9 (decision 22): the frozen evidence fields are enforced by the repo tooling and the committed evidence regenerates', () => {
-  // Stage 6a (2026-11-22): the committed evidence is the 20261122 snapshot (tiers-20261122), frozen to the
-  // same 20261116 values as 20261117's.
-  const E = 'scripts/routing-law-evidence-20261122.json', F = 'scripts/routing-law-evidence-frozen-20261122.json',
-    M = 'scripts/routing-law-evidence-mechanical-20261122.json', FROM = 'scripts/routing-law-evidence-20261116.json';
+  // Stage 6a (2026-11-22): the committed evidence was the 20261122 snapshot (tiers-20261122), frozen to the
+  // same 20261116 values as 20261117's. Stage 6b (2026-11-23): it is the 20261123 snapshot (tiers-20261123),
+  // frozen to the same values again.
+  const E = 'scripts/routing-law-evidence-20261123.json', F = 'scripts/routing-law-evidence-frozen-20261123.json',
+    M = 'scripts/routing-law-evidence-mechanical-20261123.json', FROM = 'scripts/routing-law-evidence-20261116.json';
   const fields = ['/first_party_ratios', '/inversions', '/replicates', '/elo_discrepancies'];
   // check's assertion on the committed tree.
   assert.deepEqual(frozenInputsCheck(ROOT), {ok: true, detail: '4 fields = ' + F});
@@ -4499,17 +4500,19 @@ test('release 3c fix F9 (decision 22): the frozen evidence fields are enforced b
   const own = structuredClone(evidence);
   delete own.frozen_inputs;
   for (const field of fields) own[field.slice(1)] = mechanical.fields[field];
-  const out = freezeEvidence(own, {root: ROOT, frozenPath: F, date: '20261122', tiersSHA256: evidence.source.sha256, fields,
+  const out = freezeEvidence(own, {root: ROOT, frozenPath: F, date: '20261123', tiersSHA256: evidence.source.sha256, fields,
     decision: 'LEAD-DECISION-3B decisions 4, 5 and 22, STAGE6-PLAN S6-7: no reference switches, so pricing inputs and tau stay as shipped'});
   assert.equal(canonical(out.evidence), readFileSync(join(ROOT, E), 'utf8'));
   assert.equal(canonical(out.mechanical), readFileSync(join(ROOT, M), 'utf8'));
   assert.equal(out.mechanicalPath, M);
-  assert.throws(() => freezeEvidence(own, {root: ROOT, frozenPath: F, date: '20261122', tiersSHA256: 'a'.repeat(64), fields: fields.slice(1)}),
+  assert.throws(() => freezeEvidence(own, {root: ROOT, frozenPath: F, date: '20261123', tiersSHA256: 'a'.repeat(64), fields: fields.slice(1)}),
     /--fields must list exactly/);
-  assert.throws(() => freezeEvidence(own, {root: ROOT, frozenPath: F, date: '20261118', tiersSHA256: 'a'.repeat(64)}), /is for scripts\/routing-law-evidence-20261122/);
-  // The 20261117 files stay committed and still prove themselves (R6: old files untouched).
+  assert.throws(() => freezeEvidence(own, {root: ROOT, frozenPath: F, date: '20261118', tiersSHA256: 'a'.repeat(64)}), /is for scripts\/routing-law-evidence-20261123/);
+  // The 20261117 and 20261122 files stay committed and still prove themselves (R6: old files untouched).
   assert.deepEqual(frozenInputsCheck(ROOT, 'scripts/routing-law-evidence-20261117.json'),
     {ok: true, detail: '4 fields = scripts/routing-law-evidence-frozen-20261117.json'});
+  assert.deepEqual(frozenInputsCheck(ROOT, 'scripts/routing-law-evidence-20261122.json'),
+    {ok: true, detail: '4 fields = scripts/routing-law-evidence-frozen-20261122.json'});
   assert.throws(() => readFrozenValues(ROOT, '/etc/hosts'), /not a path inside the product/);
   assert.throws(() => tableMain(['snapshot', '--tiers', 'x', '--date', '20261117', '--out-dir', tmpdir(), '--fields', '/inversions']),
     /--fields needs --freeze-from/);
@@ -4627,8 +4630,28 @@ test('stage 6a section 4.3: a proxy-priced quota cell never calibrates and never
     /would price openai gpt-daybreak-blue-latest@xhigh agentic/);
 });
 
+// Stage 6b (2026-11-23): the stage 6a compile inputs, rebuilt from the committed files by taking out exactly what
+// release 6b added: the 20261122 evidence, the price table without the seven Claude legacy rows (2026-11-22), the
+// policy without the six Claude standard-group ids and the S6-L7 noise-floor list, and the profiles without the 33
+// Claude legacy actions. Its compile is the shipped 6a table (3afc06ad...) byte for byte.
+const CLAUDE_LEGACY_6B = ['claude-fable-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6', 'claude-sonnet-5',
+  'claude-sonnet-4-6'];
+function inputs6a() {
+  const input = readInputs();
+  const prices = JSON.parse(input.prices), policy = JSON.parse(input.policy), profiles = JSON.parse(input.profiles);
+  for (const model of CLAUDE_LEGACY_6B) delete prices.models[model];
+  prices.retrieved_on = '2026-11-22';
+  policy.model_groups.anthropic_shared.standard = policy.model_groups.anthropic_shared.standard.filter(m => !CLAUDE_LEGACY_6B.includes(m));
+  delete policy.noise_floor_excluded_models; delete policy.noise_floor_excluded_models_source;
+  for (const [action, profile] of Object.entries(profiles.execution_profiles))
+    if (CLAUDE_LEGACY_6B.includes(profile.model)) delete profiles.execution_profiles[action];
+  return {...input, evidence: readFileSync(join(ROOT, 'scripts/routing-law-evidence-20261122.json')),
+    prices: Buffer.from(canonical(prices)), policy: Buffer.from(JSON.stringify(policy)), profiles: Buffer.from(JSON.stringify(profiles))};
+}
+
 test('stage 6a I-1: the 93 shipped quota cells, calibration, kappa and anchors are unchanged; 23 cells are added for the 5.6 models and Daybreak', () => {
-  const input = readInputs(), prices = JSON.parse(input.prices), policy = JSON.parse(input.policy);
+  // Stage 6b: the 6a inputs (inputs6a), so this test still measures exactly what 6a changed.
+  const input = inputs6a(), prices = JSON.parse(input.prices), policy = JSON.parse(input.policy);
   // The d01fffc4 inputs: the 20261117-fix1 snapshot, the 20261117 evidence, the table without the three
   // 5.6 rows and the policy without price aliases (the same content as the shipped d01fffc4 table, inputs aside).
   const before = structuredClone(prices);
@@ -4654,7 +4677,7 @@ test('stage 6a I-1: the 93 shipped quota cells, calibration, kappa and anchors a
 });
 
 test('stage 6a I-2: the 20261122 evidence (the legacy rows re-read live) compiles the same admission, capability, tau, references, families and skills', () => {
-  const input = readInputs();
+  const input = inputs6a();
   const shipped = compileTable({...input, evidence: readFileSync(join(ROOT, 'scripts/routing-law-evidence-20261117.json'))});
   const now = compileTable(input);
   assert.deepEqual([...new Set([...Object.keys(shipped), ...Object.keys(now)])].filter(key => canonical(shipped[key]) !== canonical(now[key])),
@@ -4668,4 +4691,143 @@ test('stage 6a I-2: the 20261122 evidence (the legacy rows re-read live) compile
   assert.deepEqual([...new Set([...Object.keys(e17), ...Object.keys(e22)])].filter(key => canonical(e17[key]) !== canonical(e22[key])),
     ['frozen_inputs', 'source']);
   assert.equal(e22.source.built_on, '2026-11-22');
+});
+
+// ---- Stage 6b (LEAD-DECISIONS-6 S6-L12, S6-L13; REVIEW-6A S1, N6; 2026-11-23) ---------------------------------
+// The owner catalogs re-read as a light tool_automation answer (the reader's skills), Codex rows only (the Codex
+// tile selected, or Claude unavailable), the recorded regime.
+const codexTile = c => ({...c, candidates: c.candidates.filter(row => row.quota_pool === 'openai_codex' || row.surface === 'local')});
+const lightTools = (task_type, needs_tools = 'none') => c => ({...c, routing_law: {...c.routing_law,
+  reading: {...(c.routing_law.reading ?? {task_type: 'explain', difficulty: 'light', needs_tools: 'none', domain: 'general'}),
+    task_type, difficulty: 'light', needs_tools, skills: ['tool_automation']}}});
+const withoutTier = model => c => { const model_tiers = {...c.model_tiers}; delete model_tiers[model]; return {...c, model_tiers}; };
+const eqOf = result => Number(/;law_eq_([0-9.]+);/.exec(result.reason)?.[1]);
+
+test('stage 6b S6-L12 (REVIEW-6A S1): on the Codex tile a light tool_automation answer binds gpt-6-sol@xhigh, gpt-6.1-sol@medium without its tier; the tier stays', () => {
+  // S6-L12: gpt-6-sol keeps its workhorse tier (G6-T, stage 6a). Its measured answers are shorter (489 against 1,217
+  // output tokens at xhigh), so its compiled answer cells price below 6.1 Sol's and the law, which binds the cheapest
+  // admitted row, prefers it in this one reading class while Claude is out. This pins the move; an evidence or quota
+  // refresh that changes it must change this test visibly.
+  for (const n of [6, 10, 30]) {
+    const q = question(n);
+    assert.equal(lawOf(q).model_tiers['gpt-6-sol'], 'workhorse', 'the tier stays');
+    for (const task_type of ['chat', 'explain', 'write']) {
+      const tiered = routeOf(q.request, lightTools(task_type)(codexTile(lawOf(q))));
+      const untiered = routeOf(q.request, lightTools(task_type)(withoutTier('gpt-6-sol')(codexTile(lawOf(q)))));
+      assert.equal(tiered.route, 'codex:gpt-6-sol@xhigh', `q${n} ${task_type}: tiered`);
+      assert.equal(untiered.route, 'codex:gpt-6.1-sol@medium', `q${n} ${task_type}: untiered`);
+      assert.equal(tiered.kind, 'law');
+      assert.match(tiered.reason, /;law_tiers_U1;/);
+      assert.ok(eqOf(tiered) < eqOf(untiered), `q${n} ${task_type}: the law binds the lower E[Q]`);
+      // Both rows are admitted with the tier; the law's argmin decides.
+      const verdicts = Object.fromEntries((tiered.law?.candidates ?? []).map(([key, verdict]) => [key, verdict]));
+      assert.match(verdicts['codex:gpt-6-sol@xhigh'], /^b:/);
+      assert.match(verdicts['codex:gpt-6.1-sol@medium'], /^b:/);
+    }
+    // Claude available: nothing moves. An agentic action: nothing moves.
+    for (const [label, read, pools] of [['both pools', lightTools('explain'), c => c],
+      ['agentic', lightTools('action', 'execution'), codexTile]]) {
+      assert.equal(routeOf(q.request, read(pools(lawOf(q)))).route,
+        routeOf(q.request, read(withoutTier('gpt-6-sol')(pools(lawOf(q))))).route, `q${n} ${label}: unchanged`);
+    }
+  }
+  // REVIEW-6A S1's numbers on question 10: E[Q] 0.021651 against 0.022354.
+  const q10 = question(10);
+  assert.equal(eqOf(routeOf(q10.request, lightTools('explain')(codexTile(lawOf(q10))))), 0.021651);
+  assert.equal(eqOf(routeOf(q10.request, lightTools('explain')(withoutTier('gpt-6-sol')(codexTile(lawOf(q10)))))), 0.022354);
+});
+
+test('stage 6b S6-L13 (REVIEW-6A N6): the 5.6 rows synthesized into the owner catalogs are tiered law candidates and never bind', () => {
+  // No committed owner catalog lists the 5.6 rows (they predate 6a). Each catalog gains gpt-5.6-sol (workhorse,
+  // low..ultra) and gpt-5.6-luna (fast, low..max) where the stage 6b builder lists them: after the current models
+  // (and 6 Sol) of their tiers. Their own prices (REVIEW-6A N8) are the rows' estimates.
+  const clone = (row, model, cost) => {
+    const key = 'stage6b-synth:' + model + '@' + row.effort + ':' + row.scope + ':' + row.surface;
+    return {...row, model, estimated_cost_units: cost, configuration_sha256: sha(key), id: 'cfg-' + sha(key).slice(0, 32)};
+  };
+  const with56 = c => {
+    const out = [...c.candidates];
+    const sol = out.filter(row => row.quota_pool === 'openai_codex' && row.model === 'gpt-6.1-sol').map(row => clone(row, 'gpt-5.6-sol', 0.078));
+    out.splice(out.map(row => row.model).lastIndexOf('gpt-6-sol') + 1, 0, ...sol);
+    const luna = out.filter(row => row.quota_pool === 'openai_codex' && row.model === 'gpt-6-luna').map(row => clone(row, 'gpt-5.6-luna', 0.0042));
+    out.splice(out.map(row => row.model).lastIndexOf('gpt-6-luna') + 1, 0, ...luna);
+    return {...c, candidates: out, model_tiers: {...c.model_tiers, 'gpt-5.6-sol': 'workhorse', 'gpt-5.6-luna': 'fast'}};
+  };
+  for (const n of [6, 10, 30]) {
+    const q = question(n);
+    for (const [label, read] of [['recorded', c => c], ['tool_automation', lightTools('explain')], ['agentic', lightTools('action', 'execution')]]) {
+      for (const [poolLabel, pools] of [['both pools', c => c], ['codex tile', codexTile]]) {
+        const before = routeOf(q.request, read(pools(lawOf(q))));
+        const after = routeOf(q.request, read(pools(with56(lawOf(q)))));
+        assert.equal(after.route, before.route, `q${n} ${label} ${poolLabel}: the 5.6 rows bind nothing`);
+        const legacy = (after.law?.candidates ?? []).filter(([key]) => key.includes(':gpt-5.6-'));
+        assert.equal(legacy.length, 11, `q${n} ${label} ${poolLabel}: 6 Sol-line and 5 Luna-line law candidates`);
+        assert.ok(legacy.every(([, verdict]) => verdict.startsWith('x:')), `q${n} ${label} ${poolLabel}: none admitted`);
+      }
+    }
+  }
+});
+
+test('stage 6b: the rebuilt 6a inputs compile the shipped 6a table (all but the input digests of the re-serialized policy and profiles)', () => {
+  // The 6a table as shipped (8563580b Resources/routing-law-table.json, 3afc06ad...): its content without the
+  // inputs block, recorded by digest, and the evidence, price and quota inputs it names.
+  const table = compileTable(inputs6a()), content = {...table};
+  delete content.inputs;
+  assert.equal(sha(canonical(content)), 'fe385c666a9f0029bee463adbe53c558ca76ce5e3c3dbb5649c419594077cd3a');
+  assert.deepEqual([table.inputs.evidence, table.inputs.prices, table.inputs.quota],
+    ['b1ef535c864af2eda6dd2abab1876553a71ce4a2ef3761a240c5bfd0e7721da6', 'edcef431e07c7f4e0063a2289453a0f6d3357d8ccbce960ca880700e1f25ace3',
+     '39292329598349b9eb98eb30d0072f7786022898697b6f5014c4bf150823f173']);
+});
+
+test('stage 6b I-1 (LEAD-DECISIONS-6 S6-L6): the 116 shipped quota cells, calibration, kappa and anchors are unchanged; 66 cells are added for the Claude legacy models', () => {
+  const base = compileTable(inputs6a()), now = compileTable(readInputs());
+  assert.deepEqual([...new Set([...Object.keys(base), ...Object.keys(now)])].filter(key => canonical(base[key]) !== canonical(now[key])).sort(),
+    ['admission', 'capability', 'inputs', 'model_groups', 'quota']);
+  assert.equal(Object.keys(base.quota).length, 116);
+  for (const [key, cell] of Object.entries(base.quota)) assert.equal(canonical(now.quota[key]), canonical(cell), key);
+  for (const key of ['quota_calibration', 'quota_kappa', 'quota_anchors']) assert.equal(canonical(now[key]), canonical(base[key]), key);
+  const added = Object.keys(now.quota).filter(key => !Object.hasOwn(base.quota, key));
+  const perModel = {};
+  for (const key of added) { const model = key.split(':')[1].split('@')[0]; perModel[model] = (perModel[model] ?? 0) + 1; }
+  // 33 tuples x the two Claude surfaces (claude, claude-chat).
+  assert.deepEqual(perModel, {'claude-fable-5': 10, 'claude-opus-5': 10, 'claude-opus-4-8': 10, 'claude-opus-4-7': 10, 'claude-opus-4-6': 8,
+    'claude-sonnet-5': 10, 'claude-sonnet-4-6': 8});
+  assert.ok(added.every(key => key.startsWith('claude:') || key.startsWith('claude-chat:')));
+  // S6-L6 (option Q2): every added cell is token-model priced at the model's own list row; the measured cells the
+  // 2026-10-29 build priced at a sibling's row (proxy:) are unmeasured, and the 9 with n >= measured_min_n say so.
+  const bases = added.flatMap(key => ['answer', 'agentic'].map(shape => now.quota[key][shape].basis));
+  assert.ok(bases.every(basis => basis.startsWith('token_model:')), 'never measured_*, never a sibling price');
+  const skipped = added.flatMap(key => ['answer', 'agentic'].filter(shape => now.quota[key][shape].basis.includes(':unmeasured_')));
+  assert.equal(skipped.length, 18, '9 proxy cells x the two surfaces');
+  assert.ok(added.flatMap(key => ['answer', 'agentic'].map(shape => now.quota[key][shape].basis)).filter(b => b.includes(':unmeasured_'))
+    .every(basis => /:unmeasured_(os1|owner)_proxy_claude-/.test(basis)));
+});
+
+test('stage 6b I-2 (S6-L7): the 466 shipped admission cells, tau, references, families, skills and every tolerance are unchanged; 54 legacy cells, one passing', () => {
+  const base = compileTable(inputs6a()), now = compileTable(readInputs());
+  const cells = t => Object.fromEntries(Object.entries(t.admission).flatMap(([tier, pools]) => Object.entries(pools)
+    .flatMap(([pool, p]) => Object.entries(p.cells ?? {}).map(([key, cell]) => [tier + '|' + pool + '|' + key, cell]))));
+  const A = cells(base), B = cells(now);
+  assert.equal(Object.keys(A).length, 466);
+  for (const [key, cell] of Object.entries(A)) assert.equal(canonical(B[key]), canonical(cell), key);
+  const added = Object.keys(B).filter(key => !Object.hasOwn(A, key));
+  const perModel = {};
+  for (const key of added) { const model = key.split('|')[2].split('@')[0]; perModel[model] = (perModel[model] ?? 0) + 1; }
+  assert.deepEqual(perModel, {'claude-opus-5': 16, 'claude-fable-5': 13, 'claude-sonnet-5': 11, 'claude-opus-4-8': 7, 'claude-opus-4-7': 3,
+    'claude-opus-4-6': 2, 'claude-sonnet-4-6': 2});
+  assert.deepEqual(added.filter(key => B[key].pass), ['T1|anthropic_shared|claude-fable-5@max'], 'only Fable 5 at max passes, on T1');
+  for (const key of ['tau', 'references', 'families', 'skills']) assert.equal(canonical(now[key]), canonical(base[key]), key);
+  assert.deepEqual([now.tau.pct.tau, now.tau.pct.n, now.tau.elo.tau, now.tau.elo.n], [1.2, 29, 6, 3]);
+  // S6-L7: the legacy rows never enter rule E2's noise-floor median, so every tolerance (and its basis) is 6a's.
+  const tolerances = t => Object.fromEntries(Object.entries(t.capability.tiers).flatMap(([tier, pools]) => Object.entries(pools)
+    .flatMap(([pool, p]) => (p.benchmarks ?? []).map(b => [tier + '|' + pool + '|' + b.alias, canonical([b.tolerance ?? null, b.tolerance_basis ?? null])]))));
+  assert.deepEqual(tolerances(now), tolerances(base));
+  // Without the list, the five Claude-pool tolerances the prep found would move.
+  const input = readInputs(), policy = JSON.parse(input.policy);
+  delete policy.noise_floor_excluded_models;
+  const open = compileTable({...input, policy: Buffer.from(JSON.stringify(policy))});
+  const moved = Object.entries(tolerances(open)).filter(([key, value]) => value !== tolerances(base)[key]).map(([key]) => key.split('|')[2]);
+  assert.deepEqual([...new Set(moved)].sort(), ['FM-T4-Epoch', 'LegalRes', 'MysteryMech', 'TaxAgent', 'VibeCode']);
+  assert.throws(() => compileTable({...input, policy: Buffer.from(JSON.stringify({...JSON.parse(input.policy), noise_floor_excluded_models: ['claude-opus-4-9']}))}),
+    /bad noise_floor_excluded_models/);
 });

@@ -138,7 +138,8 @@ func runRelease3cClaudeCLIFixtures() throws {
     try check(ok.primary == p290 && ok.secondaries == [s325] && ok.diagnostics.isEmpty, "both pins verify")
     try check(calls == ["path", "sha", "sig", "run"].map { $0 + " " + p290.path } + ["path", "sha", "sig", "run"].map { $0 + " " + s325.path },
               "F4: each pin is hashed and its signature checked before it is ever run: \(calls)")
-    try check(ClaudeCLI.resolve(pinsData: nil, pinsDirectory: "/pins", measure: measurer()).fallback, "no pins file: base lookup")
+    try check(ClaudeCLI.resolve(pinsData: nil, pinsDirectory: "/pins", measure: measurer()).fallback &&
+              !ClaudeCLI.resolve(pinsData: nil, pinsDirectory: "/pins", measure: measurer()).pinsConfigured, "no pins file: base lookup")
     disk[s325.path] = (String(repeating: "c", count: 64), "2.1.325", true)
     calls = []
     let badSecondary = ClaudeCLI.resolve(pinsData: pins([pin290, pin325]), pinsDirectory: "/pins", measure: measurer())
@@ -153,12 +154,16 @@ func runRelease3cClaudeCLIFixtures() throws {
     disk[s325.path] = (s325.sha256, "2.1.325", true)
     disk[p290.path] = nil
     let badPrimary = ClaudeCLI.resolve(pinsData: pins([pin290, pin325]), pinsDirectory: "/pins", measure: measurer())
-    try check(badPrimary.fallback && badPrimary.diagnostics.contains("claude pin 2.1.290: file missing"), "missing primary: base lookup")
+    // Lead decision S6-L14 (release 6b) narrows B8: with a pins file, a failed primary means Claude is not run at all.
+    try check(badPrimary.unavailable && !badPrimary.fallback && badPrimary.diagnostics.contains("claude pin 2.1.290: file missing"),
+              "S6-L14: missing primary: Claude is not run (never the base lookup)")
     disk[p290.path] = (p290.sha256, "2.1.290", false)
-    try check(ClaudeCLI.resolve(pinsData: pins([pin290]), pinsDirectory: "/pins", measure: measurer()).fallback, "unsigned primary: base lookup")
+    try check(ClaudeCLI.resolve(pinsData: pins([pin290]), pinsDirectory: "/pins", measure: measurer()).unavailable,
+              "S6-L14: unsigned primary: Claude is not run (never the base lookup)")
     disk[p290.path] = (p290.sha256, "2.1.290", true)
-    try check(ClaudeCLI.resolve(pinsData: Data("{".utf8), pinsDirectory: "/pins", measure: measurer()).fallback &&
-              ClaudeCLI.resolve(pinsData: pins([pin325]), pinsDirectory: "/pins", measure: measurer()).fallback, "malformed / no primary: base lookup")
+    try check(ClaudeCLI.resolve(pinsData: Data("{".utf8), pinsDirectory: "/pins", measure: measurer()).unavailable &&
+              ClaudeCLI.resolve(pinsData: pins([pin325]), pinsDirectory: "/pins", measure: measurer()).unavailable,
+              "S6-L14: malformed / no primary: Claude is not run (never the base lookup)")
     // F4: a pin path must lie inside OS-1's cli/claude folder (lexically here; the host also resolves symlinks).
     try check(ClaudeCLI.pinPathInside("/pins/2.1.290/claude", directory: "/pins") &&
               ClaudeCLI.pinPathInside("/pins/2.1.325/claude.app/Contents/MacOS/claude", directory: "/pins/") &&
@@ -169,7 +174,7 @@ func runRelease3cClaudeCLIFixtures() throws {
                                 teamID: "Q6L2SF6YDW", primary: true)
     calls = []
     let escaped = ClaudeCLI.resolve(pinsData: pins([outside]), pinsDirectory: "/pins", measure: measurer())
-    try check(escaped.fallback && calls.isEmpty, "F4: a pins file naming a path outside the folder is malformed; nothing measured or run")
+    try check(escaped.unavailable && calls.isEmpty, "F4: a pins file naming a path outside the folder is malformed; nothing measured or run")
     // F3: a failure still in its retry backoff is not measured again (and never reused as a result).
     backoff[s325.path] = "sha256 mismatch; retried after 2026-11-18T03:31:00Z"
     calls = []
@@ -210,20 +215,21 @@ func runRelease3cClaudeCLIFixtures() throws {
     // The primary is replaced by a different file: only it fails; the verified secondary is neither failed, backed off nor blamed.
     files[p290.path] = ("s290-2", String(repeating: "d", count: 64), true, "2.1.290")
     measurement = verify(pinState, at: t0.addingTimeInterval(20))
-    try check(measurement.resolution.fallback && measurement.resolution.secondaries.isEmpty, "B8: no verified primary, no secondary")
+    try check(measurement.resolution.unavailable && measurement.resolution.secondaries.isEmpty,
+              "B8: no verified primary, no secondary (S6-L14: and no base lookup)")
     try check(measurement.state.verified[s325.path] != nil && measurement.state.failed[s325.path] == nil &&
               measurement.state.verified[p290.path] == nil && measurement.state.failed[p290.path]?.failures == 1 &&
               measurement.state.failed[p290.path]?.retryAt == t0.addingTimeInterval(80),
               "G3: only the pin that failed is recorded failed, with its own 60 s backoff")
     try check(measurement.resolution.diagnostics == ["claude pin 2.1.290: sha256 mismatch",
                                                      "claude pin 2.1.325: verified; unused until the primary verifies",
-                                                     "claude pins: primary not verified (base lookup)"],
+                                                     "claude pins: primary not verified (Claude is not run; never the base lookup)"],
               "G3: status.json / os1 doctor never blame the secondary: \(measurement.resolution.diagnostics)")
     try check(ioCalls == ["sha " + p290.path], "F4: the replaced primary is hashed and never run; the secondary is not re-measured")
     try check(measurement.validUntil == t0.addingTimeInterval(80), "G11: the measurement is valid until the primary's retry time")
     pinState = measurement.state
     measurement = verify(pinState, at: t0.addingTimeInterval(30))
-    try check(ioCalls.isEmpty && measurement.resolution.fallback && measurement.state.failed[p290.path]?.failures == 1 &&
+    try check(ioCalls.isEmpty && measurement.resolution.unavailable && measurement.state.failed[p290.path]?.failures == 1 &&
               measurement.state.verified[s325.path] != nil && measurement.validUntil == t0.addingTimeInterval(80) &&
               measurement.resolution.diagnostics.first?.hasPrefix("claude pin 2.1.290: sha256 mismatch; retried after ") == true &&
               !measurement.resolution.diagnostics.contains { $0.hasPrefix("claude pin 2.1.325:") && !$0.hasSuffix("unused until the primary verifies") },
@@ -251,16 +257,17 @@ func runRelease3cClaudeCLIFixtures() throws {
     try check(ClaudePinVerifier.measure(pinsData: Data("{".utf8), pinsDirectory: "/pins", state: pinState, now: t0, io: pinIO()).state ==
               ClaudePinVerifier.State(), "a malformed pins file keeps no entry")
     try check([1, 2, 3, 6, 7, 40].map(ClaudePinVerifier.retryDelay) == [60, 120, 240, 1_920, 3_600, 3_600], "F3: 60 s doubling, at most 1 h")
-    // F3 / G4 / G11: reuse, measure, or the base lookup.
+    // F3 / G4 / G11 / S6-L14: reuse, measure, or wait (never the base lookup).
     try check(ClaudePinVerifier.step(publishedStamp: "a", validUntil: nil, stamp: "a", measuring: false, now: t0) == .reuse &&
               ClaudePinVerifier.step(publishedStamp: "a", validUntil: nil, stamp: "b", measuring: false, now: t0) == .measure &&
               ClaudePinVerifier.step(publishedStamp: nil, validUntil: nil, stamp: "a", measuring: false, now: t0) == .measure,
               "F3: a measurement is reused only for the same pins file and files")
-    try check(ClaudePinVerifier.step(publishedStamp: "a", validUntil: nil, stamp: "b", measuring: true, now: t0) == .baseLookup &&
-              ClaudePinVerifier.step(publishedStamp: nil, validUntil: nil, stamp: "b", measuring: true, now: t0) == .baseLookup &&
+    try check(ClaudePinVerifier.step(publishedStamp: "a", validUntil: nil, stamp: "b", measuring: true, now: t0) == .wait &&
+              ClaudePinVerifier.step(publishedStamp: nil, validUntil: nil, stamp: "b", measuring: true, now: t0) == .wait &&
               ClaudePinVerifier.step(publishedStamp: "b", validUntil: t0.addingTimeInterval(-1), stamp: "b", measuring: true, now: t0) == .reuse &&
-              ClaudePinVerifier.inProgress.primary == nil && ClaudePinVerifier.inProgress.secondaries.isEmpty,
-              "G4: while another caller measures, changed files get the base lookup (never run before their hash), the same files the published one")
+              ClaudePinVerifier.inProgress.primary == nil && ClaudePinVerifier.inProgress.secondaries.isEmpty &&
+              ClaudePinVerifier.inProgress.unavailable,
+              "G4 / S6-L14: while another caller measures, changed files wait for it (never run before their hash, never the base lookup), the same files the published one")
     try check(ClaudePinVerifier.step(publishedStamp: "a", validUntil: t0.addingTimeInterval(60), stamp: "a", measuring: false, now: t0.addingTimeInterval(59)) == .reuse &&
               ClaudePinVerifier.step(publishedStamp: "a", validUntil: t0.addingTimeInterval(60), stamp: "a", measuring: false, now: t0.addingTimeInterval(60)) == .measure,
               "G11: a long-lived process measures again once a pin's backoff has passed")
@@ -382,20 +389,24 @@ func runRelease3cClaudeCLIFixtures() throws {
     let hostSources = root.appendingPathComponent("Sources/OS1")
     func hostSource(_ name: String) throws -> String { try String(contentsOf: hostSources.appendingPathComponent(name), encoding: .utf8) }
     let launchSites: [(file: String, text: String, count: Int)] = [
-        // F5: the verified primary, else the base lookup, at every account, login, status, usage and existence site.
+        // F5: the verified primary, else (no pins file only, lead decision S6-L14) the base lookup, at every account,
+        // login, status, usage and existence site; `requiredExecutable` throws the pins' reason instead of looking up.
         ("BackendAccountCommands.swift", #"provider == "claude" ? ClaudeCLIHost.primaryExecutable() : (try? findExecutable(provider))"#, 1),
-        ("BackendAccountCommands.swift", #"(provider == "claude" ? ClaudeCLIHost.primaryExecutable() : nil) ?? findExecutable(provider)"#, 1),
+        ("BackendAccountCommands.swift", #"let executable = try provider == "claude" ? ClaudeCLIHost.requiredExecutable() : findExecutable(provider)"#, 1),
         ("Fleet.swift", "claudeExecutable: ClaudeCLIHost.primaryExecutable() != nil", 1),
         ("ModelAvailability.swift", "guard let executable = ClaudeCLIHost.primaryExecutable() else { return (.executableMissing, nil) }", 1),
         ("ModelAvailability.swift", "guard let executable = ClaudeCLIHost.primaryExecutable() else { return .missing }", 1),
         ("main.swift", "guard let executable = ClaudeCLIHost.primaryExecutable(),", 1),
-        ("main.swift", #"let claude = try ClaudeCLIHost.primaryExecutable() ?? findExecutable("claude")"#, 2),
-        ("main.swift", "guard let lookedUpClaude = ClaudeCLIHost.primaryExecutable() else {", 1),
-        ("main.swift", #"guard ClaudeCLIHost.primaryExecutable() != nil else { throw OS1Error.message("claude executable missing") }"#, 1),
-        // The two base-lookup sites: a base-lookup row dispatches on the lookup (F3), the fallback inventory probes it.
-        ("main.swift", #"let claude = nativeModel.binary?.path ?? (try? findExecutable("claude")) ?? lookedUpClaude"#, 1),
+        ("main.swift", "let claude = try ClaudeCLIHost.requiredExecutable()", 2),
+        ("main.swift", "guard ClaudeCLIHost.primaryExecutable() != nil else {\n            throw OS1Error.backendBlocked(.capabilityUnavailable)", 1),
+        ("main.swift", "guard ClaudeCLIHost.primaryExecutable() != nil else { throw OS1Error.message(ClaudeCLIHost.unavailableReason()) }", 1),
+        // The two base-lookup sites, both through the one lookup that refuses while a pins file exists (S6-L14): a
+        // base-lookup row dispatches on the lookup (F3; refused with pins), the no-pins inventory probes it.
+        ("main.swift", "guard let claude = ClaudeCLI.dispatchExecutable(rowBinary: nativeModel.binary, pinsConfigured: ClaudeCLI.pinsConfigured(),", 1),
+        ("main.swift", "baseLookup: { try? ClaudeCLIHost.baseLookupExecutable() }) else {", 1),
         // Stage 5: under the probed dispatch account's home.
-        ("ModelAvailability.swift", #"probeClaudeModels(workspace: workspace, executable: try findExecutable("claude"), binary: nil, checkAuth: true, account: account)"#, 1),
+        ("ModelAvailability.swift", "switch ClaudeCLI.inventoryPlan(resolution) {", 1),
+        ("ModelAvailability.swift", "let probed = try probeClaudeModels(workspace: workspace, executable: try ClaudeCLIHost.baseLookupExecutable(), binary: nil,", 1),
         // F6: every launch of a Claude binary carries the pinned-path environment.
         ("BackendAccountCommands.swift", "environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, environment)", 2),
         ("ModelAvailability.swift", "environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, environment),", 1),
@@ -432,9 +443,23 @@ func runRelease3cClaudeCLIFixtures() throws {
             .map { try hostSource($0).components(separatedBy: token).count - 1 }.reduce(0, +)
         try check(all == siteTotals[token], "F5/F6: every \(token) site is named (\(all) found, \(siteTotals[token] ?? 0) named)")
     }
+    // Lead decision S6-L14: no launch site looks the owner's CLI up itself; the one lookup lives in ClaudeCLIHost,
+    // after the pins-file check, and every caller of it is named above or in the host.
     let unpinnedLookups = try ["BackendAccountCommands.swift", "Fleet.swift", "ModelAvailability.swift", "main.swift"]
         .map { try hostSource($0).components(separatedBy: #"findExecutable("claude")"#).count - 1 }
-    try check(unpinnedLookups == [0, 0, 1, 3], "F5: the base lookup appears only as the named fallbacks: \(unpinnedLookups)")
+    try check(unpinnedLookups == [0, 0, 0, 0], "S6-L14: no launch site runs its own base lookup: \(unpinnedLookups)")
+    let hostFile = try hostSource("ClaudeCLIHost.swift")
+    let lookupBody = hostFile.components(separatedBy: "static func baseLookupExecutable(").dropFirst().first?
+        .components(separatedBy: "\n    }").first ?? ""
+    try check(hostFile.components(separatedBy: #"findExecutable("claude")"#).count == 2 &&
+              lookupBody.contains("guard !ClaudeCLI.pinsConfigured(home: home) else {") &&
+              lookupBody.contains(#"return try findExecutable("claude")"#) &&
+              lookupBody.range(of: "guard !ClaudeCLI.pinsConfigured(home: home)")!.lowerBound <
+                lookupBody.range(of: #"findExecutable("claude")"#)!.lowerBound,
+              "S6-L14: the base lookup is looked up in one place, only after the pins-file check")
+    let lookupCallers = try ["BackendAccountCommands.swift", "Fleet.swift", "ModelAvailability.swift", "main.swift"]
+        .map { try hostSource($0).components(separatedBy: "ClaudeCLIHost.baseLookupExecutable(").count - 1 }
+    try check(lookupCallers == [0, 0, 1, 1], "S6-L14: the base lookup's callers are the two named sites: \(lookupCallers)")
 
     // B4: resume across binaries.
     let moved = ClaudeCLI.Binary(path: "/elsewhere/claude", version: "2.1.290", sha256: p290.sha256, primary: true)

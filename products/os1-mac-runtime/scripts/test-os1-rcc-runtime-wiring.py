@@ -57,6 +57,35 @@ check("runTask(" not in cli and "runTaskWithOwnerPolicy(" not in cli,
       "CLI core connection failure never starts another task coordinator")
 check("(error as? RCCRuntimeGatewayClient.Failure)?.rawValue" in cli and "rccTransportFailure: code" in cli,
       "ordinary core failures preserve typed sanitized failure instead of raw private stderr")
+# Release 6b, lead decision S6-L15 (DIAG-CONCURRENCY-CLI.md patch T-wiring, adapted to the
+# OS1Context helper the fixtures run): a run that failed in host preflight reports the step's enum
+# code, the preflight's loopback reads are not cut at 2 s, and a new direct CLI task gets the App's
+# v2 intent marker (never an App task).
+HOST_PREFLIGHT = (ROOT / "Sources/OS1Context/RCCHostPreflight.swift").read_text()
+INGRESS = (ROOT / "Sources/OS1Context/RCCRoutingIntentIngress.swift").read_text()
+check("rccHostFailureCode(error) ?? \"rcc_connection_or_policy_unavailable\"" in cli and
+      MAIN.count("?? rccHostFailureCode(error) ?? \"rcc_connection_or_policy_unavailable\"") == 2 and
+      'AttemptLatencyTrace.mark("configuration_failed_" + (rccHostFailureCode(error) ?? "unclassified"))' in MAIN and
+      "func rccHostFailureCode(_ error: Error) -> String? { RCCHostPreflight.failureCode(error) }" in MAIN and
+      "if let failure = error as? Failure { return failure.rawValue }" in HOST_PREFLIGHT,
+      "a run that never reached Core names the failed host step with a closed enum code")
+preflight_body = section(BRIDGE, "private static func preflight(", "private struct GatewayPolicy {")
+check("timeoutIntervalForRequest = 2" not in preflight_body and "timeoutIntervalForRequest = 2" not in BRIDGE and
+      'let (tagsData, tagsStatus) = try await loopbackRead("/api/tags")' in BRIDGE and
+      'let (versionData, versionStatus) = try await loopbackRead("/api/version")' in BRIDGE and
+      'let (bytes, status) = try await loopbackRead("/api/version")' in BRIDGE and
+      "session.data(from: URL(string:" not in BRIDGE and
+      "public static let loopbackRequestTimeout: TimeInterval = 10" in HOST_PREFLIGHT and
+      "public static let loopbackAttempts = 2" in HOST_PREFLIGHT and
+      "try await RCCHostPreflight.read(pause:" in BRIDGE,
+      "the task preflight reads loopback Ollama within a wider bound and retries a slow or dropped read once")
+cli_args = section(MAIN, '            case "run":', "try RCCRoutingIntentIngress.validate(routingIntentPolicyVersion, mode: .auto,")
+check("routingIntentPolicyVersion = RCCRoutingIntentIngress.versionForDirectRun(existing: routingIntentPolicyVersion," in cli_args and
+      "taskID: rccTaskID, requireReadOnly: requireReadOnly, agentChild: parallelAgentChild," in cli_args and
+      "fanoutChild: parallelFanoutChild, provider: surface.rawValue, request: prompt)" in cli_args and
+      "guard taskID == nil, !requireReadOnly, !agentChild, !fanoutChild, !ExecutionSteering.isDirectCorrection(request) else { return nil }" in INGRESS and
+      "return versionForNewSubmission(provider: provider, request: request, hostEnabled: hostEnabled)" in INGRESS,
+      "a new direct CLI task reads owner words with the App's v2 ingress; a task with an id keeps its marker")
 warmup = section(MAIN, 'case "rcc-warmup":', 'case "rcc-quiesce":')
 check("loadCurrentOwnerPolicy()" in warmup and "OwnerPolicyContext.$snapshot.withValue(owner)" in warmup and
       "LocalRouterBridge.rccRuntimeConfiguration()" in warmup and "RCCRuntimeGatewayClient.warm(" in warmup,
@@ -1425,10 +1454,14 @@ known_untiered = set(re.findall(r'"([^"]+)"', section(TIERS, "public static let 
 # and claude-haiku-5-5.
 # Stage 6 (S6-1, 2026-11-22): + the Mythos guard (no consumer plan, no profile; known if a CLI lists it); G6-T moved
 # gpt-6-sol, gpt-5.6-sol and gpt-5.6-luna to the tier table (gpt-5.6-terra stays known untiered).
-check(len(known_untiered) == 14 and not (known_untiered & tier_names) and "gpt-5.6-terra" in known_untiered and
+# Stage 6b (S6-1/S6-2, 2026-11-23): + the seven Claude legacy models, known untiered first (C3).
+CLAUDE_LEGACY_6B = {"claude-fable-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
+                    "claude-sonnet-5", "claude-sonnet-4-6"}
+check(len(known_untiered) == 21 and not (known_untiered & tier_names) and "gpt-5.6-terra" in known_untiered and
       not ({"gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-luna"} & known_untiered) and
       {"gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "claude-fable-5-2", "claude-haiku-5-5"} <= known_untiered and
-      {"claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2"} <= known_untiered,
+      {"claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2"} <= known_untiered and
+      CLAUDE_LEGACY_6B <= known_untiered,
       "the known untiered set is explicit data, disjoint from the tier table (K14)")
 # Stage 6 (S6-3, 2026-11-22): a family word alone never binds a legacy model, at both family sites (v2 and
 # the legacy reading); an exact id or a version-qualified name does.
@@ -2248,4 +2281,15 @@ check('if CommandLine.arguments.contains("--rpc-worker") { RCCRuntimeGatewayClie
       and "sys.argv[1]=='fixture-rpc-worker'" in CLIENT_FIXTURE
       and 'try require(fallbackCounts["worker_load_fails"] == 1 && fallbackCounts["worker_load_hangs"] == 1,' in CLIENT_FIXTURE,
       "the offline client suite runs through the worker too, and a worker that never loaded falls back exactly once")
+# Stage 6b (LEAD-DECISIONS-6 S6-L13, REVIEW-6A N2): the two copies of the price alias map agree. Swift's
+# `ModelPriceTable.priceAliases` prices the catalog's rows; the policy's `price_aliases` is what the routing-law
+# compiler resolves (and the compiled table records). Each was pinned to the same pair by its own test, never compared.
+PRICE_TABLE_SWIFT = (ROOT / "Sources/OS1Context/ModelPriceTable.swift").read_text()
+alias_line = [line for line in PRICE_TABLE_SWIFT.splitlines() if "public static let priceAliases: [String: String] = [" in line]
+check(len(alias_line) == 1 and alias_line[0].rstrip().endswith("]"),
+      "stage 6b: ModelPriceTable.priceAliases is one dictionary literal on one line")
+swift_aliases = dict(re.findall(r'"([^"]+)"\s*:\s*"([^"]+)"', alias_line[0].split("= [", 1)[1]))
+check(swift_aliases and swift_aliases == SHIPPED_POLICY["price_aliases"] and
+      json.loads(SHIPPED_TABLE_TEXT)["price_aliases"] == SHIPPED_POLICY["price_aliases"],
+      "stage 6b: the Swift price alias map, the policy's price_aliases and the compiled table's agree")
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

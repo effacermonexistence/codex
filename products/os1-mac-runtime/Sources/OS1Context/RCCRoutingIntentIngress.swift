@@ -26,6 +26,24 @@ public enum RCCRoutingIntentIngress {
         return RCCRuntimeContract.RoutingIntentV2.version
     }
 
+    /// Release 6b, lead decision S6-L15 B (DIAG-CONCURRENCY-CLI.md): the
+    /// marker of an `os1 run`. Stage 6 live check (2026-11-22): `os1 run
+    /// --prompt "gpt-5.6-sol로 돌려. 리즈닝 low."` reached Core unmarked, so
+    /// the catalog read the v1 family word "sol" and the S6-3 legacy filter
+    /// removed the named model: it ran gpt-6.1-sol@low. A NEW direct CLI task
+    /// (no task id) now reads the owner's words as a new App task does, through
+    /// `versionForNewSubmission` and its exclusions. A run with a task id is an
+    /// App run or a replay and keeps the marker it was created with (a persisted
+    /// legacy nil is never upgraded); read-only readbacks, agent and fan-out
+    /// children and direct corrections keep the legacy path.
+    public static func versionForDirectRun(existing: String?, taskID: String?, requireReadOnly: Bool, agentChild: Bool,
+                                           fanoutChild: Bool, provider: String, request: String,
+                                           hostEnabled: Bool = enableRoutingIntentV2) -> String? {
+        guard existing == nil else { return existing }
+        guard taskID == nil, !requireReadOnly, !agentChild, !fanoutChild, !ExecutionSteering.isDirectCorrection(request) else { return nil }
+        return versionForNewSubmission(provider: provider, request: request, hostEnabled: hostEnabled)
+    }
+
     /// The CLI parser calls this on the typed option. The same function is
     /// used by the fake App→CLI ingress fixture; free-form prompt text is not
     /// parsed for a migration marker.
