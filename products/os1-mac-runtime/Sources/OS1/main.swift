@@ -10321,8 +10321,15 @@ private func execute(
         // Fix F3: a row the base lookup listed runs on the base lookup itself.
         // Lead decision S6-L14: only without a pins file; while one exists a
         // row without its pinned binary is refused, never run on the base lookup.
-        guard let claude = ClaudeCLI.dispatchExecutable(rowBinary: nativeModel.binary, pinsConfigured: ClaudeCLI.pinsConfigured(),
+        // Lead decision S6-L17: against the resolution now, so a row the
+        // cached inventory listed never runs once the primary stopped
+        // verifying, and the secondary never runs alone in its place.
+        let currentPins = ClaudeCLIHost.resolution()
+        guard let claude = ClaudeCLI.dispatchExecutable(rowBinary: nativeModel.binary, current: currentPins,
                                                         baseLookup: { try? ClaudeCLIHost.baseLookupExecutable() }) else {
+            if currentPins.unavailable {
+                FileHandle.standardError.write(Data(("os1 claude-cli: " + ClaudeCLIHost.unavailableReason(currentPins) + "\n").utf8))
+            }
             throw OS1Error.backendBlocked(.capabilityUnavailable)
         }
         // Fix F7: a base-lookup session records the lookup's CLI version.
@@ -11763,9 +11770,16 @@ func runWorkflowTask(
 ) async throws -> RunSummary {
     if ParallelAgentRuntime.fixtureHooks == nil && ConcurrentRouteFanoutRuntime.fixtureHooks == nil &&
        !ParallelAgentRuntime.readOnlyAgent && ParallelAgentRuntime.isolatedWriter == nil && !ConcurrentRouteFanoutRuntime.child {
+        // Release 6b (lead decision S6-L19 b): the new task this creates (no
+        // task id; a child never reaches this branch) reads the owner's words
+        // as a new App task does (`versionForNewSubmission` and its exclusions,
+        // through the direct-run rule: a correction keeps the legacy path).
+        let rccSurface = ProviderSurface(rawValue: providerPreference) ?? .auto
         return try await runOpenClawRCCTask(prompt: prompt, workspace: workspace, context: context,
-            surface: ProviderSurface(rawValue: providerPreference) ?? .auto, codexSessionID: codexSessionID,
-            claudeSessionID: claudeSessionID, requireReadOnly: false, taskID: nil)
+            surface: rccSurface, codexSessionID: codexSessionID,
+            claudeSessionID: claudeSessionID, requireReadOnly: false, taskID: nil,
+            routingIntentPolicyVersion: RCCRoutingIntentIngress.versionForDirectRun(existing: nil, taskID: nil,
+                requireReadOnly: false, agentChild: false, fanoutChild: false, provider: rccSurface.rawValue, request: prompt))
     }
     let policy = try loadCurrentOwnerPolicy()
     return try await OwnerPolicyContext.$snapshot.withValue(policy) {
@@ -13088,9 +13102,19 @@ func runTask(
 ) async throws -> RunSummary {
     if ParallelAgentRuntime.fixtureHooks == nil && ConcurrentRouteFanoutRuntime.fixtureHooks == nil &&
        !ParallelAgentRuntime.readOnlyAgent && ParallelAgentRuntime.isolatedWriter == nil && !ConcurrentRouteFanoutRuntime.child {
-        return try await runOpenClawRCCTask(prompt: ownerPrompt ?? prompt, workspace: workspace, context: context,
-            surface: ProviderSurface(rawValue: providerPreference) ?? .auto, codexSessionID: codexSessionID,
-            claudeSessionID: claudeSessionID, requireReadOnly: requireReadOnly, taskID: monitorTaskIDOverride)
+        // Release 6b (lead decision S6-L19 b): a new task (no task id) reads
+        // the owner's words as a new App task does (`versionForNewSubmission`,
+        // through the direct-run rule). A stored or monitored task (a workflow
+        // stage, a route fan-out target: `monitorTaskIDOverride`) keeps the
+        // marker it was created with, and so do readbacks and corrections; a
+        // child never reaches this branch.
+        let rccSurface = ProviderSurface(rawValue: providerPreference) ?? .auto, rccRequest = ownerPrompt ?? prompt
+        return try await runOpenClawRCCTask(prompt: rccRequest, workspace: workspace, context: context,
+            surface: rccSurface, codexSessionID: codexSessionID,
+            claudeSessionID: claudeSessionID, requireReadOnly: requireReadOnly, taskID: monitorTaskIDOverride,
+            routingIntentPolicyVersion: RCCRoutingIntentIngress.versionForDirectRun(existing: nil, taskID: monitorTaskIDOverride,
+                requireReadOnly: requireReadOnly, agentChild: false, fanoutChild: false, provider: rccSurface.rawValue,
+                request: rccRequest))
     }
     // Inventories first: they overlap the policy refresh (≈1 s, 2026-09-24).
     // A refused policy still stops the run before any routing or model call.
@@ -21267,7 +21291,13 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // or reused). Every Claude inventory, sign-in and usage probe of this
     // build then reuses that one resolution; none can meet a measurement in
     // progress, and none runs the owner's own CLI while a pins file exists.
-    if probe.contains("claude") { _ = await Task.detached { ClaudeCLIHost.resolution() }.value }
+    if probe.contains("claude") {
+        let pins = await Task.detached { ClaudeCLIHost.resolution() }.value
+        // Lead decision S6-L17: while the pins do not verify the Claude
+        // inventory below is empty (Auto then routes to Codex); a request only
+        // Claude could serve is refused with this reason, never a generic hold.
+        if pins.unavailable { input.claudePinsUnverified = ClaudeCLIHost.unavailableReason(pins) }
+    }
     // Owner order 2026-11-07: the Codex probe gets the catalog's own reading
     // window (the reader may take as long), never the probe's 12 s cap: a
     // slow app-server right after the App's launch would drop every Codex row.
@@ -21467,10 +21497,11 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // one local model row, available only when the live probe finds the
     // pinned model now; build 441 part 2: so does an Auto request the local
     // classifier read as very easy chat. Nothing local is probed for any
-    // other task.
+    // other task. Release 6b (S6-L19 b): the probe is the preflight's bounded
+    // loopback read (A1), so a loopback stall no longer drops the local row.
     if (request.mode == .explicitRoutingTest && (host.explicitRoutes ?? []).contains(where: { $0.surface == .local })) ||
         RCCNativeCatalogBuilder.autoLocalRowEligible(input) {
-        let ready = LocalRouterBridge.localModelReady()
+        let ready = await LocalRouterBridge.localModelReady()
         input.localModel = .init(ready: ready, at: Date())
     }
     // Freshness is judged at build time, after every probe above: a quota
@@ -21495,6 +21526,10 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         // refusal before any dispatch: zero model calls, no quota, never
         // another version, never the error's default text.
         throw RCCCatalogRefusal(kind: "intent_unresolved", message: RCCNativeCatalogBuilder.unresolvedIntentMessage(input))
+    } catch RCCNativeCatalogBuilder.Failure.claudePinsUnverified {
+        // Lead decision S6-L17: a request only Claude could serve while the
+        // pins do not verify: the pin failure in the owner's words, no model run.
+        throw RCCCatalogRefusal(kind: "claude_pins_unverified", message: RCCNativeCatalogBuilder.claudePinsUnverifiedMessage(input))
     }
     // A table certificate that did not load is a private receipt line (its
     // class and reason, never artifact content); the catalog carries none.

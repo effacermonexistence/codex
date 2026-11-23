@@ -191,7 +191,7 @@ enum ClaudeCLIHost {
     }
     /// The owner-facing summary line for `os1 doctor` (`ClaudeCLI.doctorLine`):
     /// the measured pins, what the last inventories actually ran (S6-L14),
-    /// and every note.
+    /// every note, and the repair while Claude is not run (S6-L17).
     static func doctorLine(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
         ClaudeCLI.doctorLine(resolution(home: home), status: ClaudeCLI.pinsConfigured(home: home) ? storedStatus(home: home) : nil)
     }

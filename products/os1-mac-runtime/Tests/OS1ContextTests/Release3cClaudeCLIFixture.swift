@@ -402,7 +402,8 @@ func runRelease3cClaudeCLIFixtures() throws {
         ("main.swift", "guard ClaudeCLIHost.primaryExecutable() != nil else { throw OS1Error.message(ClaudeCLIHost.unavailableReason()) }", 1),
         // The two base-lookup sites, both through the one lookup that refuses while a pins file exists (S6-L14): a
         // base-lookup row dispatches on the lookup (F3; refused with pins), the no-pins inventory probes it.
-        ("main.swift", "guard let claude = ClaudeCLI.dispatchExecutable(rowBinary: nativeModel.binary, pinsConfigured: ClaudeCLI.pinsConfigured(),", 1),
+        // S6-L17: checked against the resolution at dispatch (a cached row never runs once the primary stopped verifying).
+        ("main.swift", "guard let claude = ClaudeCLI.dispatchExecutable(rowBinary: nativeModel.binary, current: currentPins,", 1),
         ("main.swift", "baseLookup: { try? ClaudeCLIHost.baseLookupExecutable() }) else {", 1),
         // Stage 5: under the probed dispatch account's home.
         ("ModelAvailability.swift", "switch ClaudeCLI.inventoryPlan(resolution) {", 1),

@@ -100,8 +100,8 @@ public enum ClaudePinVerifier {
     /// work (G11), and the one a caller gets if its wait outlasts
     /// `Gate.waitLimit`: pins configured, no primary, so Claude is not run by
     /// that caller (S6-L14: never the base lookup).
-    public static let inProgress = ClaudeCLI.Resolution(primary: nil, secondaries: [],
-        diagnostics: ["claude pins: verification in progress (Claude waits for it; never the base lookup)"], pinsConfigured: true)
+    /// (Defined in `ClaudeCLI` since S6-L17, which reads it without this type.)
+    public static let inProgress = ClaudeCLI.verificationInProgress
 
     /// Lead decision S6-L14: one process's published measurement (the host
     /// holds one instance; a new instance is a fresh process). A caller reuses

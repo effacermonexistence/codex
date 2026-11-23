@@ -363,16 +363,26 @@ export function checkPriceAliases(models, policy) {
       throw new Error('price alias and target are not grouped in one pool: ' + alias + ' -> ' + target);
   }
 }
-/** Stage 6b (LEAD-DECISIONS-6 S6-L7): the policy's noise-floor exclusion
- * list is a list of distinct model ids, each grouped in a pool (model_groups),
- * so a typo can never silently leave a legacy row in rule E2's median. */
-export function checkNoiseFloorExcluded(policy) {
-  const list = policy?.noise_floor_excluded_models;
-  if (list === undefined) return;
+/** Stage 6b (LEAD-DECISIONS-6 S6-L7, S6-L16): the models whose rows
+ * contribute only their own cells (the policy's
+ * `shared_estimate_excluded_models`, the Claude legacy models). Every
+ * parameter a pool shares is estimated without their rows, as in stage 6a:
+ * rule E2's noise-floor median (noiseFloor), the cross-benchmark relation
+ * fits and the set of benchmarks a tier scores (compileCapability,
+ * referenceBenchmarks) and the quota calibration (compileQuota); kappa is
+ * read from its dated fit input and never refit here (compileKappa). Their own
+ * cells are imputed with those relations and judged against those
+ * tolerances. The list is distinct model ids, each grouped in a pool
+ * (model_groups), so a typo can never silently leave a legacy row in a shared
+ * estimate. Returns the Set (empty without the key). */
+export function sharedEstimateExcluded(policy) {
+  const list = policy?.shared_estimate_excluded_models;
+  if (list === undefined) return new Set();
   const grouped = new Set(Object.values(policy.model_groups ?? {}).flatMap(groups => Object.values(groups).flat()));
   if (!Array.isArray(list) || new Set(list).size !== list.length ||
       !list.every(model => typeof model === 'string' && grouped.has(model)))
-    throw new Error('bad noise_floor_excluded_models');
+    throw new Error('bad shared_estimate_excluded_models');
+  return new Set(list);
 }
 /** Stage 6 (STAGE6-PLAN section 4.3, S6-6a/b): a Codex turn the 2026-10-29
  * quota build priced at a named sibling's row (`price_basis` 'proxy:<sibling>')
@@ -747,8 +757,10 @@ function referenceRule(policy) {
  * 'step_up_where_unmeasured' (withdrawn by D3) is kept only for its unit
  * tests. Returns the benchmarks a dispatchable cell is scored
  * on (DESIGN-7 section 1.2: the tier's published benchmarks), restricted to
- * the units with a tau. */
-function referenceBenchmarks(pool, reference, tau, rule, order = [], referenceEfforts = [], sources = null) {
+ * the units with a tau. Stage 6b (S6-L16): a dispatchable cell of an
+ * `excluded` model (sharedEstimateExcluded) never puts a benchmark in the
+ * set; it is scored on the set the other rows give. */
+function referenceBenchmarks(pool, reference, tau, rule, order = [], referenceEfforts = [], sources = null, excluded = new Set()) {
   const best = {};
   const pick = (b, values) => b.lower_better ? Math.min(...values) : Math.max(...values);
   // Rule E2 (lead decision 2026-11-17): `sources` (a Map, optional) receives
@@ -803,7 +815,7 @@ function referenceBenchmarks(pool, reference, tau, rule, order = [], referenceEf
     best[b.alias] = pick(b, own.length ? own : cells.map(c => c.scores[b.alias]));
     if (own.length) sourceOf(b, own, from); else sourceOf(b, cells.map(c => c.scores[b.alias]), cells);
   }
-  const dispatchable = pool.cells.filter(c => DISPATCHABLE.has(c.effort));
+  const dispatchable = pool.cells.filter(c => DISPATCHABLE.has(c.effort) && !excluded.has(c.model));
   return pool.benchmarks.filter(b => Object.hasOwn(best, b.alias) && tauOfUnit(tau, b.unit_kind) !== null &&
     dispatchable.some(c => Number.isFinite(c.scores[b.alias])))
     .map(b => ({alias: b.alias, unit: b.unit_kind, lower_better: b.lower_better === true, ref: best[b.alias]}));
@@ -831,11 +843,11 @@ export function measuredDeficit(benchmark, score) {
  * percentage evaluations), or whose bar cell carries none, has no floor: its
  * unit's tau (null here). Lead decision D-A (2026-11-17): the floor decides
  * admission only (Core lawDeficit's `floor`; compileAdmission's pass); every
- * price stays in the unit's tau. Stage 6b (LEAD-DECISIONS-6 S6-L7): the
- * policy's `noise_floor_excluded_models` (the Claude legacy models) never
- * enter the median: their rows are judged against the tolerance, never widen
- * it (decisions 5 and 22, frozen calibration). Returns {tolerance, basis} or
- * null. Pure. */
+ * price stays in the unit's tau. Stage 6b (LEAD-DECISIONS-6 S6-L7, S6-L16):
+ * the `excluded` models (sharedEstimateExcluded: the Claude legacy models)
+ * never enter the median: their rows are judged against the tolerance, never
+ * widen it (decisions 5 and 22, frozen calibration). Returns {tolerance,
+ * basis} or null. Pure. */
 export function noiseFloor(pool, benchmark, unitTau, source, tuples, reference, referenceEfforts = [], excluded = null) {
   const declared = pool.benchmarks.find(b => b.alias === benchmark.alias)?.uncertainty;
   const halfOf = cell => cell?.half_width_95?.[benchmark.alias];
@@ -863,16 +875,19 @@ export function noiseFloor(pool, benchmark, unitTau, source, tuples, reference, 
  * every band itself from `capability` (inferred values and the light band's
  * saturation included). Rule E2 (2026-11-17): `capability` (compileCapability's)
  * gives a benchmark its noise-floor tolerance where its source publishes
- * per-score uncertainty ('tolerances', per pool); else its unit's tau. */
+ * per-score uncertainty ('tolerances', per pool); else its unit's tau.
+ * Stage 6b (S6-L16): the published set is the one compileCapability scores
+ * (the shared-estimate exclusion applied, referenceBenchmarks). */
 export function compileAdmission(evidence, tau, policy, efforts = {}, capability = null) {
   const out = {};
+  const excluded = sharedEstimateExcluded(policy);
   for (const [id, tier] of Object.entries(evidence.tiers)) {
     out[id] = {};
     for (const [provider, pool] of Object.entries(tier.pools)) {
       const poolName = poolOf(policy, provider), reference = policy.references[poolName];
       if (!poolName || pool.reference !== reference || pool.benchmarks.length === 0) continue;
       const benchmarks = referenceBenchmarks(pool, reference, tau, referenceRule(policy), efforts[poolName] ?? [],
-        policy.reference_efforts?.[poolName] ?? []);
+        policy.reference_efforts?.[poolName] ?? [], null, excluded);
       if (!benchmarks.length) continue;
       const tolerances = {};
       for (const b of capability?.tiers?.[id]?.[poolName]?.benchmarks ?? [])
@@ -922,6 +937,12 @@ const clampToUnit = (unit, value) => {
  *    cells scored on both, n >= 5; the relation with the most cells, then the
  *    alias, of the benchmarks the cell has a measured or 'e' score on),
  *    [score, 'x', from_alias, n].
+ * Stage 6b (LEAD-DECISIONS-6 S6-L7, S6-L16): a model the policy excludes from
+ * shared estimates (sharedEstimateExcluded: the Claude legacy models)
+ * contributes only its own cells: its rows never enter a relation fit, the
+ * set of benchmarks a tier scores or a noise-floor median, and its own cells
+ * are imputed with the relations and judged against the tolerances the other
+ * rows give.
  * Both fills are clamped to the unit's range (unitRange: 0..100 points for a
  * percentage or an error rate; review of 2026-11-17: Terra's and Luna's
  * Harvey LAB, bar 7.08, were stepped to -3.13 at low), and a cell outside the
@@ -930,7 +951,7 @@ const clampToUnit = (unit, value) => {
  * The cells are the profiles' dispatchable model@effort tuples whose model the
  * tier and pool measure at all; the effort order is the pool's profiles' own. */
 export function compileCapability(evidence, tau, policy, profiles) {
-  checkNoiseFloorExcluded(policy);
+  const excluded = sharedEstimateExcluded(policy);
   const tiers = {};
   const efforts = {};
   for (const [provider, poolName] of Object.entries(policy.pools)) {
@@ -945,7 +966,7 @@ export function compileCapability(evidence, tau, policy, profiles) {
       const order = efforts[poolName];
       const sources = new Map();
       const benchmarks = referenceBenchmarks(pool, reference, tau, referenceRule(policy), order, policy.reference_efforts?.[poolName] ?? [],
-        sources);
+        sources, excluded);
       if (!benchmarks.length) continue;
       const measured = new Map(); // model@effort -> {alias: score}
       for (const cell of pool.cells) {
@@ -954,11 +975,13 @@ export function compileCapability(evidence, tau, policy, profiles) {
         measured.set(key, {...(measured.get(key) ?? {}), ...cell.scores});
       }
       const measuredOf = (model, effort, alias) => measured.get(model + '@' + effort)?.[alias];
-      // The pool's cross-benchmark relations: target <- source over its measured cells.
+      // The pool's cross-benchmark relations: target <- source over its measured
+      // cells, an excluded model's left out (S6-L16).
+      const shared = [...measured].filter(([key]) => !excluded.has(key.slice(0, key.lastIndexOf('@')))).map(([, s]) => s);
       const relation = {};
       for (const target of benchmarks) for (const source of benchmarks) {
         if (target.alias === source.alias) continue;
-        const points = [...measured.values()].filter(s => Number.isFinite(s[target.alias]) && Number.isFinite(s[source.alias]))
+        const points = shared.filter(s => Number.isFinite(s[target.alias]) && Number.isFinite(s[source.alias]))
           .map(s => [s[source.alias], s[target.alias]]);
         if (points.length < 5) continue;
         const mx = points.reduce((a, [x]) => a + x, 0) / points.length, my = points.reduce((a, [, y]) => a + y, 0) / points.length;
@@ -993,7 +1016,7 @@ export function compileCapability(evidence, tau, policy, profiles) {
       // prices every deficit in the unit's tau (lead decision D-A).
       for (const b of benchmarks) {
         const floor = noiseFloor(pool, b, tauOfUnit(tau, b.unit), sources.get(b.alias) ?? null, new Set(tuples), reference,
-          policy.reference_efforts?.[poolName] ?? [], new Set(policy.noise_floor_excluded_models ?? []));
+          policy.reference_efforts?.[poolName] ?? [], excluded);
         if (floor !== null) { b.tolerance = floor.tolerance; b.tolerance_basis = floor.basis; }
       }
       const cells = {};
@@ -1461,6 +1484,10 @@ export function compileQuota(quota, evidence, policy, prices, profiles) {
     if (anchors.length)
       return {output: anchors[0].output * effortMultiplier(evidence, policy, pool, provider, model, anchors[0].effort, effort),
         basis: 'output_scaled_from_' + anchors[0].effort};
+    // Stage 6b (S6-L16): the snapshot's OS-1 cells, as in stage 6a. The 6a
+    // snapshot already carried six Claude legacy OS-1 cells here; taking them
+    // out would move 6a's shipped cells (I-1), so the rule stays 6a's until
+    // stage 8's evidence-policy decision.
     const pooled = median(quota.cells.filter(c => c.provider === provider && c.shape === shape && c.source === 'os1')
       .map(c => c.output_median));
     return {output: (pooled ?? 0) * effortMultiplier(evidence, policy, pool, provider, model, 'high', effort),
@@ -1469,13 +1496,16 @@ export function compileQuota(quota, evidence, policy, prices, profiles) {
   // The calibration per (provider, shape) over the measured OS-1 cells: an
   // answer cell's own premium over conversion (the anchored shape); an agentic
   // cell's measured % over the token model of the anchor context and its own
-  // output (build 447's, unchanged: see ANCHORED).
+  // output (build 447's, unchanged: see ANCHORED). Stage 6b (S6-L16): a model
+  // the policy excludes from shared estimates (sharedEstimateExcluded) never
+  // calibrates, priced or not.
+  const excluded = sharedEstimateExcluded(policy);
   const calibration = {};
   for (const [provider, pool] of Object.entries(providers)) {
     calibration[provider] = {};
     for (const shape of SHAPES) {
       const ratios = quota.cells.filter(c => c.source === 'os1' && c.provider === provider && c.shape === shape &&
-        c.n >= policy.measured_min_n && priceOf(c.model) && c.cost_median > 0)
+        c.n >= policy.measured_min_n && !excluded.has(c.model) && priceOf(c.model) && c.cost_median > 0)
         .map(c => {
           if (proxyPriced(c)) throw new Error('a proxy-priced quota cell would calibrate ' + provider + ' ' + shape + ': ' + c.model + '@' + c.effort);
           return c;
@@ -1974,7 +2004,10 @@ export function compileDeterministicVerifiers(policy, validation = null, pFailCe
 }
 
 /** R1–R7, compile-time only. References retain their provenance; no parity
- * chains and no allowance-ratio-on-allowance-ratio chains. */
+ * chains and no allowance-ratio-on-allowance-ratio chains. Stage 6b (S6-L16):
+ * kappa is per (plan, group, class) from the dated fit input; nothing here
+ * refits it from model rows, so a model added to a group (the Claude legacy
+ * models) only reads its group's kappa. */
 export function compileKappa(input, policy) {
   const rules = policy.kappa_rules, plans = policy.plan_keys, resolved = new Map();
   const id = (p, g, c) => JSON.stringify([p, g, c]);

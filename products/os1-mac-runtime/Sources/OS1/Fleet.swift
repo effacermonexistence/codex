@@ -801,10 +801,16 @@ private func executeFleetAssignment(_ assignment: FleetAssignment, role: String,
         default: prompt = assignment.task
         }
         let preference = ["codex", "claude"].contains(assignment.profile) ? assignment.profile : "auto"
+        let surface = ProviderSurface(rawValue: preference) ?? .auto
         // Fleet remains delivery/check-out custody, not another task router.
+        // Release 6b (lead decision S6-L19 b): an assignment is a new task (its
+        // id is the job's), so it reads the owner's words as a new App task
+        // does (`versionForNewSubmission` and its exclusions: an explicit
+        // codex or claude profile stays unmarked).
         run = try await runOpenClawRCCTask(prompt: prompt, workspace: workspace, context: nil,
-            surface: ProviderSurface(rawValue: preference) ?? .auto, codexSessionID: nil,
-            claudeSessionID: nil, requireReadOnly: false, taskID: assignment.jobID)
+            surface: surface, codexSessionID: nil,
+            claudeSessionID: nil, requireReadOnly: false, taskID: assignment.jobID,
+            routingIntentPolicyVersion: RCCRoutingIntentIngress.versionForNewSubmission(provider: surface.rawValue, request: prompt))
         guard fleetNativeRunIsDeliverable(run) else {
             throw OS1Error.message("Fleet governed execution has not completed")
         }

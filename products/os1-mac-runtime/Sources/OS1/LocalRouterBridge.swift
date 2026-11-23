@@ -115,7 +115,7 @@ enum LocalRouterBridge {
                 "OS1_RCC_NATIVE_SHA256": nativeHash, "OS1_RCC_NATIVE_HOME": FileManager.default.homeDirectoryForCurrentUser.path,
                 "OS1_RCC_PUBLIC_POLICY": publicPolicy])
     }
-    static let rccRuntimeModuleSHA256 = "f2e9696fe376f02d15612ffdeef8d5df4b06577aeeb2dd1f58541a5a0860bcef"
+    static let rccRuntimeModuleSHA256 = "37c796e2fb9b4acee1d7b7d1f73bc869974adbac79aaccae63096f60d8e341ed"
     static let rccRuntimePluginSHA256 = "0ff340b6254716f2acccbef97f5dc4f8fa91ae3e93bde1e94571c2f8fab2e281"
     static let rccResourceUsageSHA256 = "d8c34361d9b0a7453e88691ab7166e9bbc165909d1c14345083f84c38813435f"
     // Exact reviewed companion bytes; any resource change requires a new source pin.
@@ -412,15 +412,21 @@ enum LocalRouterBridge {
     /// planner's model), for the local EXECUTION surface of an explicit route
     /// test (route-all, 2026-10-14): the enabled pinned local router names
     /// it, and the loopback Ollama inventory has it at the pinned digest. A
-    /// real probe bounded to `timeout`; any failure is "not ready", never
-    /// assumed ready. Same facts as `preflight`, without starting anything.
-    static func localModelReady(timeout: TimeInterval = 2) -> Bool {
+    /// real probe; any failure is "not ready", never assumed ready. Same
+    /// facts as `preflight`, without starting anything. Release 6b (lead
+    /// decision S6-L19 b, DIAG-CONCURRENCY-CLI class A): the inventory is read
+    /// with the task preflight's bounded loopback read (`loopbackRead`, A1:
+    /// 10 s per attempt and one retry of a slow or dropped read; a definite
+    /// answer returns at once), no longer 2 s, so a loopback stall under load
+    /// no longer quietly drops the local row.
+    static func localModelReady() async -> Bool {
         guard let manifest = try? boundedFile(root.appendingPathComponent("manifest.json"), limit: 16_384),
               let m = try? JSONSerialization.jsonObject(with: manifest) as? [String: Any],
               m["enabled"] as? Bool == true, provisionedIdentity(m) else { return false }
-        return (loopbackInventory(timeout: timeout) ?? []).contains {
-            $0["name"] as? String == model && $0["digest"] as? String == modelDigest
-        }
+        guard let (bytes, status) = try? await loopbackRead("/api/tags"), status == 200, bytes.count <= 128_000,
+              let tags = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              let installed = tags["models"] as? [[String: Any]] else { return false }
+        return installed.contains { $0["name"] as? String == model && $0["digest"] as? String == modelDigest }
     }
     /// Build 441 part 2: the installed local model names for the request
     /// classifier (`LocalRequestClassifier.classify`'s inventory), from the

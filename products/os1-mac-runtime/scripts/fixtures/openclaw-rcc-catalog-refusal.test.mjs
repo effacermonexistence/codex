@@ -71,6 +71,20 @@ test('part D: the two explained builder failures keep held/catalog_failed and ca
   }
 });
 
+test('stage 6b S6-L17: a request only Claude could serve while the pins do not verify is held/catalog_failed with the pin sentence', async t => {
+  const dir = await fixture(t);
+  const message = 'The pinned Claude CLI did not verify, so OS-1 did not run Claude. No model was run. OS-1 checks the pins again ' +
+    'shortly; if they keep failing they must be re-pinned (os1 doctor names the repair). Reason: Claude CLI pins not verified; ' +
+    'Claude is not run (claude pin 2.1.290: sha256 mismatch)';
+  const {done, calls} = await run(t, dir, task(dir, 'claude-opus-5-5로 이 문단 다듬어 줘'), refusal('claude_pins_unverified', message));
+  assert.equal(done.state, 'held');
+  assert.equal(done.error, 'catalog_failed');
+  assert.deepEqual(done.refusal, {kind: 'claude_pins_unverified', message});
+  assert.deepEqual(done.children, []);
+  assert.deepEqual([calls.catalog, calls.plan, calls.execute], [1, 0, 0]);
+  assert.deepEqual(hostCatalogRefusal(refusal('claude_pins_unverified', 'x')), {kind: 'claude_pins_unverified', message: 'x'});
+});
+
 test('part D: a catalog failure with no refusal stays the plain catalog_failed hold (no refusal field)', async t => {
   const dir = await fixture(t);
   const {done} = await run(t, dir, task(dir, 'What does the interval rule mean?'), Error('native_operation_failed'));

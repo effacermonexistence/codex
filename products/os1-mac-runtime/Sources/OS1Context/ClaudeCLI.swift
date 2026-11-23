@@ -258,9 +258,19 @@ public enum ClaudeCLI {
     /// one (a base-lookup row) runs the base lookup only without a pins file;
     /// while a pins file exists it is refused (nil), never run on the base
     /// lookup. `baseLookup` is asked only for such a row without pins.
-    public static func dispatchExecutable(rowBinary: Binary?, pinsConfigured: Bool, baseLookup: () -> String?) -> String? {
-        if let rowBinary { return rowBinary.path }
-        return pinsConfigured ? nil : baseLookup()
+    /// Lead decision S6-L17 (release 6b fix round 1): `current` is the
+    /// resolution at dispatch. A pinned row runs only on a binary verified
+    /// now and only while the primary verifies, so a row an earlier
+    /// inventory listed (the process cache) never runs once the primary
+    /// stopped verifying: Claude is then not run, and the secondary never
+    /// runs alone in the primary's place (cross-binary continuity is
+    /// unproven, B4/F7). A row whose pinned file changed since is refused too.
+    public static func dispatchExecutable(rowBinary: Binary?, current: Resolution, baseLookup: () -> String?) -> String? {
+        if let rowBinary {
+            guard let primary = current.primary, rowBinary == primary || current.secondaries.contains(rowBinary) else { return nil }
+            return rowBinary.path
+        }
+        return current.pinsConfigured ? nil : baseLookup()
     }
     /// What one inventory ran, for `status.json` and `os1 doctor` (S6-L14:
     /// the binary that actually ran, beside the measured pins): each binary's
@@ -274,14 +284,45 @@ public enum ClaudeCLI {
 
     // MARK: S6-L14 `cli/claude/status.json` and `os1 doctor` (pure: the host reads and writes the file)
 
+    /// Lead decision S6-L17: the repair that exists for a pins file whose
+    /// primary does not verify (Claude is then not run). OS-1 measures a
+    /// failed pin again on its own after its backoff (`ClaudePinVerifier`:
+    /// 1 min, doubling to 1 h; a copy that passes then runs again with
+    /// nothing to do). A copy that changed, went missing or no longer
+    /// satisfies its signature, and an unreadable pins file, stay failed until
+    /// an operator re-pins with `scripts/pin-claude-cli.mjs` (the OS-1
+    /// repository's operator script, not shipped in the app; it never
+    /// replaces a different copy, so that copy is moved aside first).
+    /// Reinstalling OS-1 never touches the pins, and the app has no repair
+    /// command.
+    public static let pinRepair = "OS-1 measures a failed pin again by itself after its backoff (1 min, doubling to 1 h); " +
+        "a copy that changed, is missing or fails its signature, or an unreadable pins.json, stays failed until an operator " +
+        "re-pins with scripts/pin-claude-cli.mjs from the OS-1 repository (move a different copy in cli/claude/<version> " +
+        "aside first: the script never replaces it). Reinstalling OS-1 does not touch the pins; the app has no repair command."
+    /// S6-L14: the resolution status.json shows while a measurement does
+    /// real work, and the one a caller gets if its wait outlasts the gate's
+    /// limit (`ClaudePinVerifier.inProgress`): pins configured, no primary, so
+    /// Claude is not run by that caller (never the base lookup); nothing has
+    /// failed yet.
+    public static let verificationInProgress = Resolution(primary: nil, secondaries: [],
+        diagnostics: ["claude pins: verification in progress (Claude waits for it; never the base lookup)"], pinsConfigured: true)
+    /// The repair to show for a resolution: `pinRepair` while a pins file
+    /// exists whose primary is not verified (not while a measurement is in
+    /// progress: nothing failed yet); else nil.
+    public static func repair(_ resolution: Resolution) -> String? {
+        resolution.unavailable && resolution != verificationInProgress ? pinRepair : nil
+    }
+
     /// The status after a measurement: the measured mode, primary,
-    /// secondaries and diagnostics. What the inventories ran (`inventory_ran`,
-    /// their diagnostics) and the lineup are kept from the stored file.
+    /// secondaries and diagnostics, and S6-L17's `repair` while Claude is not
+    /// run. What the inventories ran (`inventory_ran`, their diagnostics) and
+    /// the lineup are kept from the stored file.
     public static func measuredStatus(_ resolution: Resolution, stored: [String: Any], at: String) -> [String: Any] {
         var status: [String: Any] = ["schema": 1, "checked_at": at, "mode": resolution.mode.rawValue,
                                      "primary": resolution.primary?.version ?? NSNull(),
                                      "secondaries": resolution.secondaries.map(\.version),
                                      "diagnostics": Array(resolution.diagnostics.prefix(16))]
+        if let repair = repair(resolution) { status["repair"] = repair }
         for key in ["inventory_diagnostics", "inventory_ran", "inventory_checked_at", "lineup", "lineup_checked_at"] {
             if let kept = stored[key] { status[key] = kept }
         }
@@ -317,14 +358,16 @@ public enum ClaudeCLI {
     }
     /// The owner-facing summary line for `os1 doctor`: the measured pins
     /// (or that the base lookup runs, without a pins file), what the last
-    /// inventories actually ran, and every note.
+    /// inventories actually ran, every note, and S6-L17's repair while
+    /// Claude is not run.
     public static func doctorLine(_ resolution: Resolution, status: [String: Any]?) -> String {
         guard resolution.pinsConfigured else { return "Claude CLI: base lookup (no pins file)" }
         let inventory = status?["inventory_diagnostics"] as? [String] ?? []
         let notes = (resolution.diagnostics + inventory).joined(separator: "; ")
         let ran = inventoryRanSummary(status).map { " — last inventories ran: \($0)" } ?? ""
         guard let primary = resolution.primary else {
-            return "Claude CLI: pins NOT verified — Claude is not run (never the base lookup)" + ran + (notes.isEmpty ? "" : " — \(notes)")
+            return "Claude CLI: pins NOT verified — Claude is not run (never the base lookup)" + ran + (notes.isEmpty ? "" : " — \(notes)") +
+                (repair(resolution).map { " — repair: \($0)" } ?? "")
         }
         return "Claude CLI: pinned \(primary.version) (primary)" + resolution.secondaries.map { " + \($0.version)" }.joined() +
             ran + (notes.isEmpty ? "" : " — \(notes)")

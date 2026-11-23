@@ -205,6 +205,13 @@ public enum RCCNativeCatalogBuilder {
         /// Stage 6b (S6-10): the single Claude account's refused model names
         /// (`ClaudeModelUnavailable`; per account in `claudeAccounts`).
         public var claudeUnavailableModels: Set<String> = []
+        /// Lead decision S6-L17 (release 6b fix round 1): why Claude is not
+        /// run while a pins file exists whose primary does not verify
+        /// (`ClaudeCLIHost.unavailableReason`); nil otherwise. The host's
+        /// Claude inventory is then empty, so Auto routes to Codex; a request
+        /// only Claude could serve is refused with this reason
+        /// (`Failure.claudePinsUnverified`), never a generic empty hold.
+        public var claudePinsUnverified: String? = nil
         /// Stage 5: every signed-in Claude dispatch account while more than
         /// one is (`BackendAccounts.dispatchAccounts`): each is its own pool
         /// instance and the single-account Claude fields above are unused.
@@ -401,6 +408,12 @@ public enum RCCNativeCatalogBuilder {
         case unexplainedEmptyCatalog
         case intentPolicyUnavailable
         case intentUnresolved
+        /// Lead decision S6-L17: the catalog is empty, Claude is not run
+        /// (`Input.claudePinsUnverified`), and the request admits only Claude
+        /// profiles (an exact Claude model or a Claude family word, the
+        /// Claude tile, or Codex hidden or at 0 % capacity): an explained
+        /// refusal that names the pin failure (`claudePinsUnverifiedMessage`).
+        case claudePinsUnverified
     }
 
     // MARK: Preference
@@ -759,6 +772,10 @@ public enum RCCNativeCatalogBuilder {
     /// that can run, the catalog is built without the model part of the
     /// constraint (the request routes as Auto, an effort word kept). The
     /// answer's route line names the model that ran.
+    /// Lead decision S6-L17: while Claude is not run (unverified pins), an
+    /// empty catalog of a request only Claude could serve is the explained
+    /// refusal `Failure.claudePinsUnverified`; Auto, with Codex admitted,
+    /// simply has no Claude row and routes to Codex.
     public static func build(_ input: Input) throws -> Output {
         let v2 = intentV2(input)
         if input.routingIntentPolicyVersion != nil {
@@ -768,11 +785,47 @@ public enum RCCNativeCatalogBuilder {
         let intent = intent(input)
         let named = namedPending(input, intent, v2)
         let constrained = try build(input, intent: intent, v2: v2, namedPending: named)
-        guard !named.isEmpty, !constrained.candidates.contains(where: { ($0["surface"] as? String) != "local" }) else {
-            return constrained
+        let output: Output
+        if !named.isEmpty, !constrained.candidates.contains(where: { ($0["surface"] as? String) != "local" }) {
+            let (relaxed, relaxedV2) = withoutModel(intent, v2)
+            output = try build(input, intent: relaxed, v2: relaxedV2, namedPending: named)
+        } else {
+            output = constrained
         }
-        let (relaxed, relaxedV2) = withoutModel(intent, v2)
-        return try build(input, intent: relaxed, v2: relaxedV2, namedPending: named)
+        // A build whose probes were deferred (a zero-model first reading) is
+        // not refused: Core answers locally or binds the full catalog, which
+        // refuses then.
+        if output.candidates.isEmpty, input.claudePinsUnverified != nil, !input.providerProbesDeferred,
+           admitsOnlyClaude(input, intent, v2) {
+            throw Failure.claudePinsUnverified
+        }
+        return output
+    }
+
+    /// Lead decision S6-L17: the request admits Claude profiles and no Codex
+    /// profile before any native probe (`staticAdmission`: the owner's exact
+    /// model or family word, the Claude tile, Codex hidden or at 0 %
+    /// capacity), so the Claude inventory that failed was its only route. An
+    /// explicit route test is never refused whole: each of its routes holds
+    /// on its own.
+    static func admitsOnlyClaude(_ input: Input, _ intent: RoutingIntent, _ v2: RCCRuntimeContract.RoutingIntentV2?) -> Bool {
+        guard input.explicitRouteSurfaces == nil else { return false }
+        let admitted = input.profiles.filter { staticAdmission($0, input, intent, v2: v2) == .admitted }.map(\.provider)
+        return admitted.contains("claude") && !admitted.contains("codex")
+    }
+
+    /// Lead decision S6-L17: the owner-facing refusal while Claude is not run
+    /// (`Failure.claudePinsUnverified`), in the request's language: the pin
+    /// failure, that no model ran, and where the repair is named (os1 doctor,
+    /// `ClaudeCLI.pinRepair`).
+    public static func claudePinsUnverifiedMessage(_ input: Input, outputLanguage: String = OS1Localization.outputLanguage) -> String {
+        let reason = input.claudePinsUnverified ?? "Claude CLI pins not verified; Claude is not run"
+        return OS1ReplyLanguage.pick(
+            "Claude CLI 고정본(pin)이 검증되지 않아 OS-1이 Claude를 실행하지 않았어. 아무 모델도 실행하지 않았어. " +
+                "OS-1이 잠시 뒤 다시 검증하고, 계속 실패하면 고정본을 다시 만들어야 해 (os1 doctor에 방법이 있어). 사유: " + reason,
+            "The pinned Claude CLI did not verify, so OS-1 did not run Claude. No model was run. OS-1 checks the pins again " +
+                "shortly; if they keep failing they must be re-pinned (os1 doctor names the repair). Reason: " + reason,
+            language: OS1ReplyLanguage.forRequest(input.request, outputLanguage: outputLanguage))
     }
 
     private static func build(_ input: Input, intent: RoutingIntent, v2: RCCRuntimeContract.RoutingIntentV2?,

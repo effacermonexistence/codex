@@ -1757,7 +1757,11 @@ public enum RCCRuntimeContract {
         public var message: String
         public init(kind: String, message: String) { self.kind = kind; self.message = message }
     }
-    public static let catalogRefusalKinds: Set<String> = ["intent_unresolved", "exceeds_bound", "unexplained_empty_catalog"]
+    /// Lead decision S6-L17 (release 6b fix round 1): `claude_pins_unverified`,
+    /// a request only Claude could serve while the Claude CLI pins do not
+    /// verify, is held like the two builder failures (`catalog_failed`).
+    public static let catalogRefusalKinds: Set<String> = ["intent_unresolved", "exceeds_bound", "unexplained_empty_catalog",
+                                                          "claude_pins_unverified"]
     /// What the owner reads for a validated snapshot that carries a refusal:
     /// the sentence itself (already in the request's language), else nil.
     public static func ownerRefusalText(_ snapshot: Snapshot) -> String? {

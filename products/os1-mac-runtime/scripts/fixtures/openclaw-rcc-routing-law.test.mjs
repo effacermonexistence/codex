@@ -4632,8 +4632,8 @@ test('stage 6a section 4.3: a proxy-priced quota cell never calibrates and never
 
 // Stage 6b (2026-11-23): the stage 6a compile inputs, rebuilt from the committed files by taking out exactly what
 // release 6b added: the 20261122 evidence, the price table without the seven Claude legacy rows (2026-11-22), the
-// policy without the six Claude standard-group ids and the S6-L7 noise-floor list, and the profiles without the 33
-// Claude legacy actions. Its compile is the shipped 6a table (3afc06ad...) byte for byte.
+// policy without the six Claude standard-group ids and the S6-L7/S6-L16 shared-estimate exclusion list, and the
+// profiles without the 33 Claude legacy actions. Its compile is the shipped 6a table (3afc06ad...) byte for byte.
 const CLAUDE_LEGACY_6B = ['claude-fable-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6', 'claude-sonnet-5',
   'claude-sonnet-4-6'];
 function inputs6a() {
@@ -4642,7 +4642,7 @@ function inputs6a() {
   for (const model of CLAUDE_LEGACY_6B) delete prices.models[model];
   prices.retrieved_on = '2026-11-22';
   policy.model_groups.anthropic_shared.standard = policy.model_groups.anthropic_shared.standard.filter(m => !CLAUDE_LEGACY_6B.includes(m));
-  delete policy.noise_floor_excluded_models; delete policy.noise_floor_excluded_models_source;
+  delete policy.shared_estimate_excluded_models; delete policy.shared_estimate_excluded_models_source;
   for (const [action, profile] of Object.entries(profiles.execution_profiles))
     if (CLAUDE_LEGACY_6B.includes(profile.model)) delete profiles.execution_profiles[action];
   return {...input, evidence: readFileSync(join(ROOT, 'scripts/routing-law-evidence-20261122.json')),
@@ -4824,10 +4824,90 @@ test('stage 6b I-2 (S6-L7): the 466 shipped admission cells, tau, references, fa
   assert.deepEqual(tolerances(now), tolerances(base));
   // Without the list, the five Claude-pool tolerances the prep found would move.
   const input = readInputs(), policy = JSON.parse(input.policy);
-  delete policy.noise_floor_excluded_models;
+  delete policy.shared_estimate_excluded_models;
   const open = compileTable({...input, policy: Buffer.from(JSON.stringify(policy))});
   const moved = Object.entries(tolerances(open)).filter(([key, value]) => value !== tolerances(base)[key]).map(([key]) => key.split('|')[2]);
   assert.deepEqual([...new Set(moved)].sort(), ['FM-T4-Epoch', 'LegalRes', 'MysteryMech', 'TaxAgent', 'VibeCode']);
-  assert.throws(() => compileTable({...input, policy: Buffer.from(JSON.stringify({...JSON.parse(input.policy), noise_floor_excluded_models: ['claude-opus-4-9']}))}),
-    /bad noise_floor_excluded_models/);
+  assert.throws(() => compileTable({...input, policy: Buffer.from(JSON.stringify({...JSON.parse(input.policy), shared_estimate_excluded_models: ['claude-opus-4-9']}))}),
+    /bad shared_estimate_excluded_models/);
+});
+
+test('stage 6b I-2 (S6-L16): the capability section is 6a\'s byte for byte for every non-legacy cell, the 186 legacy cells only added, imputed with 6a\'s relations', () => {
+  const base = compileTable(inputs6a()), now = compileTable(readInputs());
+  const legacy = new Set(CLAUDE_LEGACY_6B), modelOf = key => key.slice(0, key.lastIndexOf('@'));
+  const withoutLegacy = t => {
+    const copy = structuredClone(t.capability);
+    for (const pools of Object.values(copy.tiers)) for (const p of Object.values(pools))
+      for (const key of Object.keys(p.cells)) if (legacy.has(modelOf(key))) delete p.cells[key];
+    return copy;
+  };
+  // Serialized as the table serializes it: every tier and pool's reference, benchmarks (tolerances included), the
+  // efforts, the relations and every non-legacy cell are 6a's bytes.
+  assert.equal(JSON.stringify(withoutLegacy(now)), JSON.stringify(base.capability));
+  const legacyCells = t => Object.entries(t.capability.tiers).flatMap(([tier, pools]) => Object.entries(pools)
+    .flatMap(([pool, p]) => Object.keys(p.cells).filter(key => legacy.has(modelOf(key))).map(key => tier + '|' + pool + '|' + key)));
+  assert.deepEqual([legacyCells(base).length, legacyCells(now).length], [0, 186]);
+  // A legacy cell is imputed with the 6a relation (W2 GDPval <- GDP.pdf-AA over 18 cells), never a refit with its own rows.
+  assert.deepEqual(base.capability.relations.W2.anthropic_shared['GDPval<-GDP.pdf-AA'].n, 18);
+  assert.deepEqual(now.capability.tiers.W2.anthropic_shared.cells['claude-fable-5@max'].GDPval, [1547.4219, 'x', 'GDP.pdf-AA', 18]);
+  // Without the list the legacy rows join the fits (round 0 of 6b): the relations move, and so does an existing model's
+  // imputed W2 value (claude-fable-5-2, the review's -0.1 % to +2.2 %).
+  const input = readInputs(), policy = JSON.parse(input.policy);
+  delete policy.shared_estimate_excluded_models;
+  const open = compileTable({...input, policy: Buffer.from(JSON.stringify(policy))});
+  assert.equal(open.capability.relations.W2.anthropic_shared['GDPval<-GDP.pdf-AA'].n, 20);
+  assert.notEqual(canonical(open.capability.relations), canonical(base.capability.relations));
+  const fable52 = t => Object.fromEntries(Object.entries(t.capability.tiers.W2.anthropic_shared.cells)
+    .filter(([key]) => key.startsWith('claude-fable-5-2@')));
+  assert.notEqual(canonical(fable52(open)), canonical(fable52(base)));
+  assert.equal(canonical(fable52(now)), canonical(fable52(base)));
+});
+
+test('stage 6b S6-L16: an excluded (legacy) model contributes only its own cells: the relation fits and the benchmark set are the other rows\'', () => {
+  const tau = {pct: {tau: 1.2, units: ['pct', 'pct_error']}, elo: {tau: 6, units: ['elo']}};
+  const policy = {pools: {anthropic: 'anthropic_shared'}, references: {anthropic_shared: 'ref'},
+    reference_efforts: {anthropic_shared: ['max']}, reference_score_inference: {rule: 'measured'},
+    model_groups: {anthropic_shared: {frontier: ['ref'], standard: ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'old', 'old2']}},
+    shared_estimate_excluded_models: ['old', 'old2']};
+  const line = x => ({x, z: x - 10});
+  const evidence = {tiers: {T: {pools: {anthropic: {reference: 'ref',
+    benchmarks: [{alias: 'x', unit_kind: 'pct', lower_better: false}, {alias: 'z', unit_kind: 'pct', lower_better: false},
+      {alias: 'y', unit_kind: 'pct', lower_better: false}],
+    cells: [{model: 'ref', effort: 'max', scores: line(90)}, {model: 'ref', effort: 'unspecified', scores: {y: 70}},
+      ...[60, 65, 70, 75, 80].map((x, i) => ({model: 'm' + (i + 1), effort: 'high', scores: line(x)})),
+      {model: 'm6', effort: 'high', scores: {x: 85}},
+      {model: 'old', effort: 'high', scores: {x: 50, z: 70, y: 60}}, {model: 'old2', effort: 'high', scores: {x: 60}}]}}}}};
+  const profiles = {execution_profiles: Object.fromEntries(['ref', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'old', 'old2'].flatMap(m =>
+    ['low', 'medium', 'high', 'xhigh', 'max'].map(e => [m + '-' + e, {provider: 'claude', model: m, effort: e}])))};
+  const cap = compileCapability(evidence, tau, policy, profiles), pool = cap.tiers.T.anthropic_shared;
+  // y: only the excluded row scores it at a dispatchable effort (the reference's run is unlabeled), so it is not scored.
+  assert.deepEqual(pool.benchmarks.map(b => b.alias), ['x', 'z']);
+  assert.deepEqual(cap.relations.T.anthropic_shared['z<-x'], {target: 'z', source: 'x', n: 6, slope: 1, intercept: -10});
+  assert.deepEqual(pool.cells['m6@high'].z, [75, 'x', 'x', 6]);
+  assert.deepEqual(pool.cells['old2@high'].z, [50, 'x', 'x', 6], 'its own cell, imputed with the other rows\' relation');
+  assert.deepEqual(pool.cells['old@high'], {x: [50, 'm'], z: [70, 'm']}, 'its own measured scores stay');
+  assert.deepEqual(compileAdmission(evidence, tau, policy, cap.efforts, cap).T.anthropic_shared.published, ['x', 'z']);
+  // Without the list the legacy row moves the fit, another model's fill and the benchmark set.
+  const open = compileCapability(evidence, tau, {...policy, shared_estimate_excluded_models: undefined}, profiles);
+  assert.deepEqual(open.tiers.T.anthropic_shared.benchmarks.map(b => b.alias), ['x', 'z', 'y']);
+  assert.equal(open.relations.T.anthropic_shared['z<-x'].n, 7);
+  assert.notDeepEqual(open.tiers.T.anthropic_shared.cells['m6@high'].z, [75, 'x', 'x', 6]);
+  assert.throws(() => compileCapability(evidence, tau, {...policy, shared_estimate_excluded_models: ['old', 'old']}, profiles),
+    /bad shared_estimate_excluded_models/);
+});
+
+test('stage 6b S6-L16: a Claude legacy model never calibrates the quota, priced or not; kappa reads its group', () => {
+  const input = readInputs(), quota = JSON.parse(input.quota), policy = JSON.parse(input.policy);
+  // A legacy OS-1 cell measured n >= measured_min_n at its own row (not the 2026-10-29 build's sibling price).
+  const cell = quota.cells.find(c => c.source === 'os1' && c.provider === 'anthropic' && c.model === 'claude-sonnet-5' &&
+    c.effort === 'medium' && c.shape === 'answer');
+  cell.n = policy.measured_min_n; cell.cost_premium_median = 5; delete cell.price_basis;
+  const measured = {...input, quota: Buffer.from(JSON.stringify(quota))};
+  const shipped = compileTable(readInputs()), withList = compileTable(measured);
+  assert.equal(canonical(withList.quota_calibration), canonical(shipped.quota_calibration));
+  delete policy.shared_estimate_excluded_models;
+  const open = compileTable({...measured, policy: Buffer.from(JSON.stringify(policy))});
+  assert.equal(open.quota_calibration.anthropic.answer.n_cells, shipped.quota_calibration.anthropic.answer.n_cells + 1);
+  // Kappa is per (plan, group, class) from its dated input: the six legacy ids in the standard group change nothing.
+  assert.equal(canonical(compileTable(inputs6a()).quota_kappa), canonical(shipped.quota_kappa));
 });

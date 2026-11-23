@@ -86,6 +86,27 @@ check("routingIntentPolicyVersion = RCCRoutingIntentIngress.versionForDirectRun(
       "guard taskID == nil, !requireReadOnly, !agentChild, !fanoutChild, !ExecutionSteering.isDirectCorrection(request) else { return nil }" in INGRESS and
       "return versionForNewSubmission(provider: provider, request: request, hostEnabled: hostEnabled)" in INGRESS,
       "a new direct CLI task reads owner words with the App's v2 ingress; a task with an id keeps its marker")
+# Release 6b fix round 1, lead decision S6-L19 (b) (DIAG-CONCURRENCY-CLI classes A and B, the rest):
+# every other entry point that starts a new task gets the App's v2 marker (a stored, monitored or
+# child run keeps its own), and the catalog's local-model probe uses the preflight's bounded read.
+run_task_rcc = section(MAIN, "func runTask(", "AttemptLatencyTrace.beginSubmission()")
+check("routingIntentPolicyVersion: RCCRoutingIntentIngress.versionForDirectRun(existing: nil, taskID: monitorTaskIDOverride," in run_task_rcc and
+      "requireReadOnly: requireReadOnly, agentChild: false, fanoutChild: false, provider: rccSurface.rawValue," in run_task_rcc and
+      "request: rccRequest))" in run_task_rcc and "taskID: monitorTaskIDOverride," in run_task_rcc,
+      "runTask: a new task reads owner words with the v2 ingress; a stored or monitored task (its id) keeps its marker")
+run_workflow_rcc = section(MAIN, "func runWorkflowTask(", "let policy = try loadCurrentOwnerPolicy()")
+check("routingIntentPolicyVersion: RCCRoutingIntentIngress.versionForDirectRun(existing: nil, taskID: nil," in run_workflow_rcc and
+      "requireReadOnly: false, agentChild: false, fanoutChild: false, provider: rccSurface.rawValue, request: prompt))" in run_workflow_rcc,
+      "runWorkflowTask: the new task it creates reads owner words with the v2 ingress")
+check("routingIntentPolicyVersion: RCCRoutingIntentIngress.versionForNewSubmission(provider: surface.rawValue, request: prompt))" in FLEET,
+      "Fleet: an assignment is a new task and reads owner words with the v2 ingress (explicit profiles stay unmarked)")
+rcc_calls = [chunk.split(")\n", 1)[0] for chunk in (MAIN + FLEET).split("await runOpenClawRCCTask(prompt:")[1:]]
+check(len(rcc_calls) == 4 and all("routingIntentPolicyVersion:" in call for call in rcc_calls),
+      "every runOpenClawRCCTask call site passes its routing-intent marker (none silently defaults to v1)")
+ready = section(BRIDGE, "static func localModelReady() async -> Bool {", "static func installedModelNames(")
+check('try? await loopbackRead("/api/tags")' in ready and "loopbackInventory(timeout:" not in ready and
+      "static func localModelReady(timeout:" not in BRIDGE and "let ready = await LocalRouterBridge.localModelReady()" in MAIN,
+      "the catalog's local-model probe reads loopback Ollama with the preflight's bounded read (no 2 s cut)")
 warmup = section(MAIN, 'case "rcc-warmup":', 'case "rcc-quiesce":')
 check("loadCurrentOwnerPolicy()" in warmup and "OwnerPolicyContext.$snapshot.withValue(owner)" in warmup and
       "LocalRouterBridge.rccRuntimeConfiguration()" in warmup and "RCCRuntimeGatewayClient.warm(" in warmup,

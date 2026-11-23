@@ -256,12 +256,14 @@ private func runPinRaceFixtures(check: (Bool, String) throws -> Void) throws {
     try check(ClaudeCLI.unreadablePins.unavailable &&
               ClaudeCLI.resolve(pinsData: Data("{".utf8), pinsDirectory: pinsDirectory, measure: ClaudePinVerifier.refusing).unavailable,
               "S6-L14: an unreadable or malformed pins file is configured: nothing runs")
-    // Dispatch: a row's own pinned binary; a row without one only without a pins file.
+    // Dispatch: a row's own pinned binary; a row without one only without a pins file (S6-L17: against the
+    // resolution at dispatch, so with the pins verified now).
     lookups = 0
-    try check(ClaudeCLI.dispatchExecutable(rowBinary: s325, pinsConfigured: true, baseLookup: { lookups += 1; return lookupPath }) == s325.path &&
-              ClaudeCLI.dispatchExecutable(rowBinary: nil, pinsConfigured: true, baseLookup: { lookups += 1; return lookupPath }) == nil &&
+    let verifiedNow = ClaudeCLI.Resolution(primary: p290, secondaries: [s325], diagnostics: [], pinsConfigured: true)
+    try check(ClaudeCLI.dispatchExecutable(rowBinary: s325, current: verifiedNow, baseLookup: { lookups += 1; return lookupPath }) == s325.path &&
+              ClaudeCLI.dispatchExecutable(rowBinary: nil, current: verifiedNow, baseLookup: { lookups += 1; return lookupPath }) == nil &&
               lookups == 0 &&
-              ClaudeCLI.dispatchExecutable(rowBinary: nil, pinsConfigured: false, baseLookup: { lookups += 1; return lookupPath }) == lookupPath &&
+              ClaudeCLI.dispatchExecutable(rowBinary: nil, current: noPins, baseLookup: { lookups += 1; return lookupPath }) == lookupPath &&
               lookups == 1,
               "S6-L14: a dispatched row runs its pinned binary; a row without one is refused while pins are configured")
 
@@ -330,7 +332,8 @@ private func runPinHostSourceFixtures(check: (Bool, String) throws -> Void) thro
     let main = try source("main.swift"), host = try source("ClaudeCLIHost.swift"), availability = try source("ModelAvailability.swift")
     // The catalog resolves the pins once, before its parallel probes start.
     let catalog = main.components(separatedBy: "private func rccNativeCatalog(").dropFirst().first ?? ""
-    let preResolve = "if probe.contains(\"claude\") { _ = await Task.detached { ClaudeCLIHost.resolution() }.value }"
+    // S6-L17: the one resolution also records the pin failure for the builder (`claudePinsUnverified`).
+    let preResolve = "if probe.contains(\"claude\") {\n        let pins = await Task.detached { ClaudeCLIHost.resolution() }.value"
     guard let resolved = catalog.range(of: preResolve), let codex = catalog.range(of: "let codexProbe = probe.contains(\"codex\")"),
           let claude = catalog.range(of: "let claudeProbe = probe.contains(\"claude\")"),
           let accounts = catalog.range(of: "let accountProbes = probe.contains(\"claude\") && multiClaude") else {
