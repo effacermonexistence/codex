@@ -107,13 +107,15 @@ describe("private policy bundle", () => {
     expect(Object.keys(parsed.execution_profiles).length).toBe(Object.keys(production.execution_profiles).length);
     // 2026-10-15: 78 profiles + the Claude medium/high ladder and effortless haiku = 85;
     // owner order 2026-11-16 (R7): + gpt-6.1-terra low..ultra = 91;
-    // stage 3a (2026-11-17): + cx_62astra/cx_62sol low..ultra, cl_fable52/cl_haiku55 low..max = 113.
-    expect(Object.keys(parsed.execution_profiles)).toHaveLength(113);
+    // stage 3a (2026-11-17): + cx_62astra/cx_62sol low..ultra, cl_fable52/cl_haiku55 low..max = 113;
+    // stage 6b (2026-11-22): + the Claude legacy models (cl_fable5, cl_opus5, cl_opus48, cl_opus47, cl_opus46,
+    // cl_sonnet5, cl_sonnet46) = 146.
+    expect(Object.keys(parsed.execution_profiles)).toHaveLength(146);
     expect(parsed.execution_profiles.cl_haiku45_none).toEqual({ provider: "claude", model: "claude-haiku-4-5-20251001", effort: "none" });
     expect(parsed.execution_profiles.cl_sonnet55_medium).toEqual({ provider: "claude", model: "claude-sonnet-5-5", effort: "medium" });
     expect(parsed.execution_profiles.cl_opus55_high).toEqual({ provider: "claude", model: "claude-opus-5-5", effort: "high" });
     expect(parsed.execution_profiles.cl_fable51_medium).toEqual({ provider: "claude", model: "claude-fable-5-1", effort: "medium" });
-    expect(new Set(Object.values(parsed.execution_profiles).map(p => `${p.provider}/${p.model}/${p.effort}`)).size).toBe(113);
+    expect(new Set(Object.values(parsed.execution_profiles).map(p => `${p.provider}/${p.model}/${p.effort}`)).size).toBe(146);
     expect(parsed.execution_profiles.cx_61terra_ultra).toEqual({ provider: "codex", model: "gpt-6.1-terra", effort: "ultra" });
     expect(parsed.execution_profiles.cx_62astra_ultra).toEqual({ provider: "codex", model: "gpt-6.2-astra", effort: "ultra" });
     expect(parsed.execution_profiles.cx_62sol_low).toEqual({ provider: "codex", model: "gpt-6.2-sol", effort: "low" });
@@ -121,8 +123,14 @@ describe("private policy bundle", () => {
     expect(parsed.execution_profiles.cl_haiku55_low).toEqual({ provider: "claude", model: "claude-haiku-5-5", effort: "low" });
     expect(parsed.execution_profiles.cx_6sol_medium).toEqual({ provider: "codex", model: "gpt-6-sol", effort: "medium" });
     expect(parsed.execution_profiles.cx_6luna_low).toEqual({ provider: "codex", model: "gpt-6-luna", effort: "low" });
-    const oversized = Object.fromEntries(Array.from({ length: 129 }, (_, index) =>
+    // Stage 6b: the parser takes 256 profiles at most.
+    expect(parsed.execution_profiles.cl_fable5_max).toEqual({ provider: "claude", model: "claude-fable-5", effort: "max" });
+    expect(parsed.execution_profiles.cl_opus48_xhigh).toEqual({ provider: "claude", model: "claude-opus-4-8", effort: "xhigh" });
+    expect(parsed.execution_profiles.cl_sonnet46_max).toEqual({ provider: "claude", model: "claude-sonnet-4-6", effort: "max" });
+    const sized = (length: number) => Object.fromEntries(Array.from({ length }, (_, index) =>
       [`cx_${index}`, { provider: "codex", model: "gpt-test", effort: "low" }]));
+    expect(Object.keys(parsePolicyBundle(JSON.stringify({ ...bundle, execution_profiles: sized(256) })).execution_profiles)).toHaveLength(256);
+    const oversized = sized(257);
     expect(() => parsePolicyBundle(JSON.stringify({ ...bundle, execution_profiles: oversized }))).toThrow();
   });
   it("binds effort none to local and to effortless Claude models, never to Codex", () => {

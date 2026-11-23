@@ -598,6 +598,171 @@
       "provider": "claude",
       "model": "claude-haiku-5-5",
       "effort": "max"
+    },
+    "cl_fable5_low": {
+      "provider": "claude",
+      "model": "claude-fable-5",
+      "effort": "low"
+    },
+    "cl_fable5_medium": {
+      "provider": "claude",
+      "model": "claude-fable-5",
+      "effort": "medium"
+    },
+    "cl_fable5_high": {
+      "provider": "claude",
+      "model": "claude-fable-5",
+      "effort": "high"
+    },
+    "cl_fable5_xhigh": {
+      "provider": "claude",
+      "model": "claude-fable-5",
+      "effort": "xhigh"
+    },
+    "cl_fable5_max": {
+      "provider": "claude",
+      "model": "claude-fable-5",
+      "effort": "max"
+    },
+    "cl_opus5_low": {
+      "provider": "claude",
+      "model": "claude-opus-5",
+      "effort": "low"
+    },
+    "cl_opus5_medium": {
+      "provider": "claude",
+      "model": "claude-opus-5",
+      "effort": "medium"
+    },
+    "cl_opus5_high": {
+      "provider": "claude",
+      "model": "claude-opus-5",
+      "effort": "high"
+    },
+    "cl_opus5_xhigh": {
+      "provider": "claude",
+      "model": "claude-opus-5",
+      "effort": "xhigh"
+    },
+    "cl_opus5_max": {
+      "provider": "claude",
+      "model": "claude-opus-5",
+      "effort": "max"
+    },
+    "cl_opus48_low": {
+      "provider": "claude",
+      "model": "claude-opus-4-8",
+      "effort": "low"
+    },
+    "cl_opus48_medium": {
+      "provider": "claude",
+      "model": "claude-opus-4-8",
+      "effort": "medium"
+    },
+    "cl_opus48_high": {
+      "provider": "claude",
+      "model": "claude-opus-4-8",
+      "effort": "high"
+    },
+    "cl_opus48_xhigh": {
+      "provider": "claude",
+      "model": "claude-opus-4-8",
+      "effort": "xhigh"
+    },
+    "cl_opus48_max": {
+      "provider": "claude",
+      "model": "claude-opus-4-8",
+      "effort": "max"
+    },
+    "cl_opus47_low": {
+      "provider": "claude",
+      "model": "claude-opus-4-7",
+      "effort": "low"
+    },
+    "cl_opus47_medium": {
+      "provider": "claude",
+      "model": "claude-opus-4-7",
+      "effort": "medium"
+    },
+    "cl_opus47_high": {
+      "provider": "claude",
+      "model": "claude-opus-4-7",
+      "effort": "high"
+    },
+    "cl_opus47_xhigh": {
+      "provider": "claude",
+      "model": "claude-opus-4-7",
+      "effort": "xhigh"
+    },
+    "cl_opus47_max": {
+      "provider": "claude",
+      "model": "claude-opus-4-7",
+      "effort": "max"
+    },
+    "cl_opus46_low": {
+      "provider": "claude",
+      "model": "claude-opus-4-6",
+      "effort": "low"
+    },
+    "cl_opus46_medium": {
+      "provider": "claude",
+      "model": "claude-opus-4-6",
+      "effort": "medium"
+    },
+    "cl_opus46_high": {
+      "provider": "claude",
+      "model": "claude-opus-4-6",
+      "effort": "high"
+    },
+    "cl_opus46_max": {
+      "provider": "claude",
+      "model": "claude-opus-4-6",
+      "effort": "max"
+    },
+    "cl_sonnet5_low": {
+      "provider": "claude",
+      "model": "claude-sonnet-5",
+      "effort": "low"
+    },
+    "cl_sonnet5_medium": {
+      "provider": "claude",
+      "model": "claude-sonnet-5",
+      "effort": "medium"
+    },
+    "cl_sonnet5_high": {
+      "provider": "claude",
+      "model": "claude-sonnet-5",
+      "effort": "high"
+    },
+    "cl_sonnet5_xhigh": {
+      "provider": "claude",
+      "model": "claude-sonnet-5",
+      "effort": "xhigh"
+    },
+    "cl_sonnet5_max": {
+      "provider": "claude",
+      "model": "claude-sonnet-5",
+      "effort": "max"
+    },
+    "cl_sonnet46_low": {
+      "provider": "claude",
+      "model": "claude-sonnet-4-6",
+      "effort": "low"
+    },
+    "cl_sonnet46_medium": {
+      "provider": "claude",
+      "model": "claude-sonnet-4-6",
+      "effort": "medium"
+    },
+    "cl_sonnet46_high": {
+      "provider": "claude",
+      "model": "claude-sonnet-4-6",
+      "effort": "high"
+    },
+    "cl_sonnet46_max": {
+      "provider": "claude",
+      "model": "claude-sonnet-4-6",
+      "effort": "max"
     }
   },
   "executor_contract": {

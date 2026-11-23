@@ -25,18 +25,22 @@ const auth = spawnSync('gh', ['auth', 'token', '--hostname', 'github.com'], { en
 assert.equal(auth.status, 0, 'existing authenticated GitHub CLI required');
 const headers = { authorization: `Bearer ${auth.stdout.trim()}`, 'content-type': 'application/json',
   'x-os1-device-id': `profile-authorization:${randomUUID()}` };
-// Stage 3a (2026-11-17, 91 -> 113 profiles): every one of the 22 new tuples
-// (cx_62astra and cx_62sol low..ultra, cl_fable52 and cl_haiku55 low..max),
-// plus one existing tuple of each earlier shape: a Claude effort below the
-// reference (build 383), Terra (owner order 2026-11-16), the Codex reference
-// at its top effort and the current Claude reference (still authorized).
+// Stage 3a (2026-11-17, 91 -> 113 profiles) checked the 22 then-new tuples.
+// Stage 6b (2026-11-22, 113 -> 146 profiles, STAGE6-PLAN section 8): every one
+// of the 33 Claude legacy tuples (Fable 5, Opus 5, Opus 4.8 and 4.7 low..max;
+// Opus 4.6 and Sonnet 4.6 low, medium, high, max; Sonnet 5 low..max), plus one
+// existing tuple of each earlier shape: a Claude effort below the reference
+// (build 383), Terra (owner order 2026-11-16), the Codex reference at its top
+// effort, the current Claude reference, the effortless Haiku 4.5, and the
+// stage 6a legacy Codex rows and Daybreak (still authorized).
 const efforts = (prefix, list) => list.map(effort => `${prefix}_${effort}`);
+const FIVE = ['low', 'medium', 'high', 'xhigh', 'max'], NO_XHIGH = ['low', 'medium', 'high', 'max'];
 const actions = actionList ? actionList.split(',').filter(Boolean) : [
-  ...efforts('cx_62astra', ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']),
-  ...efforts('cx_62sol', ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']),
-  ...efforts('cl_fable52', ['low', 'medium', 'high', 'xhigh', 'max']),
-  ...efforts('cl_haiku55', ['low', 'medium', 'high', 'xhigh', 'max']),
-  'cl_opus55_medium', 'cx_61terra_max', 'cx_6astra_ultra', 'cl_fable51_max'];
+  ...efforts('cl_fable5', FIVE), ...efforts('cl_opus5', FIVE), ...efforts('cl_opus48', FIVE),
+  ...efforts('cl_opus47', FIVE), ...efforts('cl_opus46', NO_XHIGH), ...efforts('cl_sonnet5', FIVE),
+  ...efforts('cl_sonnet46', NO_XHIGH),
+  'cl_opus55_medium', 'cx_61terra_max', 'cx_6astra_ultra', 'cl_fable51_max', 'cl_haiku45_none', 'cx_6sol_ultra',
+  'cx_56sol_max', 'cx_56terra_max', 'cx_56luna_max', 'cx_daybreak_low'];
 const task = 'Reply with exactly PROFILE_AUTHORIZATION_OK. Do not use tools or modify any files.';
 const results = [];
 for (const action of actions) {

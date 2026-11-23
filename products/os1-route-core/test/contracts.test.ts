@@ -88,8 +88,9 @@ describe("strict trust-boundary contracts", () => {
   it("signs the 2026-10-15 Claude medium/high ladder and the effortless haiku action", () => {
     // Gateway ACTIONS are compiled from Config/production.json: 78 + 7 = 85;
     // owner order 2026-11-16 (R7): + cx_61terra_low..ultra = 91;
-    // stage 3a (2026-11-17): + cx_62astra/cx_62sol low..ultra, cl_fable52/cl_haiku55 low..max = 113.
-    expect(ACTIONS).toHaveLength(113);
+    // stage 3a (2026-11-17): + cx_62astra/cx_62sol low..ultra, cl_fable52/cl_haiku55 low..max = 113;
+    // stage 6b (2026-11-22): + the 33 Claude legacy actions = 146.
+    expect(ACTIONS).toHaveLength(146);
     expect(new Set(ACTIONS).size).toBe(ACTIONS.length);
     for (const action of ["cl_opus55_medium", "cl_opus55_high", "cl_sonnet55_medium", "cl_sonnet55_high",
       "cl_fable51_medium", "cl_fable51_high", "cl_haiku45_none"]) {
