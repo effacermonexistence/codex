@@ -60,10 +60,16 @@ assert line.strip()=='' and blocking[:blocking.index(contract)].count('{')-block
 assert blocking.index(cap)<blocking.index(contract)<blocking.index('arguments = ["resume-delivery", storedID]')
 # K12b: the CLI names a partial answer's coverage before its output, outside
 # any other condition of the Core summary.
+# Release 6b fix round 2 (S6-L35): the Core summary's lines are RCCRuntimeContract.runSummaryLines (shared with
+# its fixtures, which add the refusal sentence and receipt note); printRunSummary prints them for a Core run.
 summary=s[s.index('func printRunSummary(_ summary: RunSummary) {'):s.index('\n}\n',s.index('func printRunSummary(_ summary: RunSummary) {'))]
-label='        if let partial = core.result?.partial { print("[" + partial.coverage.label() + "]") }\n'
-assert summary.count(label)==1 and s.count('partial.coverage.label()')==1
-assert summary.index('    if let core = summary.rccRuntime {\n')<summary.index(label)<summary.index('        if let result = core.result, !result.output.isEmpty { print(result.output) }')
+contract=(R/'Sources/OS1Context/RCCRuntimeContract.swift').read_text()
+lines=contract[contract.index('public static func runSummaryLines(_ core: Snapshot) -> [String] {'):]
+lines=lines[:lines.index('\n    }\n')]
+label='        if let partial = core.result?.partial { lines.append("[" + partial.coverage.label() + "]") }\n'
+assert lines.count(label)==1 and contract.count('partial.coverage.label()')==1 and s.count('partial.coverage.label()')==0
+assert lines.index(label)<lines.index('        if let result = core.result, !result.output.isEmpty { lines.append(result.output) }')
+assert summary.index('    if let core = summary.rccRuntime {\n')<summary.index('        for line in RCCRuntimeContract.runSummaryLines(core) { print(line) }')
 # The value is Core's own two-per-node reserve over its largest admissible plan:
 # raising the 8-node/8-obligation bound or max_attempts must raise the cap.
 rt=(R/'Resources/openclaw-os1-bridge/rcc-runtime.mjs').read_text()

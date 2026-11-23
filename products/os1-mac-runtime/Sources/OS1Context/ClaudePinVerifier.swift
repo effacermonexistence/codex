@@ -437,3 +437,44 @@ public enum ClaudePinVerifier {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }
+
+// MARK: Owner-facing pin texts (release 6b fix round 2)
+
+/// Localized (`os1Tr`), so kept out of `ClaudeCLI.swift`, which
+/// scripts/test-native-model-coverage.py compiles on its own.
+public extension ClaudeCLI {
+    /// Lead decision S6-L22 (release 6b fix round 2): what health, the
+    /// accounts panel and the legacy route reason show while a pins file
+    /// exists and the primary does not verify: the pin failure and its repair
+    /// (never "executable missing" or "Installation needed"); the pending
+    /// wording while the verification has no result yet. Nil when the
+    /// primary verified or no pins file exists.
+    static func unavailableDetail(_ resolution: Resolution) -> String? {
+        guard resolution.pinsConfigured, resolution.primary == nil else { return nil }
+        if resolution.verificationPending {
+            return os1Tr("Claude CLI 고정본(pin) 검증이 아직 진행 중이라 이번 요청은 Claude를 실행하지 않음 · 다음 빌드에서 다시 확인",
+                         "Claude CLI pin verification is still running, so this request does not run Claude · retried next build")
+        }
+        // Health keeps at most 600 characters of a detail: the reasons are
+        // bounded and the repair is the short form (doctor prints the full one).
+        var reasons = resolution.diagnostics.prefix(3).joined(separator: "; ")
+        if reasons.count > 240 { reasons = String(reasons.prefix(239)) + "…" }
+        return os1Tr("Claude CLI 고정본(pins)이 검증되지 않아 어느 계정으로도 Claude를 실행하지 않음 (\(reasons)) · 복구: " + pinRepairShortKorean,
+                     "Claude CLI pins not verified, so no account runs Claude (\(reasons)) · repair: " + pinRepairShort)
+    }
+    /// Lead decision S6-L33 (release 6b fix round 2): what the App and the CLI
+    /// show for a `no_routable_candidate` hold that includes
+    /// `claude_pins_unverified`: the pin failure and its repair, with every
+    /// other exclusion (Codex's own, such as quota_zero) stated as it is.
+    /// Never "usage used up", never a sign-in. Nil for any other hold.
+    static func pinsHoldText(_ error: String?) -> String? {
+        guard let error, error.hasPrefix("no_routable_candidate:") else { return nil }
+        let reasons = error.dropFirst("no_routable_candidate:".count).split(separator: ",").map(String.init)
+        guard reasons.contains("claude_pins_unverified") else { return nil }
+        let others = reasons.filter { $0 != "claude_pins_unverified" }
+        return os1Tr("지금 보낼 수 있는 모델이 없어요 · Claude CLI 고정본(pin)이 검증될 때까지 Claude를 실행하지 않음 · 복구: " +
+                        pinRepairShortKorean + (others.isEmpty ? "" : " · 다른 제외 사유: " + others.joined(separator: ", ")),
+                     "No model can take this now · Claude is not run until its pinned CLI verifies · repair: " +
+                        pinRepairShort + (others.isEmpty ? "" : " · other exclusions: " + others.joined(separator: ", ")))
+    }
+}

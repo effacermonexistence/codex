@@ -74,7 +74,11 @@ expect('provisioningVersion == 1' in BRIDGE and
        'guard provisioningVersion == nil, regularFile(legacyNode)' in BRIDGE and
        BRIDGE.index('if provisioningVersion == 1') < BRIDGE.index('guard provisioningVersion == nil'),
        "v1 must fail closed; only absent provisioning_version permits v0 legacy fallback")
-expect('versionJSON["version"] as? String == "0.35.1"' in BRIDGE and
+# Release 6b fix round 2 (S6-L28): the preflight and the Gateway's check compare one constant, so the Gateway's own
+# version read can be skipped when the preflight verified the same version.
+expect('versionJSON["version"] as? String == gatewayOllamaVersion' in BRIDGE and
+       'static let gatewayOllamaVersion = "0.35.1"' in BRIDGE and
+       'value["version"] as? String == gatewayOllamaVersion' in BRIDGE and
        'modelDigest' in BRIDGE,
        "the v1 live Ollama runtime version and model digest remain separate gates")
 expect('tools["deny"] as? [String] == ["*"]' in BRIDGE and
