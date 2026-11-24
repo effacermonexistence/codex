@@ -347,9 +347,14 @@ private func runFix2ExactIDs(check: (Bool, String) throws -> Void) throws {
     try check(C.catalogRefusalKinds.contains("explicit_constraint_unavailable"), "the contract knows the refusal kind")
 
     // An App correction that cannot be steered: the latest correction decides, then the original request.
-    let continued = ExecutionSteering.continuation(original: "claude-opus-4-8로 이 함수 리뷰해줘", correction: "그게 아니라 claude-opus-4-7로 다시 해줘")
+    // Fix round 3c (S6-L66): a correction changes the model only by a whole-sentence template ("X로 다시 해줘" is none:
+    // it is refused, below; it bound claude-opus-4-7 before).
+    let continued = ExecutionSteering.continuation(original: "claude-opus-4-8로 이 함수 리뷰해줘", correction: "그게 아니라 claude-opus-4-7로 해줘")
     try check(ExecutionSteering.continuationParts(continued).map { $0.original == "claude-opus-4-8로 이 함수 리뷰해줘" &&
-              $0.correction == "그게 아니라 claude-opus-4-7로 다시 해줘" } == true, "the continuation splits into its two parts")
+              $0.correction == "그게 아니라 claude-opus-4-7로 해줘" } == true, "the continuation splits into its two parts")
+    let again = legacy(ExecutionSteering.continuation(original: "claude-opus-4-8로 이 함수 리뷰해줘", correction: "그게 아니라 claude-opus-4-7로 다시 해줘"))
+    try check({ if case .refused(let sentence) = B.v1ExactReading(again) { return sentence.contains("'claude-opus-4-7로 해줘'") }; return false }(),
+              "fix round 3c: \"X로 다시 해줘\" is no template: refused, saying how to say it (\(B.v1ExactReading(again)))")
     let correctionOut = try bound(legacy(continued))
     try check(B.v1ExactReading(legacy(continued)) == .exact("claude-opus-4-7") && models(correctionOut.output) == ["claude-opus-4-7"] &&
               correctionOut.route == "anthropic_shared/claude-opus-4-7/max",
@@ -363,8 +368,9 @@ private func runFix2ExactIDs(check: (Bool, String) throws -> Void) throws {
     let two = ExecutionSteering.continuation(original: "claude-opus-4-8로 리뷰해줘", correction: "그게 아니라 claude-opus-4-7로 돌려. claude-sonnet-4-6로 돌려.")
     let twoInput = legacy(two)
     // Fix round 3b (S6-L61): the correction segment's own sentence names both ids and says how to name one.
+    // Fix round 3c (S6-L66): the sentence for several routing words ("모델 이름으로 해줘").
     if case .refused(let sentence) = B.v1ExactReading(twoInput) {
-        try check(sentence.contains("claude-opus-4-7") && sentence.contains("claude-sonnet-4-6") && sentence.contains("\"claude-opus-4-7로 해줘\""),
+        try check(sentence.contains("claude-opus-4-7") && sentence.contains("claude-sonnet-4-6") && sentence.contains("'모델 이름으로 해줘'"),
                   "the correction segment decided: \(sentence)")
     } else { try check(false, "two ids in one correction must be unresolved") }
     do { _ = try B.build(twoInput); try check(false, "two ids in one correction must not build") }

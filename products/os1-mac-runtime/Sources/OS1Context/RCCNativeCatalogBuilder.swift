@@ -35,9 +35,10 @@ import Foundation
 ///   decision S6-L42 (release 6b fix round 3): a route that names an exact
 ///   model id binds that id exactly (`routeExactReading`), never its family's
 ///   current model; a route that cannot serve it is unavailable, named. Lead
-///   decision S6-L61 (fix round 3b): a route accounts for every id-shaped
-///   token of its text; one it cannot read with certainty is unavailable with
-///   a sentence that names the id, never read by its family word.
+///   decision S6-L67 (fix round 3c): a route whose text holds a routing word
+///   binds only one positive target in an instruction with no negation or
+///   condition cue; otherwise it is unavailable with a sentence that names
+///   the word (`ModelCorrection.readRoute`).
 /// - `claude-chat` rows exist only when the narrow chat-lane predicate holds.
 /// - A `local` row (2026-10-14) exists only in an explicit route test that
 ///   names the local surface: the one tools-free, read-only, quota-free row of
@@ -564,17 +565,17 @@ public enum RCCNativeCatalogBuilder {
     /// A correction follow-up (a continuation text) is read field by field,
     /// latest words first (`v1Reading`, lead decision S6-L45): this is the
     /// exact reading of the segment that decides its model. A correction
-    /// segment that speaks about the model is read by lead decisions
-    /// S6-L61..S6-L63 (fix round 3b): it binds the one id it states, keeps
-    /// the legacy family reading of a family or provider word, or is refused
-    /// with its own sentence (`refused`).
+    /// segment that speaks about the model is read by lead decision S6-L66
+    /// (fix round 3c): one whole-sentence template binds its id, its family or
+    /// its provider; anything else is refused with its own sentence
+    /// (`refused`).
     public enum V1ExactReading: Equatable, Sendable {
         case none
         case exact(String)
         case outOfScope(String)
         case unresolved(String)
-        /// Fix round 3b (lead decisions S6-L61..S6-L63): a correction segment
-        /// refused with this sentence (in the segment's language).
+        /// Fix round 3c (lead decisions S6-L66 and S6-L68): a correction
+        /// segment refused with this sentence (in the segment's language).
         case refused(String)
     }
     public static func v1ExactReading(_ input: Input) -> V1ExactReading { v1Reading(input).exact }
@@ -598,39 +599,29 @@ public enum RCCNativeCatalogBuilder {
     ///     `exact`; one outside it holds, named, `outOfScope`; what v2
     ///     refuses is refused with v2's sentence, `unresolved`). Without one:
     ///     the segment's own legacy parse gives the family (S6-3 applies).
-    ///   - A correction segment (lead decisions S6-L60..S6-L63, fix round
-    ///     3b). The principle: a correction never runs a model or provider
-    ///     the owner's latest words excluded, and never silently returns to
-    ///     an older choice after a correction that speaks about the model;
-    ///     where the reading is not certain it is refused with a sentence
-    ///     that says how to say it.
-    ///     - S6-L61: a segment with an id-shaped token decides alone
-    ///       (`RoutingIntent.parseV2Accounted`: the gpt-… and claude-…
-    ///       tokens and a version-qualified name of a registered model,
-    ///       outside closed quotes and code, whatever follows them). The one
-    ///       id v2 binds positively, every other id-shaped token negated or
-    ///       excluded, binds by S6-L27 (`exact` in scope, `outOfScope`
-    ///       outside it). Anything else (only negated or excluded ids, a
-    ///       condition, two ids, an unregistered id, an id in no directive
-    ///       shape) is `refused` with the sentence that names the id and says
-    ///       how to say it. Never an older segment, never the id's family
-    ///       word. A quoted id is data.
-    ///     - S6-L63: a superlative, or only negated family words or a negated
-    ///       version-qualified name, is `refused` as v2 refuses them.
-    ///     - S6-L62: only a negated or excluded provider word
-    ///       (`ProviderRequest`, the one recogniser the App uses too) is
-    ///       `refused` as a negation.
-    ///     - A family word (read after v2's closed-quote and code stripping,
-    ///       never inside an id-shaped string), a provider surface word or a
-    ///       provider the recogniser reads decides the model field alone:
-    ///       that family (S6-3 applies) or none; the provider is the task's,
-    ///       as the App set it.
-    ///     - S6-L63: a change of model that names no target, after a task
-    ///       that named a model, is `refused` with a sentence asking which
-    ///       model.
-    /// - Effort: the latest segment whose own legacy parse names an effort,
-    ///   if it is the model-deciding segment or newer. A model word newer
-    ///   than every effort word leaves the effort unset.
+    ///   - A correction segment (lead decisions S6-L66 to S6-L69, fix round
+    ///     3c; `ModelCorrection.readCorrection`). It changes the model only
+    ///     by a short whole-sentence template; everything else that mentions
+    ///     a model is refused, so nothing depends on recognising every
+    ///     negation.
+    ///     - No routing word (an id-shaped token, a family word, a provider
+    ///       name, "another model", a superlative; outside closed quotes and
+    ///       code): the next older segment is read. An effort word with a
+    ///       negation or condition cue is `refused` (S6-L68).
+    ///     - A template (`T로 해줘`, `T한테 시켜줘`, `T 써줘`, `use T`,
+    ///       `switch to T`, `run it on T`, with one effort phrase): a
+    ///       registered id binds by S6-L27 (`exact` in the task's provider
+    ///       scope, `outOfScope` outside it); a family word is the family
+    ///       constraint (S6-3); a provider name must be the task's provider
+    ///       as the App set it, else `refused`; the template's effort is the
+    ///       effort.
+    ///     - Anything else with a routing word: `refused`, with one sentence
+    ///       that names the words and says how to say it ("another model"
+    ///       and a superlative: which model). Never an older segment.
+    /// - Effort: the latest segment whose own legacy parse names an effort
+    ///   (a template's own effort phrase for a template), if it is the
+    ///   model-deciding segment or newer. A model word newer than every
+    ///   effort word leaves the effort unset.
     /// A continuation in which no segment speaks about the model keeps the
     /// legacy reading of the whole text. A text that is no continuation keeps
     /// S6-L27 (an id in a setting; a mention alone does not engage it).
@@ -659,16 +650,11 @@ public enum RCCNativeCatalogBuilder {
             } else { segments.append(text) }
         }
         flatten(input.request, depth: 0)
-        /// S6-L63: whether a segment names a model at all (an id or a family word).
-        func namesModel(_ text: String) -> Bool {
-            let accounted = RoutingIntent.parseV2Accounted(text, knownModelIDs: known)
-            return accounted.ids != .none || accounted.words.exactID || accounted.words.family || RoutingIntent.parse(text).modelFamily != nil
-        }
         for (index, segment) in segments.enumerated() {
-            let effort = segments[...index].lazy.compactMap { RoutingIntent.parse($0).effort }.first
             // The original request (the oldest segment): S6-L45's reading. Fresh words keep S6-L27 and the
             // legacy family reading (pasted text often contains ids), also when a correction follows them.
             guard index < segments.count - 1 else {
+                let effort = segments[...index].lazy.compactMap { RoutingIntent.parse($0).effort }.first
                 let own = read(segment, mentions: true), words = RoutingIntent.parse(segment)
                 guard own.words.any || words.modelFamily != nil else { continue }
                 if own.words.exactID {
@@ -681,59 +667,28 @@ public enum RCCNativeCatalogBuilder {
                 }
                 return (.none, RoutingIntent(effort: effort, modelFamily: words.modelFamily))
             }
-            // A correction segment (lead decisions S6-L61..S6-L63, fix round 3b).
-            let own = RoutingIntent.parseV2Accounted(segment, knownModelIDs: known)
-            let provider = ProviderRequest.read(segment)
-            let korean = RoutingIntent.hasHangul(segment)
-            func negation() -> V1ExactReading {
-                .refused(RoutingIntent.message(for: .negatedOrConditional, knownModelIDs: known, korean: korean))
-            }
-            // S6-L61: a segment with an id-shaped token decides alone. It binds the one id v2 binds positively
-            // (every other id-shaped token negated or excluded), by S6-L27; anything else is refused with the
-            // sentence that names the id and says how to say it. Never an older segment, never the id's family.
-            switch own.ids {
-            case .bound(let model):
-                // The same words must not exclude the bound model by its provider or its family.
-                if modelProvider(model, input).map(provider.excluded.contains) == true ||
-                    own.negatedFamilies.contains(where: { RoutingIntent.model(model, belongsTo: $0) }) {
-                    return (.refused(RoutingIntent.message(for: .negatedOrConditional, knownModelIDs: known, korean: korean) +
-                                     (korean ? " \(model)로 실행하려면 \"\(model)로 해줘\"라고만 말해 줘." : " To run on \(model), say only \"use \(model)\".")),
+            // A correction segment (lead decisions S6-L66 and S6-L68, fix round 3c). The effort of the newer
+            // segments (none of them names a routing word, or it would have decided) comes first.
+            let newer = segments[..<index].lazy.compactMap { RoutingIntent.parse($0).effort }.first
+            switch ModelCorrection.readCorrection(segment, knownModelIDs: known) {
+            case .none: continue
+            case .refused(let sentence): return (.refused(sentence), RoutingIntent(effort: newer))
+            case .template(let target, let own):
+                let effort = newer ?? own ?? RoutingIntent.parse(segment).effort
+                switch target {
+                case .id(let model):
+                    let scoped = modelProvider(model, input).map { providerSurfaces($0).contains(where: { admits(preference: input.providerPreference, surface: $0) }) }
+                    return scoped == true ? (.exact(model), RoutingIntent(effort: effort, exactModel: model))
+                        : (.outOfScope(model), RoutingIntent(effort: effort))
+                case .family(let family): return (.none, RoutingIntent(effort: effort, modelFamily: family))
+                case .provider(let provider):
+                    // The provider is the task's, as the App set it (`ProviderRequest.directed`); the builder never
+                    // moves a task to another provider.
+                    let task = normalizedPreference(input.providerPreference)
+                    if provider == task || (provider == "claude" && task == "claude-chat") { return (.none, RoutingIntent(effort: effort)) }
+                    return (.refused(ModelCorrection.providerTemplateRefusal(provider, task: task, segment: segment, knownModelIDs: known)),
                             RoutingIntent(effort: effort))
                 }
-                let scoped = modelProvider(model, input).map { providerSurfaces($0).contains(where: { admits(preference: input.providerPreference, surface: $0) }) }
-                return scoped == true ? (.exact(model), RoutingIntent(effort: effort, exactModel: model))
-                    : (.outOfScope(model), RoutingIntent(effort: effort))
-            case .refused(let sentence): return (.refused(sentence), RoutingIntent(effort: effort))
-            case .none: break
-            }
-            // An exact id v2 names in an owner setting without an id-shaped token (`model: <name>`): S6-L27, as before.
-            if own.words.exactID {
-                switch read(segment, mentions: true).exact {
-                case .exact(let model): return (.exact(model), RoutingIntent(effort: effort, exactModel: model))
-                case .outOfScope(let model): return (.outOfScope(model), RoutingIntent(effort: effort))
-                case .unresolved(let text): return (.unresolved(text), RoutingIntent(effort: effort))
-                case .refused(let sentence): return (.refused(sentence), RoutingIntent(effort: effort))
-                case .none: break
-                }
-            }
-            // S6-L61 (C3-4): the family words are read after v2's closed-quote and code stripping (a quoted id
-            // is data; a family word inside an id-shaped token never gets here: such a segment decided above).
-            let family = RoutingIntent.parse(own.familyText).modelFamily
-            // S6-L63: model words that are only negated, or a superlative, are never skipped.
-            if own.words.superlative || RoutingIntent.namesSuperlativeModel(own.stripped) {
-                return (.refused(RoutingIntent.message(for: .superlative, knownModelIDs: known, korean: korean)), RoutingIntent(effort: effort))
-            }
-            if family == nil, !own.negatedFamilies.isEmpty || own.negatedVersionName { return (negation(), RoutingIntent(effort: effort)) }
-            // S6-L62: a provider word that is negated or excluded, unless the same text names another provider positively.
-            if provider.provider == nil, !provider.excluded.isEmpty { return (negation(), RoutingIntent(effort: effort)) }
-            // A model word: a family word, or a provider the one recogniser reads (S6-L62) or v2's spans read. It
-            // decides the model field alone; the provider is the task's, as the App set it.
-            if family != nil || own.words.family || own.words.surface || provider.provider != nil {
-                return (.none, RoutingIntent(effort: effort, modelFamily: family))
-            }
-            // S6-L63: a change of model with no target, after a task that named a model.
-            if RoutingIntent.changesModelWithoutTarget(own.stripped), segments[(index + 1)...].contains(where: namesModel) {
-                return (.refused(RoutingIntent.whichModelMessage(korean: korean)), RoutingIntent(effort: effort))
             }
         }
         return (.none, legacy)
@@ -769,16 +724,15 @@ public enum RCCNativeCatalogBuilder {
     /// - text v2 would refuse as unresolved (an unregistered id, two ids, an
     ///   excluded or conditional id): that route is refused the same way
     ///   (`unresolved`, with v2's sentence for the route's text);
-    /// - lead decision S6-L61 (fix round 3b): a route accounts for every
-    ///   id-shaped token of its text (`RoutingIntent.parseV2Accounted`). It
-    ///   binds the one id v2 binds positively when every other id-shaped
-    ///   token is negated or excluded; with any other id-shaped token (only
-    ///   excluded ids, two ids, an unregistered id, an id in no directive
-    ///   shape) it is `unresolved` with the sentence that names the id and
-    ///   says how to say it, never its family word;
-    /// - text that names no exact id and no id-shaped token (family words,
-    ///   effort words, nothing) keeps the route's own v1 words and S6-L26
-    ///   (`none`).
+    /// - lead decision S6-L67 (fix round 3c): a route whose text holds a
+    ///   routing word (`ModelCorrection.readRoute`) binds only when it has
+    ///   exactly one target, v2 reads that target as a positive setting span
+    ///   and the text has no negation or condition cue: one registered id
+    ///   binds (`exact`), one provider name of the route's own provider binds
+    ///   nothing (`none`); anything else is `unresolved`, with the sentence
+    ///   that names the words and says how to say it, never a family word;
+    /// - a family-word route and text with no routing word (effort words,
+    ///   nothing) keep the route's own v1 words and S6-L26 (`none`).
     /// Only for a route that runs (codex, claude, claude-chat, local) of a
     /// caller that gives the routes' texts (`explicitRouteInstructions`).
     public enum RouteExactReading: Equatable, Sendable {
@@ -790,19 +744,27 @@ public enum RCCNativeCatalogBuilder {
         guard let surfaces = input.explicitRouteSurfaces, let texts = input.explicitRouteInstructions,
               surfaces.count == texts.count, surfaces.indices.contains(index),
               ["codex", "claude", "claude-chat", "local"].contains(surfaces[index]) else { return .none }
-        // Lead decision S6-L61 (fix round 3b): a route accounts for every id-shaped token of its text. It binds
-        // the one id v2 binds positively (every other id-shaped token negated or excluded); with any other
-        // id-shaped token (only excluded ids, two ids, an unregistered id, an id in no directive shape) the route
-        // is unavailable with the sentence that names the id (`routeUnresolvedMessage`), never its family word.
-        let reading = RoutingIntent.parseV2Accounted(texts[index], knownModelIDs: knownModelIDs(input))
-        switch reading.ids {
-        case .bound(let model): return .exact(model: model, effort: reading.intent.effort)
-        case .refused: return .unresolved
-        case .none: break
+        // Lead decision S6-L67 (fix round 3c): a route with a routing word binds one positive target in an
+        // instruction with no cue, or is unavailable with the sentence (`routeUnresolvedMessage`).
+        switch routeReading(input, route: index) {
+        case .exact(let model, let effort): return .exact(model: model, effort: effort)
+        case .provider: return .none
+        case .unavailable: return .unresolved
+        case .unchanged: break
         }
+        let reading = RoutingIntent.parseV2ExactIDs(texts[index], knownModelIDs: knownModelIDs(input))
         guard reading.intent.valid, reading.intent.state == "resolved" else { return reading.namedExactID ? .unresolved : .none }
         guard let model = reading.intent.exactModel else { return .none }
         return .exact(model: model, effort: reading.intent.effort)
+    }
+    /// S6-L67: `ModelCorrection.readRoute` for one route of an explicit route test, in the catalog's language.
+    static func routeReading(_ input: Input, route index: Int) -> ModelCorrection.RouteReading {
+        guard let surfaces = input.explicitRouteSurfaces, let texts = input.explicitRouteInstructions,
+              surfaces.count == texts.count, surfaces.indices.contains(index) else { return .unchanged }
+        let surface = surfaces[index]
+        let provider: String? = surface == "codex" ? "codex" : ["claude", "claude-chat"].contains(surface) ? "claude" : nil
+        return ModelCorrection.readRoute(texts[index], knownModelIDs: knownModelIDs(input), routeProvider: provider,
+                                         korean: routeReplyKorean(input))
     }
     /// S6-L42: the language of this catalog's own sentences (`Input.replyLanguage`).
     static func routeReplyKorean(_ input: Input) -> Bool {
@@ -858,15 +820,12 @@ public enum RCCNativeCatalogBuilder {
     }
     /// S6-L42: v2's own sentence for a route text it would refuse
     /// (`RoutingIntent.unresolvedMessage`), in this catalog's language.
-    /// S6-L61 (fix round 3b): for a route with an id-shaped token it is the
-    /// account's sentence, which names the id and says how to say it.
+    /// S6-L67 (fix round 3c): for a route with a routing word it is
+    /// `ModelCorrection.readRoute`'s sentence, which names the words and says
+    /// how to say it.
     public static func routeUnresolvedMessage(_ input: Input, route index: Int) -> String {
         let text = input.explicitRouteInstructions.flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? ""
-        // S6-L61: the account's own sentence for a route with an id-shaped token, in this catalog's language.
-        if case .refused(let sentence) = RoutingIntent.parseV2Accounted(text, knownModelIDs: knownModelIDs(input),
-                                                                        korean: routeReplyKorean(input)).ids {
-            return routeSentence(sentence)
-        }
+        if case .unavailable(let sentence) = routeReading(input, route: index) { return routeSentence(sentence) }
         return routeSentence(RoutingIntent.unresolvedMessage(text, knownModelIDs: knownModelIDs(input), korean: routeReplyKorean(input)))
     }
 
@@ -1142,7 +1101,7 @@ public enum RCCNativeCatalogBuilder {
         // S6-L27: on the legacy reading, the text that decided (a correction's latest segment, else the original).
         switch v1ExactReading(input) {
         case .unresolved(let text): return RoutingIntent.unresolvedMessage(text, knownModelIDs: knownModelIDs(input))
-        // S6-L61..S6-L63: a correction segment's own sentence.
+        // S6-L66, S6-L68: a correction segment's own sentence.
         case .refused(let sentence): return sentence
         case .none, .exact, .outOfScope: return RoutingIntent.unresolvedMessage(input.request, knownModelIDs: knownModelIDs(input))
         }

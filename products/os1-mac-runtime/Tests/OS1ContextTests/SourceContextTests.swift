@@ -62,6 +62,7 @@ final class SourceContextTests {
         if CommandLine.arguments.contains("--stage6b-fix3-only") { try runStage6bFixRound3Fixtures(); return }
         if CommandLine.arguments.contains("--stage6b-fix3-pins-only") { try runStage6bFixRound3PinFixtures(); return }
         if CommandLine.arguments.contains("--stage6b-fix3b-only") { try runStage6bFixRound3bFixtures(); return }
+        if CommandLine.arguments.contains("--stage6b-fix3c-only") { try runStage6bFixRound3cFixtures(); return }
         if CommandLine.arguments.contains("--r9-reference-succession-only") { try runR9ReferenceSuccessionFixtures(); return }
         if CommandLine.arguments.contains("--rcc-routing-intent-ingress-only") { try runRCCRoutingIntentIngressFixtures(); return }
         if CommandLine.arguments.contains("--rcc-admission-facts-only") { try runRCCAdmissionFactsFixtures(); return }
@@ -124,6 +125,7 @@ final class SourceContextTests {
         try runStage6bFixRound3Fixtures()
         try runStage6bFixRound3PinFixtures()
         try runStage6bFixRound3bFixtures()
+        try runStage6bFixRound3cFixtures()
         try runR9ReferenceSuccessionFixtures()
         try runRCCRoutingIntentIngressFixtures()
         try runRequestProfileFixtures()

@@ -571,11 +571,19 @@ private func runFix3UnchangedRoutes(check: (Bool, String) throws -> Void) throws
     let setup = try fix3Setup()
     // Family words, effort words, plain text, a superlative, a quoted id (data, S6-L41): no exact reading, and the
     // catalog bytes are exactly those of a caller that gives no route text.
+    // Fix round 3c (S6-L67): a superlative is a routing word: "가장 강한 모델로 설명해줘" left this list (below).
     let texts = ["opus로 돌려줘", "claude opus로 설명해줘", "opus로 설명해줘", "리즈닝 max로 검토해줘", "Explain the merge rule.",
-                 "가장 강한 모델로 설명해줘", "\"claude-opus-4-8\" 문자열을 문서에서 지워줘", "sonnet으로 리즈닝 low로 요약해줘",
+                 "\"claude-opus-4-8\" 문자열을 문서에서 지워줘", "sonnet으로 리즈닝 low로 요약해줘",
                  "terra로 돌려줘", "use opus for this review", "run this on sol with high reasoning"]
     try check(RoutingIntent.parse(texts[0]).modelFamily == "opus" && RoutingIntent.parse(texts[1]).modelFamily == "opus" &&
-              RoutingIntent.parse(texts[9]).modelFamily == "opus", "the list holds routes whose v1 words name a family")
+              RoutingIntent.parse(texts[8]).modelFamily == "opus", "the list holds routes whose v1 words name a family")
+    // Fix round 3c (S6-L67): a superlative route is unavailable with the sentence asking which model (it ran before).
+    for surface in ["claude", "codex"] {
+        let superlative = setup.input("route test", [(surface, "가장 강한 모델로 설명해줘"), ("codex", "Explain the split rule.")])
+        let built = try setup.build(superlative)
+        try check(B.routeExactReading(superlative, route: 0) == .unresolved && built.output.explicitRouteUnavailable?.first??.contains("어떤 모델") == true,
+                  "\(surface): \"가장 강한 모델로 설명해줘\" is unavailable, asking which model (\(built.words(0)))")
+    }
     for text in texts {
         for surface in ["claude", "codex"] {
             // One input (one clock: the bytes carry observation times), with and without the routes' texts.
@@ -836,21 +844,23 @@ private func runFix3Continuations(check: (Bool, String) throws -> Void) throws {
     try check(B.v1Reading(sonnet).intent == RoutingIntent(modelFamily: "sonnet") && sonnetOut.route == "anthropic_shared/claude-sonnet-5-5/max",
               "2: \"그게 아니라 소네트로 해줘\" reads the family sonnet and binds it (\(B.v1Reading(sonnet).intent), \(sonnetOut.route))")
 
-    // 3. A correction that excludes the original's id is refused as v2 refuses it; the id never binds.
-    // Fix round 3b (S6-L61): the segment's own sentence names the excluded id, then says v2's sentence for a negation.
-    for correction in ["그게 아니라 claude-opus-4-8 말고 opus로 해줘", "Actually, not claude-opus-4-8, use opus.",
-                       "그게 아니라 claude-opus-4-8 빼고 opus로 해줘", "Actually, without claude-opus-4-8, use opus."] {
+    // 3. A correction that excludes the original's id is refused; the id never binds.
+    // Fix round 3b (S6-L61): the segment's own sentence names the excluded id. Fix round 3c (S6-L66): it names the
+    // routing words and the cue (round 3b: the id, then v2's sentence for a negation).
+    for (correction, cue) in [("그게 아니라 claude-opus-4-8 말고 opus로 해줘", "말고"), ("Actually, not claude-opus-4-8, use opus.", "not"),
+                              ("그게 아니라 claude-opus-4-8 빼고 opus로 해줘", "빼"), ("Actually, without claude-opus-4-8, use opus.", "without")] {
         let value = legacy(follow(exact48, correction))
         let korean = correction.hasPrefix("그게")
-        let sentence = (korean ? "claude-opus-4-8은(는) 빼라는 말로 읽었어. " : "claude-opus-4-8 was read as excluded. ") +
-            RoutingIntent.unresolvedMessage(correction, knownModelIDs: known)
+        let sentence = korean
+            ? "고쳐 말한 문장에 'claude-opus-4-8', 'opus'과(와) '\(cue)'이(가) 함께 있어서 모델을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없어서 아무것도 실행하지 않았어. 모델을 정하려면 쓸 모델 하나만 '모델 이름으로 해줘'처럼 보내 줘."
+            : "The correction contains 'claude-opus-4-8', 'opus' together with '\(cue)', which reads as excluding a model or setting a condition. That cannot be applied yet, so nothing was run. To choose the model, send only the one to use, for example 'use <model>'."
         try check(B.v1ExactReading(value) == .refused(sentence),
                   "3: \"\(correction)\" is refused by its own segment (\(B.v1ExactReading(value)))")
         var refused = false
         do { _ = try B.build(value) } catch B.Failure.intentUnresolved { refused = true } catch {}
         try check(refused, "3: \"\(correction)\" does not build: claude-opus-4-8 never binds")
-        try check(B.unresolvedIntentMessage(value) == sentence && sentence.contains(korean ? "빼거나" : "excluded or conditional"),
-                  "3: \"\(correction)\" names the excluded id and gets v2's sentence for a negation (\(B.unresolvedIntentMessage(value)))")
+        try check(B.unresolvedIntentMessage(value) == sentence,
+                  "3: \"\(correction)\" names the excluded id and the cue (\(B.unresolvedIntentMessage(value)))")
     }
     try check(RoutingIntent.parseV2Explained("그게 아니라 claude-opus-4-8 말고 opus로 해줘", knownModelIDs: known).reason == .negatedOrConditional,
               "3: v2 refuses the excluding correction as negated")
@@ -897,22 +907,27 @@ private func runFix3Continuations(check: (Bool, String) throws -> Void) throws {
     try check(B.v1Reading(olderEffort).intent == RoutingIntent(exactModel: "claude-opus-4-7"),
               "an effort word older than the model word is not carried over (\(B.v1Reading(olderEffort).intent))")
 
-    // 9. S6-L27's own correction cases stay as they are.
-    let other = legacy(follow(exact48, "그게 아니라 claude-opus-4-7로 다시 해줘"))
+    // 9. S6-L27's own correction cases. Fix round 3c (S6-L66): the template binds ("X로 다시 해줘", which bound before,
+    // is no template: refused).
+    let other = legacy(follow(exact48, "그게 아니라 claude-opus-4-7로 해줘"))
     let otherOut = try bound(other)
     try check(B.v1ExactReading(other) == .exact("claude-opus-4-7") && otherOut.models == ["claude-opus-4-7"] &&
               otherOut.route == "anthropic_shared/claude-opus-4-7/max", "9: a correction naming claude-opus-4-7 binds it (\(otherOut.route))")
+    try check({ if case .refused = B.v1ExactReading(legacy(follow(exact48, "그게 아니라 claude-opus-4-7로 다시 해줘"))) { return true }; return false }(),
+              "9: fix round 3c: \"그게 아니라 claude-opus-4-7로 다시 해줘\" is refused")
     let twoIDs = "그게 아니라 claude-opus-4-7로 돌려. claude-sonnet-4-6로 돌려."
-    // Fix round 3b (S6-L61): with the segment's own sentence, which names both ids.
+    // Fix round 3b (S6-L61): with the segment's own sentence, which names both ids. Fix round 3c (S6-L66): the sentence
+    // for several routing words.
     try check(B.v1ExactReading(legacy(follow(exact48, twoIDs))) ==
-              .refused("claude-opus-4-7, claude-sonnet-4-6이(가) 함께 적혀 있어서 하나를 고를 수 없어. 하나만 \"claude-opus-4-7로 해줘\"처럼 말해 줘."),
+              .refused("고쳐 말한 문장에 'claude-opus-4-7', 'claude-sonnet-4-6'이(가) 있어서 어느 모델을 쓰라는 말인지 확실하지 않아. 모델을 정하려면 쓸 모델 하나만 '모델 이름으로 해줘'처럼 보내 주고, 내용일 뿐이면 따옴표로 감싸 줘."),
               "9: two ids in one correction are refused by that segment (\(B.v1ExactReading(legacy(follow(exact48, twoIDs)))))")
 
     // The deciding segment never falls back to an older one.
     let unregistered = legacy(follow(exact48, "그게 아니라 claude-opus-4-1로 해줘"))
     // Fix round 3b (S6-L61): with v2's own sentence for an unregistered id (it names the id and the registered ones).
+    // Fix round 3c (S6-L66): then how to mark it as text.
     try check(B.v1ExactReading(unregistered) ==
-              .refused(RoutingIntent.unresolvedMessage("그게 아니라 claude-opus-4-1로 해줘", knownModelIDs: known)) &&
+              .refused(RoutingIntent.unresolvedMessage("그게 아니라 claude-opus-4-1로 해줘", knownModelIDs: known) + " 모델 이름이 아니라 글자일 뿐이라면 따옴표로 감싸 줘.") &&
               B.unresolvedIntentMessage(unregistered).hasPrefix("claude-opus-4-1는 OS-1에 등록된 모델이 아니야."),
               "an unregistered id in the correction is refused; the original's id does not decide (\(B.v1ExactReading(unregistered)))")
     let outside = legacy(follow("이 함수 리뷰해줘", "그게 아니라 gpt-5.6-sol로 해줘"), preference: "claude")

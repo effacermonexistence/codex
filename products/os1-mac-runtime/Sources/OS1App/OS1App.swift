@@ -45,16 +45,18 @@ private enum ProviderChoice: String, CaseIterable, Codable, Identifiable, Sendab
     }
 }
 
-/// The provider a request directs its work to, or nil. Lead decision S6-L62
-/// (release 6b fix round 3b): the one shared recogniser (`ProviderRequest`,
-/// OS1Context), which the catalog builder reads for a correction too. It
-/// keeps every positive form this function accepted (voice dictation spellings
-/// such as 코덱세/코덱센트 included; merely discussing a provider keeps the
-/// private RCC auto route in control), never chooses a negated or excluded
-/// provider ("클로드 말고 해줘", "don't use claude"), and reads more positive
-/// forms ("클로드 써줘", "클로드에서 해줘", "switch to claude").
+/// The provider a request directs its work to, or nil. Lead decision S6-L70
+/// (release 6b fix round 3c): exactly what this function returned at snapshot
+/// 146652e0 (`ProviderRequest.directed`, OS1Context: the same matching, voice
+/// dictation spellings such as 코덱세/코덱센트 included; merely discussing a
+/// provider keeps the private RCC auto route in control), except that it
+/// returns nil when the clause that holds the matched provider name has a
+/// negation or condition cue ("클로드 말고 해줘", "don't use claude"). It
+/// reads no new positive form. A correction's model is decided by the catalog
+/// builder's templates (lead decision S6-L66), which require a provider
+/// template to name the provider chosen here.
 private func explicitlyRequestedProvider(in request: String) -> ProviderChoice? {
-    switch ProviderRequest.read(request).provider {
+    switch ProviderRequest.directed(request) {
     case "codex": return .codex
     case "claude": return .claude
     default: return nil
@@ -589,26 +591,28 @@ private func providerIntentSelfTest() throws {
         "Codex and Claude are both backends",
         "이 버그를 고치고 테스트해",
     ]
-    // Lead decision S6-L62 (release 6b fix round 3b): the one shared recogniser (`ProviderRequest`). A negated or
-    // excluded provider is never chosen (the first three chose Claude before), and the positive forms neither this
-    // function nor the v2 parser read are read ("P(을/를) 써(줘)", "P에서 해(줘)", "switch to P", "P instead").
-    let excludedProviderRequests = [
+    // Lead decision S6-L70 (release 6b fix round 3c): what this function returned at snapshot 146652e0, except nil
+    // when the matched provider's clause has a negation or condition cue. Each of these chose a provider at 146652e0
+    // (the matching reads "말" and "use" as directed verbs); none is chosen now, and the tile decides.
+    let cuedProviderRequests = [
         "그게 아니라 클로드 말고 해줘", "Actually, don't use claude.", "Actually, use anything but claude.",
-        "그게 아니라 클로드는 쓰지 마", "그게 아니라 코덱스 말고 해줘", "Actually, don't use codex.", "클로드한테 시키지 마",
+        "그게 아니라 코덱스 말고 해줘", "Actually, don't use codex.", "클로드한테 시키지 마", "No use claude",
+        "코덱스한테 시키지 말고 클로드한테 시켜", "그게 아니라 클로드 말고 코덱스로 해줘",
     ]
-    let addedCodexRequests = [
-        "그게 아니라 코덱스를 써줘", "그게 아니라 코덱스 써", "그게 아니라 코덱스에서 돌려줘", "Actually, switch to codex.",
-        "Actually, codex instead.", "그게 아니라 클로드 말고 코덱스로 해줘",
+    // No new positive form: the forms round 3b read and the 146652e0 function never did stay unread (release 6c).
+    let unreadProviderRequests = [
+        "그게 아니라 클로드는 쓰지 마", "그게 아니라 코덱스를 써줘", "그게 아니라 코덱스 써", "그게 아니라 코덱스에서 돌려줘",
+        "Actually, switch to codex.", "Actually, codex instead.", "그게 아니라 클로드를 써줘", "그게 아니라 클로드 코드 써",
+        "그게 아니라 클로드에서 해줘", "그게 아니라 클로드 쓰자", "Actually, switch to claude.", "Actually, claude instead.",
+        "Actually, claude, not codex.",
     ]
-    let addedClaudeRequests = [
-        "그게 아니라 클로드를 써줘", "그게 아니라 클로드 코드 써", "그게 아니라 클로드에서 해줘", "그게 아니라 클로드 쓰자",
-        "Actually, switch to claude.", "Actually, claude instead.", "Actually, claude, not codex.", "그게 아니라 코덱스 말고 클로드로 해줘",
-    ]
-    let failures = (codexRequests + addedCodexRequests).filter { explicitlyRequestedProvider(in: $0) != .codex }
-        + (claudeRequests + addedClaudeRequests).filter { explicitlyRequestedProvider(in: $0) != .claude }
-        + (autoRequests + excludedProviderRequests).filter { explicitlyRequestedProvider(in: $0) != nil }
-        + (explicitlyRequestedProvider(in: "코덱스한테 시키지 말고 클로드한테 시켜") == .claude
-            ? [] : ["last directed provider"])
+    // A cue in another clause does not reach the provider's clause.
+    let otherClauseRequests: [(String, ProviderChoice)] = [("No, use Claude.", .claude), ("아니, 코덱스로 해줘", .codex),
+                                                           ("코덱스 말고. 클로드로 해줘", .claude), ("시켜줘 코덱한테 이거", .codex)]
+    let failures = codexRequests.filter { explicitlyRequestedProvider(in: $0) != .codex }
+        + claudeRequests.filter { explicitlyRequestedProvider(in: $0) != .claude }
+        + (autoRequests + cuedProviderRequests + unreadProviderRequests).filter { explicitlyRequestedProvider(in: $0) != nil }
+        + otherClauseRequests.filter { explicitlyRequestedProvider(in: $0.0) != $0.1 }.map(\.0)
     guard failures.isEmpty else {
         throw RunnerError.message("OS-1 provider intent self-test failed: \(failures.joined(separator: " | "))")
     }
