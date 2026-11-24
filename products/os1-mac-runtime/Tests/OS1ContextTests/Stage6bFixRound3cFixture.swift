@@ -531,6 +531,18 @@ private func runFix3cGridCorrections(check: (Bool, String) throws -> Void) throw
         let result = try fix3cCorrection(fix3cTask(model == "claude-opus-4-8" ? "gpt-5.5" : "claude-opus-4-8"), [correction])
         try check(result.outcome == .exact(model) && result.effort == effort, "S6-L66 list 5j: \"\(correction)\" binds \(model) at \(effort) (\(result))")
     }
+    // Fix round 3d (T3C-1-M1): the other list-5j rows as corrections. The rows with a template form bind at the
+    // template's effort; the others are refused with the sentence (C3-grids.md:360, :361, :362, :364, :367).
+    for (correction, expect, effort) in [("그게 아니라 gpt-5.4-mini high로 해줘", Fix3cExpect.binds("gpt-5.4-mini"), "high"),
+                                         ("그게 아니라 claude-haiku-4-5-20251001 low로 해줘", .binds("claude-haiku-4-5-20251001"), "low"),
+                                         ("Actually, use gpt-5.5 with low reasoning.", .binds("gpt-5.5"), "low"),
+                                         ("그게 아니라 gpt-5.5로 low로 해줘", .refused, nil), ("Actually, use gpt-5.5 low.", .refused, nil)] as [(String, Fix3cExpect, String?)] {
+        try fix3cRow(fix3cOpusTask, correction, originalID: "claude-opus-4-8", expect: expect, check: check)
+        if let effort {
+            let result = try fix3cCorrection(fix3cOpusTask, [correction])
+            try check(result.effort == effort, "S6-L66 list 5j: \"\(correction)\" runs at \(effort) (\(result))")
+        }
+    }
 }
 
 // MARK: S6-L67 — routes
@@ -576,13 +588,17 @@ private func runFix3cRoutes(check: (Bool, String) throws -> Void) throws {
     for (text, model, effort) in [("gpt-5.5 low로 설명해줘", "gpt-5.5", nil), ("gpt-5.5 high로 설명해줘", "gpt-5.5", nil), ("gpt-5.5 max로 설명해줘", "gpt-5.5", nil),
                                   ("gpt-5.5로 low로 설명해줘", "gpt-5.5", nil), ("use gpt-5.5 low to explain this", "gpt-5.5", nil),
                                   ("gpt-5.5로 리즈닝 low로 설명해줘", "gpt-5.5", "low"), ("use gpt-5.5 with low reasoning to explain this", "gpt-5.5", "low"),
-                                  ("gpt-5.6-sol low로 설명해줘", "gpt-5.6-sol", "low")] as [(String, String, String?)] {
-        rows.append(("codex", text, .exact(model, effort)))
+                                  ("gpt-5.6-sol low로 설명해줘", "gpt-5.6-sol", "low"),
+                                  // Fix round 3d (T3C-1): the grid's three rows no fixture had (C3-grids.md:361, :366, :367).
+                                  ("gpt-5.4-mini high로 설명해줘", "gpt-5.4-mini", nil), ("claude-opus-4-8 low로 설명해줘", "claude-opus-4-8", "low"),
+                                  ("claude-haiku-4-5-20251001 low로 설명해줘", "claude-haiku-4-5-20251001", "low")] as [(String, String, String?)] {
+        rows.append((model.hasPrefix("gpt-") ? "codex" : "claude", text, .exact(model, effort)))
     }
     let known = try S3.knownModelIDs()
     for (surface, text, expected) in rows {
         let route = try reading(surface, text)
-        let seen = MC.inspect(text, knownModelIDs: known)
+        // Fix round 3d (C3D-1): read as a route; "모델"/"model" are routing words only in a correction (S6-L74).
+        let seen = MC.inspect(text, knownModelIDs: known, route: true)
         switch expected {
         case .exact(let model, let effort):
             try check(route.0 == .exact(model: model, effort: effort), "S6-L67: \"\(text)\" binds \(model) at \(effort ?? "nil") (\(route.0))")
@@ -603,12 +619,19 @@ private func runFix3cRoutes(check: (Bool, String) throws -> Void) throws {
         let route = try reading(surface, text)
         try check(available ? route.0 == .none : route.0 == .unresolved, "S6-L67: the provider route \"\(text)\" on \(surface) (\(route.0): \(route.1))")
     }
-    // A family-word route keeps S6-L26 (also with a cue: "opus 말고", "opus로 리즈닝 max로 하지 말고"); a route with no
-    // routing word is unchanged, unless an effort word comes with a cue (S6-L68: a route's effort follows S6-L67).
-    for text in ["opus로 설명해줘", "opus 말고 설명해줘", "claude opus로 설명해줘", "1+1", "\"claude-opus-4-8\" 문자열을 설명해줘", "리즈닝 high로 설명해줘",
-                 "opus로 리즈닝 max로 하지 말고 해줘", "테스트는 돌리지 마"] {
+    // A family-word route with no cue keeps S6-L26; a route with no routing word is unchanged, unless an effort word
+    // comes with a cue (S6-L68: a route's effort follows S6-L67).
+    // Fix round 3d (C3D-2): with a cue a family-word route is unavailable (S6-L74, S3C-4): "opus 말고 설명해줘" and
+    // "opus로 리즈닝 max로 하지 말고 해줘" moved from "keeps the route's own reading" to the unavailable list below.
+    for text in ["opus로 설명해줘", "claude opus로 설명해줘", "1+1", "\"claude-opus-4-8\" 문자열을 설명해줘", "리즈닝 high로 설명해줘",
+                 "테스트는 돌리지 마"] {
         let route = try reading("claude", text)
         try check(route.0 == .none, "S6-L67: \"\(text)\" keeps the route's own reading (\(route.0))")
+    }
+    for text in ["opus 말고 설명해줘", "opus로 리즈닝 max로 하지 말고 해줘"] {
+        let route = try reading("claude", text)
+        try check(route.0 == .unresolved && route.1.contains("opus") && route.1.contains("이 경로"),
+                  "S6-L74: the family-word route \"\(text)\" has a cue: unavailable (\(route.0): \(route.1))")
     }
     for text in ["리즈닝 max로 하지 말고 설명해줘", "max reasoning is overkill, explain this", "리즈닝 high 아니면 low로 설명해줘"] {
         let route = try reading("claude", text)
@@ -661,12 +684,17 @@ private func runFix3cEffort(check: (Bool, String) throws -> Void) throws {
         }
     }
     // The sentence names the effort words and the cue; a quoted effort word with a cue counts; a route's effort follows S6-L67.
+    // Fix round 3d (C3D-3): a bare effort value is effort talk when it names an effort an older segment gives (here
+    // the original's max; S6-L74), so these read the correction with that older effort; without one it is no effort
+    // talk (S6-L74: only where the legacy reading finds an effort).
     let known = try S3.knownModelIDs()
-    try check(MC.readCorrection("그게 아니라 max 말고 해줘", knownModelIDs: known) ==
+    try check(MC.readCorrection("그게 아니라 max 말고 해줘", knownModelIDs: known, olderEfforts: ["max"]) ==
               .refused("고쳐 말한 문장에 'max'과(와) '말고'이(가) 함께 있어서 리즈닝을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없어서 아무것도 실행하지 않았어. 리즈닝을 바꾸려면 '리즈닝 high로 해줘'처럼 쓸 값 하나만 보내 줘 (low, medium, high, xhigh, max, ultra)."),
-              "S6-L68: the sentence (\(MC.readCorrection("그게 아니라 max 말고 해줘", knownModelIDs: known)))")
-    try check({ if case .refused = MC.readCorrection("그게 아니라 \"max\" 말고 해줘", knownModelIDs: known) { return true }; return false }() &&
-              MC.readCorrection("그게 아니라 \"max\" 문구를 고쳐줘", knownModelIDs: known) == .none,
+              "S6-L68: the sentence (\(MC.readCorrection("그게 아니라 max 말고 해줘", knownModelIDs: known, olderEfforts: ["max"])))")
+    try check(MC.readCorrection("그게 아니라 max 말고 해줘", knownModelIDs: known) == .none,
+              "S6-L74: a bare effort value with no reasoning context and no older effort is no effort talk")
+    try check({ if case .refused = MC.readCorrection("그게 아니라 \"max\" 말고 해줘", knownModelIDs: known, olderEfforts: ["max"]) { return true }; return false }() &&
+              MC.readCorrection("그게 아니라 \"max\" 문구를 고쳐줘", knownModelIDs: known, olderEfforts: ["max"]) == .none,
               "S6-L68: a quoted effort word counts with a cue only")
     // A correction with a cue and no effort word or routing word leaves the original's model and effort.
     let unrelated = try fix3cCorrection(original, ["그게 아니라 테스트는 돌리지 마"])
@@ -718,9 +746,14 @@ private func runFix3cReviewPhrasings(check: (Bool, String) throws -> Void) throw
         try fix3cRow(codexTask, text, originalID: "gpt-5.6-sol", expect: .refused, check: check)
     }
     // R3B-6: corrections that name no model are no routing word: the original decides. A superlative asks which model.
-    for text in ["그게 아니라 다른 거 써줘", "그게 아니라 User 모델을 바꿔줘", "Actually, write a better one.", "Actually, give me a different one.",
-                 "Actually, change the model to add an email field.", "Actually, focus on something else."] {
+    for text in ["그게 아니라 다른 거 써줘", "Actually, write a better one.", "Actually, give me a different one.",
+                 "Actually, focus on something else."] {
         try fix3cRow(fix3cOpusTask, text, originalID: "claude-opus-4-8", expect: .original, check: check)
+    }
+    // Fix round 3d (C3D-4): "모델"/"model" as a word of its own is a routing word in a correction (S6-L74), so these
+    // two moved from "the original decides" to refused (asking which model, with the quote hint).
+    for text in ["그게 아니라 User 모델을 바꿔줘", "Actually, change the model to add an email field."] {
+        try fix3cRow(fix3cOpusTask, text, originalID: "claude-opus-4-8", expect: .refused, check: check)
     }
     try fix3cRow(fix3cOpusTask, "Actually, pick the best model from the sweep results.", originalID: "claude-opus-4-8", expect: .refused, check: check)
     // R3B-7: an excluded effort beside an id: refused as a correction (the route is in the routes group).

@@ -598,6 +598,8 @@ private func providerIntentSelfTest() throws {
         "그게 아니라 클로드 말고 해줘", "Actually, don't use claude.", "Actually, use anything but claude.",
         "그게 아니라 코덱스 말고 해줘", "Actually, don't use codex.", "클로드한테 시키지 마", "No use claude",
         "코덱스한테 시키지 말고 클로드한테 시켜", "그게 아니라 클로드 말고 코덱스로 해줘",
+        // Lead decision S6-L74 (fix round 3d): cues added to the one list (glued 안, -면, when).
+        "클로드한테 시키는 건 안돼, 이거 요약해", "느리면 클로드한테 시켜", "ask claude to review it when it's done",
     ]
     // No new positive form: the forms round 3b read and the 146652e0 function never did stay unread (release 6c).
     let unreadProviderRequests = [
