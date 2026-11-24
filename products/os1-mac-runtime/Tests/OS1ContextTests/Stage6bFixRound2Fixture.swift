@@ -362,8 +362,11 @@ private func runFix2ExactIDs(check: (Bool, String) throws -> Void) throws {
     // Two different ids in one correction: refused as v2 refuses it (conflicting), with its sentence.
     let two = ExecutionSteering.continuation(original: "claude-opus-4-8로 리뷰해줘", correction: "그게 아니라 claude-opus-4-7로 돌려. claude-sonnet-4-6로 돌려.")
     let twoInput = legacy(two)
-    if case .unresolved(let text) = B.v1ExactReading(twoInput) { try check(text.hasPrefix("그게 아니라"), "the correction segment decided") }
-    else { try check(false, "two ids in one correction must be unresolved") }
+    // Fix round 3b (S6-L61): the correction segment's own sentence names both ids and says how to name one.
+    if case .refused(let sentence) = B.v1ExactReading(twoInput) {
+        try check(sentence.contains("claude-opus-4-7") && sentence.contains("claude-sonnet-4-6") && sentence.contains("\"claude-opus-4-7로 해줘\""),
+                  "the correction segment decided: \(sentence)")
+    } else { try check(false, "two ids in one correction must be unresolved") }
     do { _ = try B.build(twoInput); try check(false, "two ids in one correction must not build") }
     catch B.Failure.intentUnresolved { try check(B.unresolvedIntentMessage(twoInput).contains("하나만"), "the conflicting sentence") }
     // A read-only readback whose quoted objective names an exact id binds it (never the family's current model).

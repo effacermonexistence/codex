@@ -430,9 +430,14 @@ private func runFix2HostSources(check: (Bool, String) throws -> Void) throws {
     let host = try source("ClaudeCLIHost.swift"), main = try source("main.swift"), availability = try source("ModelAvailability.swift")
     let fleet = try source("Fleet.swift"), bridge = try source("LocalRouterBridge.swift")
     // S6-L23: the clock, the start time, and the aborted runs.
-    try check(host.contains("clock: { Date() },") && host.contains("measure: { data, start in measure(data, directory: directory, home: home, now: start) })") &&
-              !host.contains("now: { now }") && host.components(separatedBy: "aborted: { aborted = $0 }").count == 3 &&
-              main.contains("aborted?(true)") && main.contains("aborted?(process.terminationReason == .uncaughtSignal)"),
+    // Fix round 3 (S6-L51): the measurement says whether it may be published (`outcome:`), and each run reports
+    // how it ended (`runEnd`: stopped by OS-1, a signal and which, or its own exit) instead of one "aborted" flag.
+    // Fix round 3b (S6-L58): the `--version` run passes the callback through its injectable runner.
+    try check(host.contains("clock: { Date() },") && host.contains("outcome: { data, start in measure(data, directory: directory, home: home, now: start) })") &&
+              !host.contains("now: { now }") && host.components(separatedBy: "runEnd: { end = $0 }").count == 2 &&
+              host.contains("run(executable, arguments, environment, { end = $0 })") && host.contains("environmentOverrides: environment, runEnd: runEnd)") &&
+              main.contains("runEnd?(.stopped)") &&
+              main.contains("runEnd?(process.terminationReason == .uncaughtSignal ? .signaled(process.terminationStatus) : .exited)"),
               "S6-L23: the host decides with the current time, measures with its start time, and reports aborted codesign/--version runs")
     let pending = availability.components(separatedBy: "case .pending(let reasons):").dropFirst().first?
         .components(separatedBy: "case .baseLookup:").first ?? ""
@@ -446,7 +451,9 @@ private func runFix2HostSources(check: (Bool, String) throws -> Void) throws {
     // S6-L29: the heartbeat and the usage probe read the published resolution only.
     let quota = availability.components(separatedBy: "private static func probeClaudeQuota(").dropFirst().first?
         .components(separatedBy: "if let dispatchAccount {").first ?? ""
-    try check(fleet.contains("fleetClaudeExecutableMemory.answer(ClaudeCLIHost.publishedExecutable())") &&
+    // Fix round 3 (S6-L50): through `fleetHeartbeatClaudeExecutable` (a one-shot run resolves first).
+    try check(fleet.contains("return memory.answer(published())") &&
+              fleet.contains("published: () -> ClaudeCLIHost.PublishedExecutable = { ClaudeCLIHost.publishedExecutable() }) -> Bool {") &&
               !fleet.contains("ClaudeCLIHost.primaryExecutable()") && !quota.contains("primaryExecutable") &&
               availability.contains("fetch: executable != .skip") && availability.contains("fetch: fetch && executable != .skip"),
               "S6-L29: the Fleet heartbeat and the usage probe never wait in the gate; with nothing published they skip the round")
@@ -535,10 +542,16 @@ private func runFix2Refusals(check: (Bool, String) throws -> Void) throws {
             }
         }
     }
-    // The exemption: a check-in under the Claude tile that names no model keeps its local answer.
+    // Fix round 3 (S6-L47) replaces round 2's builder-side exemption (a check_in or self_test reading, on any turn):
+    // the builder refuses a check-in under the Claude tile too and states the law facts with the refusal; Core's own
+    // zero-model decision keeps the first-turn answer and refuses a follow-up with the pin sentence
+    // (Stage6bFixRound3PinFixture runs both through the real Core).
     for accounts in [1, 2] {
-        let result = outcome(fix2Input("잘 돼?", preference: "claude", v2: false, accounts: accounts, intent: "check_in"))
-        try check(result == "local_only", "S6-L32: a check-in under the Claude tile keeps its local answer (\(accounts) account(s)): \(result)")
+        var input = fix2Input("잘 돼?", preference: "claude", v2: false, accounts: accounts, intent: "check_in")
+        input.ownerScope = .workspaceWrite
+        let result = outcome(input)
+        try check(result == "refused" && (try FB.pinsRefusalZeroModel(input)) != nil,
+                  "S6-L47: a check-in under the Claude tile is the pins refusal with the law facts (\(accounts) account(s)): \(result)")
     }
     // S6-L33: every Claude profile of every account is excluded as claude_pins_unverified, never signed_out or
     // model_unavailable; Auto with Codex still routes.

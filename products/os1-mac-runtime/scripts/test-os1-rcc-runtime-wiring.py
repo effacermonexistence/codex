@@ -1471,8 +1471,10 @@ SWIFT_REASONS = string_set(TICKET_CONTRACT, "public static let reasons: Set<Stri
 # provider probes (a zero-model first reading); Core binds the full catalog
 # before it plans anything but that local answer.
 # Release 6b fix round 2 (S6-L33): claude_pins_unverified, every Claude profile while the pins do not verify.
+# Release 6b fix round 3 (S6-L52): claude_pins_verifying, the same while their verification has not finished.
 check(JS_REASONS == SWIFT_REASONS and "unclassified_model" in JS_REASONS and "probes_deferred" in JS_REASONS and
-      len(JS_REASONS) == 17 and {"unprofiled_native_model", "quota_evidence_expired", "claude_pins_unverified"} <= JS_REASONS,
+      len(JS_REASONS) == 18 and {"unprofiled_native_model", "quota_evidence_expired", "claude_pins_unverified",
+                                 "claude_pins_verifying"} <= JS_REASONS,
       "JS EXCLUSION_REASONS and Swift Exclusion.reasons are the same set (K14)")
 check(string_set(RUNTIME, "const INFORMATIONAL_EXCLUSIONS = new Set([") ==
       string_set(TICKET_CONTRACT, "public static let informational: Set<String> = [") == {"unclassified_model", "unprofiled_native_model"},
@@ -1873,8 +1875,14 @@ check("let forbidsModel = request.budget.forbidModelGeneration == true" in MAIN_
       "if (tiledZeroModel && !this._allowModelGeneration(taskID)) return;" in RUNTIME and
       RUNTIME.index("const tiledZeroModel = this._modelGenerationForbidden(taskID)") <
       RUNTIME.index("catalog = validateCatalog(built, task);") <
-      RUNTIME.index("if (tiledZeroModel && !this._allowModelGeneration(taskID)) return;") <
-      RUNTIME.index("const askBack = lawAskBack(task, catalog);"),
+      RUNTIME.index("if (this._answerZeroModel(taskID, task, catalog)) return;") <
+      RUNTIME.index("if (tiledZeroModel && !this._allowModelGeneration(taskID)) return;") and
+      # Release 6b fix round 3 (S6-L47): the tiled greeting and sum, the ask-back and the check-in are one method
+      # (_answerZeroModel); a pins refusal's law facts go through it too, before the refusal is applied.
+      RUNTIME.index("  _answerZeroModel(taskID, task, catalog) {") < RUNTIME.index("const askBack = lawAskBack(task, catalog);") <
+      RUNTIME.index("  _holdExplicitRoutes(taskID, reason) {") and
+      RUNTIME.index("if (facts !== null && this._answerZeroModel(taskID, task, facts)) return;") <
+      RUNTIME.index("this._refuseCatalog(taskID, refusal, task.mode === 'explicit_routing_test'); return;"),
       "448 round 6: under --forbid-model-generation a tiled exact greeting or sum is answered as under Auto (the law's pool filter) or held after the catalog (the rollback's pin); the host reads with no model")
 # Review of round 3 (448): a provider tile filters the pool and the law
 # decides inside it, the certificate is retired under the law, a verified
@@ -2146,7 +2154,10 @@ check('public static func defersProviderProbes(_ input: Input, firstReading: Boo
 check("export function catalogProbesDeferred(catalog) {" in RUNTIME and
       "if (catalogProbesDeferred(catalog)) {" in RUNTIME and
       "if (catalogProbesDeferred(full)) { this._hold(taskID, 'catalog_probes_deferred_twice'); return; }" in RUNTIME and
-      RUNTIME.index("const checkIn = lawCheckIn(task, catalog);") < RUNTIME.index("if (catalogProbesDeferred(catalog)) {") <
+      # Stage 6b fix round 3 (S6-L65): anchored on the CALL of the one zero-model decision (S6-L47 moved the
+      # check-in statement into the method, so its position no longer constrained where the call sits).
+      RUNTIME.count("if (this._answerZeroModel(taskID, task, catalog)) return;") == 1 and
+      RUNTIME.index("if (this._answerZeroModel(taskID, task, catalog)) return;") < RUNTIME.index("if (catalogProbesDeferred(catalog)) {") <
       RUNTIME.index("// The task the plan binds: the submitted one"),
       "Core binds the full catalog after the local answers and before it plans anything else")
 

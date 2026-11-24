@@ -406,7 +406,10 @@ public enum RCCRuntimeContract {
             "probes_deferred",
             // Lead decision S6-L33 (release 6b fix round 2): every Claude profile
             // while the Claude CLI pins do not verify (Claude is not run).
-            "claude_pins_unverified"]
+            "claude_pins_unverified",
+            // Lead decision S6-L52 (fix round 3): every Claude profile while the
+            // pin verification has no result yet (never the failed-pin reason).
+            "claude_pins_verifying"]
         public static let informational: Set<String> = ["unclassified_model", "unprofiled_native_model"]
         public static let providers: Set<String> = ["codex", "claude"]
         public var provider: String
@@ -431,17 +434,31 @@ public enum RCCRuntimeContract {
         public var modelFamily: String?
         /// Lead decision S6-L27 (release 6b fix round 2): the exact model the
         /// legacy reading binds; written only when set (with a nil family).
+        /// Lead decision S6-L42 (fix round 3): also the exact model one route
+        /// of an explicit route test names (`explicit_route_intents`).
         public var exactModel: String? = nil
-        public init(effort: String?, modelFamily: String?, exactModel: String? = nil) {
+        /// Lead decision S6-L42 (release 6b fix round 3), a route's own words
+        /// only (`explicit_route_intents`, never `routing_intent`): the
+        /// host's owner-facing sentence for a route it states unavailable:
+        /// the route names an exact model no row of its surface serves
+        /// (beside `exactModel`), or its text cannot be read as v2 reads it
+        /// (alone). Core takes such a route out through the route test's
+        /// unavailable path with this sentence. Written only when set.
+        public var unavailable: String? = nil
+        public init(effort: String?, modelFamily: String?, exactModel: String? = nil, unavailable: String? = nil) {
             self.effort = effort; self.modelFamily = modelFamily; self.exactModel = exactModel
+            self.unavailable = unavailable
         }
-        enum CodingKeys: String, CodingKey { case effort, modelFamily = "model_family", exactModel = "exact_model" }
+        enum CodingKeys: String, CodingKey { case effort, modelFamily = "model_family", exactModel = "exact_model", unavailable }
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(effort, forKey: .effort)
             try container.encode(modelFamily, forKey: .modelFamily)
             try container.encodeIfPresent(exactModel, forKey: .exactModel)
+            try container.encodeIfPresent(unavailable, forKey: .unavailable)
         }
+        /// S6-L42: the largest route sentence (UTF-8 bytes); one line.
+        public static let maximumUnavailableBytes = 512
     }
     /// R10 v2 is a host-opted semantic contract, not an admission certificate.
     /// Empty allowedSurfaces means no additional surface constraint.
@@ -2023,7 +2040,25 @@ public enum RCCRuntimeContract {
                 (intent.effort.map({ RoutingIntentConstraint.efforts.contains($0) }) ?? true) &&
                 (intent.modelFamily.map({ $0.range(of: "^[a-z][a-z0-9]{1,31}$", options: .regularExpression) != nil }) ?? true) &&
                 // S6-L27: an exact model is a bounded name and never comes with a family.
-                (intent.exactModel.map({ text($0, max: 256) && intent.modelFamily == nil }) ?? true)
+                (intent.exactModel.map({ text($0, max: 256) && intent.modelFamily == nil }) ?? true) &&
+                // S6-L42: only a route's own words carry an unavailable sentence.
+                intent.unavailable == nil
+        }
+        // Lead decision S6-L42 (release 6b fix round 3): one route's own words.
+        // Without an exact model or a sentence: the two legacy keys, as before.
+        // With an exact model: never a family word; its effort is v2's reading
+        // (any known effort, or none = that model's native ceiling). The
+        // sentence of a route the host states unavailable is one bounded
+        // line, beside an exact model or alone (no effort, no family).
+        func validRouteIntent(_ intent: RoutingIntentConstraint) -> Bool {
+            guard intent.exactModel != nil || intent.unavailable != nil else { return validIntent(intent) }
+            return intent.modelFamily == nil &&
+                (intent.effort.map({ intent.exactModel != nil && Effort(rawValue: $0) != nil }) ?? true) &&
+                (intent.exactModel.map({ text($0, max: 256) }) ?? true) &&
+                (intent.unavailable.map({ text($0, max: RoutingIntentConstraint.maximumUnavailableBytes) &&
+                    $0 == $0.trimmingCharacters(in: .whitespacesAndNewlines) &&
+                    !$0.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) })
+                }) ?? true)
         }
         if let v2 = value.routingIntentV2 {
             guard v2.valid, v2.state == "resolved", value.routingIntent == nil,
@@ -2033,10 +2068,10 @@ public enum RCCRuntimeContract {
         } else if request?.routingIntentPolicyVersion != nil { throw Rejection.invalidObservation }
         if let intent = value.routingIntent, !validIntent(intent) { throw Rejection.invalidObservation }
         if let intents = value.explicitRouteIntents {
-            // One entry per route of the explicit route test (at most 8); a
-            // route's own words never carry an exact model (S6-L27 reads the
-            // whole request only).
-            guard (1...8).contains(intents.count), intents.allSatisfy({ $0.map { validIntent($0) && $0.exactModel == nil } ?? true }),
+            // One entry per route of the explicit route test (at most 8).
+            // S6-L42: a route's own words carry the exact model it names
+            // (fix round 2 read exact ids in the whole request only).
+            guard (1...8).contains(intents.count), intents.allSatisfy({ $0.map { validRouteIntent($0) } ?? true }),
                   request.map({ $0.mode == .explicitRoutingTest && $0.hostContext?.explicitRoutes?.count == intents.count }) ?? true
             else { throw Rejection.invalidObservation }
         }
@@ -2823,6 +2858,8 @@ public enum RCCRuntimeContract {
     private static let referenceSuccessionShape = Shape.object(["pool", "outgoing", "successor", "reason"])
     private static let routingIntentV2Shape = Shape.object(["version", "allowed_surfaces", "exact_model", "model_family", "effort", "require_native_ceiling", "quality_target", "state"])
     private static let routingIntentShape = Shape.object(["effort", "model_family", "exact_model"])
+    /// S6-L42: one route's own words (`explicit_route_intents`).
+    private static let routeIntentShape = Shape.object(["effort", "model_family", "exact_model", "unavailable"])
     private static let collectionObligationShape = Shape.object(["id", "instruction", "request_utf8_start", "request_utf8_end", "source_paths", "source_sha256s", "contract_sha256", "verifier_sha256", "required_check_ids", "valid_until_ms"])
     private static let collectionShape = Shape.object(["schema", "kind", "manifest_sha256", "obligations"], ["obligations": .array(collectionObligationShape)])
     private static let taskContractShape = Shape.object(["coverage", "scope", "objective_sha256", "contract_sha256", "context_sha256", "source_sha256", "start_tree_sha256", "reference_policy_sha256", "valid_until_ms", "bindings_checked", "execution_isolation", "execution_isolation_sha256", "staged_writer_envelope_sha256", "staged_writer_base_sha256", "owner_collection"], ["owner_collection": collectionShape])
@@ -2831,7 +2868,7 @@ public enum RCCRuntimeContract {
     private static let capabilityRoutesShape = Shape.object(["schema", "policy", "table_sha256", "category", "choice", "marker", "pools", "broad", "references", "price_basis"], ["pools": .map(.array(.object(["model", "effort"]))), "broad": .map(.array(.object(["model", "effort"]))), "references": .map(.leaf), "price_basis": .object(["table", "active", "compiled"])])
     private static let routingLawPoolShape = Shape.object(["observed_at_ms", "valid_until_ms", "windows", "plan", "plan_source", "plan_label", "account_label", "ordinary_usage_allowed"], ["windows": .array(.object(["used_percent", "resets_at_ms", "window_minutes", "bucket", "applies_to", "scope_label", "share_of_weekly"]))])
     private static let routingLawShape = Shape.object(["schema", "policy", "table_sha256", "reader", "reading", "reference_request", "pools"], ["reading": .object(["task_type", "difficulty", "needs_tools", "domain", "intent", "skills"]), "pools": .map(routingLawPoolShape)])
-    private static let catalogShape = Shape.object(["schema", "task_id", "request_sha256", "candidates", "exclusions", "routing_intent", "routing_intent_v2", "model_tiers", "explicit_route_intents", "quota_scores", "native_reference_efforts", "owner_scope", "chat_lane_eligible", "request_class", "task_contract", "class_certificates", "class_provider_pins", "request_profile", "capability_routes", "routing_law", "reference_succession", "claude_session_account_id", "reference_models", "family_word_excluded_models"], ["reference_models": .map(.array(.leaf, maximum: 32)), "family_word_excluded_models": .array(.leaf, maximum: 64), "reference_succession": .array(referenceSuccessionShape), "routing_law": routingLawShape, "candidates": .array(candidateShape, maximum: 1024), "exclusions": .array(exclusionShape), "routing_intent": routingIntentShape, "routing_intent_v2": routingIntentV2Shape, "explicit_route_intents": .array(routingIntentShape), "task_contract": taskContractShape, "class_certificates": .map(classCertificateShape), "request_profile": requestProfileShape, "capability_routes": capabilityRoutesShape])
+    private static let catalogShape = Shape.object(["schema", "task_id", "request_sha256", "candidates", "exclusions", "routing_intent", "routing_intent_v2", "model_tiers", "explicit_route_intents", "quota_scores", "native_reference_efforts", "owner_scope", "chat_lane_eligible", "request_class", "task_contract", "class_certificates", "class_provider_pins", "request_profile", "capability_routes", "routing_law", "reference_succession", "claude_session_account_id", "reference_models", "family_word_excluded_models"], ["reference_models": .map(.array(.leaf, maximum: 32)), "family_word_excluded_models": .array(.leaf, maximum: 64), "reference_succession": .array(referenceSuccessionShape), "routing_law": routingLawShape, "candidates": .array(candidateShape, maximum: 1024), "exclusions": .array(exclusionShape), "routing_intent": routingIntentShape, "routing_intent_v2": routingIntentV2Shape, "explicit_route_intents": .array(routeIntentShape), "task_contract": taskContractShape, "class_certificates": .map(classCertificateShape), "request_profile": requestProfileShape, "capability_routes": capabilityRoutesShape])
     private static let nodeShape = Shape.object(["id", "instruction", "dependencies", "kind", "candidate_id", "scope", "owned_paths", "context_refs"])
     private static let planShape = Shape.object(["schema", "task_id", "request_sha256", "nodes", "final_node_id"], ["nodes": .array(nodeShape)])
     private static let handbackShape = Shape.object(["kind", "native_session_id", "protected_root", "source_head", "protected_source_sha256", "source_fingerprint", "request_sha256", "parent_attempt_id", "exit_code", "cancelled", "adoption"])

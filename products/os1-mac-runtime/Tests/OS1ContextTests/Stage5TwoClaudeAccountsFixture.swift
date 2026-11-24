@@ -604,11 +604,15 @@ func runStage5FixRound1Fixtures(check: (Bool, String) throws -> Void, now: Date,
         ("main.swift", "if boundAccount == nil {\n        record.error = RCCRuntimeContract.nativeAccountUnavailable"),
         ("main.swift", "delegatedChild: true, claudeAccount: claudeAccount)"),
         ("main.swift", "activeID: BackendAccounts.claudeReceiptActiveID(bound: claudeAccount))"),
-        ("main.swift", "if !health.claude.usable, health.claude.state != .disabled, let other = claudeOtherRunnableAccount() {"),
+        // Release 6b fix round 3 (S6-L49): on the health probe's one pin resolution.
+        // Fix round 3b (S6-L59): the one read after the observations, through `backendHealthRecord`'s injected check.
+        ("main.swift", "if !health.claude.usable, health.claude.state != .disabled,\n       let other = otherAccount(ClaudeCLI.unavailableDetail(pins)) {"),
         ("main.swift", "    BackendAccounts.claudeOtherRunnableAccount(book: book, receipts: receipts, now: now, pinsUnverified: pinsProblem() != nil)"),
         ("main.swift", "if let account = RCCRuntimeContract.claudeAccountNotice(result, labels:"),
         ("main.swift", "let observations = ModelAvailability.claudeQuotaObservations(workspace: host.workspace, accounts: claudeDispatch)"),
-        ("main.swift", "    ModelAvailability.refreshStalestOtherClaudeAccount(workspace: workspace)"),
+        // Release 6b fix round 3 (S6-L50): one of the health probe's ordered Claude observations (`ClaudeHealthProbes.live`).
+        // Fix round 3b (S6-L57): given the pin resolution the probe awaited.
+        ("main.swift", "refreshOther: { ModelAvailability.refreshStalestOtherClaudeAccount(workspace: workspace, awaited: $0) })"),
         ("main.swift", "let modelLimited = ClaudeQuotaBackoff.activeLimitedFamilies(dispatchActiveID: claudeReceiptActiveID, directory: receipts,"),
         ("main.swift", "if ClaudeQuotaBackoff.activeAccountWide(dispatchActiveID: claudeReceiptActiveID, directory: receipts, now: now) != nil {"),
         ("main.swift", "let rejection = ClaudeQuotaBackoff.activeLastAccountRejection(dispatchActiveID: BackendAccounts.claudeReceiptActiveID(in: book),"),
@@ -630,7 +634,8 @@ func runStage5FixRound1Fixtures(check: (Bool, String) throws -> Void, now: Date,
         ("ModelAvailability.swift", "let environment = BackendAccounts.environment(for: account)"),
         ("ModelAvailability.swift", #"let accountEnvironment = account.map(BackendAccounts.environment(for:)) ?? backendAccountEnvironment("claude")"#),
         ("main.swift", #"return observeNativeSurfaceAuth(provider: "claude", workspace: host.workspace, book: book, account: account)"#),
-        ("ModelAvailability.swift", "probeClaudeQuota(workspace: workspace, accountID: account.id, environment: environment, executable: executable,"),
+        // Release 6b fix round 3 (S6-L53): with the executable read again inside the fetch lock (`current`).
+        ("ModelAvailability.swift", "probeClaudeQuota(workspace: workspace, accountID: account.id, environment: environment, executable: current,"),
         ("ModelAvailability.swift", "staggerURL: ClaudeQuotaStore.defaultLockURL, fetch: fetch && executable != .skip, other: other,"),
         ("ModelAvailability.swift", "lockURL: ClaudeQuotaStore.lockURL(accountID: account.id),"),
         ("ModelAvailability.swift", "alternateURL: ClaudeQuotaStore.accountURL(accountID: accountID),"),

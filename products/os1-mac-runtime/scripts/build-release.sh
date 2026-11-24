@@ -143,6 +143,13 @@ node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-model-unava
 # Stage 6b fix round 2 (S6-L20, S6-L26, S6-L27): the pool reference only from the stated reference names; route
 # family words never bind legacy or held models; an exact model id is bound or refused, never dropped.
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-fix-round-2.test.mjs"
+# Stage 6b fix round 3 (S6-L42): a route of an explicit route test that names an exact model id binds it exactly;
+# a route that cannot serve it is unavailable naming the model, never its family's current model.
+node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-fix-round-3.test.mjs"
+# Stage 6b fix round 3 (S6-L47, S6-L52, S6-L56): a pins refusal that carries zero_model facts is answered by Core's
+# own zero-model predicate (the exact greeting, exact arithmetic, the law ask-back and check-in) or refused with
+# the pin sentence; a pending verification is its own exclusion reason.
+node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-fix-round-3-pins.test.mjs"
 # Part W (stage 5 fix round 1): a pre-execution write refusal over a discarded stage re-resolves.
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-staged-writer.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-capacity-receipts.test.mjs"
@@ -574,6 +581,21 @@ bundle_build="$(plutil -extract CFBundleVersion raw -o - "$stage_dir/Application
 }
 [[ "$("$stage_dir/Applications/OS-1 CLODEX.app/Contents/Resources/os1" version)" == "$runtime_version" ]]
 "$stage_dir/usr/local/bin/os1" self-test
+# Stage 6b fix round 3 (S6-L65): the task-quality host self-tests are part of the release gate. The S6-L55 catalog
+# projection checks run only there (rccLocalEffectsAdmissionSelfTest), and no earlier build ran the command. Its
+# exit status and the number of checks that ran are both required (update the count together with the self-test).
+task_quality_out="$("$stage_dir/usr/local/bin/os1" self-test-task-quality)"
+task_quality_line="$(grep '^RCC hard local-effects admission: ' <<< "$task_quality_out" || true)"
+[[ "$task_quality_line" == "RCC hard local-effects admission: 59 checks PASS;"* ]] || {
+  echo "Task-quality host self-test ran an unexpected number of local-effects admission checks: ${task_quality_line:-no count line}" >&2; exit 1;
+}
+# Stage 6b fix round 3 (S6-L54): no check of the Claude pins host self-test can be skipped unseen. Its S6-L39
+# silent-server check fails the self-test when the loopback listener cannot be opened, and the number of checks
+# that ran is compared here (update it together with claudePinsHostSelfTest's expectedChecks).
+pins_host_line="$("$stage_dir/usr/local/bin/os1" self-test-claude-pins | grep '^Claude pins host ' || true)"
+[[ "$pins_host_line" == *": 36 checks OK" ]] || {
+  echo "Claude pins host self-test ran an unexpected number of checks: ${pins_host_line:-no count line}" >&2; exit 1;
+}
 "$stage_dir/Applications/OS-1 CLODEX.app/Contents/MacOS/OS1App" --self-test
 "$stage_dir/Applications/OS-1 CLODEX.app/Contents/MacOS/OS1App" --self-test-rcc-intent-ingress
 "$stage_dir/Applications/OS-1 CLODEX.app/Contents/MacOS/OS1App" --self-test-sidebar-queue

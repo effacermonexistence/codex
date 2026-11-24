@@ -2666,6 +2666,64 @@ func rccLocalEffectsAdmissionSelfTest() throws {
     try save(envelope(scope: .readOnly))
     let read = try C.decodeCatalog(Q.constrainCatalogData(bytes, request: request, sourceBound: false, rootURL: base))
     try check(read.candidates == [cheap, frontier], "parent read ceiling never offers writer")
+    // Release 6b fix round 3, lead decision S6-L55 (critic X-1): the projection closes the 6b fields over the
+    // surviving rows too. A 6b-shaped catalog states reference_models for Codex and for two Claude instance pools
+    // (S6-L20) and, in an explicit route test (with explicit_route_intents), family_word_excluded_models (S6-L26).
+    // Under the read ceiling the Claude pools lose every row (no local-effects capability) and Codex loses the
+    // model only a writer row offers.
+    let poolAccountA = "0a1b2c3d-1111-4a4d-8b24-00000000000a", poolAccountB = "0b2c3d4e-2222-4e0e-9ff5-00000000000b"
+    func claudePoolRow(_ id: String, _ model: String, account: String) -> C.Candidate {
+        let config = C.ExactConfig(surface: .claude, transport: .claudeCLI, accountID: account, model: model, effort: .low, tools: [],
+            scope: .readOnly, permissionProfile: .readOnly, quotaPool: .anthropicShared, quotaPoolAccount: account, allowedPaths: [],
+            configurationSHA256: C.digest(Data(id.utf8)))
+        return .init(id: id, config: config, quotaRemainingFraction: 0.8, quotaObservedAtMS: now-1, quotaValidUntilMS: now+60000,
+            qualityState: .policyAdmitted, estimatedCostUnits: nil, availability: .available, availabilityObservedAtMS: now-1,
+            availabilityValidUntilMS: now+60000)
+    }
+    let writerOnly = row("writer-only", .codex, "fixture-writer-only", .workspaceWrite)
+    let claudeA = claudePoolRow("claude-a", "fixture-claude-a", account: poolAccountA)
+    let claudeB = claudePoolRow("claude-b", "fixture-claude-b", account: poolAccountB)
+    let codexPool = cheap.quotaPoolField.wire, poolA = claudeA.quotaPoolField.wire, poolB = claudeB.quotaPoolField.wire
+    var shaped = C.Catalog(taskID: request.taskID, requestSHA256: request.requestSHA256,
+        candidates: [cheap, frontier, writerOnly, claudeA, claudeB],
+        modelTiers: [cheap.model: "fast", frontier.model: "frontier", writerOnly.model: "frontier", claudeA.model: "frontier",
+                     claudeB.model: "frontier"],
+        nativeReferenceEfforts: ["codex": [cheap.model: "max", frontier.model: "ultra", writerOnly.model: "max"],
+                                 "claude": [claudeA.model: "max", claudeB.model: "max"]])
+    shaped.referenceModels = [codexPool: [frontier.model, writerOnly.model], poolA: [claudeA.model], poolB: [claudeB.model]]
+    let shapedBytes = try C.encode(shaped)
+    try check(poolA != poolB && poolA.hasPrefix("anthropic_shared@") &&
+        (try C.decodeCatalog(shapedBytes, request: request)).referenceModels?.count == 3,
+        "S6-L55: the fixture is a valid 6b catalog with Codex and two Claude instance pools named")
+    let projected = try C.decodeCatalog(Q.constrainCatalogData(shapedBytes, request: request, sourceBound: false, rootURL: base), request: request)
+    try check(projected.candidates == [cheap, frontier] && projected.referenceModels == [codexPool: [frontier.model]],
+        "S6-L55: after the projection the Claude pools are absent and the Codex names keep only surviving models: " +
+        "\(projected.referenceModels ?? [:])")
+    let emptied = try C.decodeCatalog(Q.constrainCatalogData(shapedBytes, request: request, sourceBound: true, rootURL: base), request: request)
+    try check(emptied.candidates.isEmpty && emptied.referenceModels == nil,
+        "S6-L55: a fully emptied projection names no reference pool (reference_models nil)")
+    // The same in an explicit route test, whose family-word exclusions travel with explicit_route_intents.
+    var routeHost = host
+    routeHost.explicitRoutes = [.init(surface: .codex, instruction: "first"), .init(surface: .claude, instruction: "second")]
+    let routeRequest = C.Request(taskID: request.taskID, request: original, requestSHA256: request.requestSHA256, objective: original,
+        policySHA256: hash, sourceFingerprint: C.digest(try C.encode(routeHost)), mode: .explicitRoutingTest, materialRefs: [],
+        budget: .init(maxAttempts: 2, maxParallel: 4, maxCostUnits: nil, maxDurationMS: 20000), hostContext: routeHost)
+    var routed = shaped
+    routed.explicitRouteIntents = [C.RoutingIntentConstraint(effort: nil, modelFamily: "fixture"), nil]
+    routed.familyWordExcludedModels = [frontier.model, writerOnly.model, claudeA.model]
+    let routedBytes = try C.encode(routed)
+    try check((try C.decodeCatalog(routedBytes, request: routeRequest)).familyWordExcludedModels?.count == 3,
+        "S6-L55: the route-test fixture is a valid 6b catalog with family-word exclusions")
+    let routedProjection = try C.decodeCatalog(
+        Q.constrainCatalogData(routedBytes, request: routeRequest, sourceBound: false, rootURL: base), request: routeRequest)
+    try check(routedProjection.candidates == [cheap, frontier] && routedProjection.referenceModels == [codexPool: [frontier.model]] &&
+        routedProjection.familyWordExcludedModels == [frontier.model] && routedProjection.explicitRouteIntents == routed.explicitRouteIntents,
+        "S6-L55: in a route test the family-word exclusions keep only surviving models too: " +
+        "\(routedProjection.familyWordExcludedModels ?? [])")
+    let routedEmptied = try C.decodeCatalog(
+        Q.constrainCatalogData(routedBytes, request: routeRequest, sourceBound: true, rootURL: base), request: routeRequest)
+    try check(routedEmptied.candidates.isEmpty && routedEmptied.referenceModels == nil && routedEmptied.familyWordExcludedModels == nil,
+        "S6-L55: a fully emptied projection sets both fields to nil")
     // R10 needs the same validated Request at BOTH admission decodes. Neither
     // the local-effect filter nor the final host decode may drop its identity.
     var r10Request = request; r10Request.routingIntentPolicyVersion = C.RoutingIntentV2.version

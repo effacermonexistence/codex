@@ -112,17 +112,26 @@ enum BackendAccountCommands {
 
     /// The provider's own status command, run exactly as runs see the account.
     /// Read-only: it starts no login and makes no model call.
+    /// Lead decision S6-L49 (fix round 3): the pins are resolved once per
+    /// probe (`claudeResolution`: the caller's own, such as doctor's, else
+    /// read here), and that one resolution decides the executable and the
+    /// problem shown, so an aborted first resolution can never end as
+    /// "Installation needed".
     static func setupProbe(provider: String, home: URL, isDefault: Bool,
-                           accountID: String, checkedAt: Date = Date()) -> BackendSetupProvider {
+                           accountID: String, checkedAt: Date = Date(),
+                           claudeResolution: () -> ClaudeCLI.Resolution = { ClaudeCLIHost.resolution() }) -> BackendSetupProvider {
         // Fix F5: Claude's status runs on the verified pinned primary when the
         // pins are valid (the CLI OS-1 runs), else (no pins file only, lead
         // decision S6-L14) the base lookup; with unverified pins it does not run.
-        guard let executable = provider == "claude" ? ClaudeCLIHost.primaryExecutable() : (try? findExecutable(provider)) else {
+        let resolution = provider == "claude" ? claudeResolution() : nil
+        guard let executable = resolution.map({ ClaudeCLIHost.executable(for: $0) }) ?? (try? findExecutable(provider)) else {
             // Lead decision S6-L22: unverified pins are not "Installation
             // needed": the existing unverified state (which the 6a build
             // decodes), with the pin failure and its repair as the detail the
             // panel shows.
-            if provider == "claude", let problem = ClaudeCLIHost.pinsProblem() {
+            // Lead decision S6-L49 (fix round 3): by the one resolution read
+            // above, so an aborted first resolution never ends as "missing".
+            if let resolution, let problem = ClaudeCLI.unavailableDetail(resolution) {
                 return BackendSetup.pinsUnverified(accountID: accountID, checkedAt: checkedAt, detail: problem)
             }
             return BackendSetupProvider(provider: provider, executablePath: nil, state: .missing,
@@ -139,8 +148,9 @@ enum BackendAccountCommands {
             accountID: accountID, exitCode: output.0, stdout: output.1, stderr: output.2, checkedAt: checkedAt)
     }
 
-    static func probe(provider: String, home: URL, isDefault: Bool) -> (signedIn: Bool, detail: String?) {
-        let result = setupProbe(provider: provider, home: home, isDefault: isDefault, accountID: "probe")
+    static func probe(provider: String, home: URL, isDefault: Bool,
+                      claudeResolution: () -> ClaudeCLI.Resolution = { ClaudeCLIHost.resolution() }) -> (signedIn: Bool, detail: String?) {
+        let result = setupProbe(provider: provider, home: home, isDefault: isDefault, accountID: "probe", claudeResolution: claudeResolution)
         return (result.state == .signedIn, result.signedInAs)
     }
 

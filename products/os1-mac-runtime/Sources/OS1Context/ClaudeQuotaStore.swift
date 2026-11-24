@@ -216,7 +216,7 @@ public struct ClaudeQuotaStore: Codable, Equatable, Sendable {
                                other: BackendHealth.QuotaSnapshot? = nil, lockWait: TimeInterval = lockWait,
                                staggerWait: TimeInterval = staggerWait,
                                rejectedAt: Date? = nil, now: () -> Date = Date.init,
-                               probe: () -> (outcome: BackendHealth.QuotaProbe.Outcome, snapshot: BackendHealth.QuotaSnapshot?))
+                               probe: () -> (outcome: BackendHealth.QuotaProbe.Outcome, snapshot: BackendHealth.QuotaSnapshot?)?)
         -> Observation {
         func load(from url: URL) -> ClaudeQuotaStore? {
             let primary = ClaudeQuotaStore.load(from: url)
@@ -242,7 +242,11 @@ public struct ClaudeQuotaStore: Codable, Equatable, Sendable {
                 return view(current, accountID: accountID, other: other, now: started, probed: false, rejectedAt: rejectedAt)
             }
             func fetchAndRecord() -> Observation {
-                let result = probe()
+                // Lead decision S6-L53 (release 6b fix round 3): the probe reads what it runs inside this lock,
+                // right before the launch; nil = nothing to run now (S6-L29): no probe, no recorded attempt.
+                guard let result = probe() else {
+                    return view(current, accountID: accountID, other: other, now: now(), probed: false, rejectedAt: rejectedAt)
+                }
                 let received = now()
                 let own = current?.accountID == accountID ? current! : ClaudeQuotaStore(accountID: accountID)
                 let base = adopting(own, other: other, accountID: accountID, now: received) ?? own

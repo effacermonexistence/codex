@@ -391,20 +391,27 @@ func runRelease3cClaudeCLIFixtures() throws {
     let launchSites: [(file: String, text: String, count: Int)] = [
         // F5: the verified primary, else (no pins file only, lead decision S6-L14) the base lookup, at every account,
         // login, status, usage and existence site; `requiredExecutable` throws the pins' reason instead of looking up.
-        ("BackendAccountCommands.swift", #"provider == "claude" ? ClaudeCLIHost.primaryExecutable() : (try? findExecutable(provider))"#, 1),
+        // Release 6b fix round 3 (S6-L49): the setup probe decides on the one resolution it read.
+        ("BackendAccountCommands.swift", "guard let executable = resolution.map({ ClaudeCLIHost.executable(for: $0) }) ?? (try? findExecutable(provider)) else {", 1),
         ("BackendAccountCommands.swift", #"let executable = try provider == "claude" ? ClaudeCLIHost.requiredExecutable() : findExecutable(provider)"#, 1),
         // Release 6b fix round 2, lead decision S6-L29: Fleet's capability flag and the usage probes read the
         // published resolution (`publishedExecutable`), never waiting in the pin gate.
-        ("Fleet.swift", "claudeExecutable: fleetClaudeExecutable())", 1),
-        ("Fleet.swift", "fleetClaudeExecutableMemory.answer(ClaudeCLIHost.publishedExecutable())", 1),
-        ("ModelAvailability.swift", "let executable = ClaudeCLIHost.publishedExecutable()", 1),
-        ("ModelAvailability.swift", "let executable = fetch ? ClaudeCLIHost.publishedExecutable() : .skip", 1),
+        // Fix round 3 (S6-L50): the heartbeat's reader (a one-shot run resolves first); (S6-L53) each usage probe
+        // reads the published executable again inside its fetch lock, right before the launch.
+        ("Fleet.swift", "claudeExecutable: fleetHeartbeatClaudeExecutable(once: once, memory: fleetClaudeExecutableMemory))", 1),
+        ("Fleet.swift", "published: () -> ClaudeCLIHost.PublishedExecutable = { ClaudeCLIHost.publishedExecutable() }) -> Bool {", 1),
+        // Fix round 3b (S6-L57): a caller that awaited a resolution (the health probe) gives it; else the published one.
+        ("ModelAvailability.swift", "let executable = awaited.map { ClaudeCLIHost.publishedExecutable($0) } ?? ClaudeCLIHost.publishedExecutable()", 1),
+        ("ModelAvailability.swift", "let executable = fetch ? (awaited.map { ClaudeCLIHost.publishedExecutable($0) } ?? ClaudeCLIHost.publishedExecutable()) : .skip", 1),
+        ("ModelAvailability.swift", "let current = ClaudeCLIHost.publishedExecutable()\n            guard current != .skip else { return nil }", 2),
         ("ModelAvailability.swift", "guard case .executable(let executable) = published else { return (.executableMissing, nil) }", 1),
         // S6-L22: the login probe names the pins' problem when they do not verify.
-        ("ModelAvailability.swift", "guard let executable = ClaudeCLIHost.primaryExecutable() else {\n            return ClaudeCLIHost.pinsProblem().map { .pinsUnverified($0) } ?? .missing", 1),
+        // Fix round 3 (S6-L49): on the one resolution the probe read (never a second look at the pins).
+        ("ModelAvailability.swift", "guard let executable = ClaudeCLIHost.executable(for: resolution) else {\n            // The problem is that same resolution's own (never a second look at the pins).\n            return ClaudeCLI.unavailableDetail(resolution).map { .pinsUnverified($0) } ?? .missing", 1),
         ("main.swift", "guard let executable = ClaudeCLIHost.primaryExecutable(),", 1),
         ("main.swift", "let claude = try ClaudeCLIHost.requiredExecutable()", 2),
-        ("main.swift", "guard ClaudeCLIHost.primaryExecutable() != nil else {\n            throw OS1Error.backendBlocked(.capabilityUnavailable)", 1),
+        // Fix round 3 (S6-L48): the entry guard refuses on one resolution and always writes its reason line.
+        ("main.swift", "guard ClaudeCLIHost.executable(for: entryPins) != nil else {\n            throw claudeDispatchRefusal(ClaudeCLI.dispatchRefusalReason(rowBinary: nil, current: entryPins, rowRead: false))", 1),
         // S6-L21: doctor checks the one resolution it read (and reports instead of stopping while pins exist).
         ("main.swift", "claudeExecutable: { ClaudeCLIHost.executable(for: $0) },", 1),
         // The two base-lookup sites, both through the one lookup that refuses while a pins file exists (S6-L14): a
@@ -427,9 +434,11 @@ func runRelease3cClaudeCLIFixtures() throws {
         ("main.swift", #"[[ "${3:-}" == pinned ]] && export DISABLE_AUTOUPDATER=1"#, 1),
         // Fix H1/G9/H2 (REVIEW-FIX2 S1): the host's two processes (codesign with the built arguments, a version run
         // with the built environment), both version runs going through it, and the path-problem wiring.
-        // S6-L23: both report a run stopped by its timeout, a cancel or a signal (`aborted`).
-        ("ClaudeCLIHost.swift", #"commandOutput("/usr/bin/codesign", ClaudePinVerifier.signatureArguments(path: path), timeout: 60,"#, 1),
-        ("ClaudeCLIHost.swift", "(try? commandOutput(executable, arguments, timeout: 20, environmentOverrides: environment,\n                                aborted: { aborted = $0 })).map { ($0.0, $0.1) }", 1),
+        // S6-L23, refined by S6-L51 (fix round 3): both report how the run ended (`runEnd`); only a real abort is one.
+        ("ClaudeCLIHost.swift", #"signatureCheck(path, executable: "/usr/bin/codesign")"#, 1),
+        ("ClaudeCLIHost.swift", "let output = try? commandOutput(executable, arguments ?? ClaudePinVerifier.signatureArguments(path: path), timeout: timeout,\n                                        runEnd: { end = $0 })", 1),
+        // Fix round 3b (S6-L58): the `--version` run goes through an injectable runner that is told the run's end.
+        ("ClaudeCLIHost.swift", "(try? commandOutput(executable, arguments, timeout: 20, environmentOverrides: environment, runEnd: runEnd)).map { ($0.0, $0.1) }", 1),
         ("ClaudeCLIHost.swift", "commandOutput(", 2),
         ("ClaudeCLIHost.swift", "versionReport: { versionCheck($0, pinsDirectory: directory) },", 1),
         ("ClaudeCLIHost.swift", "guard case .done(let version) = versionCheck(path, pinsDirectory: pinsDirectory) else { return nil }", 1),

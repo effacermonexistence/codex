@@ -69,7 +69,11 @@ const EXCLUSION_REASONS = new Set(['signed_out', 'non_subscription', 'model_unav
   'probes_deferred',
   // Stage 6b fix round 2 (LEAD-DECISIONS-6 S6-L33): every Claude profile while
   // the Claude CLI pins do not verify (Claude is not run by the host).
-  'claude_pins_unverified']);
+  'claude_pins_unverified',
+  // Stage 6b fix round 3 (S6-L52): every Claude profile while the pin
+  // verification has no result yet (in progress, or its wait timed out): a
+  // pending verification is never stated as a failed pin.
+  'claude_pins_verifying']);
 /** Owner order 2026-11-05: whether the host bound this catalog without its
  * provider probes (a first reading naming a zero-model family): it offers no
  * provider row, so only a local answer may be decided on it; anything else
@@ -392,6 +396,13 @@ const REGISTERED_VERIFIER_ENTRIES = new WeakSet();
 const MAX_DISCLOSED_CHECKS = 64;
 const INTENT_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 const INTENT_FAMILY = /^[a-z][a-z0-9]{1,31}$/;
+// Lead decision S6-L42 (release 6b fix round 3): the host's owner-facing
+// sentence for an explicit route it states unavailable: one line, bounded so
+// the hold code that carries it stays a short public reason.
+const MAX_ROUTE_UNAVAILABLE_BYTES = 512;
+function routeUnavailableSentence(value) {
+  return boundedText(value, MAX_ROUTE_UNAVAILABLE_BYTES) && value.trim() === value && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
+}
 // Routing ledger: one bounded, private, append-only JSONL record per settled
 // attempt (ids and routing facts only; no request text, output or path).
 const LEDGER_DIRECTORY = 'routing-ledger';
@@ -1062,7 +1073,8 @@ function modelInFamily(model, family) {
 const EXPLICIT_NODE_ID = /^requested-([1-8])$/;
 export function explicitRouteNodeID(index) { return `requested-${index + 1}`; }
 /** The explicit route a node binds, with that route's OWN effort or
- * model-family words (catalog explicit_route_intents, aligned with the
+ * model-family words, or (lead decision S6-L42) the exact model it names
+ * (catalog explicit_route_intents, aligned with the
  * original list; one route's words never constrain another route). Null
  * outside an explicit route test. A node that names no remaining route
  * (unknown ordinal, a dropped GPT route, a changed payload) is a binding
@@ -1078,6 +1090,41 @@ function explicitRouteOf(node, task, catalog) {
     (node.dependencies ?? []).length === 0, 'explicit_route_binding_mismatch');
   const intent = Array.isArray(catalog?.explicit_route_intents) ? catalog.explicit_route_intents[index] ?? null : null;
   return {index, surface: route.surface, intent};
+}
+/** Lead decision S6-L42 (release 6b fix round 3): whether an explicit route
+ * can run now, decided at admission on the rows its own words leave. A route
+ * the host states unavailable (catalog explicit_route_intents[i].unavailable:
+ * its words name an exact model no row of its surface serves, or cannot be
+ * read) never runs. A route that names an exact model runs only on the rows
+ * the binding would take: that model's rows on the route's own surface, at
+ * the route's effort word, else at that model's native ceiling
+ * (intentReferenceRows; never another model of its family), in a scope the
+ * task allows. Any other route keeps the surface check: some row of its
+ * surface can dispatch (a family or effort word is bound, or held, by the
+ * plan, as before). Pure. */
+function explicitRouteRunnable(route, intent, task, catalog, now) {
+  if (intent?.unavailable !== undefined) return false;
+  if (intent?.exact_model != null) {
+    if (route.surface === 'local')
+      return catalog.candidates.some(candidate => localWorkerRow(candidate) && candidate.model === intent.exact_model &&
+        dispatchable(candidate, task, now));
+    return scopesAllowed(task).some(scope => poolRows({scope, kind: 'agent', owned_paths: []}, catalog,
+      {anyPaths: true, surface: route.surface}).some(pool =>
+      intentReferenceRows(pool.rows, catalog, intent).some(row => dispatchable(row.candidate, task, now))));
+  }
+  return catalog.candidates.some(candidate => candidate.surface === route.surface &&
+    (route.surface !== 'local' || localWorkerRow(candidate)) && dispatchable(candidate, task, now));
+}
+/** S6-L42: why a route with an exact-model reading cannot run: the host's own
+ * sentence when it states the route unavailable (it names the model), else
+ * the exact model (and effort word) named, of which no row the route's words
+ * leave can dispatch now. Null for any other route: the surface's recorded
+ * exclusion reasons explain it, as before. */
+function explicitRouteExactReasons(intent) {
+  if (intent?.unavailable !== undefined) return [intent.unavailable];
+  if (intent?.exact_model != null)
+    return ['exact_model_unavailable:' + intent.exact_model + (intent.effort ? '@' + intent.effort : '')];
+  return null;
 }
 /** R9 (LEAD-DECISION-3B decisions 17, 17a-17c, 18): the catalog's explicit
  * reference succession of `pool`, {pool, outgoing, successor, reason}, or null.
@@ -1134,8 +1181,9 @@ function tierRank(catalog, model) {
 /** A row tier routing may bind: a tiered model, or a model of the family the
  * owner explicitly named. A model with no tier is never chosen by tier alone.
  * The catalog already holds only the named family's rows for a whole-request
- * intent; an explicit route's own family word narrows the rows here (its
- * catalog is not filtered per route). */
+ * intent; an explicit route's own family word, or the exact model it names
+ * (S6-L42: only that model's rows, never its family's current model),
+ * narrows the rows here (its catalog is not filtered per route). */
 function tierRoutable(candidate, catalog, intent) {
   return intent?.exact_model ? candidate.model === intent.exact_model :
     intent?.model_family ? modelInFamily(candidate.model, intent.model_family) && !familyWordExcluded(catalog, candidate.model) :
@@ -4314,6 +4362,15 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
                             lawLearned = null} = {}) {
   catalog = quotaCatalogAt(catalog, now);
   const explicitRoute = explicitRouteOf(node, task, catalog);
+  // Lead decision S6-L42 (release 6b fix round 3): a route the host states
+  // unavailable binds nothing, and a route naming an exact model binds only
+  // that model's rows (below, tierRoutable): on the local surface no row is a
+  // named provider model's. Admission already took such a route out
+  // (explicitRouteRunnable); a re-resolution holds here.
+  if (explicitRoute?.intent?.unavailable !== undefined ||
+      (explicitRoute?.surface === 'local' && explicitRoute.intent?.exact_model != null &&
+        explicitRoute.intent.exact_model !== LOCAL_WORKER_MODEL))
+    throw new RCCRuntimeError(`no_dispatchable_candidate:${node.scope}:explicit_route_unavailable`);
   if (explicitRoute?.surface === 'local') return localRouteCandidate(node, task, catalog, now, {avoidIDs});
   const intent = explicitRoute ? explicitRoute.intent : routingIntent(catalog);
   let admission = referenceOnly ? ESCALATION_ADMISSION : admittedRoute(node, task, catalog, now, {verifierRegistry, deepPolicy});
@@ -6349,8 +6406,8 @@ function validExclusions(exclusions) {
  * overrides the automatic reference, never silently substitutes another. */
 function validRoutingIntent(intent, {exact = true} = {}) {
   // Lead decision S6-L27 (release 6b fix round 2): the legacy reading's
-  // exact model, present only when it binds one (never with a family, never
-  // in an explicit route's own words).
+  // exact model, present only when it binds one (never with a family). A
+  // route's own exact model (S6-L42) is checked by validExplicitRouteIntent.
   return keysWithin(intent, ['effort', 'model_family'], exact ? ['exact_model'] : []) &&
     (intent.effort === null || INTENT_EFFORTS.has(intent.effort)) &&
     (intent.model_family === null || (typeof intent.model_family === 'string' && INTENT_FAMILY.test(intent.model_family))) &&
@@ -6386,7 +6443,25 @@ function validModelTiers(tiers, candidates) {
 function validExplicitRouteIntents(intents, task) {
   const routes = task.host_context?.explicit_routes;
   return task.mode === 'explicit_routing_test' && Array.isArray(routes) && Array.isArray(intents) &&
-    intents.length === routes.length && intents.every(intent => intent === null || validRoutingIntent(intent, {exact: false}));
+    intents.length === routes.length && intents.every(intent => intent === null || validExplicitRouteIntent(intent));
+}
+/** One route's own words. Lead decision S6-L42 (release 6b fix round 3): a
+ * route that names an exact model id carries it (`exact_model`, never with a
+ * family word; its effort is v2's reading of that route, any known effort or
+ * null = that model's native ceiling) and binds only that model's rows, never
+ * its family's current model. `unavailable` is the host's owner-facing
+ * sentence for a route it states cannot run: the route names an exact model
+ * no row of its surface serves (beside `exact_model`), or its text cannot be
+ * read as v2 reads it (alone). Such a route never binds: it leaves through
+ * the route test's unavailable path (explicitRouteUnavailable). */
+function validExplicitRouteIntent(intent) {
+  if (!keysWithin(intent, ['effort', 'model_family'], ['exact_model', 'unavailable'])) return false;
+  const exact = intent.exact_model !== undefined, refused = intent.unavailable !== undefined;
+  if (!exact && !refused) return validRoutingIntent(intent, {exact: false});
+  return intent.model_family === null &&
+    (intent.effort === null || (exact && EFFORTS.has(intent.effort))) &&
+    (!exact || boundedText(intent.exact_model, 256)) &&
+    (!refused || routeUnavailableSentence(intent.unavailable));
 }
 /** Optional (build 378): per offered model, the builder's pool score for that
  * model (capacity share x its own remaining quota / hours to its own reset),
@@ -6732,10 +6807,31 @@ export function refreshRefusalError(refusal) {
 export function hostCatalogRefusal(value) {
   if (!plain(value) || !Object.hasOwn(value, 'catalog_refusal')) return null;
   const refusal = value.catalog_refusal;
-  assert(Object.keys(value).length === 1 && plain(refusal) && keys(refusal, ['schema', 'kind', 'message']) &&
+  assert(Object.keys(value).length === 1 && plain(refusal) && keysWithin(refusal, ['schema', 'kind', 'message'], ['zero_model']) &&
     refusal.schema === 1 && CATALOG_REFUSAL_KINDS.has(refusal.kind) && boundedText(refusal.message, 2_048) &&
-    !refusal.message.includes('\0'), 'catalog_refusal_invalid');
+    !refusal.message.includes('\0') && validRefusalZeroModel(refusal), 'catalog_refusal_invalid');
   return {kind: refusal.kind, message: refusal.message};
+}
+/** Lead decision S6-L47 (release 6b fix round 3): a pins refusal
+ * (claude_pins_unverified, claude_pins_verifying) may carry the law facts its
+ * catalog would have carried (`zero_model`: routing_law, and request_profile
+ * when the host has one). The host states them only when the request names no
+ * model. Core's own zero-model decision reads them (RCCRuntime._answerZeroModel:
+ * the tiled exact greeting and exact sum, the law ask-back and check-in, on
+ * the first-turn shape), so a request Core answers without a model keeps its
+ * local answer and every other request gets the refusal: one predicate, the
+ * one that decides the same request while the pins verify. */
+function validRefusalZeroModel(refusal) {
+  if (!Object.hasOwn(refusal, 'zero_model')) return true;
+  const facts = refusal.zero_model;
+  return ['claude_pins_unverified', 'claude_pins_verifying'].includes(refusal.kind) && plain(facts) &&
+    keysWithin(facts, ['routing_law'], ['request_profile']) && validRoutingLaw(facts.routing_law) &&
+    (!Object.hasOwn(facts, 'request_profile') || validRequestProfile(facts.request_profile));
+}
+/** S6-L47: the law facts of a host refusal (checked by hostCatalogRefusal), or null. */
+export function hostRefusalZeroModel(value) {
+  const facts = plain(value) && plain(value.catalog_refusal) ? value.catalog_refusal.zero_model : undefined;
+  return plain(facts) ? facts : null;
 }
 
 /** R9 (LEAD-DECISION-3B 17a, 18): the host builder's reference succession. At
@@ -8306,6 +8402,39 @@ class RCCRuntime {
     return snapshot?.task?.budget?.forbid_model_generation === true ||
       snapshot?.effective_task?.budget?.forbid_model_generation === true;
   }
+  /** Core's zero-model decision for a task on its catalog's law facts (the
+   * bound catalog, or, lead decision S6-L47, the facts a pins refusal carries):
+   * true when the task was answered here, with no model call. Only on the
+   * first-turn shape (mode auto, the request its own objective, no explicit
+   * route, no material, no conversation or native session). Under a provider
+   * tile the law reads as a pool filter (lawTileKeepsZeroModel): the exact
+   * greeting and the exact sum (under Auto both are answered before the
+   * catalog, R1). Under Auto or such a tile: the law's ask-back (a first-turn
+   * self-test with no task: one free question back, build 447) and check-in
+   * (owner order 2026-11-04), neither on a reference or quality request. */
+  _answerZeroModel(taskID, task, catalog) {
+    const zeroModelShape = task.mode === 'auto' && task.objective.trim() === task.request.trim() &&
+        task.host_context.explicit_routes == null && task.material_refs.length === 0 &&
+        withoutConversation(task, {bareEnvelopeIsFirstTurn: true});
+    const autoPreference = task.host_context.provider_preference === 'auto' &&
+        (task.provider_preference == null || task.provider_preference === 'auto');
+    const tiled = zeroModelShape && !autoPreference && lawTileKeepsZeroModel(task, catalog);
+    if (tiled) {
+      const checkin = exactLocalGreeting(task.request);
+      if (checkin !== null) { this._completeLocalExact(taskID, 'local_checkin', checkin); return true; }
+      const answer = zeroModelArithmetic(task.request);
+      if (answer !== null) { this._completeLocalExact(taskID, 'deterministic_arithmetic', answer); return true; }
+    }
+    if (zeroModelShape && (autoPreference || tiled)) {
+      const askBack = lawAskBack(task, catalog);
+      if (askBack !== null) { this._completeLocalExact(taskID, 'local_ask_back', askBack.output, askBack.receipt); return true; }
+      // Owner order 2026-11-04: a liveness check the local reading named
+      // (F15) is answered by the local check-in, as the ask-back is.
+      const checkIn = lawCheckIn(task, catalog);
+      if (checkIn !== null) { this._completeLocalExact(taskID, 'local_check_in', checkIn.output, checkIn.receipt); return true; }
+    }
+    return false;
+  }
   _holdExplicitRoutes(taskID, reason) {
     return this._update(taskID, 'explicit_routes_held', snapshot => {
       if (TERMINAL.has(snapshot.state)) return;
@@ -9844,7 +9973,17 @@ class RCCRuntime {
     try {
       const built = await this.catalog(immutable(task));
       const refusal = hostCatalogRefusal(built);
-      if (refusal) { this._refuseCatalog(taskID, refusal, task.mode === 'explicit_routing_test'); return; }
+      if (refusal) {
+        // Lead decision S6-L47 (release 6b fix round 3): a pins refusal is
+        // applied after Core's own zero-model decision, on the law facts the
+        // refusal carries: what Core answers without a model while the pins
+        // verify, it answers now; anything else is refused with the pin
+        // sentence (a follow-up turn, a quality or reference request, a
+        // request that names a model: the host then states no facts).
+        const facts = hostRefusalZeroModel(built);
+        if (facts !== null && this._answerZeroModel(taskID, task, facts)) return;
+        this._refuseCatalog(taskID, refusal, task.mode === 'explicit_routing_test'); return;
+      }
       catalog = validateCatalog(built, task);
     } catch (error) {
       const reason = error instanceof RCCRuntimeError ? error.code : 'catalog_failed';
@@ -9874,27 +10013,13 @@ class RCCRuntime {
     // or sum (above: it reaches here with no intent resolution), so it is
     // answered exactly as an Auto one is before the catalog (R1); under the
     // rollback's pin it is held here, before any model call.
-    const zeroModelShape = task.mode === 'auto' && task.objective.trim() === task.request.trim() &&
-        task.host_context.explicit_routes == null && task.material_refs.length === 0 &&
-        withoutConversation(task, {bareEnvelopeIsFirstTurn: true});
-    const autoPreference = task.host_context.provider_preference === 'auto' &&
-        (task.provider_preference == null || task.provider_preference === 'auto');
-    const tiled = zeroModelShape && !autoPreference && lawTileKeepsZeroModel(task, catalog);
-    if (tiled) {
-      const checkin = exactLocalGreeting(task.request);
-      if (checkin !== null) { this._completeLocalExact(taskID, 'local_checkin', checkin); return; }
-      const answer = zeroModelArithmetic(task.request);
-      if (answer !== null) { this._completeLocalExact(taskID, 'deterministic_arithmetic', answer); return; }
-    }
+    // S6-L47: one decision (_answerZeroModel), also taken on a pins refusal's
+    // law facts above. A tiled exact greeting or sum under
+    // forbid_model_generation that the law does not keep local is held here,
+    // before any model call (the law's ask-back and check-in are never such a
+    // request's: they need the Auto preference or a kept tile).
+    if (this._answerZeroModel(taskID, task, catalog)) return;
     if (tiledZeroModel && !this._allowModelGeneration(taskID)) return;
-    if (zeroModelShape && (autoPreference || tiled)) {
-      const askBack = lawAskBack(task, catalog);
-      if (askBack !== null) { this._completeLocalExact(taskID, 'local_ask_back', askBack.output, askBack.receipt); return; }
-      // Owner order 2026-11-04: a liveness check the local reading named
-      // (F15) is answered by the local check-in, as the ask-back is.
-      const checkIn = lawCheckIn(task, catalog);
-      if (checkIn !== null) { this._completeLocalExact(taskID, 'local_check_in', checkIn.output, checkIn.receipt); return; }
-    }
     // Owner order 2026-11-05 (the objective function: quality, then quota,
     // then latency): the host bound this catalog without its provider probes
     // because the first reading named a zero-model family (Swift
@@ -9923,12 +10048,19 @@ class RCCRuntime {
     let admitted = task;
     if (task.mode === 'explicit_routing_test') {
       const now = boundAt;
-      const runnable = route => catalog.candidates.some(candidate => candidate.surface === route.surface &&
-          (route.surface !== 'local' || localWorkerRow(candidate)) &&
-          dispatchable(candidate, task, now));
+      const original = task.host_context.explicit_routes;
+      // Lead decision S6-L42: each route's own words (aligned with the
+      // original list). A route naming an exact model runs only on that
+      // model's rows; one the host states unavailable never runs. Either
+      // leaves through this unavailable path, with a reason naming the model.
+      const intentOf = route => Array.isArray(catalog.explicit_route_intents) ?
+        catalog.explicit_route_intents[original.indexOf(route)] ?? null : null;
+      const runnable = route => explicitRouteRunnable(route, intentOf(route), task, catalog, now);
       // Name the host's recorded exclusion reasons for that provider, so a
       // capacity, sign-in or quota exclusion is visible.
       const reasons = route => {
+        const exact = explicitRouteExactReasons(intentOf(route));
+        if (exact !== null) return exact;
         const provider = route.surface === 'codex' ? 'codex' :
           ['claude', 'claude-chat'].includes(route.surface) ? 'claude' : null;
         // The local surface has no exclusion record: its row is present and
@@ -9950,7 +10082,6 @@ class RCCRuntime {
         return;
       }
       if (unavailable.length > 0) {
-        const original = task.host_context.explicit_routes;
         state = this._update(taskID, 'explicit_routes_skipped', snapshot => {
           snapshot.skipped_routes = unavailable.map(route => ({index: original.indexOf(route),
             surface: route.surface, instruction: route.instruction, reason: reasons(route).join('+') || 'unavailable'}));

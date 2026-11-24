@@ -310,14 +310,50 @@ public enum ClaudeCLI {
     /// refused a row, for stderr: the row's binary (or none: a base-lookup
     /// row) and the current verified primary and secondaries (or none), and
     /// the pins' reason while Claude is not run.
-    public static func dispatchRefusalReason(rowBinary: Binary?, current: Resolution) -> String {
-        let row = rowBinary.map { "\($0.version) (\($0.primary ? "primary" : "secondary"))" } ?? "none (a base-lookup row)"
+    /// Lead decision S6-L48 (fix round 3): also the reason of the guard at
+    /// the top of the Claude dispatch branch, which refuses before any row is
+    /// read while no executable may run (`rowRead` false: "not read yet"):
+    /// the pins' reason, or, without a pins file, that no Claude CLI exists.
+    public static func dispatchRefusalReason(rowBinary: Binary?, current: Resolution, rowRead: Bool = true) -> String {
+        let row = !rowRead ? "not read yet" :
+            rowBinary.map { "\($0.version) (\($0.primary ? "primary" : "secondary"))" } ?? "none (a base-lookup row)"
         let primary = current.primary?.version ?? "none"
         let secondaries = current.secondaries.isEmpty ? "none" : current.secondaries.map(\.version).joined(separator: ", ")
-        var text = "dispatch refused: the row's binary \(row) is not in the current verification (verified primary \(primary), " +
-            "secondaries \(secondaries))"
+        var text = rowRead
+            ? "dispatch refused: the row's binary \(row) is not in the current verification (verified primary \(primary), " +
+                "secondaries \(secondaries))"
+            : "dispatch refused: no Claude CLI may run (the row's binary \(row); verified primary \(primary), secondaries \(secondaries))"
         if current.unavailable { text += "; " + unavailableReason(current) }
+        else if !rowRead, current.primary == nil { text += "; claude executable missing (no pins file: the base lookup found none)" }
         return text
+    }
+    /// Lead decision S6-L59 (release 6b fix round 3b; P3-2): why the
+    /// inventory guard of the Claude dispatch branch refused, for stderr: the
+    /// dispatched model has no row in this run's current inventory (a model
+    /// only a secondary binary lists, when that binary is not in this run's
+    /// verification, has none). It names the dispatched model, the verified
+    /// primary and secondaries, and the pins' own diagnostics.
+    public static func inventoryRefusalReason(model: String, effort: String, current: Resolution) -> String {
+        let primary = current.primary?.version ?? "none"
+        let secondaries = current.secondaries.isEmpty ? "none" : current.secondaries.map(\.version).joined(separator: ", ")
+        var text = "dispatch refused: the dispatched model \(model)@\(effort) has no row in the current inventory " +
+            "(verified primary \(primary), secondaries \(secondaries))"
+        if !current.diagnostics.isEmpty { text += "; pins: " + current.diagnostics.prefix(4).joined(separator: "; ") }
+        return text
+    }
+    /// Lead decision S6-L48 (fix round 3; PR2-V1): why the cross-binary resume
+    /// guard refused a dispatch, for stderr: the binary that made the session
+    /// (or none on record), the dispatched row's binary, and the current
+    /// verified pins. (The row was listed by a binary other than the one the
+    /// resume decision saw; a session is never resumed across binaries, B4.)
+    public static func resumeRefusalReason(sessionBinary: Binary?, rowBinary: Binary?, current: Resolution) -> String {
+        func name(_ binary: Binary?) -> String {
+            binary.map { $0.lookup == true ? "\($0.version) (base lookup)" : "\($0.version) (\($0.primary ? "primary" : "secondary"))" } ?? "none"
+        }
+        let secondaries = current.secondaries.isEmpty ? "none" : current.secondaries.map(\.version).joined(separator: ", ")
+        return "dispatch refused: the session was made by binary \(name(sessionBinary)) and the dispatched row is binary " +
+            "\(name(rowBinary)); a session is never resumed across binaries (verified primary \(current.primary?.version ?? "none"), " +
+            "secondaries \(secondaries))"
     }
     /// What one inventory ran, for `status.json` and `os1 doctor` (S6-L14:
     /// the binary that actually ran, beside the measured pins): each binary's
@@ -360,6 +396,15 @@ public enum ClaudeCLI {
     public static let verificationStillRunning = Resolution(primary: nil, secondaries: [],
         diagnostics: ["claude pins: verification still running; retried next build (Claude is not run by this request; never the base lookup)"],
         pinsConfigured: true)
+    /// Lead decision S6-L51 (release 6b fix round 3): the note of a pin whose
+    /// own `codesign` or `--version` run was aborted (stopped by OS-1, killed
+    /// from outside, or never started): skipped for this caller, nothing
+    /// recorded, measured again by the next caller. Never a failed-pin reason.
+    public static let pinPendingNote = "verification still running; measured again by the next caller"
+    /// S6-L51: a resolution diagnostic of such a pin ("claude pin <version>: <note>").
+    public static func pendingPinDiagnostic(_ line: String) -> Bool {
+        line.hasPrefix("claude pin ") && line.hasSuffix(": " + pinPendingNote)
+    }
     /// The repair to show for a resolution: `pinRepair` while a pins file
     /// exists whose primary is not verified (not while a verification has
     /// no result yet: nothing failed); else nil.
@@ -368,7 +413,9 @@ public enum ClaudeCLI {
     /// the same repair, and Claude still runs on the primary.
     public static func repair(_ resolution: Resolution) -> String? {
         if resolution.unavailable { return resolution.verificationPending ? nil : pinRepair }
-        return resolution.primary != nil && resolution.diagnostics.contains(where: { $0.hasPrefix("claude pin ") }) ? pinRepair : nil
+        // S6-L51: a secondary whose run was only aborted has no repair (nothing failed).
+        return resolution.primary != nil && resolution.diagnostics.contains(where: {
+            $0.hasPrefix("claude pin ") && !pendingPinDiagnostic($0) }) ? pinRepair : nil
     }
     /// S6-L23: why Claude is not run, in one sentence (stderr, refusals,
     /// thrown errors): the pending wording while the verification has no
@@ -975,6 +1022,15 @@ public final class ClaudeInventoryCache: @unchecked Sendable {
 /// (lock, then check that the locked file is still the one at the path).
 /// A writer that keeps meeting a replaced file retries until `waitLimit`
 /// (a fixed number of attempts starved under constant contention).
+/// Lead decision S6-L43 (release 6b fix round 3): the whole lock wait is
+/// bounded by `waitLimit`. The file lock is taken without blocking (flock
+/// with LOCK_NB) and tried again after a short pause; a holder that keeps it
+/// (a stopped or stuck process) never blocks a writer for longer. The wait
+/// for this process's own lock counts against the same limit, so writers
+/// queued in one process do not add their waits up. When the limit passes
+/// (the lock still held, or the file still being replaced) that one update is
+/// skipped with a diagnostic and `update` returns false; the next inventory
+/// writes the file again.
 public final class ClaudeStatusFile: @unchecked Sendable {
     public static let shared = ClaudeStatusFile()
     /// The largest file read back (the 6a build reads at most 64 KiB; this
@@ -982,27 +1038,61 @@ public final class ClaudeStatusFile: @unchecked Sendable {
     public static let readLimit = 262_144
     private let lock = NSLock()
     public let waitLimit: TimeInterval
-    public init(waitLimit: TimeInterval = 10) { self.waitLimit = waitLimit }
+    /// S6-L43: the pause between two tries of a held file lock.
+    public let retryPause: TimeInterval
+    private let diagnostic: @Sendable (String) -> Void
+    /// S6-L43: where a skipped update is reported (stderr, the catalog's
+    /// private receipt, like every other `claude-cli:` diagnostic).
+    public static let standardErrorDiagnostic: @Sendable (String) -> Void = { line in
+        FileHandle.standardError.write(Data(("os1 claude-cli: " + line + "\n").utf8))
+    }
+    public init(waitLimit: TimeInterval = 10, retryPause: TimeInterval = 0.02,
+                diagnostic: @escaping @Sendable (String) -> Void = ClaudeStatusFile.standardErrorDiagnostic) {
+        self.waitLimit = waitLimit; self.retryPause = retryPause; self.diagnostic = diagnostic
+    }
+    /// S6-L43: the diagnostic of an update skipped at the wait limit.
+    public static func skippedDiagnostic(_ why: String, waitLimit: TimeInterval) -> String {
+        "status.json update skipped: " + why + " for " + String(format: "%g", waitLimit) +
+            " s (nothing was written; the next inventory writes it again)"
+    }
 
     /// Reads the stored object (empty when missing or unreadable), applies
     /// `transform` and writes its result (nil: nothing is written), all under
     /// the process lock and the file lock. False when the file could not be
-    /// opened, locked or written.
+    /// opened, locked or written, or (S6-L43) when the lock wait reached
+    /// `waitLimit`: that update is skipped with a diagnostic.
     @discardableResult
     public func update(_ url: URL, _ transform: ([String: Any]) -> [String: Any]?) -> Bool {
-        lock.lock(); defer { lock.unlock() }
+        let deadline = Date().addingTimeInterval(waitLimit)
+        // S6-L43: the wait for this process's own writers is part of the bound.
+        guard lock.lock(before: deadline) else {
+            diagnostic(Self.skippedDiagnostic("this process's other writers held the lock", waitLimit: waitLimit))
+            return false
+        }
+        defer { lock.unlock() }
         let directory = url.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let deadline = Date().addingTimeInterval(waitLimit)
+        var why = "another writer held the file lock"
         while Date() < deadline {
             let fd = open(url.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard fd >= 0 else { return false }
-            guard flock(fd, LOCK_EX) == 0 else { close(fd); return false }
+            // S6-L43: never a blocking flock. A held lock is tried again after a
+            // short pause, on a fresh descriptor (the file may have been replaced).
+            guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+                let held = errno == EWOULDBLOCK || errno == EINTR
+                close(fd)
+                guard held else { return false }
+                why = "another writer held the file lock"
+                Thread.sleep(forTimeInterval: max(0, min(retryPause, deadline.timeIntervalSinceNow)))
+                continue
+            }
             var locked = stat(), named = stat()
             guard fstat(fd, &locked) == 0, lstat(url.path, &named) == 0,
                   locked.st_dev == named.st_dev, locked.st_ino == named.st_ino else {
                 // Another writer replaced the file while this one waited: lock the current file.
-                flock(fd, LOCK_UN); close(fd); continue
+                flock(fd, LOCK_UN); close(fd)
+                why = "the file kept being replaced"
+                continue
             }
             defer { flock(fd, LOCK_UN); close(fd) }
             let stored = Self.read(fd).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
@@ -1015,6 +1105,8 @@ public final class ClaudeStatusFile: @unchecked Sendable {
             guard rename(temporary.path, url.path) == 0 else { try? FileManager.default.removeItem(at: temporary); return false }
             return true
         }
+        // S6-L43: the wait limit passed. Skip this one update, visibly.
+        diagnostic(Self.skippedDiagnostic(why, waitLimit: waitLimit))
         return false
     }
     /// The stored object, read without locking (doctor, the 6a reader's way).

@@ -45,47 +45,19 @@ private enum ProviderChoice: String, CaseIterable, Codable, Identifiable, Sendab
     }
 }
 
+/// The provider a request directs its work to, or nil. Lead decision S6-L62
+/// (release 6b fix round 3b): the one shared recogniser (`ProviderRequest`,
+/// OS1Context), which the catalog builder reads for a correction too. It
+/// keeps every positive form this function accepted (voice dictation spellings
+/// such as 코덱세/코덱센트 included; merely discussing a provider keeps the
+/// private RCC auto route in control), never chooses a negated or excluded
+/// provider ("클로드 말고 해줘", "don't use claude"), and reads more positive
+/// forms ("클로드 써줘", "클로드에서 해줘", "switch to claude").
 private func explicitlyRequestedProvider(in request: String) -> ProviderChoice? {
-    let value = request
-        .lowercased()
-        .replacingOccurrences(of: "[\\p{P}\\p{S}]+", with: " ", options: .regularExpression)
-        .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-
-    // Voice dictation frequently turns 코덱스 into 코덱세/코덱센트/코덱선트.
-    // This recognizes only directed backend requests; merely discussing a
-    // provider keeps the private RCC auto route in control.
-    // Names come from the one shared spelling table (`ProviderNameAliases`),
-    // the same one the fan-out parser uses. This detector changes which
-    // account pays, so it uses the table's stricter directed spellings: no
-    // "클라우드" ("cloud"), and "클로즈" ("close") and the bare dictated "코덱"
-    // ("codec") only before a dative particle.
-    let codexName = "(?:" + ProviderNameAliases.codexDirected + ")"
-    let claudeName = "(?:" + ProviderNameAliases.claudeDirected + ")"
-    let codexPatterns = [
-        codexName + #"\s*(?:(?:한테|에게|로|으로)(?:\s|\S){0,24}(?:시켜|시키|맡겨|보내|돌려|실행|해|하게|말|부탁)|(?:가|이)?\s*(?:뭐\s*)?(?:시켜|시키|맡겨|보내|돌려|실행|해|하게|말|부탁))"#,
-        #"(?:시켜|시키|맡겨|보내|돌려|실행|부탁)(?:\s|\S){0,18}"# + codexName,
-        #"(?:use|ask|route|send|run|delegate)(?:\s+\w+){0,3}\s+codex\b"#,
-        #"\bcodex\b(?:\s+\w+){0,3}\s+(?:do|run|handle|execute)\b"#,
-    ]
-    let claudePatterns = [
-        claudeName + #"\s*(?:코드)?\s*(?:(?:한테|에게|로|으로)(?:\s|\S){0,24}(?:시켜|시키|맡겨|보내|돌려|실행|해|하게|말|부탁)|(?:가|이)?\s*(?:뭐\s*)?(?:시켜|시키|맡겨|보내|돌려|실행|해|하게|말|부탁))"#,
-        #"(?:시켜|시키|맡겨|보내|돌려|실행|부탁)(?:\s|\S){0,18}"# + claudeName + #"(?:\s*코드)?"#,
-        #"(?:use|ask|route|send|run|delegate)(?:\s+\w+){0,3}\s+claude(?:\s+code)?\b"#,
-        #"\bclaude(?:\s+code)?\b(?:\s+\w+){0,3}\s+(?:do|run|handle|execute)\b"#,
-    ]
-    func lastMatch(in patterns: [String]) -> String.Index? {
-        patterns.compactMap { pattern in
-            value.range(of: pattern, options: .regularExpression)?.lowerBound
-        }.max()
-    }
-    let codex = lastMatch(in: codexPatterns)
-    let claude = lastMatch(in: claudePatterns)
-    switch (codex, claude) {
-    case (.some(let codexIndex), .some(let claudeIndex)):
-        return codexIndex > claudeIndex ? .codex : .claude
-    case (.some, .none): return .codex
-    case (.none, .some): return .claude
-    case (.none, .none): return nil
+    switch ProviderRequest.read(request).provider {
+    case "codex": return .codex
+    case "claude": return .claude
+    default: return nil
     }
 }
 
@@ -617,9 +589,24 @@ private func providerIntentSelfTest() throws {
         "Codex and Claude are both backends",
         "이 버그를 고치고 테스트해",
     ]
-    let failures = codexRequests.filter { explicitlyRequestedProvider(in: $0) != .codex }
-        + claudeRequests.filter { explicitlyRequestedProvider(in: $0) != .claude }
-        + autoRequests.filter { explicitlyRequestedProvider(in: $0) != nil }
+    // Lead decision S6-L62 (release 6b fix round 3b): the one shared recogniser (`ProviderRequest`). A negated or
+    // excluded provider is never chosen (the first three chose Claude before), and the positive forms neither this
+    // function nor the v2 parser read are read ("P(을/를) 써(줘)", "P에서 해(줘)", "switch to P", "P instead").
+    let excludedProviderRequests = [
+        "그게 아니라 클로드 말고 해줘", "Actually, don't use claude.", "Actually, use anything but claude.",
+        "그게 아니라 클로드는 쓰지 마", "그게 아니라 코덱스 말고 해줘", "Actually, don't use codex.", "클로드한테 시키지 마",
+    ]
+    let addedCodexRequests = [
+        "그게 아니라 코덱스를 써줘", "그게 아니라 코덱스 써", "그게 아니라 코덱스에서 돌려줘", "Actually, switch to codex.",
+        "Actually, codex instead.", "그게 아니라 클로드 말고 코덱스로 해줘",
+    ]
+    let addedClaudeRequests = [
+        "그게 아니라 클로드를 써줘", "그게 아니라 클로드 코드 써", "그게 아니라 클로드에서 해줘", "그게 아니라 클로드 쓰자",
+        "Actually, switch to claude.", "Actually, claude instead.", "Actually, claude, not codex.", "그게 아니라 코덱스 말고 클로드로 해줘",
+    ]
+    let failures = (codexRequests + addedCodexRequests).filter { explicitlyRequestedProvider(in: $0) != .codex }
+        + (claudeRequests + addedClaudeRequests).filter { explicitlyRequestedProvider(in: $0) != .claude }
+        + (autoRequests + excludedProviderRequests).filter { explicitlyRequestedProvider(in: $0) != nil }
         + (explicitlyRequestedProvider(in: "코덱스한테 시키지 말고 클로드한테 시켜") == .claude
             ? [] : ["last directed provider"])
     guard failures.isEmpty else {
@@ -25887,6 +25874,25 @@ private func routeLanesSelfTest() throws {
     try check(rccCoreBoundaryHeadline(quotaHeld).map { $0.contains("Codex") && !$0.contains("no_routable_candidate") } == true &&
         rccCoreBoundaryHeadline(otherHeld).map { $0.contains("no_routable_candidate:signed_out") } == true,
         "a quota_zero hold names the used-up usage; another hold keeps Core's code")
+    // Release 6b fix round 3, lead decision S6-L54 (PR2-5): the pins hold, with quota_zero beside it: the pin
+    // failure and its repair, Codex's own reason stated as it is, never "usage used up" (the quota_zero branch
+    // below it must not win). S6-L52: a hold while the verification has no result yet says that the pinned CLI
+    // is still being verified and is checked again on the next build; it names no repair.
+    var pinsHeld = held; pinsHeld.error = "no_routable_candidate:claude_pins_unverified,quota_zero"
+    var verifyingHeld = held; verifyingHeld.error = "no_routable_candidate:claude_pins_verifying,quota_zero"
+    let pinsHeadline = rccCoreBoundaryHeadline(pinsHeld) ?? "", verifyingHeadline = rccCoreBoundaryHeadline(verifyingHeld) ?? ""
+    let usedUp = os1Tr("사용량이 소진됨", "usage is used up")
+    try check(rccCoreBoundaryHeadline(quotaHeld)?.contains(usedUp) == true && pinsHeadline == ClaudeCLI.pinsHoldText(pinsHeld.error) &&
+        (pinsHeadline.contains(ClaudeCLI.pinRepairShort) || pinsHeadline.contains(ClaudeCLI.pinRepairShortKorean)) &&
+        pinsHeadline.contains("quota_zero") && !pinsHeadline.contains(usedUp) && !pinsHeadline.contains("no_routable_candidate"),
+        "S6-L54: a pins hold with quota_zero beside it names the pin repair and Codex's own reason, never 'usage used up': \(pinsHeadline)")
+    try check(verifyingHeadline == ClaudeCLI.pinsHoldText(verifyingHeld.error) && verifyingHeadline != pinsHeadline &&
+        !verifyingHeadline.contains(ClaudeCLI.pinRepairShort) && !verifyingHeadline.contains(ClaudeCLI.pinRepairShortKorean) &&
+        !verifyingHeadline.contains(os1Tr("복구", "repair")) && verifyingHeadline.contains("quota_zero") &&
+        !verifyingHeadline.contains(usedUp) && !verifyingHeadline.contains("no_routable_candidate") &&
+        verifyingHeadline.contains(os1Tr("아직 검증하는 중", "still being verified")) &&
+        verifyingHeadline.contains(os1Tr("다음 빌드에서 다시 확인", "checked again on the next build")),
+        "S6-L52: a hold while the pins are still being verified says so, names no repair and keeps Codex's own reason: \(verifyingHeadline)")
 
     // Live: the run's mark and disclosure fold into the lanes' first line.
     let run = LiveRunPresentation(activity: activity, started: liveBase, now: now)

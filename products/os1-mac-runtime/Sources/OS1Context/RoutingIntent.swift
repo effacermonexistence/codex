@@ -303,6 +303,176 @@ extension RoutingIntent {
         return (reading.intent, reading.reason)
     }
 
+    /// What `readV2` returns: v2's reading and, for the legacy surfaces that
+    /// account for it (S6-L27, S6-L45, S6-L61..S6-L63), what the text says
+    /// about model ids and family words.
+    private struct V2Reading {
+        var intent = RCCRuntimeContract.RoutingIntentV2()
+        var reason: UnresolvedReason?
+        var namedExactID = false
+        var words = ModelWords()
+        /// S6-L61: every id-shaped token outside closed quotes and code.
+        var idTokens: [IDToken] = []
+        /// S6-L61: the text after v2's closed-quote and code stripping (lowercased).
+        var stripped = ""
+        /// S6-L61: `stripped` without its id-shaped strings (a family word inside one is no family word).
+        var familyText = ""
+        /// S6-L63: family words, outside every id-shaped token, that the text negates.
+        var negatedFamilies = Set<String>()
+        /// S6-L63: the text negates a version-qualified name of a model this host does not have.
+        var negatedVersionName = false
+    }
+    /// S6-L61: one id-shaped token and how the text speaks of it.
+    struct IDToken: Equatable {
+        var id: String
+        /// Negated or excluded in its own clause.
+        var excluded: Bool
+        /// The target of a positive owner setting v2 applied.
+        var bound: Bool
+    }
+
+    /// Lead decision S6-L61 (release 6b fix round 3b; C3-1, C3-4, C3-5): how
+    /// one correction segment or one route text accounts for its id-shaped
+    /// tokens. Such a text decides alone.
+    public enum IDReading: Equatable, Sendable {
+        /// The text has no id-shaped token.
+        case none
+        /// v2's reading binds this id positively, and every other id-shaped
+        /// token in the text is negated or excluded.
+        case bound(String)
+        /// Anything else (only negated or excluded ids, a condition, two ids,
+        /// an unregistered id, an id in no directive shape): refused, with the
+        /// sentence that names the id and says how to say it.
+        case refused(String)
+    }
+    /// S6-L61..S6-L63: v2's reading of one correction segment or route text
+    /// with its account of the model words.
+    /// - `ids`: the id-shaped tokens. They are the gpt-… and claude-… tokens
+    ///   and a family word with a version that names a registered model
+    ///   ("opus 4.8"), outside closed quotes and code, whatever follows them
+    ///   (a particle, "모델", an English predicate), and a quoted id that a
+    ///   negation directly governs (`"X"는 쓰지 마`).
+    /// - `stripped`: the text after v2's closed-quote and code stripping (a
+    ///   quoted id is data); `familyText`: that text without its id-shaped
+    ///   strings, which is what a correction's legacy family parse reads (a
+    ///   family word that is part of an id, also of one inside a path or a
+    ///   file name, is no family word).
+    /// - `negatedFamilies`: family words, outside every id-shaped token, that
+    ///   the text negates; `negatedVersionName`: it negates a version-qualified
+    ///   name of a model this host does not have ("opus 9.9는 쓰지 마").
+    public struct AccountedReading: Equatable, Sendable {
+        public var ids: IDReading
+        public var intent: RCCRuntimeContract.RoutingIntentV2
+        public var reason: UnresolvedReason?
+        public var namedExactID: Bool
+        public var words: ModelWords
+        public var stripped: String
+        public var familyText: String
+        public var negatedFamilies: Set<String>
+        public var negatedVersionName: Bool
+    }
+    /// `korean`: the sentence's language (a route's sentence is in its
+    /// catalog's language); nil: the text's own (Korean when it has Hangul).
+    public static func parseV2Accounted(_ text: String, knownModelIDs: Set<String>, korean override: Bool? = nil) -> AccountedReading {
+        let reading = readV2(text, knownModelIDs: knownModelIDs)
+        let korean = override ?? hasHangul(text)
+        return AccountedReading(ids: idReading(reading, knownModelIDs: knownModelIDs, korean: korean), intent: reading.intent,
+                                reason: reading.reason, namedExactID: reading.namedExactID, words: reading.words,
+                                stripped: reading.stripped, familyText: reading.familyText, negatedFamilies: reading.negatedFamilies,
+                                negatedVersionName: reading.negatedVersionName)
+    }
+    /// Lead decision S6-L63 (release 6b fix round 3b; grid list 5e): a
+    /// correction that asks for a superlative model ("제일 좋은 모델로 해줘",
+    /// "가장 좋은 모델로", "use the best model", "the strongest model") names
+    /// no exact model: it is refused as v2 refuses its own superlative.
+    /// Read on the stripped text; a question about such a model is none
+    /// ("가장 좋은 모델이 뭐야?").
+    public static func namesSuperlativeModel(_ stripped: String) -> Bool {
+        let value = stripped.precomposedStringWithCanonicalMapping.lowercased()
+        func matches(_ pattern: String) -> Bool { value.range(of: pattern, options: .regularExpression) != nil }
+        let english = #"(?:strongest|best|top|flagship|smartest|most\s+(?:capable|powerful|intelligent|advanced))\s+(?:available\s+)?model(?![a-z])"#
+        return matches(#"(?:제일|젤|가장|최고(?:로|의)?|최상(?:의|급)?)\s*(?:[가-힣]+\s+){0,2}모델\s*(?:으로|로|을|를|한테|에게)?\s*(?:$|[,.!?]|해|하|써|쓰|사용|돌려|실행|바꿔|부탁|가자)"#) ||
+            matches(#"(?<![a-z])(?:use|using|run|execute|try|pick|choose|select|want|with|on|to)\s+(?:the\s+)?"# + english) ||
+            matches(#"^\s*(?:(?:actually|instead|correction|no)[\s,:]+)?(?:the\s+)?"# + english + #"\s*(?:$|[,.!?]|please)"#)
+    }
+    /// S6-L63: a correction that asks for a change of model and names no
+    /// target ("다른 모델로 해줘", "다른 걸로 해줘", "모델 바꿔줘", "another
+    /// model", "a different model", "use something else", "a cheaper model").
+    /// After a task that named a model it is refused with a sentence asking
+    /// which model (`whichModelMessage`). Read on the stripped text.
+    public static func changesModelWithoutTarget(_ stripped: String) -> Bool {
+        let value = stripped.precomposedStringWithCanonicalMapping.lowercased()
+        func matches(_ pattern: String) -> Bool { value.range(of: pattern, options: .regularExpression) != nil }
+        return matches(#"다른\s*(?:모델|걸|거|것)\s*(?:으로|로|을|를)?\s*(?:$|[,.!?]|해|하|써|쓰|사용|돌려|실행|바꿔|부탁|가자)"#) ||
+            matches(#"모델\s*(?:을|를|은|도|좀)?\s*(?:좀\s*)?(?:바꿔|바꾸|교체|변경)"#) ||
+            matches(#"(?<![a-z])(?:another|a\s+different|some\s+other|the\s+other|a\s+(?:better|cheaper|faster|smaller|bigger|stronger|weaker|lighter|smarter))\s+(?:model|one)(?![a-z])"#) ||
+            matches(#"(?<![a-z])(?:use|try|pick|choose|switch\s+to|run\s+(?:it|this|that)\s+(?:on|with)|with|on)\s+(?:something|anything)\s+(?:else|cheaper|better|faster|smaller|stronger)(?![a-z])"#) ||
+            matches(#"^\s*(?:(?:actually|instead|correction|no)[\s,:]+)?(?:something|anything)\s+else\s*(?:$|[,.!?]|please)"#) ||
+            matches(#"(?<![a-z])(?:change|switch|swap)\s+(?:the\s+)?models?(?![a-z])"#)
+    }
+    /// S6-L63: the sentence for a change of model that names no target.
+    public static func whichModelMessage(korean: Bool) -> String {
+        korean ? "다른 모델로 바꾸라는 말로 읽었는데 어떤 모델인지는 적혀 있지 않아. 쓸 모델을 \"모델 이름으로 해줘\"처럼 말해 줘."
+            : "This reads as a change to another model, but it names none. Please name the model to use, for example \"use <model id>\"."
+    }
+    static func hasHangul(_ text: String) -> Bool {
+        text.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) || (0x3131...0x318E).contains($0.value) }
+    }
+    /// S6-L61: the decision on a reading's id-shaped tokens.
+    private static func idReading(_ reading: V2Reading, knownModelIDs: Set<String>, korean: Bool) -> IDReading {
+        let tokens = reading.idTokens
+        guard !tokens.isEmpty else { return .none }
+        func distinct(_ ids: [String]) -> [String] { ids.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } } }
+        let known = Set(knownModelIDs.map { $0.lowercased() })
+        // v2 binds one id positively, and every other id-shaped token is negated or excluded.
+        if reading.intent.valid, reading.intent.state == "resolved", let model = reading.intent.exactModel {
+            let bound = model.lowercased()
+            if tokens.contains(where: { $0.id == bound && $0.bound }),
+               tokens.allSatisfy({ $0.id == bound ? !$0.excluded : $0.excluded }) { return .bound(model) }
+        }
+        let wanted = distinct(tokens.filter { !$0.excluded }.map(\.id))
+        let excluded = distinct(tokens.filter(\.excluded).map(\.id))
+        func say(_ id: String) -> String {
+            korean ? " \(id)로 실행하려면 \"\(id)로 해줘\"라고만 말해 줘." : " To run on \(id), say only \"use \(id)\"."
+        }
+        // An id this host does not have: v2's own sentence names it and the registered ids of its family.
+        if case .unregisteredModel? = reading.reason {
+            return .refused(message(for: reading.reason, knownModelIDs: knownModelIDs, korean: korean))
+        }
+        if let unregistered = wanted.first(where: { !known.contains($0) }) {
+            return .refused(message(for: .unregisteredModel(id: unregistered, family: familyOf(id: unregistered)),
+                                    knownModelIDs: knownModelIDs, korean: korean) +
+                            (korean ? " 모델 이름이 아니라 글자일 뿐이라면 따옴표로 감싸 줘." : " If it is only text and not a model name, put it in quotes."))
+        }
+        // Only negated or excluded ids: nothing names the model to use.
+        if wanted.isEmpty {
+            let names = excluded.joined(separator: ", ")
+            return .refused((korean ? "\(names)은(는) 빼라는 말로 읽었어. " : "\(names) was read as excluded. ") +
+                            message(for: .negatedOrConditional, knownModelIDs: knownModelIDs, korean: korean))
+        }
+        // Two ids: none is chosen.
+        if wanted.count > 1 {
+            let names = wanted.joined(separator: korean ? ", " : ", ")
+            return .refused(korean
+                ? "\(names)이(가) 함께 적혀 있어서 하나를 고를 수 없어. 하나만 \"\(wanted[0])로 해줘\"처럼 말해 줘."
+                : "\(names) are named together, so none was chosen. Please name one, for example \"use \(wanted[0])\".")
+        }
+        // One id that v2 refuses for its own reason (an exclusion or a condition beside it, a conflict with
+        // another setting, an unclosed quote, ...): v2's sentence, then how to say the id.
+        if reading.reason != nil || reading.intent.state != "resolved" {
+            return .refused(message(for: reading.reason, knownModelIDs: knownModelIDs, korean: korean) + say(wanted[0]))
+        }
+        // The id is both wanted and excluded in the same text.
+        if excluded.contains(wanted[0]) {
+            return .refused(message(for: .negatedOrConditional, knownModelIDs: knownModelIDs, korean: korean) + say(wanted[0]))
+        }
+        // One id in no directive shape: it is not certain that it is the model to run.
+        let id = wanted[0]
+        return .refused(korean
+            ? "\(id)을(를) 쓰라는 말인지 확실하지 않아. 그 모델로 실행하려면 \"\(id)로 해줘\"라고 말해 줘. 모델 이름이 글자일 뿐이라면 따옴표로 감싸 줘."
+            : "It is not certain that \(id) is the model to run. To run on it, say \"use \(id)\". If the name is only text, put it in quotes.")
+    }
+
     /// Lead decision S6-L27 (release 6b fix round 2): v2's reading plus
     /// whether its exact-id resolution engaged: an owner control span (a
     /// target, a tuple or a `model:` assignment) names an exact model id,
@@ -313,16 +483,90 @@ extension RoutingIntent {
     /// `parseV2` and `parseV2Explained` are unchanged.
     public static func parseV2ExactIDs(_ text: String, knownModelIDs: Set<String>)
         -> (intent: RCCRuntimeContract.RoutingIntentV2, reason: UnresolvedReason?, namedExactID: Bool) {
-        readV2(text, knownModelIDs: knownModelIDs)
+        let reading = readV2(text, knownModelIDs: knownModelIDs)
+        return (reading.intent, reading.reason, reading.namedExactID)
     }
 
-    private static func readV2(_ text: String, knownModelIDs: Set<String>)
-        -> (intent: RCCRuntimeContract.RoutingIntentV2, reason: UnresolvedReason?, namedExactID: Bool) {
+    /// Lead decision S6-L45 (release 6b fix round 3): the model words one
+    /// text names in the owner's own spans, as v2 reads them (never inside
+    /// the task argument or a closed quote), judged before any exclusion or
+    /// condition:
+    /// - `exactIDSetting`: an id-shaped token (gpt-…, claude-…) in an owner
+    ///   setting (`parseV2ExactIDs.namedExactID`: S6-L27's own rule, also an
+    ///   unclosed quote beside an id);
+    /// - `exactIDMention`: one in an owner mention that is no setting, negated
+    ///   or not ("claude-opus-4-8 말고", "not claude-opus-4-8,");
+    /// - `family`, `surface`: a family word or a provider surface word in an
+    ///   owner setting or mention;
+    /// - `superlative`: "use the strongest model".
+    /// A continuation's legacy reading decides its model by the latest
+    /// segment that speaks about the model
+    /// (`RCCNativeCatalogBuilder.v1Reading`): these words for the original
+    /// request; a correction segment also accounts for every id-shaped token
+    /// and for negated family words (`parseV2Accounted`, lead decisions
+    /// S6-L61 and S6-L63, fix round 3b).
+    public struct ModelWords: Equatable, Sendable {
+        public var exactIDSetting = false, exactIDMention = false, family = false, surface = false, superlative = false
+        public init() {}
+        public var exactID: Bool { exactIDSetting || exactIDMention }
+        public var any: Bool { exactID || family || surface || superlative }
+    }
+    public static func parseV2ModelWords(_ text: String, knownModelIDs: Set<String>)
+        -> (intent: RCCRuntimeContract.RoutingIntentV2, reason: UnresolvedReason?, words: ModelWords) {
+        let reading = readV2(text, knownModelIDs: knownModelIDs)
+        return (reading.intent, reading.reason, reading.words)
+    }
+
+    /// Lead decision S6-L46 (release 6b fix round 3): the hyphenated product
+    /// words are provider surface words, like "claude code" and "gpt chat",
+    /// never model ids (`modelIDToken` skips them).
+    /// Lead decision S6-L64 (fix round 3b): exactly the spaced forms v2 read
+    /// before S6-L46 or one hyphen ("claude code", "claude-code"; "gpt chat",
+    /// "gptchat", "gpt-chat"), never a spaced hyphen ("claude - code").
+    static let claudeProviderWords = #"claude(?:(?:\s+|-)code)?|클로드(?:\s*코드)?|클라우드\s*코드"#
+    static let gptChatProviderWords = #"chatgpt|챗\s*지?피티|gpt(?:\s*|-)chat|채찌피티"#
+
+    /// v2's exclusion lexicon around an owner span (unchanged since 8563580b):
+    /// the text right before it and the text right after it.
+    static let negativeBefore = #"\b(?:no|not|don't|never|avoid|except|without|instead\s+of)\s+(?:(?:use|using|run|execute|route|send|choose|select|pick|the|a|any)\s+){0,3}$"#
+    static let negativeAfter = #"^\s*(?:(?:으로|로|은|는|을|를|이|가)\s*)?(?:말고|빼고|쓰지|(?:사용|선택|실행)?하지\s*마|아니라|필요\s*없|원하지|(?:is\s+)?not\s+(?:needed|wanted|required))"#
+    /// Lead decision S6-L60 (release 6b fix round 3b; C3-2): a target is
+    /// negated when, in its own clause, it is followed by a verb in the
+    /// "-지 마 / -지 말" form ("X로 하지 말고", "X로 돌리지 마", "X로 실행하지
+    /// 말아줘", "X한테 시키지 말자"): the target, its particle, at most two
+    /// adverbs, then the verb. v2 read these as a positive setting of X.
+    /// (A word that only ends in 지 before 마/말 is no such verb: "먼지 마스크",
+    /// "가지 말린".)
+    static let negatedVerbAfter = #"^\s*(?:(?:으로|로|은|는|을|를|이|가|한테|에게)\s*)?(?:(?:그냥|좀|이제|이젠|더는|더\s*이상|절대로?|다시는|굳이|꼭|아예|일단|이번엔|이번에는)\s+){0,2}[가-힣]*지\s*(?:는|도|를|좀)?\s*(?:마(?:라|요|세요|십시오)?(?![가-힣])|말(?:고|아|자|라)|맙시다)"#
+    /// S6-L60: or preceded by stop, quit or "no longer" with use, using or
+    /// run ("stop using X", "quit using X", "no longer use X", "no longer run
+    /// this on X"). Read on the text up to the target itself.
+    static let stopUsingBefore = #"\b(?:stop|quit|no\s+longer)\s+(?:use|using|run)\s+(?:(?:it|this|that|these|them)\s+(?:on|with|to|via)\s+)?(?:the\s+)?$"#
+    /// S6-L61: an id that another id replaces is excluded ("X 대신 Y로",
+    /// "X에서 Y로 바꿔줘"); read on the text right after the id. Only for the
+    /// account of id-shaped tokens, never for v2's own reading.
+    static let replacedAfter = #"^\s*대신(?:에)?(?![가-힣])|^에서\s+\S+?(?:으로|로)\s*(?:바꿔|변경|교체|전환)"#
+    /// S6-L61: an id-shaped token as the account finds it: not part of a
+    /// longer word, path or file name on its left.
+    static let accountedIDToken = #"(?<![a-z0-9._/\-])"# + modelIDToken
+
+    private static func readV2(_ text: String, knownModelIDs: Set<String>) -> V2Reading {
         var result = RCCRuntimeContract.RoutingIntentV2()
         var reason: UnresolvedReason?
         var namedExactID = false
+        var words = ModelWords()
+        // S6-L61 / S6-L63: the account of the model words (see `V2Reading`).
+        var idTokens: [IDToken] = [], quotedExcluded: [String] = []
+        var stripped = "", negatedFamilies = Set<String>(), negatedVersionName = false
+        func reading() -> V2Reading {
+            V2Reading(intent: result, reason: reason, namedExactID: namedExactID, words: words,
+                      idTokens: idTokens + quotedExcluded.map { IDToken(id: $0, excluded: true, bound: false) },
+                      stripped: stripped,
+                      familyText: stripped.replacingOccurrences(of: modelIDToken, with: " ", options: .regularExpression),
+                      negatedFamilies: negatedFamilies, negatedVersionName: negatedVersionName)
+        }
         func unresolve(_ why: UnresolvedReason) { result.state = "unresolved"; if reason == nil { reason = why } }
-        guard text.utf8.count <= 64_000, !text.contains("\0") else { unresolve(.invalidText); return (result, reason, false) }
+        guard text.utf8.count <= 64_000, !text.contains("\0") else { unresolve(.invalidText); return reading() }
         func matches(_ value: String, _ pattern: String) -> Bool {
             value.range(of: pattern, options: .regularExpression) != nil
         }
@@ -353,15 +597,34 @@ extension RoutingIntent {
                 let literalPin = knownModelIDs.contains(where: { $0.lowercased() == content }) &&
                     (matches(prefix, #"(?:\buse|\bmodel\s*:|모델)\s*$"#) ||
                      matches(suffix, #"^\s*(?:으로|로|한테|에게)"#))
+                // S6-L61: a quoted id that a negation directly governs (`"X"는 쓰지 마`, `not "X"`) is spoken
+                // of as excluded. It stays quoted data for v2's own reading (the body below is unchanged).
+                let quotedID = content.trimmingCharacters(in: .whitespaces)
+                if !literalPin, matches(quotedID, "^" + modelIDToken + "$"),
+                   matches(prefix, negativeBefore) || matches(prefix, stopUsingBefore) ||
+                    matches(suffix, negativeAfter) || matches(suffix, negatedVerbAfter) { quotedExcluded.append(quotedID) }
                 body = (body as NSString).replacingCharacters(in: match.range, with: literalPin ? content : " ")
             }
+        }
+        stripped = body
+        func idMatches(_ text: String) -> [NSRange] {
+            (try? NSRegularExpression(pattern: accountedIDToken))?.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length))
+                .map(\.range) ?? []
         }
         // Unclosed quoted routing data is ambiguous, never an execution pin.
         // Apostrophes in contractions are intentionally not quote openers.
         if (["\"", "`", "“", "”", "‘", "’"].contains(where: body.contains) || matches(body, #"(?<![a-z])(?!(?<=[0-9])'[a-z])'"#)) &&
             matches(body, #"gpt-|claude-|codex|코덱스|클로드|reasoning|effort|리즈닝|추론|model\s*:"#) {
-            unresolve(.quoted); return (result, reason, matches(body, modelIDToken))
+            unresolve(.quoted)
+            words.exactIDSetting = matches(body, modelIDToken)
+            namedExactID = words.exactIDSetting
+            // S6-L61: the ids the unclosed quote leaves in doubt.
+            idTokens = idMatches(body).map { IDToken(id: (body as NSString).substring(with: $0), excluded: false, bound: false) }
+            return reading()
         }
+        // S6-L61: the gpt-… and claude-… tokens the owner wrote (before a version-qualified name is rewritten).
+        let literalIDs = Set(idMatches(body).map { (body as NSString).substring(with: $0) })
+        let knownLower = Set(knownModelIDs.map { $0.lowercased() })
         // Follow-up of stage 3a (2026-11-17): a family word named WITH its
         // version ("6.2 아스트라로", "astra 6.2", "gpt 6.2 sol", "fable 5.2",
         // "하이쿠 5.5") names that exact model, never another version of the
@@ -369,7 +632,7 @@ extension RoutingIntent {
         body = versionQualifiedModelIDs(body, knownModelIDs: knownModelIDs)
         // Only control-shaped spans own settings. Provider/model/effort words
         // inside the task argument are data, even when another span says use/run.
-        let providerToken = #"(?:codex|코덱스|claude(?:\s+code)?|클로드(?:\s*코드)?|클라우드\s*코드|chatgpt|챗\s*지?피티|gpt\s*chat|채찌피티)"#
+        let providerToken = "(?:codex|코덱스|" + claudeProviderWords + "|" + gptChatProviderWords + ")"
         let modelToken = "(?:" + modelIDToken + "|" +
             familyWords.map { "(?:" + $0.pattern + ")" }.joined(separator: "|") + ")"
         let targetToken = "(?:" + modelToken + "|" + providerToken + ")"
@@ -399,8 +662,12 @@ extension RoutingIntent {
             let ns = clause as NSString
             let prefix = ns.substring(to: span.range.location)
             let suffix = ns.substring(from: NSMaxRange(span.range))
-            return matches(prefix, #"\b(?:no|not|don't|never|avoid|except|without|instead\s+of)\s+(?:(?:use|using|run|execute|route|send|choose|select|pick|the|a|any)\s+){0,3}$"#) ||
-                matches(suffix, #"^\s*(?:(?:으로|로|은|는|을|를|이|가)\s*)?(?:말고|빼고|쓰지|(?:사용|선택|실행)?하지\s*마|아니라|필요\s*없|원하지|(?:is\s+)?not\s+(?:needed|wanted|required))"#)
+            if matches(prefix, negativeBefore) || matches(suffix, negativeAfter) { return true }
+            // Lead decision S6-L60 (fix round 3b): v2 never reads a negated target as a positive setting. A
+            // model or provider target is also negated when a verb in the "-지 마 / -지 말" form follows it
+            // in its own clause, or stop, quit or "no longer" with use, using or run precedes it.
+            guard ["target", "tuple", "model"].contains(span.kind) else { return false }
+            return matches(suffix, negatedVerbAfter) || matches(ns.substring(to: span.valueRange.location), stopUsingBefore)
         }
         func conditional(_ clause: String, _ span: SettingSpan) -> Bool {
             let ns = clause as NSString
@@ -532,6 +799,47 @@ extension RoutingIntent {
             // wire has no exclusion/conditional routing representation.
             let mentions = spans(clause, "(" + targetToken + #")(?:\s+[0-9]+(?:\.[0-9]+)*)?(?:\s+(?:cli|app|model))?"# + end, kind: "target") +
                 spans(clause, "(" + effortToken + #")(?:\s+(?:mode|level))?"# + end, kind: "effort_phrase")
+            // S6-L61: every id-shaped token of this clause, whatever follows it, and whether the clause
+            // negates or excludes it. A version-qualified name of a model this host does not have is no
+            // id-shaped token; negated, it is noted (S6-L63).
+            let idRanges = idMatches(clause)
+            let firstToken = idTokens.count
+            var tokenRanges: [NSRange] = []
+            for range in idRanges {
+                let id = ns.substring(with: range)
+                let excluded = negative(clause, (range, range, id, "target")) || matches(ns.substring(from: NSMaxRange(range)), replacedAfter)
+                if literalIDs.contains(id) || knownLower.contains(id) {
+                    idTokens.append(IDToken(id: id, excluded: excluded, bound: false)); tokenRanges.append(range)
+                } else if excluded { negatedVersionName = true }
+            }
+            // S6-L63: a family word outside every id-shaped token that the clause negates.
+            for (family, pattern) in familyWords {
+                for found in spans(clause, "(" + pattern + ")", kind: "target")
+                where !idRanges.contains(where: { NSIntersectionRange($0, found.range).length > 0 }) && negative(clause, found) {
+                    negatedFamilies.insert(family)
+                }
+            }
+            /// S6-L61: the id-shaped tokens a positive setting of this clause applied.
+            func bind(_ value: NSRange) {
+                for (offset, range) in tokenRanges.enumerated() where NSLocationInRange(range.location, value) {
+                    idTokens[firstToken + offset].bound = true
+                }
+            }
+            // S6-L45: the model words this clause's owner spans name (settings
+            // and mentions, negated or not), judged before the exclusion and
+            // condition check below drops the clause.
+            if namedExactID { words.exactIDSetting = true }
+            for span in settings + mentions.filter({ !taskArgument($0.range) && !informational(clause, $0) }) {
+                switch span.kind {
+                case "superlative": words.superlative = true
+                case "target", "tuple":
+                    if matches(span.value, "^" + modelIDToken) {
+                        if !settings.contains(where: { $0.range == span.range && $0.kind == span.kind }) { words.exactIDMention = true }
+                    } else if matches(span.value, "^(?:" + providerToken + ")$") { words.surface = true }
+                    else if matches(span.value, "^" + familyToken) { words.family = true }
+                default: break
+                }
+            }
             // Conditional mentions without a directive do not grant a pin;
             // actual negative setting mentions remain unsupported exclusions.
             if (settings + mentions.filter { !taskArgument($0.range) && !informational(clause, $0) }).contains(where: { candidate in
@@ -542,9 +850,9 @@ extension RoutingIntent {
             for setting in routes {
                 let token = setting.value
                 if matches(token, #"^(?:codex|코덱스)$"#) { surfaces.insert("codex") }
-                else if matches(token, #"^(?:claude(?:\s+code)?|클로드(?:\s*코드)?|클라우드\s*코드)$"#) {
+                else if matches(token, "^(?:" + claudeProviderWords + ")$") {
                     surfaces.insert("claude"); surfaces.insert("claude-chat")
-                } else if matches(token, #"^(?:chatgpt|챗\s*지?피티|gpt\s*chat|채찌피티)$"#) { unresolve(.unsupportedSurface) }
+                } else if matches(token, "^(?:" + gptChatProviderWords + ")$") { unresolve(.unsupportedSurface) }
             }
             let quality = matches(clause, #"결과|출력|품질|\b(result|output|quality|parity)\b"#) &&
                 matches(clause, #"수준|동등|이상|같거나|똑같|최고|최상|최대|맥스|\b(match|equal|same|equivalent|highest|top|max|maximum|ultra|flagship|quality\s*target)\b"#)
@@ -564,7 +872,7 @@ extension RoutingIntent {
                 case "target":
                     if matches(setting.value, "^(?:" + providerToken + ")$") { continue }
                     if matches(setting.value, #"^(?:gpt|claude)-"#) {
-                        if let actual = knownModelIDs.first(where: { $0.lowercased() == setting.value }) { models.insert(actual) }
+                        if let actual = knownModelIDs.first(where: { $0.lowercased() == setting.value }) { models.insert(actual); bind(setting.valueRange) }
                         else { unresolve(.unregisteredModel(id: setting.value, family: familyOf(id: setting.value))) }
                     } else if let family = familyWords.first(where: { matches(setting.value, "^(?:" + $0.pattern + ")$") })?.family {
                         families.insert(family)
@@ -577,12 +885,12 @@ extension RoutingIntent {
                     // pins that model; its family word is not read again.
                     if let id = setting.value.range(of: "^" + modelIDToken, options: .regularExpression)
                         .map({ String(setting.value[$0]) }) {
-                        if let actual = knownModelIDs.first(where: { $0.lowercased() == id }) { models.insert(actual) }
+                        if let actual = knownModelIDs.first(where: { $0.lowercased() == id }) { models.insert(actual); bind(setting.valueRange) }
                         else { unresolve(.unregisteredModel(id: id, family: familyOf(id: id))) }
                     } else if let family = intent.modelFamily { families.insert(family) }
                     if let effort = intent.effort { efforts.insert(effort) }
                 case "model":
-                    if let actual = knownModelIDs.first(where: { $0.lowercased() == setting.value }) { models.insert(actual) }
+                    if let actual = knownModelIDs.first(where: { $0.lowercased() == setting.value }) { models.insert(actual); bind(setting.valueRange) }
                     else { unresolve(.unregisteredModel(id: setting.value, family: familyOf(id: setting.value))) }
                 case "effort":
                     if RCCRuntimeContract.Effort(rawValue: setting.value) != nil { efforts.insert(setting.value) }
@@ -605,14 +913,16 @@ extension RoutingIntent {
         result.modelFamily = families.count == 1 ? families.first : nil
         result.effort = efforts.count == 1 ? efforts.first : nil
         result.requireNativeCeiling = ceiling
-        return (result, reason, namedExactID)
+        return reading()
     }
 
     /// Review fix 1 (D1): an exact model id is read whole, segments joined by
     /// one "." or "-" and never followed by another segment, so a backtrack
     /// can never cut "gpt-6.2-astra" to "gpt-6" (a sentence-final "." is not
     /// a segment) and "gpt-6.2-astra-preview" is never "gpt-6.2-astra".
-    static let modelIDToken = #"(?:gpt|claude)-[a-z0-9]+(?:[.\-][a-z0-9]+)*(?![a-z0-9]|[.\-][a-z0-9])"#
+    /// Lead decision S6-L46 (release 6b fix round 3): the product words
+    /// "claude-code" and "gpt-chat" are provider surface words, never ids.
+    static let modelIDToken = #"(?!(?:claude-code|gpt-chat)(?![a-z0-9]|[.\-][a-z0-9]))(?:gpt|claude)-[a-z0-9]+(?:[.\-][a-z0-9]+)*(?![a-z0-9]|[.\-][a-z0-9])"#
 
     /// The family an exact id names ("gpt-6.2-astra" -> astra,
     /// "claude-sonnet-5" -> sonnet), or nil.
@@ -626,9 +936,14 @@ extension RoutingIntent {
     /// reading, in the request's language (Korean when it has Hangul). An
     /// unregistered model names the id it read and the registered ids of
     /// that family and asks for the exact version; nothing is guessed.
-    public static func unresolvedMessage(_ text: String, knownModelIDs: Set<String>) -> String {
-        let korean = text.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) || (0x3131...0x318E).contains($0.value) }
-        let reason = parseV2Explained(text, knownModelIDs: knownModelIDs).reason
+    /// `korean` (lead decision S6-L42, a route's sentence in its catalog's
+    /// language) overrides the text's own language; nil keeps it.
+    public static func unresolvedMessage(_ text: String, knownModelIDs: Set<String>, korean override: Bool? = nil) -> String {
+        message(for: parseV2Explained(text, knownModelIDs: knownModelIDs).reason, knownModelIDs: knownModelIDs,
+                korean: override ?? hasHangul(text))
+    }
+    /// The sentence of one unresolved reason (nil: the general one).
+    public static func message(for reason: UnresolvedReason?, knownModelIDs: Set<String>, korean: Bool) -> String {
         switch reason {
         case .unregisteredModel(let id, let family)?:
             let registered = family.map { family in

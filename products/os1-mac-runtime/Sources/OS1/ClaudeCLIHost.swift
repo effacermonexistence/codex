@@ -31,7 +31,7 @@ enum ClaudeCLIHost {
         // Lead decision S6-L23: every decision (also after a wait) uses the
         // current time, and a measurement uses the time at which it starts.
         return gate.resolution(read: { pinsRead(home: home) }, clock: { Date() },
-                               measure: { data, start in measure(data, directory: directory, home: home, now: start) })
+                               outcome: { data, start in measure(data, directory: directory, home: home, now: start) })
     }
     /// The pins file and each pinned file's stamp, read at every decision.
     private static func pinsRead(home: URL) -> (stamp: String, context: Data?) {
@@ -55,22 +55,50 @@ enum ClaudeCLIHost {
         guard ClaudeCLI.pinsConfigured(home: home) else {
             return ClaudeCLI.resolve(pinsData: nil, pinsDirectory: ClaudeCLI.pinsDirectory(home: home).path, measure: ClaudePinVerifier.refusing)
         }
-        return gate.published(read: { pinsRead(home: home) }, now: Date())
+        return published(gate: gate, read: { pinsRead(home: home) }, resolve: { _ = resolution(home: home) })
+    }
+    /// Lead decision S6-L50 (fix round 3; PV-F1): a reader of the published
+    /// resolution can always get one later. With nothing published for the
+    /// current files and no measurement running it starts one detached
+    /// resolution (`resolve`, single flight: `ClaudePinVerifier.Gate.publishedOrStart`)
+    /// and still skips this round (nil): it never waits here and never uses
+    /// the base lookup. (`gate`: the process's own; a self-test passes its own.)
+    static func published<Context>(gate: ClaudePinVerifier.Gate, read: () -> (stamp: String, context: Context),
+                                   resolve: @escaping @Sendable () -> Void) -> ClaudeCLI.Resolution? {
+        gate.publishedOrStart(read: read, now: Date(), start: {
+            Thread {
+                resolve()
+                gate.detachedFinished()
+            }.start()
+        })
     }
     /// S6-L29: `primaryExecutable` from the published resolution only:
     /// `.skip` when there is none to read (see `publishedResolution`).
     enum PublishedExecutable: Equatable { case executable(String), none, skip }
     static func publishedExecutable(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> PublishedExecutable {
-        guard let resolution = publishedResolution(home: home) else { return .skip }
+        publishedExecutable(publishedResolution(home: home), home: home)
+    }
+    /// What a published resolution (nil: none to read) lets a probe run.
+    static func publishedExecutable(_ resolution: ClaudeCLI.Resolution?,
+                                    home: URL = FileManager.default.homeDirectoryForCurrentUser) -> PublishedExecutable {
+        guard let resolution else { return .skip }
         return executable(for: resolution, home: home).map { .executable($0) } ?? .none
     }
+    /// Lead decision S6-L59 (fix round 3b): the resolution of the current
+    /// files this process last measured (published, or a partial one: S6-L57),
+    /// read without waiting, measuring or starting anything. Nil when there
+    /// is none to read. For a diagnostic line about what this process ran.
+    static func readableResolution(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> ClaudeCLI.Resolution? {
+        guard ClaudeCLI.pinsConfigured(home: home) else { return nil }
+        return gate.published(read: { pinsRead(home: home) }, now: Date())
+    }
     /// One measurement (run by the gate for one caller, outside its lock).
-    private static func measure(_ data: Data?, directory: String, home: URL, now: Date) -> ClaudePinVerifier.Gate.Measured {
+    private static func measure(_ data: Data?, directory: String, home: URL, now: Date) -> ClaudePinVerifier.Gate.Outcome {
         guard let data else {
             // S6-L24: an lstat error other than "no such file" is named.
             let unreadable = ClaudeCLI.unreadablePins(problem: ClaudeCLI.pinsCheckProblem(home: home))
             recordStatus(unreadable, home: home)
-            return (unreadable, nil)
+            return (unreadable, nil, true)
         }
         let previous = (boundedRead(stateURL(home: home), limit: 262_144)
             .flatMap { try? JSONDecoder().decode(ClaudePinVerifier.State.self, from: $0) }) ?? ClaudePinVerifier.State()
@@ -82,7 +110,9 @@ enum ClaudeCLIHost {
         let result = ClaudePinVerifier.measure(pinsData: data, pinsDirectory: directory, state: previous, now: now, io: io(directory: directory))
         writePrivate(try? JSONEncoder().encode(result.state), to: stateURL(home: home), home: home)
         recordStatus(result.resolution, home: home)
-        return (result.resolution, result.validUntil)
+        // S6-L51: a measurement in which a pin's own run was aborted is never reused by a resolving caller
+        // (S6-L57: the published readers read its verified pins until a full measurement is published).
+        return (result.resolution, result.validUntil, !result.partial)
     }
 
     /// Lead decision S6-L14: the base lookup of `claude` (the owner's own
@@ -163,11 +193,21 @@ enum ClaudeCLIHost {
     /// anchored requirement). Reads the signature only; never executes the file.
     /// Lead decision S6-L23: a check stopped by its timeout or a cancel, or
     /// killed by a signal, is `.aborted` (not a verification result).
-    private static func signatureCheck(_ path: String) -> ClaudePinVerifier.Run<Bool> {
-        var aborted = false
-        let output = try? commandOutput("/usr/bin/codesign", ClaudePinVerifier.signatureArguments(path: path), timeout: 60,
-                                        aborted: { aborted = $0 })
-        return aborted ? .aborted : .done(output?.0 == 0)
+    /// Lead decision S6-L51 (fix round 3): only a real abort
+    /// (`ClaudePinVerifier.aborted`): OS-1's own stop, an outside signal, or
+    /// a run that never started (codesign is the executable here, so a launch
+    /// failure says nothing about the pinned file). A crash signal of
+    /// codesign is a negative result.
+    static func signatureCheck(_ path: String) -> ClaudePinVerifier.Run<Bool> {
+        signatureCheck(path, executable: "/usr/bin/codesign")
+    }
+    /// `executable` is codesign; the host self-test passes its own (and a short timeout).
+    static func signatureCheck(_ path: String, executable: String, arguments: [String]? = nil,
+                               timeout: Int = 60) -> ClaudePinVerifier.Run<Bool> {
+        var end = ClaudePinVerifier.RunEnd.notStarted(pinnedFile: false)
+        let output = try? commandOutput(executable, arguments ?? ClaudePinVerifier.signatureArguments(path: path), timeout: timeout,
+                                        runEnd: { end = $0 })
+        return ClaudePinVerifier.aborted(end) ? .aborted : .done(output?.0 == 0)
     }
     /// G9: every `--version` run (a pin, the base lookup) uses OS-1's own empty
     /// config directory and the auto-updater off (`ClaudePinVerifier.versionEnvironment`).
@@ -177,14 +217,52 @@ enum ClaudeCLIHost {
     }
     /// S6-L23: the `--version` run, `.aborted` when stopped by its timeout or
     /// a cancel, or killed by a signal.
-    private static func versionCheck(_ path: String, pinsDirectory: String) -> ClaudePinVerifier.Run<String?> {
-        var aborted = false
-        let version = ClaudePinVerifier.reportedVersion(path, versionHome: ClaudePinVerifier.versionHome(pinsDirectory: pinsDirectory)) {
-            executable, arguments, environment in
-            (try? commandOutput(executable, arguments, timeout: 20, environmentOverrides: environment,
-                                aborted: { aborted = $0 })).map { ($0.0, $0.1) }
+    /// S6-L51: only a real abort. The pinned file is the executable here: a
+    /// file that is missing or not executable is its own negative result; a
+    /// run that never started for any other reason is aborted; a crash signal
+    /// is a negative result ("version not verified", with its backoff).
+    /// Lead decision S6-L58 (fix round 3b; V3-2): a run that cannot start for
+    /// a stable local cause is this pin's own negative result, with its own
+    /// diagnostic (`ClaudePinVerifier.versionVerdict`): OS-1's version-home
+    /// is not a real directory of this user (then nothing is run), or the
+    /// launch failed because of the pinned file itself (ENOENT, EACCES,
+    /// EPERM, ENOEXEC, EBADARCH). A resource failure (EAGAIN, ENOMEM, EMFILE,
+    /// ENFILE; the capture directory or its handles) stays an abort.
+    static func versionCheck(_ path: String, pinsDirectory: String) -> ClaudePinVerifier.Run<String?> {
+        versionCheck(path, versionHome: ClaudePinVerifier.versionHome(pinsDirectory: pinsDirectory)) {
+            executable, arguments, environment, runEnd in
+            (try? commandOutput(executable, arguments, timeout: 20, environmentOverrides: environment, runEnd: runEnd)).map { ($0.0, $0.1) }
         }
-        return aborted ? .aborted : .done(version)
+    }
+    /// `run` is the process runner (the host self-test passes its own): it
+    /// tells `runEnd` how the child ended, or that its launch failed.
+    static func versionCheck(_ path: String, versionHome: String?,
+                             run: (String, [String], [String: String], @escaping (ClaudePinVerifier.RunEnd) -> Void) -> (Int32, Data)?)
+        -> ClaudePinVerifier.Run<String?> {
+        // Nothing told: the run never started for a reason other than the file (the capture directory or its handles).
+        var end = ClaudePinVerifier.RunEnd.notStarted(pinnedFile: false)
+        let version = ClaudePinVerifier.reportedVersion(path, versionHome: versionHome) { executable, arguments, environment in
+            run(executable, arguments, environment, { end = $0 })
+        }
+        return ClaudePinVerifier.versionVerdict(versionHomeUsable: versionHome != nil, end: end, version: version)
+    }
+    /// S6-L58: the errno of a launch that failed (`Process.run`). A POSIX
+    /// error is its own code (ENOEXEC, EBADARCH, EACCES for a directory,
+    /// EAGAIN, ...). Foundation refuses a path that is missing or not
+    /// executable before any spawn, as a Cocoa "no such file" error with no
+    /// errno: ENOENT when nothing is at the path, else EACCES. 0: not known.
+    static func launchErrno(_ error: Error, executable: String) -> Int32 {
+        let value = error as NSError
+        if value.domain == NSPOSIXErrorDomain { return Int32(value.code) }
+        if let underlying = value.userInfo[NSUnderlyingErrorKey] as? NSError, underlying.domain == NSPOSIXErrorDomain {
+            return Int32(underlying.code)
+        }
+        if value.domain == NSCocoaErrorDomain, [NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(value.code) {
+            var info = stat()
+            return lstat(executable, &info) == 0 ? EACCES : ENOENT
+        }
+        if value.domain == NSCocoaErrorDomain, value.code == NSFileReadNoPermissionError { return EACCES }
+        return 0
     }
 
     // MARK: F3 diagnostics the owner can see
@@ -249,9 +327,11 @@ enum ClaudeCLIHost {
     /// The owner-facing report for `os1 doctor` (`ClaudeCLI.doctorLine`):
     /// the measured pins, the repair while Claude is not run (S6-L17), and
     /// (S6-L25) every account's last inventory with its label.
-    static func doctorLine(home: URL = FileManager.default.homeDirectoryForCurrentUser,
+    /// Lead decision S6-L49 (fix round 3): `resolution` is the one doctor
+    /// read; doctor never reports on a second one.
+    static func doctorLine(_ resolution: ClaudeCLI.Resolution? = nil, home: URL = FileManager.default.homeDirectoryForCurrentUser,
                            labels: [String: String] = [:]) -> String {
-        ClaudeCLI.doctorLine(resolution(home: home),
+        ClaudeCLI.doctorLine(resolution ?? self.resolution(home: home),
                              status: ClaudeCLI.pinsConfigured(home: home) ? ClaudeStatusFile.shared.read(statusURL(home: home)) : nil,
                              labels: labels)
     }

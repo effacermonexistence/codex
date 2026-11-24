@@ -481,9 +481,29 @@ private final class FleetClaudeExecutableMemory: @unchecked Sendable {
     }
 }
 private let fleetClaudeExecutableMemory = FleetClaudeExecutableMemory()
-private func fleetClaudeExecutable() -> Bool { fleetClaudeExecutableMemory.answer(ClaudeCLIHost.publishedExecutable()) }
+/// Lead decisions S6-L29 and S6-L50 (release 6b fix rounds 2 and 3; PV-F1):
+/// the Claude executable one heartbeat advertises. The long-lived agent
+/// (`once` false) never waits in the pin gate: it reads the published
+/// resolution (`published`, which starts one detached resolution when there
+/// is none to read and none running) and keeps the previous round's answer
+/// while there is none, so a fresh agent advertises Claude within two
+/// rounds also while another process keeps the health record fresh. A
+/// one-shot run (`fleet-agent --once`: always a fresh process, which has
+/// published nothing) resolves the pins first (`resolve`, awaited), so it
+/// reports Claude at once. Never the base lookup.
+/// Lead decision S6-L57 (fix round 3b; V3-1): the one-shot run answers from
+/// the resolution it awaited, not from a second read of the published slot:
+/// a measurement in which only a secondary pin was aborted still has its
+/// verified primary. (The long-lived agent reads that partial measurement
+/// through `published`, `ClaudePinVerifier.Gate`.)
+private func fleetHeartbeatClaudeExecutable(once: Bool, memory: FleetClaudeExecutableMemory,
+                                            resolve: () -> ClaudeCLI.Resolution = { ClaudeCLIHost.resolution() },
+                                            published: () -> ClaudeCLIHost.PublishedExecutable = { ClaudeCLIHost.publishedExecutable() }) -> Bool {
+    if once { return memory.answer(ClaudeCLIHost.publishedExecutable(resolve())) }
+    return memory.answer(published())
+}
 
-private func fleetHeartbeatNode(role: String, config: RuntimeConfig) async throws -> FleetNodeHeartbeat {
+private func fleetHeartbeatNode(role: String, config: RuntimeConfig, once: Bool = false) async throws -> FleetNodeHeartbeat {
     guard role == "pro" || role == "air" else { throw OS1Error.message("Fleet role must be pro or air") }
     let exoNodes = await fleetEXONodes(config: config)
     let health = BackendHealth.load(maxAge: 120)
@@ -499,7 +519,8 @@ private func fleetHeartbeatNode(role: String, config: RuntimeConfig) async throw
     let capabilities = fleetAdvertisedCapabilities(health: health ?? BackendHealth.load(maxAge: 900),
         // Fix F5: Claude exists when OS-1 can run it (pinned primary, or the base
         // lookup without a pins file: lead decision S6-L14).
-        codexExecutable: (try? findExecutable("codex")) != nil, claudeExecutable: fleetClaudeExecutable())
+        codexExecutable: (try? findExecutable("codex")) != nil,
+        claudeExecutable: fleetHeartbeatClaudeExecutable(once: once, memory: fleetClaudeExecutableMemory))
     return FleetNodeHeartbeat(
         role: role,
         hostname: ProcessInfo.processInfo.hostName,
@@ -516,8 +537,8 @@ private func fleetHeartbeatNode(role: String, config: RuntimeConfig) async throw
     )
 }
 
-private func sendFleetHeartbeat(client: APIClient, key: SigningKey, role: String) async throws -> FleetNodeHeartbeat {
-    let node = try await fleetHeartbeatNode(role: role, config: client.config)
+private func sendFleetHeartbeat(client: APIClient, key: SigningKey, role: String, once: Bool = false) async throws -> FleetNodeHeartbeat {
+    let node = try await fleetHeartbeatNode(role: role, config: client.config, once: once)
     let now = fleetNowMs()
     let nonce = try randomNonce()
     let signature = Base64URL.encode(try key.sign(heartbeatBytes(deviceID: client.deviceID, sentAtMs: now, nonce: nonce, node: node)))
@@ -979,7 +1000,9 @@ func runFleetAgent(role: String, once: Bool) async throws {
                 try await register(client: client, key: key)
                 registered = true
             }
-            let node = try await sendFleetHeartbeat(client: client, key: key, role: role)
+            // Lead decision S6-L50 (fix round 3; PV-F1): a one-shot run's heartbeat
+            // awaits the Claude pin resolution (`fleetHeartbeatClaudeExecutable`).
+            let node = try await sendFleetHeartbeat(client: client, key: key, role: role, once: once)
             if once {
                 try? await refreshFleetResultCache(client: client, key: key)
             } else if maintenance == nil {
@@ -1927,6 +1950,72 @@ func fleetSelfTest() throws {
     try check(!deadFlags.codex && !deadFlags.claude, "dead backends advertised as fleet capacity")
     try check(aliveFlags.codex && !aliveFlags.claude, "usable backend not advertised, or missing binary advertised")
     try check(!unknownFlags.codex && !unknownFlags.claude, "unprobed node advertised capacity")
+    // Lead decision S6-L50 (release 6b fix round 3; PV-F1): a fresh agent process whose health record is fresh
+    // (so its heartbeat starts no health probe: nothing else resolves the pins) and whose pins verify advertises
+    // Claude within two rounds: the first round reads nothing published, starts one detached resolution and
+    // advertises no Claude; the next round reads its result. The heartbeat itself never resolves (never waits).
+    // (The real verifier and a private gate over injected runs: `ClaudePinsSelfTestGate`.)
+    let agentPins = try ClaudePinsSelfTestGate(home: directory)
+    let agentMemory = FleetClaudeExecutableMemory()
+    func agentRound() -> Bool {
+        fleetAdvertisedCapabilities(health: alive, codexExecutable: true,
+            claudeExecutable: fleetHeartbeatClaudeExecutable(once: false, memory: agentMemory, resolve: { agentPins.resolve() },
+                                                             published: { agentPins.published() })).claude
+    }
+    let firstRound = agentRound()
+    try check(!firstRound && agentPins.waitReturned(),
+              "S6-L50: a fresh agent's first round reads nothing published, advertises no Claude and starts a resolution")
+    let secondRound = agentRound()
+    try check(secondRound && agentPins.resolutions == 1 && agentRound(),
+              "S6-L50: a fresh agent with verified pins advertises Claude within two rounds, from one detached resolution " +
+              "(\(agentPins.resolutions) resolutions)")
+    // S6-L50: a one-shot run (`fleet-agent --once`) awaits the resolution, so it reports Claude at once.
+    let oncePins = try ClaudePinsSelfTestGate(home: directory)
+    let onceRound = fleetAdvertisedCapabilities(health: alive, codexExecutable: true,
+        claudeExecutable: fleetHeartbeatClaudeExecutable(once: true, memory: FleetClaudeExecutableMemory(),
+                                                         resolve: { oncePins.resolve() }, published: { oncePins.published() })).claude
+    try check(onceRound && oncePins.resolutions == 1, "S6-L50: a one-shot run awaits the pin resolution and reports Claude at once")
+    // A measurement whose PRIMARY run was aborted publishes nothing (S6-L23). A one-shot run then reports no Claude
+    // from the resolution it awaited (never the base lookup, no second resolution). In the long-lived agent the next
+    // round reads nothing, starts the next resolution and keeps the answer; a later round reads that result.
+    let pendingPins = try ClaudePinsSelfTestGate(home: directory, abortFirst: true)
+    let pendingMemory = FleetClaudeExecutableMemory()
+    func pendingRound(once: Bool) -> Bool {
+        fleetHeartbeatClaudeExecutable(once: once, memory: pendingMemory, resolve: { pendingPins.resolve() },
+                                       published: { pendingPins.published() })
+    }
+    let abortedRound = pendingRound(once: true)
+    try check(!abortedRound && pendingPins.resolutions == 1 && !pendingRound(once: false) && pendingPins.waitReturned() &&
+              pendingPins.waitReturned() && pendingRound(once: false) && pendingPins.resolutions == 2,
+              "S6-L50: a run whose pin measurement was aborted advertises no Claude; the next resolution's result is read later " +
+              "(\(pendingPins.resolutions) resolutions)")
+    // Lead decision S6-L57 (fix round 3b; V3-1): only the SECONDARY pin's run is aborted, in every measurement.
+    // The verified primary still counts. A fresh agent advertises Claude within two rounds (the first starts the
+    // one detached resolution; the next reads its partial measurement), and starts no further resolution.
+    let partialPins = try ClaudePinsSelfTestGate(home: directory, secondaryAborts: .max)
+    let partialMemory = FleetClaudeExecutableMemory()
+    func partialRound() -> Bool {
+        fleetHeartbeatClaudeExecutable(once: false, memory: partialMemory, resolve: { partialPins.resolve() },
+                                       published: { partialPins.published() })
+    }
+    let partialFirst = partialRound()
+    try check(!partialFirst && partialPins.waitReturned() && partialRound() && partialRound() && partialPins.resolutions == 1,
+              "S6-L57: with only the secondary pin aborted a fresh agent advertises Claude within two rounds " +
+              "(\(partialPins.resolutions) resolutions)")
+    // S6-L57: a one-shot run answers from the resolution it awaited, so it reports Claude at once; its `published`
+    // read is never asked (in the real process a health refresh may be measuring at that moment).
+    let partialOnce = try ClaudePinsSelfTestGate(home: directory, secondaryAborts: .max)
+    var onceReads = 0
+    let partialOnceRound = fleetHeartbeatClaudeExecutable(once: true, memory: FleetClaudeExecutableMemory(),
+        resolve: { partialOnce.resolve() }, published: { onceReads += 1; return .skip })
+    try check(partialOnceRound && onceReads == 0 && partialOnce.resolutions == 1,
+              "S6-L57: a one-shot run whose secondary pin was aborted reports Claude at once, from the resolution it awaited")
+    // S6-L57: a later resolving call measures the aborted secondary again, never the verified primary.
+    let resolvedAgain = partialPins.resolve()
+    try check(resolvedAgain.primary?.path == partialPins.primary && partialPins.secondaryMeasurements == 2 &&
+              partialPins.primaryMeasurements == 1,
+              "S6-L57: a later resolving call measures the aborted secondary again (\(partialPins.secondaryMeasurements) " +
+              "secondary runs, \(partialPins.primaryMeasurements) primary runs)")
     // No capacity names what this Mac cannot run (2026-09-24: a logged-out
     // Claude read as "no node online").
     let loggedOutClaude = BackendHealth(claude: BackendHealth.Backend(state: .loggedOut), codex: BackendHealth.Backend(state: .usable))

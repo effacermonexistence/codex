@@ -31,7 +31,13 @@ import Foundation
 ///   route's OWN effort/model words travel separately
 ///   (`explicit_route_intents`): the host binds each named route's model and
 ///   effort by its grade on that route's surface. An explicit effort word is
-///   exact; without one the same native reference ceiling applies.
+///   exact; without one the same native reference ceiling applies. Lead
+///   decision S6-L42 (release 6b fix round 3): a route that names an exact
+///   model id binds that id exactly (`routeExactReading`), never its family's
+///   current model; a route that cannot serve it is unavailable, named. Lead
+///   decision S6-L61 (fix round 3b): a route accounts for every id-shaped
+///   token of its text; one it cannot read with certainty is unavailable with
+///   a sentence that names the id, never read by its family word.
 /// - `claude-chat` rows exist only when the narrow chat-lane predicate holds.
 /// - A `local` row (2026-10-14) exists only in an explicit route test that
 ///   names the local surface: the one tools-free, read-only, quota-free row of
@@ -217,6 +223,11 @@ public enum RCCNativeCatalogBuilder {
         /// request naming an exact Claude model missing from the catalog is
         /// then refused with both facts, unlinked (`claudeSecondaryPinMessage`).
         public var claudeSecondaryPinsUnverified: String? = nil
+        /// Lead decision S6-L51 (fix round 3): every such secondary's own
+        /// verification run was only aborted (`ClaudeCLI.pinPendingNote`):
+        /// nothing failed, so the refusal is worded as pending
+        /// (`claude_pins_verifying`), never as a failed pin.
+        public var claudeSecondaryPinsPending = false
         /// Stage 5: every signed-in Claude dispatch account while more than
         /// one is (`BackendAccounts.dispatchAccounts`): each is its own pool
         /// instance and the single-account Claude fields above are unused.
@@ -243,6 +254,18 @@ public enum RCCNativeCatalogBuilder {
         /// host's original explicit route list; nil outside an explicit route
         /// test. One route's words never constrain another route.
         public var explicitRouteIntents: [RoutingIntent]? = nil
+        /// Lead decision S6-L42 (release 6b fix round 3): each explicit
+        /// route's own text, aligned with `explicitRouteSurfaces` (the host's
+        /// original route list); nil outside an explicit route test. With it
+        /// a route that names an exact model id gets the exact reading
+        /// (`routeExactReading`); without it (a caller that gives only
+        /// `explicitRouteIntents`) every route keeps those words.
+        public var explicitRouteInstructions: [String]? = nil
+        /// S6-L42: the language of OS-1's own sentences in this catalog
+        /// ("ko" or "en"): the host passes the request's
+        /// (`OS1ReplyLanguage.forRequest`). Nil = the request's own, else
+        /// the interface language, read at build.
+        public var replyLanguage: String? = nil
         /// The local model's readiness, probed only when an explicit route
         /// names the local surface; nil otherwise (no local row).
         public var localModel: LocalModelObservation? = nil
@@ -341,6 +364,13 @@ public enum RCCNativeCatalogBuilder {
         public var nativeReferenceEfforts: [String: [String: String]] = [:]
         /// An explicit route test's per-route intents (see Input).
         public var explicitRouteIntents: [RoutingIntent]? = nil
+        /// Lead decision S6-L42 (release 6b fix round 3): per explicit route
+        /// (aligned with `explicitRouteIntents`), the owner-facing sentence of
+        /// a route the host states unavailable: it names an exact model no
+        /// row of its surface serves, or its text cannot be read as v2 reads
+        /// it (catalog `explicit_route_intents[i].unavailable`). Nil for a
+        /// route that may run; nil overall outside an explicit route test.
+        public var explicitRouteUnavailable: [String?]? = nil
         /// Build 407 admission facts (see `admissionFacts`); nil before 407.
         public var admission: AdmissionFacts? = nil
         /// R9: each pool's stated reference succession (catalog
@@ -493,13 +523,13 @@ public enum RCCNativeCatalogBuilder {
     /// none: each route's payload is not a routing constraint for every route.
     /// Lead decision S6-L27 (release 6b fix round 2): an exact id the owner
     /// names binds on the legacy reading too (see `v1ExactReading`); family
-    /// words keep the legacy parse and S6-3.
+    /// words keep the legacy parse and S6-3. Lead decision S6-L45 (fix round
+    /// 3): a continuation is read field by field, latest words first
+    /// (`v1Reading`).
     public static func intent(_ input: Input) -> RoutingIntent {
         if input.routingIntentPolicyVersion != nil { return RoutingIntent() }
         guard input.explicitRouteSurfaces == nil else { return RoutingIntent() }
-        let legacy = RoutingIntent.parse(input.request)
-        if case .exact(let model) = v1ExactReading(input) { return RoutingIntent(effort: legacy.effort, exactModel: model) }
-        return legacy
+        return v1Reading(input).intent
     }
     /// The model ids the host knows (execution profiles and native
     /// inventories): v2's exact-id resolution reads only these.
@@ -527,41 +557,319 @@ public enum RCCNativeCatalogBuilder {
     ///   `explicit_constraint_unavailable` refusal naming it (`outOfScope`);
     /// - text v2 would refuse as unresolved is refused the same way
     ///   (`unresolved`, with the text that decided, for the sentence).
-    /// A correction's latest segment decides first; if it names no exact id,
-    /// the original request decides (`ExecutionSteering.continuationParts`).
     /// Text that names no exact id (family words, effort words, nothing) keeps
-    /// the legacy reading and S6-3 unchanged (`none`). Never in an explicit
-    /// route test (each route keeps its own words) or on the v2 path.
+    /// the legacy reading and S6-3 unchanged (`none`). Never on the v2 path;
+    /// an explicit route test reads each route's own words instead
+    /// (`routeExactReading`, lead decision S6-L42).
+    /// A correction follow-up (a continuation text) is read field by field,
+    /// latest words first (`v1Reading`, lead decision S6-L45): this is the
+    /// exact reading of the segment that decides its model. A correction
+    /// segment that speaks about the model is read by lead decisions
+    /// S6-L61..S6-L63 (fix round 3b): it binds the one id it states, keeps
+    /// the legacy family reading of a family or provider word, or is refused
+    /// with its own sentence (`refused`).
     public enum V1ExactReading: Equatable, Sendable {
         case none
         case exact(String)
         case outOfScope(String)
         case unresolved(String)
+        /// Fix round 3b (lead decisions S6-L61..S6-L63): a correction segment
+        /// refused with this sentence (in the segment's language).
+        case refused(String)
     }
-    public static func v1ExactReading(_ input: Input) -> V1ExactReading {
-        guard input.routingIntentPolicyVersion == nil, input.explicitRouteSurfaces == nil else { return .none }
+    public static func v1ExactReading(_ input: Input) -> V1ExactReading { v1Reading(input).exact }
+
+    /// The legacy (v1) reading of the owner's text: S6-L27's exact reading
+    /// and the intent the builder applies.
+    /// Lead decision S6-L45 (release 6b fix round 3; RI-F1, RI-M1, RI-M2;
+    /// replaces S6-L27's "Corrections" rule): on a continuation
+    /// (`ExecutionSteering.continuationParts`) the owner's latest words
+    /// decide, field by field. Its segments are read latest first: the
+    /// correction, then the original, recursively.
+    /// - Model: the latest segment that speaks about the model decides, by
+    ///   that segment alone; older segments' model words are not read.
+    ///   - The original request (the oldest segment) keeps S6-L45's reading
+    ///     (fresh words: pasted text often contains ids). A model word is an
+    ///     id-shaped token in an owner setting or an owner mention, negated
+    ///     or not (`RoutingIntent.ModelWords`), a family word (v2's spans or
+    ///     the segment's own legacy parse), a provider surface word or a
+    ///     superlative. With an id-shaped token: S6-L27's exact reading of
+    ///     the segment (one registered id in the task's provider scope binds,
+    ///     `exact`; one outside it holds, named, `outOfScope`; what v2
+    ///     refuses is refused with v2's sentence, `unresolved`). Without one:
+    ///     the segment's own legacy parse gives the family (S6-3 applies).
+    ///   - A correction segment (lead decisions S6-L60..S6-L63, fix round
+    ///     3b). The principle: a correction never runs a model or provider
+    ///     the owner's latest words excluded, and never silently returns to
+    ///     an older choice after a correction that speaks about the model;
+    ///     where the reading is not certain it is refused with a sentence
+    ///     that says how to say it.
+    ///     - S6-L61: a segment with an id-shaped token decides alone
+    ///       (`RoutingIntent.parseV2Accounted`: the gpt-… and claude-…
+    ///       tokens and a version-qualified name of a registered model,
+    ///       outside closed quotes and code, whatever follows them). The one
+    ///       id v2 binds positively, every other id-shaped token negated or
+    ///       excluded, binds by S6-L27 (`exact` in scope, `outOfScope`
+    ///       outside it). Anything else (only negated or excluded ids, a
+    ///       condition, two ids, an unregistered id, an id in no directive
+    ///       shape) is `refused` with the sentence that names the id and says
+    ///       how to say it. Never an older segment, never the id's family
+    ///       word. A quoted id is data.
+    ///     - S6-L63: a superlative, or only negated family words or a negated
+    ///       version-qualified name, is `refused` as v2 refuses them.
+    ///     - S6-L62: only a negated or excluded provider word
+    ///       (`ProviderRequest`, the one recogniser the App uses too) is
+    ///       `refused` as a negation.
+    ///     - A family word (read after v2's closed-quote and code stripping,
+    ///       never inside an id-shaped string), a provider surface word or a
+    ///       provider the recogniser reads decides the model field alone:
+    ///       that family (S6-3 applies) or none; the provider is the task's,
+    ///       as the App set it.
+    ///     - S6-L63: a change of model that names no target, after a task
+    ///       that named a model, is `refused` with a sentence asking which
+    ///       model.
+    /// - Effort: the latest segment whose own legacy parse names an effort,
+    ///   if it is the model-deciding segment or newer. A model word newer
+    ///   than every effort word leaves the effort unset.
+    /// A continuation in which no segment speaks about the model keeps the
+    /// legacy reading of the whole text. A text that is no continuation keeps
+    /// S6-L27 (an id in a setting; a mention alone does not engage it).
+    public static func v1Reading(_ input: Input) -> (exact: V1ExactReading, intent: RoutingIntent) {
+        guard input.routingIntentPolicyVersion == nil, input.explicitRouteSurfaces == nil else { return (.none, RoutingIntent()) }
         let known = knownModelIDs(input)
-        func provider(_ model: String) -> String? {
-            if let profiled = input.profiles.first(where: { $0.model == model && ["codex", "claude"].contains($0.provider) }) {
-                return profiled.provider
-            }
-            if input.codexModels.contains(where: { $0.slug == model }) { return "codex" }
-            if (input.claudeModels + input.claudeAccounts.flatMap(\.models)).contains(where: { $0.model == model }) { return "claude" }
-            return model.hasPrefix("gpt-") ? "codex" : model.hasPrefix("claude-") ? "claude" : nil
+        /// S6-L27's exact reading of one text alone, and the model words it names.
+        func read(_ text: String, mentions: Bool) -> (exact: V1ExactReading, words: RoutingIntent.ModelWords) {
+            let reading = RoutingIntent.parseV2ModelWords(text, knownModelIDs: known)
+            let named = reading.words.exactIDSetting || (mentions && reading.words.exactIDMention)
+            guard reading.intent.valid, reading.intent.state == "resolved" else { return (named ? .unresolved(text) : .none, reading.words) }
+            guard let model = reading.intent.exactModel else { return (.none, reading.words) }
+            let scoped = modelProvider(model, input).map { providerSurfaces($0).contains(where: { admits(preference: input.providerPreference, surface: $0) }) }
+            return (scoped == true ? .exact(model) : .outOfScope(model), reading.words)
         }
-        func read(_ text: String, depth: Int) -> V1ExactReading {
+        let legacy = RoutingIntent.parse(input.request)
+        guard ExecutionSteering.continuationParts(input.request) != nil else {
+            let whole = read(input.request, mentions: false).exact
+            if case .exact(let model) = whole { return (whole, RoutingIntent(effort: legacy.effort, exactModel: model)) }
+            return (whole, legacy)
+        }
+        var segments: [String] = []
+        func flatten(_ text: String, depth: Int) {
             if depth < 8, let parts = ExecutionSteering.continuationParts(text) {
-                let latest = read(parts.correction, depth: depth + 1)
-                return latest == .none ? read(parts.original, depth: depth + 1) : latest
-            }
-            let reading = RoutingIntent.parseV2ExactIDs(text, knownModelIDs: known)
-            guard reading.intent.valid, reading.intent.state == "resolved" else { return reading.namedExactID ? .unresolved(text) : .none }
-            guard let model = reading.intent.exactModel else { return .none }
-            let scoped = provider(model).map { providerSurfaces($0).contains(where: { admits(preference: input.providerPreference, surface: $0) }) }
-            return scoped == true ? .exact(model) : .outOfScope(model)
+                flatten(parts.correction, depth: depth + 1); flatten(parts.original, depth: depth + 1)
+            } else { segments.append(text) }
         }
-        return read(input.request, depth: 0)
+        flatten(input.request, depth: 0)
+        /// S6-L63: whether a segment names a model at all (an id or a family word).
+        func namesModel(_ text: String) -> Bool {
+            let accounted = RoutingIntent.parseV2Accounted(text, knownModelIDs: known)
+            return accounted.ids != .none || accounted.words.exactID || accounted.words.family || RoutingIntent.parse(text).modelFamily != nil
+        }
+        for (index, segment) in segments.enumerated() {
+            let effort = segments[...index].lazy.compactMap { RoutingIntent.parse($0).effort }.first
+            // The original request (the oldest segment): S6-L45's reading. Fresh words keep S6-L27 and the
+            // legacy family reading (pasted text often contains ids), also when a correction follows them.
+            guard index < segments.count - 1 else {
+                let own = read(segment, mentions: true), words = RoutingIntent.parse(segment)
+                guard own.words.any || words.modelFamily != nil else { continue }
+                if own.words.exactID {
+                    switch own.exact {
+                    case .exact(let model): return (own.exact, RoutingIntent(effort: effort, exactModel: model))
+                    case .outOfScope, .unresolved, .refused: return (own.exact, RoutingIntent(effort: effort, modelFamily: words.modelFamily))
+                    // An id only mentioned, in a text v2 resolves with no model: this segment's own legacy words.
+                    case .none: break
+                    }
+                }
+                return (.none, RoutingIntent(effort: effort, modelFamily: words.modelFamily))
+            }
+            // A correction segment (lead decisions S6-L61..S6-L63, fix round 3b).
+            let own = RoutingIntent.parseV2Accounted(segment, knownModelIDs: known)
+            let provider = ProviderRequest.read(segment)
+            let korean = RoutingIntent.hasHangul(segment)
+            func negation() -> V1ExactReading {
+                .refused(RoutingIntent.message(for: .negatedOrConditional, knownModelIDs: known, korean: korean))
+            }
+            // S6-L61: a segment with an id-shaped token decides alone. It binds the one id v2 binds positively
+            // (every other id-shaped token negated or excluded), by S6-L27; anything else is refused with the
+            // sentence that names the id and says how to say it. Never an older segment, never the id's family.
+            switch own.ids {
+            case .bound(let model):
+                // The same words must not exclude the bound model by its provider or its family.
+                if modelProvider(model, input).map(provider.excluded.contains) == true ||
+                    own.negatedFamilies.contains(where: { RoutingIntent.model(model, belongsTo: $0) }) {
+                    return (.refused(RoutingIntent.message(for: .negatedOrConditional, knownModelIDs: known, korean: korean) +
+                                     (korean ? " \(model)로 실행하려면 \"\(model)로 해줘\"라고만 말해 줘." : " To run on \(model), say only \"use \(model)\".")),
+                            RoutingIntent(effort: effort))
+                }
+                let scoped = modelProvider(model, input).map { providerSurfaces($0).contains(where: { admits(preference: input.providerPreference, surface: $0) }) }
+                return scoped == true ? (.exact(model), RoutingIntent(effort: effort, exactModel: model))
+                    : (.outOfScope(model), RoutingIntent(effort: effort))
+            case .refused(let sentence): return (.refused(sentence), RoutingIntent(effort: effort))
+            case .none: break
+            }
+            // An exact id v2 names in an owner setting without an id-shaped token (`model: <name>`): S6-L27, as before.
+            if own.words.exactID {
+                switch read(segment, mentions: true).exact {
+                case .exact(let model): return (.exact(model), RoutingIntent(effort: effort, exactModel: model))
+                case .outOfScope(let model): return (.outOfScope(model), RoutingIntent(effort: effort))
+                case .unresolved(let text): return (.unresolved(text), RoutingIntent(effort: effort))
+                case .refused(let sentence): return (.refused(sentence), RoutingIntent(effort: effort))
+                case .none: break
+                }
+            }
+            // S6-L61 (C3-4): the family words are read after v2's closed-quote and code stripping (a quoted id
+            // is data; a family word inside an id-shaped token never gets here: such a segment decided above).
+            let family = RoutingIntent.parse(own.familyText).modelFamily
+            // S6-L63: model words that are only negated, or a superlative, are never skipped.
+            if own.words.superlative || RoutingIntent.namesSuperlativeModel(own.stripped) {
+                return (.refused(RoutingIntent.message(for: .superlative, knownModelIDs: known, korean: korean)), RoutingIntent(effort: effort))
+            }
+            if family == nil, !own.negatedFamilies.isEmpty || own.negatedVersionName { return (negation(), RoutingIntent(effort: effort)) }
+            // S6-L62: a provider word that is negated or excluded, unless the same text names another provider positively.
+            if provider.provider == nil, !provider.excluded.isEmpty { return (negation(), RoutingIntent(effort: effort)) }
+            // A model word: a family word, or a provider the one recogniser reads (S6-L62) or v2's spans read. It
+            // decides the model field alone; the provider is the task's, as the App set it.
+            if family != nil || own.words.family || own.words.surface || provider.provider != nil {
+                return (.none, RoutingIntent(effort: effort, modelFamily: family))
+            }
+            // S6-L63: a change of model with no target, after a task that named a model.
+            if RoutingIntent.changesModelWithoutTarget(own.stripped), segments[(index + 1)...].contains(where: namesModel) {
+                return (.refused(RoutingIntent.whichModelMessage(korean: korean)), RoutingIntent(effort: effort))
+            }
+        }
+        return (.none, legacy)
     }
+    /// The provider whose rows could run `model`: its execution profile's,
+    /// else the native inventory that lists it, else its id prefix.
+    static func modelProvider(_ model: String, _ input: Input) -> String? {
+        if let profiled = input.profiles.first(where: { $0.model == model && ["codex", "claude"].contains($0.provider) }) {
+            return profiled.provider
+        }
+        if input.codexModels.contains(where: { $0.slug == model }) { return "codex" }
+        if (input.claudeModels + input.claudeAccounts.flatMap(\.models)).contains(where: { $0.model == model }) { return "claude" }
+        return model.hasPrefix("gpt-") ? "codex" : model.hasPrefix("claude-") ? "claude" : nil
+    }
+
+    /// Lead decision S6-L42 (release 6b fix round 3; fix round 2 open issue
+    /// 2): a route of an explicit route test that names an exact model id
+    /// gets the exact reading S6-L27 gives the v1 surfaces. Before it the v1
+    /// route parse read "claude-opus-4-8로 설명해줘" as the family word
+    /// `opus`; S6-L26 then excluded the legacy model, so the route bound the
+    /// family's current model (Opus 5.5) or held, never the named id. v2's
+    /// exact-id resolution (`RoutingIntent.parseV2ExactIDs`, the host's known
+    /// ids and aliases) is applied to that route's own text:
+    /// - one exact model: the route binds it exactly (`exact`: catalog
+    ///   `explicit_route_intents[i].exact_model`), with v2's effort for a
+    ///   named exact model (its effort word, exact; none, or the native
+    ///   ceiling words: that model's own native ceiling). Whether the route
+    ///   can serve it is decided on the rows: a model outside the route's
+    ///   provider, or one with no row on the route's surface, makes the route
+    ///   unavailable with a sentence naming it
+    ///   (`routeModelUnavailableMessage`, catalog `unavailable`) through the
+    ///   route's unavailable path in Core, never another model;
+    /// - text v2 would refuse as unresolved (an unregistered id, two ids, an
+    ///   excluded or conditional id): that route is refused the same way
+    ///   (`unresolved`, with v2's sentence for the route's text);
+    /// - lead decision S6-L61 (fix round 3b): a route accounts for every
+    ///   id-shaped token of its text (`RoutingIntent.parseV2Accounted`). It
+    ///   binds the one id v2 binds positively when every other id-shaped
+    ///   token is negated or excluded; with any other id-shaped token (only
+    ///   excluded ids, two ids, an unregistered id, an id in no directive
+    ///   shape) it is `unresolved` with the sentence that names the id and
+    ///   says how to say it, never its family word;
+    /// - text that names no exact id and no id-shaped token (family words,
+    ///   effort words, nothing) keeps the route's own v1 words and S6-L26
+    ///   (`none`).
+    /// Only for a route that runs (codex, claude, claude-chat, local) of a
+    /// caller that gives the routes' texts (`explicitRouteInstructions`).
+    public enum RouteExactReading: Equatable, Sendable {
+        case none
+        case exact(model: String, effort: String?)
+        case unresolved
+    }
+    public static func routeExactReading(_ input: Input, route index: Int) -> RouteExactReading {
+        guard let surfaces = input.explicitRouteSurfaces, let texts = input.explicitRouteInstructions,
+              surfaces.count == texts.count, surfaces.indices.contains(index),
+              ["codex", "claude", "claude-chat", "local"].contains(surfaces[index]) else { return .none }
+        // Lead decision S6-L61 (fix round 3b): a route accounts for every id-shaped token of its text. It binds
+        // the one id v2 binds positively (every other id-shaped token negated or excluded); with any other
+        // id-shaped token (only excluded ids, two ids, an unregistered id, an id in no directive shape) the route
+        // is unavailable with the sentence that names the id (`routeUnresolvedMessage`), never its family word.
+        let reading = RoutingIntent.parseV2Accounted(texts[index], knownModelIDs: knownModelIDs(input))
+        switch reading.ids {
+        case .bound(let model): return .exact(model: model, effort: reading.intent.effort)
+        case .refused: return .unresolved
+        case .none: break
+        }
+        guard reading.intent.valid, reading.intent.state == "resolved" else { return reading.namedExactID ? .unresolved : .none }
+        guard let model = reading.intent.exactModel else { return .none }
+        return .exact(model: model, effort: reading.intent.effort)
+    }
+    /// S6-L42: the language of this catalog's own sentences (`Input.replyLanguage`).
+    static func routeReplyKorean(_ input: Input) -> Bool {
+        (input.replyLanguage ?? OS1ReplyLanguage.forRequest(input.request) ?? OS1Localization.interfaceLanguage) == "ko"
+    }
+    static func routeLabel(_ surface: String, korean: Bool) -> String {
+        switch surface {
+        case "codex": return "Codex"
+        case "claude": return "Claude Code"
+        case "claude-chat": return korean ? "Claude 채팅" : "Claude chat"
+        case "local": return korean ? "로컬 모델" : "local model"
+        default: return surface
+        }
+    }
+    /// S6-L42: one line of at most `RoutingIntentConstraint.maximumUnavailableBytes`
+    /// UTF-8 bytes (the contract's bound for a route sentence).
+    static func routeSentence(_ text: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            let blank: Unicode.Scalar = " "
+            scalars.append(CharacterSet.controlCharacters.contains(scalar) || CharacterSet.newlines.contains(scalar) ? blank : scalar)
+        }
+        let flat = String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
+        let limit = RCCRuntimeContract.RoutingIntentConstraint.maximumUnavailableBytes
+        guard flat.utf8.count > limit else { return flat }
+        var cut = ""
+        for character in flat {
+            guard cut.utf8.count + String(character).utf8.count + 3 <= limit else { break }
+            cut.append(character)
+        }
+        return cut.trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+    }
+    /// S6-L42: the owner-facing sentence for a route whose exact model no row
+    /// of its surface serves, in the request's language: the model, the
+    /// route, that the route did not run and that no other model ran in its
+    /// place. A model of another provider can never run there; a model of
+    /// the route's own provider is not offered now (`reasons`: the recorded
+    /// exclusion reasons of that model's own profiles, when it has any).
+    public static func routeModelUnavailableMessage(_ input: Input, surface: String, model: String,
+                                                    reasons: [String] = []) -> String {
+        let korean = routeReplyKorean(input), label = routeLabel(surface, korean: korean)
+        let provider = modelProvider(model, input)
+        let own = surface != "local" && provider != nil && providerSurfaces(provider!).contains(surface)
+        let why = own && !reasons.isEmpty ? (korean ? " 사유: " : " Reason: ") + reasons.joined(separator: ", ") : ""
+        if korean {
+            return routeSentence(own
+                ? "\(model)은(는) 지금 \(label) 경로에서 제공되지 않아 이 경로는 실행하지 않았어. 다른 모델로 바꿔 실행하지 않아.\(why)"
+                : "\(model)은(는) \(label) 경로에서 실행할 수 없는 모델이라 이 경로는 실행하지 않았어. 다른 모델로 바꿔 실행하지 않아.")
+        }
+        return routeSentence(own
+            ? "\(model) is not offered on the \(label) route right now, so this route was not run. No other model was run in its place.\(why)"
+            : "\(model) cannot run on the \(label) route, so this route was not run. No other model was run in its place.")
+    }
+    /// S6-L42: v2's own sentence for a route text it would refuse
+    /// (`RoutingIntent.unresolvedMessage`), in this catalog's language.
+    /// S6-L61 (fix round 3b): for a route with an id-shaped token it is the
+    /// account's sentence, which names the id and says how to say it.
+    public static func routeUnresolvedMessage(_ input: Input, route index: Int) -> String {
+        let text = input.explicitRouteInstructions.flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? ""
+        // S6-L61: the account's own sentence for a route with an id-shaped token, in this catalog's language.
+        if case .refused(let sentence) = RoutingIntent.parseV2Accounted(text, knownModelIDs: knownModelIDs(input),
+                                                                        korean: routeReplyKorean(input)).ids {
+            return routeSentence(sentence)
+        }
+        return routeSentence(RoutingIntent.unresolvedMessage(text, knownModelIDs: knownModelIDs(input), korean: routeReplyKorean(input)))
+    }
+
     /// S6-L27: the owner-facing sentence for an exact model outside the
     /// task's provider scope (`Failure.explicitConstraintUnavailable`), in the
     /// request's language: the model, that nothing ran, and how to run it.
@@ -832,10 +1140,12 @@ public enum RCCNativeCatalogBuilder {
     /// another version and never the error's default text.
     public static func unresolvedIntentMessage(_ input: Input) -> String {
         // S6-L27: on the legacy reading, the text that decided (a correction's latest segment, else the original).
-        if case .unresolved(let text) = v1ExactReading(input) {
-            return RoutingIntent.unresolvedMessage(text, knownModelIDs: knownModelIDs(input))
+        switch v1ExactReading(input) {
+        case .unresolved(let text): return RoutingIntent.unresolvedMessage(text, knownModelIDs: knownModelIDs(input))
+        // S6-L61..S6-L63: a correction segment's own sentence.
+        case .refused(let sentence): return sentence
+        case .none, .exact, .outOfScope: return RoutingIntent.unresolvedMessage(input.request, knownModelIDs: knownModelIDs(input))
         }
-        return RoutingIntent.unresolvedMessage(input.request, knownModelIDs: knownModelIDs(input))
     }
 
     /// Lead decision D-C (2026-11-17): the profiles of a model pending
@@ -889,7 +1199,7 @@ public enum RCCNativeCatalogBuilder {
         // Lead decision S6-L27: the legacy reading refuses what v2 would refuse
         // when the owner names an exact id, and holds one outside its scope.
         switch v1ExactReading(input) {
-        case .unresolved: throw Failure.intentUnresolved
+        case .unresolved, .refused: throw Failure.intentUnresolved
         case .outOfScope(let model): throw Failure.explicitConstraintUnavailable(model)
         case .none, .exact: break
         }
@@ -908,13 +1218,14 @@ public enum RCCNativeCatalogBuilder {
         // refuses then.
         // Lead decision S6-L32 (release 6b fix round 2): decided on the
         // non-local candidates, as the D-C branch decides: a local worker row,
-        // ready or not, never stops the refusal. A zero-model request (the
-        // self_test and check_in families, `defersProviderProbes`) that names
-        // no model keeps its local answer.
+        // ready or not, never stops the refusal.
+        // Lead decision S6-L47 (fix round 3): the builder exempts nothing
+        // here. Whether a request keeps a local answer is Core's own
+        // zero-model decision, taken on the law facts the host states with
+        // the refusal (`pinsRefusalZeroModel`): one predicate, Core's.
         let nonLocal = output.candidates.contains(where: { ($0["surface"] as? String) != "local" })
         if !nonLocal, !input.providerProbesDeferred {
-            if let reason = input.claudePinsUnverified, admitsOnlyClaude(input, intent, v2),
-               !keepsZeroModelAnswer(input, intent, v2) {
+            if let reason = input.claudePinsUnverified, admitsOnlyClaude(input, intent, v2) {
                 throw reason == ClaudeCLI.verificationPendingReason ? Failure.claudePinsVerifying : Failure.claudePinsUnverified
             }
             if input.claudePinsUnverified == nil, input.claudeSecondaryPinsUnverified != nil,
@@ -926,12 +1237,40 @@ public enum RCCNativeCatalogBuilder {
         return output
     }
 
-    /// S6-L32: a request the host treats as zero-model (a self_test, which
-    /// includes the confirmed ask-back, or a check_in reading:
-    /// `defersProviderProbes`' families) that names no model.
-    static func keepsZeroModelAnswer(_ input: Input, _ intent: RoutingIntent, _ v2: RCCRuntimeContract.RoutingIntentV2?) -> Bool {
-        guard let family = input.routingLaw?.reading?.intent, ["self_test", "check_in"].contains(family) else { return false }
-        return intent.modelFamily == nil && intent.exactModel == nil && v2?.modelFamily == nil && v2?.exactModel == nil
+    /// Lead decision S6-L47 (release 6b fix round 3; PR2-1, PR2-3): the law
+    /// facts the host states with a pins refusal (`claude_pins_unverified`,
+    /// `claude_pins_verifying`; catalog_refusal `zero_model`): the
+    /// `routing_law` and `request_profile` this request's catalog would have
+    /// carried, or nil. Core takes its own zero-model decision on them
+    /// (RCCRuntime._answerZeroModel: the first-turn shape; the tiled exact
+    /// greeting and exact sum, also under --forbid-model-generation; the law
+    /// ask-back and check-in, neither on a reference or quality request) and
+    /// applies the refusal only when it answers nothing: the predicate that
+    /// answers the request while the pins verify is the one that exempts it
+    /// while they do not. Fix round 2's builder-side exemption (a self_test or
+    /// check_in reading, on any turn) is gone: it was wider than Core's answer
+    /// on a follow-up turn and missed the tiled greeting and sum.
+    /// Nil when the request names a model (the refusal stands, whatever the
+    /// reading) or the host carries no routing law (Core then has no
+    /// zero-model answer under a tile, and no ask-back or check-in).
+    public static func pinsRefusalZeroModel(_ input: Input) throws -> [String: Any]? {
+        let intent = intent(input), v2 = intentV2(input)
+        guard intent.modelFamily == nil, intent.exactModel == nil, v2?.modelFamily == nil, v2?.exactModel == nil,
+              let facts = admissionFacts(input), let law = facts.routingLaw else { return nil }
+        var object: [String: Any] = ["routing_law": try JSONSerialization.jsonObject(with: RCCRuntimeContract.encode(law))]
+        if let profile = facts.requestProfile {
+            object["request_profile"] = try JSONSerialization.jsonObject(with: RCCRuntimeContract.encode(profile))
+        }
+        return object
+    }
+    /// Release 3c (Part D): an explained catalog refusal as `os1 rcc-catalog`
+    /// prints it: `{"catalog_refusal": {"schema": 1, "kind", "message"}}`
+    /// (Core hostCatalogRefusal), with (S6-L47) a pins refusal's law facts as
+    /// `zero_model` when the host states them.
+    public static func catalogRefusalData(kind: String, message: String, zeroModel: [String: Any]? = nil) throws -> Data {
+        var refusal: [String: Any] = ["schema": 1, "kind": kind, "message": message]
+        if let zeroModel { refusal["zero_model"] = zeroModel }
+        return try JSONSerialization.data(withJSONObject: ["catalog_refusal": refusal], options: [.sortedKeys])
     }
     /// S6-L33 (M-1): the exact Claude model the owner named (v2 or the v1
     /// reading), if any.
@@ -945,6 +1284,15 @@ public enum RCCNativeCatalogBuilder {
     /// catalog. Two facts, deliberately not linked.
     public static func claudeSecondaryPinMessage(_ input: Input, model: String, outputLanguage: String = OS1Localization.outputLanguage) -> String {
         let diagnostic = input.claudeSecondaryPinsUnverified ?? ""
+        // S6-L51: a secondary whose run was only aborted: still being verified, no repair.
+        if input.claudeSecondaryPinsPending {
+            return OS1ReplyLanguage.pick(
+                "Claude CLI 보조 고정본(pin)을 아직 검증하는 중이야 (\(diagnostic)). 요청한 모델 \(model)은(는) 현재 카탈로그에 없어. " +
+                    "아무 모델도 실행하지 않았어. 다음 요청에서 다시 확인해.",
+                "A secondary pinned Claude CLI is still being verified (\(diagnostic)). The requested model \(model) is not in the current " +
+                    "catalog. No model was run. The next request checks again.",
+                language: OS1ReplyLanguage.forRequest(input.request, outputLanguage: outputLanguage))
+        }
         return OS1ReplyLanguage.pick(
             "Claude CLI 보조 고정본(pin)이 검증되지 않았어 (\(diagnostic)). 요청한 모델 \(model)은(는) 현재 카탈로그에 없어. " +
                 "아무 모델도 실행하지 않았어. 복구 방법은 os1 doctor에 있어.",
@@ -993,7 +1341,15 @@ public enum RCCNativeCatalogBuilder {
                               namedPending: [String: Int]) throws -> Output {
         var excluded: [String: [String: Int]] = [:]
         var intentFiltered: [String: Int] = [:]
-        func exclude(_ provider: String, _ reason: String) { excluded[provider, default: [:]][reason, default: 0] += 1 }
+        // Lead decision S6-L42 (release 6b fix round 3): why each model's own
+        // profiles were excluded (the profile loop below names the model it
+        // is deciding), for the sentence of a route that names that model.
+        var modelReasons: [String: Set<String>] = [:]
+        var decidingModel: String? = nil
+        func exclude(_ provider: String, _ reason: String) {
+            excluded[provider, default: [:]][reason, default: 0] += 1
+            if let model = decidingModel { modelReasons[model, default: []].insert(reason) }
+        }
         let readOnly = catalogReadOnly(input)
         let scopes = readOnly ? ["read_only"] : ["read_only", "workspace_write"]
         let chatAllowed = (readOnly || input.explicitRouteSurfaces != nil) && input.chatLaneEligible && !input.hasMaterialRefs
@@ -1078,6 +1434,7 @@ public enum RCCNativeCatalogBuilder {
             }
         }
         for profile in input.profiles.sorted(by: { $0.action < $1.action }) {
+            decidingModel = profile.model
             switch staticAdmission(profile, input, intent, v2: v2, standIns: standIns) {
             case .skip: continue
             case .excluded(let reason): exclude(profile.provider, reason); continue
@@ -1089,8 +1446,12 @@ public enum RCCNativeCatalogBuilder {
             // pins do not verify, no Claude profile of any account can run. Its
             // own reason, before any cooldown and before the sign-in (which the
             // host cannot observe then): never signed_out or model_unavailable.
-            if profile.provider == "claude", input.claudePinsUnverified != nil {
-                exclude(profile.provider, "claude_pins_unverified"); continue
+            // Lead decision S6-L52 (fix round 3): a verification with no result
+            // yet (in progress, or its wait timed out) is its own reason,
+            // never the failed-pin one.
+            if profile.provider == "claude", let reason = input.claudePinsUnverified {
+                exclude(profile.provider, reason == ClaudeCLI.verificationPendingReason ? "claude_pins_verifying" : "claude_pins_unverified")
+                continue
             }
             // Stage 5: an instance's own cooldowns (one account's are in staticAdmission).
             if unit.instance, unit.backoff || unit.backoffFamilies.contains(BackendRecovery.claudeModelFamily(profile.model)) {
@@ -1177,6 +1538,7 @@ public enum RCCNativeCatalogBuilder {
             }
             }
         }
+        decidingModel = nil
 
         // Establish the reference ceiling from native capabilities BEFORE
         // signed-profile, quota and cooldown filtering. A signed max row must
@@ -1411,8 +1773,38 @@ public enum RCCNativeCatalogBuilder {
         // its family word (its effort word stays), so the route binds its
         // surface's rows instead of holding the test; the named profiles are
         // recorded as model_unavailable.
+        // Lead decision S6-L42 (release 6b fix round 3): a route that names an
+        // exact model id states that model (`routeExactReading`), never its
+        // v1 family word, so Core binds it exactly and S6-L26 never swaps in
+        // the family's current model. A route whose model has no row on its
+        // own surface (another provider's model, or one not offered now), or
+        // whose text v2 would refuse, is stated unavailable with its sentence
+        // (`explicitRouteUnavailable`); Core takes it out through the route
+        // test's unavailable path. Every other route keeps its v1 words.
+        var routeUnavailable: [String?] = []
         let routeIntents = input.explicitRouteSurfaces == nil ? nil : input.explicitRouteIntents.map { intents in
-            intents.map { routeIntent -> RoutingIntent in
+            intents.enumerated().map { index, routeIntent -> RoutingIntent in
+                switch routeExactReading(input, route: index) {
+                case .exact(let model, let effort):
+                    let surface = input.explicitRouteSurfaces?[index] ?? ""
+                    // The local route's one row is the local model's own
+                    // (`localRow`); any other id cannot run there.
+                    let served = surface == "local" ? model == localWorkerModel :
+                        rows.contains(where: { $0.surface == surface && $0.model == model })
+                    if served {
+                        routeUnavailable.append(nil)
+                    } else {
+                        // Why that model's own profiles were excluded, when they were.
+                        let reasons = (modelReasons[model] ?? []).subtracting(RCCRuntimeContract.Exclusion.informational).sorted()
+                        routeUnavailable.append(routeModelUnavailableMessage(input, surface: surface, model: model, reasons: reasons))
+                    }
+                    return RoutingIntent(effort: effort, exactModel: model)
+                case .unresolved:
+                    routeUnavailable.append(routeUnresolvedMessage(input, route: index))
+                    return RoutingIntent()
+                case .none:
+                    routeUnavailable.append(nil)
+                }
                 guard let family = routeIntent.modelFamily else { return routeIntent }
                 let pending = input.profiles.filter { ["codex", "claude"].contains($0.provider) &&
                     ModelTiers.isPendingRouteCore($0.model, in: input.pendingRouteCore) && RoutingIntent.model($0.model, belongsTo: family) }
@@ -1480,6 +1872,7 @@ public enum RCCNativeCatalogBuilder {
         return Output(candidates: rows.map(\.fields) + local, exclusions: exclusions, pools: rankings, intent: intent, intentV2: v2,
                       modelTiers: tiers, quotaScores: quotaScores, nativeReferenceEfforts: nativeReferenceEfforts,
                       explicitRouteIntents: routeIntents,
+                      explicitRouteUnavailable: routeIntents == nil ? nil : routeUnavailable,
                       admission: admissionFacts(input, references: references),
                       referenceSuccession: ["codex", "claude"].compactMap { successions[$0] },
                       claudeSessionAccountID: multiClaude ? input.claudeSessionAccountID : nil,
@@ -1617,10 +2010,23 @@ public enum RCCNativeCatalogBuilder {
         // and an explicit route test's own per-route words (only when some
         // route carries one; aligned with the original route list).
         if !output.candidates.isEmpty, !output.quotaScores.isEmpty { object["quota_scores"] = output.quotaScores }
-        if !output.candidates.isEmpty, let intents = output.explicitRouteIntents, intents.contains(where: { !$0.isEmpty }) {
-            object["explicit_route_intents"] = intents.map { intent -> Any in
-                intent.isEmpty ? NSNull() : ["effort": intent.effort.map { $0 as Any } ?? NSNull(),
-                                             "model_family": intent.modelFamily.map { $0 as Any } ?? NSNull()]
+        // Lead decision S6-L42 (release 6b fix round 3): a route that names an
+        // exact model carries it (`exact_model`), and a route the host states
+        // unavailable its sentence (`unavailable`); a route with neither keeps
+        // the two-key shape (or null), byte for byte. An empty catalog carries
+        // none, as before: Core holds it at bind with its exclusion reasons.
+        let routeSentences = output.explicitRouteUnavailable ?? []
+        func sentenceOf(_ index: Int) -> String? { routeSentences.indices.contains(index) ? routeSentences[index] : nil }
+        if !output.candidates.isEmpty, let intents = output.explicitRouteIntents,
+           intents.contains(where: { !$0.isEmpty }) || routeSentences.contains(where: { $0 != nil }) {
+            object["explicit_route_intents"] = intents.enumerated().map { index, intent -> Any in
+                let sentence = sentenceOf(index)
+                if intent.isEmpty && sentence == nil { return NSNull() }
+                var words: [String: Any] = ["effort": intent.effort.map { $0 as Any } ?? NSNull(),
+                                            "model_family": intent.modelFamily.map { $0 as Any } ?? NSNull()]
+                if let exact = intent.exactModel { words["exact_model"] = exact }
+                if let sentence { words["unavailable"] = sentence }
+                return words
             }
             // Lead decision S6-L26: beside the routes' own words only.
             if !output.familyWordExcludedModels.isEmpty { object["family_word_excluded_models"] = output.familyWordExcludedModels }

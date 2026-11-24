@@ -7,8 +7,8 @@
 // and 5.2, and not after a Fable 5.1 refusal re-resolves the node.
 // S6-L26: a route's own family word never binds a legacy model or one held from family words
 // (catalog `family_word_excluded_models`), in either pool.
-// S6-L27: the legacy reading's exact model (`routing_intent.exact_model`) binds exactly; it is never read in a
-// route's own words.
+// S6-L27: the legacy reading's exact model (`routing_intent.exact_model`) binds exactly. Since lead decision S6-L42
+// (fix round 3, openclaw-rcc-fix-round-3.test.mjs) a route's own words carry an exact model too.
 // Pure resolver checks and a real durable runtime with a fake executor: no provider, model, network or HOME state.
 import './local-model-fixture.mjs';
 import assert from 'node:assert/strict';
@@ -284,7 +284,7 @@ test('S6-L26: a route\'s family word never binds a legacy model or a held one, i
   assert.throws(() => validateCatalog(unknown, request), /catalog_binding_invalid/);
 });
 
-test('S6-L27: the legacy reading\'s exact model binds exactly; never in a route\'s own words', () => {
+test('S6-L27: the legacy reading\'s exact model binds exactly (S6-L42: so does a route\'s own)', () => {
   const request = task('claude-opus-4-8로 이 함수 리뷰해줘');
   const models = [['claude-fable-5-1', FIVE], ['claude-opus-5-5', FIVE], ['claude-opus-4-8', FIVE]];
   // The builder keeps only the named model's rows; `exact_model` names it (family null).
@@ -306,7 +306,10 @@ test('S6-L27: the legacy reading\'s exact model binds exactly; never in a route\
   const routeTask = task('route test', {routes});
   const routeCatalog = catalogOf(routeTask, [{pool: 'anthropic_shared', models, reference: ['claude-fable-5-1']}],
     {routeIntents: [{effort: null, model_family: null, exact_model: 'claude-opus-4-8'}]});
-  assert.throws(() => validateCatalog(routeCatalog, routeTask), /catalog_binding_invalid/, 'a route\'s own words carry no exact model');
+  // Lead decision S6-L42 (fix round 3) changed this expectation: a route's own words now carry its exact model
+  // (fix round 2 refused it) and the route binds it exactly.
+  assert.doesNotThrow(() => validateCatalog(routeCatalog, routeTask), 'S6-L42: a route\'s own words carry its exact model');
+  assert.equal(resolve(routeTask, routeCatalog, 'requested-1'), 'anthropic_shared/claude-opus-4-8/max');
 });
 
 // S6-L33: while the Claude CLI pins do not verify the host excludes every Claude profile with its own reason. Core

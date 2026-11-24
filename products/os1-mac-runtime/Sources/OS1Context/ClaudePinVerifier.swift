@@ -51,9 +51,101 @@ public enum ClaudePinVerifier {
     /// Lead decision S6-L23 (release 6b fix round 2): what one `codesign` or
     /// `--version` run answered, or that it was aborted: cancelled, killed
     /// or timed out. An aborted run is not a verification result.
+    /// Lead decision S6-L58 (fix round 3b): `failed` is a negative result
+    /// that names its own cause (a run that could not start for a stable
+    /// local reason): recorded for that pin with the usual backoff.
     public enum Run<Value: Equatable>: Equatable {
         case done(Value)
         case aborted
+        case failed(String)
+    }
+    /// Lead decision S6-L51 (release 6b fix round 3; PV-F4, PV-F5): how one
+    /// `codesign` or `--version` run ended, as the host observed it.
+    public enum RunEnd: Equatable, Sendable {
+        /// The child ran and exited on its own, whatever its status: a result.
+        case exited
+        /// OS-1 stopped the run: its timeout or a cancellation.
+        case stopped
+        /// The child died by this signal.
+        case signaled(Int32)
+        /// The run never started (or its result could not be read).
+        /// `pinnedFile`: because the pinned file itself is missing or not
+        /// executable; false for every other reason (no capture directory or
+        /// handles, a spawn failure).
+        case notStarted(pinnedFile: Bool)
+        /// Lead decision S6-L58 (fix round 3b): the launch itself failed with
+        /// this errno (0: not known).
+        case launchFailed(Int32)
+    }
+    /// S6-L51: the signals that end a run from outside (a kill, a logout, an
+    /// interrupt). Any other signal is the child's own crash (SIGSEGV, SIGBUS,
+    /// SIGILL, SIGABRT, SIGTRAP, SIGFPE, SIGSYS, ...): a negative result.
+    public static let abortSignals: Set<Int32> = [SIGKILL, SIGTERM, SIGINT, SIGHUP, SIGQUIT]
+    /// S6-L51: only a real abort counts as one. Aborted (not a verification
+    /// result, nothing recorded): OS-1 stopped the run; the run died by an
+    /// outside signal; the run never started for a reason other than the
+    /// pinned file. A negative result, recorded with the usual backoff: any
+    /// exit, a crash signal, a pinned file that is missing or not executable.
+    public static func aborted(_ end: RunEnd) -> Bool {
+        switch end {
+        case .exited: return false
+        case .stopped: return true
+        case .signaled(let signal): return abortSignals.contains(signal)
+        case .notStarted(let pinnedFile): return !pinnedFile
+        // The executable of this run is not the pinned file (codesign): its
+        // launch failure says nothing about the pin. A run of the pinned file
+        // itself is judged by `versionVerdict` (S6-L58).
+        case .launchFailed: return true
+        }
+    }
+    /// Lead decision S6-L58 (release 6b fix round 3b; V3-2; refines S6-L51):
+    /// a `--version` run that cannot start for a stable local cause is a
+    /// negative result of that pin, with its own diagnostic and the usual
+    /// backoff, never "verification still running" for ever.
+    /// The launch errors that say the pinned file itself cannot be executed:
+    /// missing (also a missing interpreter), no permission, not permitted, not
+    /// an executable format, another CPU type.
+    public static let unrunnableFileErrors: Set<Int32> = [ENOENT, EACCES, EPERM, ENOEXEC, EBADARCH]
+    public static func errorName(_ code: Int32) -> String {
+        switch code {
+        case ENOENT: return "ENOENT"
+        case EACCES: return "EACCES"
+        case EPERM: return "EPERM"
+        case ENOEXEC: return "ENOEXEC"
+        case EBADARCH: return "EBADARCH"
+        case EAGAIN: return "EAGAIN"
+        case ENOMEM: return "ENOMEM"
+        case EMFILE: return "EMFILE"
+        case ENFILE: return "ENFILE"
+        default: return "errno \(code)"
+        }
+    }
+    /// S6-L58: the diagnostic of a pin whose file cannot be executed.
+    public static func unrunnableFileReason(_ code: Int32?) -> String {
+        "pinned file cannot be executed (" + (code.map(errorName) ?? "missing or not executable") + "); --version not run"
+    }
+    /// S6-L58: the diagnostic of a pin whose `--version` cannot run because
+    /// OS-1's own version-home (`cli/claude/version-home`) is not a real
+    /// directory of this user (a file, a symlink, another owner).
+    public static let versionHomeUnusableReason =
+        "version-home cannot be used (cli/claude/version-home must be a real directory owned by this user); --version not run"
+    /// S6-L58: what one `--version` run of the pinned file answered, from how
+    /// it ended (`end`; the host's initial value stands when nothing told it:
+    /// the capture directory or its handles failed before the launch).
+    /// - No usable version-home: this pin's own negative result (`failed`).
+    /// - The launch failed because of the file (`unrunnableFileErrors`), or
+    ///   the file was missing or not executable before the launch: `failed`.
+    /// - A resource failure (EAGAIN, ENOMEM, EMFILE, ENFILE, any other or an
+    ///   unknown errno; the capture directory or its handles), OS-1's own
+    ///   stop, an outside signal: `aborted` (not a result, nothing recorded).
+    /// - Any exit or a crash signal: the answer itself (`done`).
+    public static func versionVerdict(versionHomeUsable: Bool, end: RunEnd, version: String?) -> Run<String?> {
+        guard versionHomeUsable else { return .failed(versionHomeUnusableReason) }
+        switch end {
+        case .launchFailed(let code) where unrunnableFileErrors.contains(code): return .failed(unrunnableFileReason(code))
+        case .notStarted(pinnedFile: true): return .failed(unrunnableFileReason(nil))
+        default: return aborted(end) ? .aborted : .done(version)
+        }
     }
 
     /// What measuring reads and runs (fix F4 order, all injected).
@@ -130,8 +222,22 @@ public enum ClaudePinVerifier {
     /// also resolves once before its parallel probes start, so they reuse.
     public final class Gate: @unchecked Sendable {
         public typealias Measured = (resolution: ClaudeCLI.Resolution, validUntil: Date?)
+        /// Lead decision S6-L51: a measurement with whether it may be
+        /// published. One in which a secondary's own run was aborted is not
+        /// reused by a resolving caller: the next one measures that secondary
+        /// again. (S6-L57: the published readers still read it.)
+        public typealias Outcome = (resolution: ClaudeCLI.Resolution, validUntil: Date?, publish: Bool)
         private let condition = NSCondition()
         private var published: (stamp: String, resolution: ClaudeCLI.Resolution, validUntil: Date?)? // guarded by condition
+        /// Lead decision S6-L57 (release 6b fix round 3b; V3-1): the latest
+        /// measurement in which a pin other than the primary was aborted
+        /// (`Outcome.publish` false, not `inProgress`). It still serves its
+        /// verified pins: the published readers (`published`,
+        /// `publishedOrStart`: the Fleet heartbeat, the usage probes) read it
+        /// when nothing is published for the current files. A resolving
+        /// caller (`resolution`) never reuses it: it measures the aborted pin
+        /// again on its next call.
+        private var partial: (stamp: String, resolution: ClaudeCLI.Resolution, validUntil: Date?)? // guarded by condition
         private var measuring = false // guarded by condition
         /// How long a caller waits for another caller's measurement: longer
         /// than one measurement can take (two pins, each a hash, a 60 s
@@ -147,6 +253,16 @@ public enum ClaudePinVerifier {
         /// outlasts `waitLimit` gets `ClaudeCLI.verificationStillRunning`.
         public func resolution<Context>(read: () -> (stamp: String, context: Context), now: () -> Date,
                                         measure: (Context) -> Measured) -> ClaudeCLI.Resolution {
+            resolution(read: read, now: now, outcome: { context in
+                let measured = measure(context)
+                return (measured.resolution, measured.validUntil, true)
+            })
+        }
+        /// Lead decision S6-L51: as above, with the measurement saying whether
+        /// it may be published (`Outcome.publish`). An aborted measurement
+        /// (`inProgress`) is never published (S6-L23).
+        public func resolution<Context>(read: () -> (stamp: String, context: Context), now: () -> Date,
+                                        outcome measure: (Context) -> Outcome) -> ClaudeCLI.Resolution {
             let deadline = Date().addingTimeInterval(waitLimit)
             while true {
                 let current = read()
@@ -161,7 +277,12 @@ public enum ClaudePinVerifier {
                     let result = measure(current.context)
                     condition.lock()
                     if result.resolution != ClaudePinVerifier.inProgress {
-                        published = (current.stamp, result.resolution, result.validUntil)
+                        if result.publish {
+                            published = (current.stamp, result.resolution, result.validUntil); partial = nil
+                        } else {
+                            // S6-L57: readable by the published readers only; never reused by a resolving caller.
+                            partial = (current.stamp, result.resolution, result.validUntil)
+                        }
                     }
                     measuring = false
                     condition.broadcast(); condition.unlock()
@@ -181,18 +302,58 @@ public enum ClaudePinVerifier {
                                         measure: (Context, Date) -> Measured) -> ClaudeCLI.Resolution {
             resolution(read: read, now: clock, measure: { measure($0, clock()) })
         }
+        /// S6-L23 and S6-L51 together: the clock as above, the measurement with its `publish` flag.
+        public func resolution<Context>(read: () -> (stamp: String, context: Context), clock: () -> Date,
+                                        outcome measure: (Context, Date) -> Outcome) -> ClaudeCLI.Resolution {
+            resolution(read: read, now: clock, outcome: { measure($0, clock()) })
+        }
         /// Lead decision S6-L29: the published measurement of the current
         /// files, read without waiting and without measuring. Nil while a
         /// measurement is in progress, when none is published, when the
         /// published one is of other files, or when a pin's retry time has
         /// passed (a caller that may wait would then measure again).
+        /// Lead decision S6-L57: else the latest partial measurement of the
+        /// current files (a pin other than the primary was aborted), by the
+        /// same rules.
         public func published<Context>(read: () -> (stamp: String, context: Context), now: Date) -> ClaudeCLI.Resolution? {
             let current = read()
             condition.lock(); defer { condition.unlock() }
-            guard !measuring, let published, published.stamp == current.stamp,
-                  published.validUntil.map({ now < $0 }) ?? true else { return nil }
-            return published.resolution
+            return readable(stamp: current.stamp, now: now)
         }
+        /// What a published reader may read now (the condition lock is held):
+        /// the published measurement of the current files, else (S6-L57) the
+        /// partial one, each only before its own retry time; nothing while a
+        /// measurement runs.
+        private func readable(stamp: String, now: Date) -> ClaudeCLI.Resolution? {
+            guard !measuring else { return nil }
+            for slot in [published, partial] {
+                if let slot, slot.stamp == stamp, slot.validUntil.map({ now < $0 }) ?? true { return slot.resolution }
+            }
+            return nil
+        }
+        private var detached = false // guarded by condition
+        /// Lead decision S6-L50 (release 6b fix round 3; PV-F1): `published`
+        /// for a reader that must always be able to get a resolution later
+        /// (the Fleet heartbeat, the usage probe). When nothing is published
+        /// for the current files and no measurement is running, `start` is
+        /// called once: it starts one detached resolution (single flight: not
+        /// again until `detachedFinished`). The reader still gets nil for this
+        /// round: it never waits and never uses the base lookup.
+        public func publishedOrStart<Context>(read: () -> (stamp: String, context: Context), now: Date,
+                                              start: () -> Void) -> ClaudeCLI.Resolution? {
+            let current = read()
+            condition.lock()
+            if let value = readable(stamp: current.stamp, now: now) {
+                condition.unlock(); return value
+            }
+            let begin = !measuring && !detached
+            if begin { detached = true }
+            condition.unlock()
+            if begin { start() }
+            return nil
+        }
+        /// S6-L50: the detached resolution `publishedOrStart` started has returned.
+        public func detachedFinished() { condition.lock(); detached = false; condition.unlock() }
     }
 
     // MARK: F3 / F4 / G3 — one measurement
@@ -206,7 +367,17 @@ public enum ClaudePinVerifier {
         /// or skipped); the measurement is not reused after it. Nil: reused
         /// until the stamp changes.
         public let validUntil: Date?
-        /// S6-L23: a `codesign` or `--version` run was cancelled, killed or timed out.
+        /// Lead decision S6-L51: some pin's own run was aborted (that pin is
+        /// skipped for this caller and nothing is recorded for it). Such a
+        /// measurement is not published: the next resolving caller measures
+        /// that pin again (S6-L57: the published readers still read its
+        /// verified pins). With an aborted primary the resolution is `inProgress`.
+        public let partial: Bool
+        public init(resolution: ClaudeCLI.Resolution, state: State, validUntil: Date?, partial: Bool = false) {
+            self.resolution = resolution; self.state = state; self.validUntil = validUntil; self.partial = partial
+        }
+        /// S6-L23, refined by S6-L51: the primary's own `codesign` or
+        /// `--version` run was aborted, so this caller has no result.
         public var aborted: Bool { resolution == ClaudePinVerifier.inProgress }
     }
 
@@ -240,7 +411,9 @@ public enum ClaudePinVerifier {
                                state: State(), validUntil: nil)
         }
         var outcomes: [ClaudeCLI.PinOutcome] = []
-        var aborted = false
+        // Lead decision S6-L51: an abort is per pin.
+        var abortedPrimary = false, abortedAny = false
+        var abortedPaths = Set<String>()
         for pin in pins {
             let current = io.stamp(pin.path)
             if let failure = backoff(pin, state: state, stamp: current, now: now) {
@@ -251,6 +424,8 @@ public enum ClaudePinVerifier {
             let entry = reusable(pin, state: state, stamp: current)
             // Lead decision S6-L23: a run that was cancelled, killed or timed out is not a result.
             var pinAborted = false
+            // Lead decision S6-L58: a run that could not start for a stable local cause names its own reason.
+            var ownFailure: String?
             var measurer = ClaudeCLI.Measurer(pathAllowed: io.pathAllowed,
                 sha256: { entry?.sha256 ?? io.sha256($0) },
                 signatureVerified: { path in
@@ -258,6 +433,7 @@ public enum ClaudePinVerifier {
                     switch io.signature(path) {
                     case .done(let verified): return verified
                     case .aborted: pinAborted = true; return false
+                    case .failed(let why): ownFailure = why; return false
                     }
                 },
                 version: { path in
@@ -265,12 +441,19 @@ public enum ClaudePinVerifier {
                     switch io.versionReport(path) {
                     case .done(let version): return version
                     case .aborted: pinAborted = true; return nil
+                    case .failed(let why): ownFailure = why; return nil
                     }
                 })
             measurer.pathProblem = io.pathProblem
-            let outcome = ClaudeCLI.check(pin, measure: measurer)
+            var outcome = ClaudeCLI.check(pin, measure: measurer)
+            if let ownFailure, case .failed = outcome { outcome = .failed(ownFailure) }
             // S6-L23: record nothing for an aborted pin: no failure, no backoff, its verified entry kept.
-            if pinAborted { aborted = true; outcomes.append(.skipped("verification aborted")); continue }
+            // S6-L51: the pin is skipped for this caller only, with the pending note (never a failed-pin reason).
+            if pinAborted {
+                abortedAny = true; abortedPrimary = abortedPrimary || pin.primary
+                abortedPaths.insert(pin.path)
+                outcomes.append(.skipped(ClaudeCLI.pinPendingNote)); continue
+            }
             outcomes.append(outcome)
             let key = current ?? "missing"
             switch outcome {
@@ -289,14 +472,20 @@ public enum ClaudePinVerifier {
         for path in Set(state.verified.keys).union(state.failed.keys) where !pins.contains(where: { $0.path == path }) {
             state.verified[path] = nil; state.failed[path] = nil
         }
-        // S6-L23: an aborted measurement is not a verification result: its caller gets "verification in
-        // progress" and nothing publishes it; the other pins' own results (verified or failed) are kept.
-        if aborted { return Measurement(resolution: inProgress, state: state, validUntil: nil) }
+        // S6-L23, refined by S6-L51: only an aborted PRIMARY leaves this caller without a result ("verification
+        // in progress"; nothing publishes it); the other pins' own results (verified or failed) are kept.
+        if abortedPrimary { return Measurement(resolution: inProgress, state: state, validUntil: nil, partial: true) }
+        // Lead decision S6-L57: an aborted pin has no result now, so an older failure entry left as it was (its
+        // retry time has passed, or it is of another file) sets no retry time for this measurement.
         let waiting = zip(pins, outcomes).compactMap { pin, outcome -> Date? in
             if case .verified = outcome { return nil }
+            if abortedPaths.contains(pin.path) { return nil }
             return state.failed[pin.path]?.retryAt
         }
-        return Measurement(resolution: ClaudeCLI.assemble(pins: pins, outcomes: outcomes), state: state, validUntil: waiting.min())
+        // S6-L51: with only a secondary aborted the other pins' results form the resolution (a verified primary
+        // stays); the measurement is partial, so it is not published and the next caller measures that secondary again.
+        return Measurement(resolution: ClaudeCLI.assemble(pins: pins, outcomes: outcomes), state: state, validUntil: waiting.min(),
+                           partial: abortedAny)
     }
     /// The measurer for "no pins": nothing is allowed, read or run.
     public static var refusing: ClaudeCLI.Measurer {
@@ -467,11 +656,23 @@ public extension ClaudeCLI {
     /// `claude_pins_unverified`: the pin failure and its repair, with every
     /// other exclusion (Codex's own, such as quota_zero) stated as it is.
     /// Never "usage used up", never a sign-in. Nil for any other hold.
+    /// Lead decision S6-L52 (fix round 3): a hold that includes
+    /// `claude_pins_verifying` (the verification has no result yet) says that
+    /// the pinned CLI is still being verified and is checked again on the
+    /// next build. It names no repair (nothing failed), and still states
+    /// every other exclusion as it is.
     static func pinsHoldText(_ error: String?) -> String? {
         guard let error, error.hasPrefix("no_routable_candidate:") else { return nil }
         let reasons = error.dropFirst("no_routable_candidate:".count).split(separator: ",").map(String.init)
-        guard reasons.contains("claude_pins_unverified") else { return nil }
-        let others = reasons.filter { $0 != "claude_pins_unverified" }
+        let pinReasons: Set<String> = ["claude_pins_unverified", "claude_pins_verifying"]
+        guard reasons.contains(where: pinReasons.contains) else { return nil }
+        let others = reasons.filter { !pinReasons.contains($0) }
+        if !reasons.contains("claude_pins_unverified") {
+            return os1Tr("지금 보낼 수 있는 모델이 없어요 · Claude CLI 고정본(pin)을 아직 검증하는 중이라 Claude를 실행하지 않음 · 다음 빌드에서 다시 확인" +
+                            (others.isEmpty ? "" : " · 다른 제외 사유: " + others.joined(separator: ", ")),
+                         "No model can take this now · the pinned Claude CLI is still being verified, so Claude is not run · checked again on the next build" +
+                            (others.isEmpty ? "" : " · other exclusions: " + others.joined(separator: ", ")))
+        }
         return os1Tr("지금 보낼 수 있는 모델이 없어요 · Claude CLI 고정본(pin)이 검증될 때까지 Claude를 실행하지 않음 · 복구: " +
                         pinRepairShortKorean + (others.isEmpty ? "" : " · 다른 제외 사유: " + others.joined(separator: ", ")),
                      "No model can take this now · Claude is not run until its pinned CLI verifies · repair: " +

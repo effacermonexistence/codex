@@ -224,14 +224,16 @@ enum ModelAvailability {
     static func claudeQuota(workspace: String) -> BackendHealth.QuotaSnapshot? {
         claudeQuotaObservation(workspace: workspace).snapshot
     }
-    static func claudeQuotaObservation(workspace: String) -> ClaudeQuotaStore.Observation {
+    /// `awaited` (lead decision S6-L57): the pin resolution the caller already
+    /// awaited (`os1 backend-health --refresh`); nil: the published one.
+    static func claudeQuotaObservation(workspace: String, awaited: ClaudeCLI.Resolution? = nil) -> ClaudeQuotaStore.Observation {
         let book = BackendAccounts.load()
         // Stage 5: with several dispatch accounts the active one reads and
         // writes its own store too (its 125 s spacing survives a switch).
         if BackendAccounts.multipleDispatch(provider: "claude", in: book),
            let active = BackendAccounts.dispatchAccount(id: BackendAccounts.active(provider: "claude", in: book).id,
                                                         provider: "claude", in: book) {
-            return claudeQuotaObservation(workspace: workspace, account: active)
+            return claudeQuotaObservation(workspace: workspace, account: active, awaited: awaited)
         }
         let accountID = BackendAccounts.active(provider: "claude", in: book).id
         let environment = BackendAccounts.environment(provider: "claude", in: book)
@@ -241,7 +243,10 @@ enum ModelAvailability {
                                        invalidateReset: false)?.claude.quota
         // Lead decision S6-L29: the usage probe never waits in the pin gate;
         // with nothing published to read it skips this round (no fetch).
-        let executable = ClaudeCLIHost.publishedExecutable()
+        // Lead decision S6-L57 (fix round 3b): a caller that awaited a
+        // resolution (the health probe) gives it here, so that resolution
+        // decides whether to fetch; what runs is still read again below.
+        let executable = awaited.map { ClaudeCLIHost.publishedExecutable($0) } ?? ClaudeCLIHost.publishedExecutable()
         // A real account-wide quota refusal supersedes any earlier observation,
         // including one retained past the refusal's 300 s cooldown.
         // Stage 5 fix round 1 (F12): after a two-account period the remaining
@@ -250,7 +255,12 @@ enum ModelAvailability {
         return ClaudeQuotaStore.observe(accountID: accountID, alternateURL: ClaudeQuotaStore.accountURL(accountID: accountID),
                                         fetch: executable != .skip, other: other,
                                         rejectedAt: ClaudeQuotaBackoff.lastAccountRejection()) {
-            probeClaudeQuota(workspace: workspace, accountID: accountID, environment: environment, executable: executable)
+            // Lead decision S6-L53 (fix round 3): what runs is read again here, inside the quota fetch lock
+            // and right before the launch (the wait for the lock can be 12 s): the published executable
+            // with its re-stat, as at a0da27a9. Nothing to read now: no probe, no recorded attempt.
+            let current = ClaudeCLIHost.publishedExecutable()
+            guard current != .skip else { return nil }
+            return probeClaudeQuota(workspace: workspace, accountID: accountID, environment: environment, executable: current)
         }
     }
     /// Stage 5: one dispatch account's observation while more than one
@@ -260,21 +270,26 @@ enum ModelAvailability {
     /// (`ClaudeQuotaStore.lockURL`, `staggerURL`): never two fetches at once,
     /// and never a wait on another account's reading. `fetch` false binds the
     /// stored observation only.
-    static func claudeQuotaObservation(workspace: String, account: BackendAccount, fetch: Bool = true) -> ClaudeQuotaStore.Observation {
+    static func claudeQuotaObservation(workspace: String, account: BackendAccount, fetch: Bool = true,
+                                       awaited: ClaudeCLI.Resolution? = nil) -> ClaudeQuotaStore.Observation {
         let activeID = BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id
         let active = account.id == activeID
         let other = active ? BackendHealth.load(maxAge: BackendHealth.QuotaSnapshot.retainedMaximumAge + 60,
                                                 invalidateReset: false)?.claude.quota : nil
         let environment = BackendAccounts.environment(for: account)
         // Lead decision S6-L29: never a wait in the pin gate (see above).
-        let executable = fetch ? ClaudeCLIHost.publishedExecutable() : .skip
+        // S6-L57: the resolution the caller awaited, when it gives one.
+        let executable = fetch ? (awaited.map { ClaudeCLIHost.publishedExecutable($0) } ?? ClaudeCLIHost.publishedExecutable()) : .skip
         return ClaudeQuotaStore.observe(accountID: account.id, storeURL: ClaudeQuotaStore.accountURL(accountID: account.id),
             lockURL: ClaudeQuotaStore.lockURL(accountID: account.id),
             alternateURL: ClaudeQuotaStore.defaultURL, mirrorURL: active ? ClaudeQuotaStore.defaultURL : nil,
             staggerURL: ClaudeQuotaStore.defaultLockURL, fetch: fetch && executable != .skip, other: other,
             rejectedAt: ClaudeQuotaBackoff.lastAccountRejection(account: account.id, activeID: activeID)) {
-            probeClaudeQuota(workspace: workspace, accountID: account.id, environment: environment, executable: executable,
-                             dispatchAccount: account)
+            // S6-L53: read again inside the fetch lock, right before the launch (see above).
+            let current = ClaudeCLIHost.publishedExecutable()
+            guard current != .skip else { return nil }
+            return probeClaudeQuota(workspace: workspace, accountID: account.id, environment: environment, executable: current,
+                                    dispatchAccount: account)
         }
     }
     /// Stage 5 fix round 1 (F6): every dispatch account's observation for one
@@ -293,7 +308,7 @@ enum ModelAvailability {
     /// Stage 5 fix round 1 (F6): the background health refresh, after the
     /// active account, reads the stalest non-active dispatch account (at most
     /// one extra reading per poll), so catalog builds rarely fetch at all.
-    static func refreshStalestOtherClaudeAccount(workspace: String) {
+    static func refreshStalestOtherClaudeAccount(workspace: String, awaited: ClaudeCLI.Resolution? = nil) {
         let book = BackendAccounts.load()
         let activeID = BackendAccounts.active(provider: "claude", in: book).id
         let others = BackendAccounts.dispatchAccounts(provider: "claude", in: book).filter { $0.id != activeID }
@@ -302,7 +317,7 @@ enum ModelAvailability {
             (id: account.id, store: ClaudeQuotaStore.merged(ClaudeQuotaStore.load(from: ClaudeQuotaStore.accountURL(accountID: account.id)),
                 ClaudeQuotaStore.load(from: ClaudeQuotaStore.defaultURL), accountID: account.id)) }
         guard let due = ClaudeQuotaStore.stalestDue(stores, now: Date()), let account = others.first(where: { $0.id == due }) else { return }
-        _ = claudeQuotaObservation(workspace: workspace, account: account)
+        _ = claudeQuotaObservation(workspace: workspace, account: account, awaited: awaited)
     }
     /// One native get_usage round trip, classified. A reply that arrived is
     /// judged on its body even if the CLI's exit was not clean afterwards.
@@ -610,9 +625,18 @@ enum ModelAvailability {
 
     /// Read-only login state of the local Claude Code CLI. Never issues a
     /// login; used to explain an empty catalog and to decide self-repair.
+    /// Lead decision S6-L49 (fix round 3): the pins are resolved once, and
+    /// that one resolution decides the executable and the problem shown. (Two
+    /// resolutions could disagree after an aborted first one: the probe then
+    /// said "executable missing" while nothing was missing.)
     static func claudeAuthProbe(workspace: String) -> ClaudeAuthProbe {
-        guard let executable = ClaudeCLIHost.primaryExecutable() else {
-            return ClaudeCLIHost.pinsProblem().map { .pinsUnverified($0) } ?? .missing
+        claudeAuthProbe(workspace: workspace, resolution: { ClaudeCLIHost.resolution() })
+    }
+    static func claudeAuthProbe(workspace: String, resolution read: () -> ClaudeCLI.Resolution) -> ClaudeAuthProbe {
+        let resolution = read()
+        guard let executable = ClaudeCLIHost.executable(for: resolution) else {
+            // The problem is that same resolution's own (never a second look at the pins).
+            return ClaudeCLI.unavailableDetail(resolution).map { .pinsUnverified($0) } ?? .missing
         }
         guard let auth = try? commandOutput(executable, ["auth", "status", "--json"], timeout: 8, currentDirectory: workspace,
                                             environmentOverrides: ClaudeCLIHost.launchEnvironment(executable, backendAccountEnvironment("claude"))) else {
@@ -680,8 +704,11 @@ enum ModelAvailability {
         // Lead decision S6-L25: status.json records this inventory under the
         // dispatch account's own id; the active account's is resolved here,
         // when the probe starts (never recorded as "active").
-        let statusAccount = account?.id ?? BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id
+        // Lead decision S6-L53 (fix round 3): read after the pin resolution
+        // returns (it can measure or wait for minutes), so an account switch
+        // during that wait cannot file this inventory under the previous account.
         let resolution = ClaudeCLIHost.resolution()
+        let statusAccount = account?.id ?? BackendAccounts.active(provider: "claude", in: BackendAccounts.load()).id
         let primary: ClaudeCLI.Binary, secondaryBinaries: [ClaudeCLI.Binary]
         switch ClaudeCLI.inventoryPlan(resolution) {
         case .unavailable(let reasons):

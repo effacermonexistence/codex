@@ -264,7 +264,9 @@ private func runFixRound1HostSourceFixtures(check: (Bool, String) throws -> Void
     let availability = try String(contentsOf: root.appendingPathComponent("Sources/OS1/ModelAvailability.swift"), encoding: .utf8)
     try check(main.contains("if pins.unavailable { input.claudePinsUnverified = ClaudeCLIHost.unavailableReason(pins) }") &&
               main.contains("} catch RCCNativeCatalogBuilder.Failure.claudePinsUnverified {") &&
-              main.contains("throw RCCCatalogRefusal(kind: \"claude_pins_unverified\", message: RCCNativeCatalogBuilder.claudePinsUnverifiedMessage(input))"),
+              // Fix round 3 (S6-L47): the refusal also carries the law facts for Core's zero-model decision.
+              main.contains("throw RCCCatalogRefusal(kind: \"claude_pins_unverified\", message: RCCNativeCatalogBuilder.claudePinsUnverifiedMessage(input),\n" +
+                            "                                zeroModel: RCCCatalogRefusal.pinsZeroModel(input))"),
               "S6-L17: the catalog records the pin failure from its one resolution and refuses with the pin sentence")
     try check(main.contains("let currentPins = ClaudeCLIHost.resolution()") &&
               main.contains("guard let claude = ClaudeCLI.dispatchExecutable(rowBinary: nativeModel.binary, current: currentPins,") &&
