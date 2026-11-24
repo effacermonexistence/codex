@@ -607,11 +607,10 @@ public enum RCCNativeCatalogBuilder {
     ///     - No routing word (an id-shaped token, a family word, a provider
     ///       name, "another model", a superlative; outside closed quotes and
     ///       code; S6-L74, fix round 3d: also a Korean family spelling glued
-    ///       to Hangul before a particle, and "모델"/"model" as a word): the
-    ///       next older segment is read. An effort word with a negation or
-    ///       condition cue is `refused` (S6-L68), where the legacy reading
-    ///       finds an effort or the word names an effort an older segment
-    ///       gives (S6-L74).
+    ///       to Hangul before a particle, and "모델"/"model" as a word;
+    ///       S6-L76, fix round 3e: more recall spellings): the next older
+    ///       segment is read. An effort word with a negation or condition
+    ///       cue is `refused` (S6-L68; every effort word, S6-L75 and S6-L76).
     ///     - A template (`T로 해줘`, `T한테 시켜줘`, `T 써줘`, `use T`,
     ///       `switch to T`, `run it on T`, with one effort phrase): a
     ///       registered id binds by S6-L27 (`exact` in the task's provider
@@ -674,18 +673,9 @@ public enum RCCNativeCatalogBuilder {
             // A correction segment (lead decisions S6-L66 and S6-L68, fix round 3c). The effort of the newer
             // segments (none of them names a routing word, or it would have decided) comes first.
             let newer = segments[..<index].lazy.compactMap { RoutingIntent.parse($0).effort }.first
-            // S6-L74 (fix round 3d): the efforts the older segments give (their legacy readings; an older template's
-            // own effort). An effort word of this correction that names one of them is effort talk, so an effort the
-            // owner excluded never runs from an older segment (`ModelCorrection.effortWords`).
-            let older = Set(segments.indices.filter { $0 > index }.flatMap { position -> [String] in
-                var efforts = RoutingIntent.parse(segments[position]).effort.map { [$0] } ?? []
-                if position < segments.count - 1,
-                   case .template(_, let effort?) = ModelCorrection.readCorrection(segments[position], knownModelIDs: known) {
-                    efforts.append(effort)
-                }
-                return efforts
-            })
-            switch ModelCorrection.readCorrection(segment, knownModelIDs: known, olderEfforts: older) {
+            // S6-L75/S6-L76 (fix round 3e): every effort word of a correction counts (`ModelCorrection.effortWords`),
+            // so an effort the owner excluded (the task's, an older segment's, or the native ceiling) never runs.
+            switch ModelCorrection.readCorrection(segment, knownModelIDs: known) {
             case .none: continue
             case .refused(let sentence): return (.refused(sentence), RoutingIntent(effort: newer))
             case .template(let target, let own):
@@ -749,7 +739,7 @@ public enum RCCNativeCatalogBuilder {
     /// - a family-word route with no cue and text with no routing word
     ///   (effort words, nothing) keep the route's own v1 words and S6-L26
     ///   (`none`); a family-word route with a cue, or with a family word
-    ///   only the glued spellings find, is `unresolved` (S6-L74).
+    ///   only the recall spellings find, is `unresolved` (S6-L74, S6-L76).
     /// Only for a route that runs (codex, claude, claude-chat, local) of a
     /// caller that gives the routes' texts (`explicitRouteInstructions`).
     public enum RouteExactReading: Equatable, Sendable {

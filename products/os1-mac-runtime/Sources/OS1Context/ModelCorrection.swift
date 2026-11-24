@@ -22,6 +22,10 @@ import Foundation
 /// finding a word. A found word only refuses a correction or makes a route
 /// unavailable; it never reads anything positively (the templates keep their
 /// own, legacy, spellings).
+/// Lead decisions S6-L75 and S6-L76 (fix round 3e): more recall classes (cues,
+/// spellings), every effort word counts as at d35a2237 (an excluded effort,
+/// the native ceiling included, never runs), and a gate: no text reads toward
+/// running against the installed d35a2237.
 /// Reading more phrasings is release 6c.
 public enum ModelCorrection {
 
@@ -51,7 +55,8 @@ public enum ModelCorrection {
         /// Found only inside closed quotes or code, in a text with a cue (`"X"는 쓰지 마`).
         public var quoted: Bool
         /// S6-L74: a family spelling found only by the glued (recall) spellings, which no legacy reading reads
-        /// ("솔한테", "그냥오퍼스로"). It only refuses, or makes a route unavailable.
+        /// ("솔한테", "그냥오퍼스로"); S6-L76: also a left-glued spelling before a spaced directive ("그냥소네트 써줘")
+        /// and an English plural ("Sonnets", "GPTs"). It only refuses, or makes a route unavailable.
         public var glued = false
     }
 
@@ -66,11 +71,11 @@ public enum ModelCorrection {
     }
     /// What the readers below decide on: the routing words, the cues (outside closed quotes and code, after a
     /// correction's leading marker and fillers) and the effort words (S6-L68; quoted ones only with a cue).
-    /// `route`: read as a route instruction (S6-L67: no generic "모델"/"model" word, effort words by their context
-    /// only); else as a correction whose older segments give `olderEfforts` (S6-L74).
-    public static func inspect(_ text: String, knownModelIDs: Set<String>, route: Bool = false,
-                               olderEfforts: Set<String> = []) -> (words: [RoutingWord], cues: [String], efforts: [String]) {
-        let analysis = analyze(text, knownModelIDs: knownModelIDs, correction: !route, olderEfforts: route ? [] : olderEfforts)
+    /// `route`: read as a route instruction (S6-L67: no generic "모델"/"model" word, no glued Korean effort
+    /// spelling); else as a correction.
+    public static func inspect(_ text: String, knownModelIDs: Set<String>, route: Bool = false)
+        -> (words: [RoutingWord], cues: [String], efforts: [String]) {
+        let analysis = analyze(text, knownModelIDs: knownModelIDs, correction: !route)
         return (analysis.words, analysis.cues, analysis.efforts)
     }
 
@@ -86,15 +91,37 @@ public enum ModelCorrection {
     /// and (added: recall) 못 glued the same way ("못해", "못써"); 과해/과하
     /// (as a word: not "통과해"), 과도, 불필요, and (added) 비추, 노노, ㄴㄴ. The
     /// Korean conditional -면/-으면 is `conditional`.
-    static let koreanCues3d = #"(?<![가-힣])안[돼되됨됩해하써쓰돌시맡]|(?<![가-힣])못[해하써쓰돌시맡]|(?<![가-힣])과[해하]|(?<![가-힣])과도|불필요|비추|노노|ㄴㄴ"#
+    /// Lead decision S6-L76 (fix round 3e; S3D-1): 안 and 못 glued to every
+    /// conjugated first syllable of 하다, 쓰다, 되다, 돌리다, 시키다 and 맡기다
+    /// ("안할래", "안함", "안했", "안쓸래", "안씀", "안될", "안됐", "못할"); 과도
+    /// never as the noun 과도기 and 비추 never as the verb 비추다 ("결과에 비추어";
+    /// M3D-1, R3D-2: a noun or a verb, no cue).
+    static let koreanCues3d = #"(?<![가-힣])[안못](?:[돼되됨됩됐됬될된]|[해하할함했합한]|[써쓰쓸씀썼씁쓴]|[돌시맡])|(?<![가-힣])과[해하]|(?<![가-힣])과도(?!기)|불필요|비추(?![어었다는고며지니게기])|노노|ㄴㄴ"#
     /// S6-L74: when, in case, otherwise, and (added: recall) whenever, or else, too much, too expensive, excessive,
     /// bad idea, nope, nah.
     static let englishCues3d = #"(?<![a-z])(?:when|whenever|in\s+case|otherwise|or\s+else|too\s+much|too\s+expensive|excessive|bad\s+idea|nope|nah)(?![a-z])"#
+    /// Lead decision S6-L76 (fix round 3e; S3D-1, S3D-V2, S3D-6): 말곤 (말고는), 패스 (never 패스워드, 패스트, 패스타,
+    /// 패스포트, 패스키), 스킵, 생략, 없애 (없앤, 없앨, 없앴), and the conditions 때 (a word of its own, or glued to an
+    /// ㄹ-final syllable: "오류 날 때", "느릴때는"; never 때문, 그때, 이때), 경우 ("실패할 경우", "오류가 나는 경우") and
+    /// -거든 ("오류 나거든").
+    static let koreanCues3e = #"말곤|패스(?![워트타포키티])|스킵|생략|없[애앤앨앴]|(?:(?<![가-힣])|(?<=["# + rieulFinal +
+        #"]))때(?:는|에는|에|엔|마다|만)?(?![가-힣])|경우|(?<=[가-힣])거든"#
+    /// S6-L76: remove, disable, turn or switch (up to three words) off, and the conditions once, until, till, after.
+    static let englishCues3e = #"(?<![a-z])(?:remov(?:e|es|ed|ing)|disabl(?:e|es|ed|ing)|(?:turn(?:s|ed|ing)?|switch(?:es|ed|ing)?)\s+(?:[a-z'\-]+\s+){0,3}?off|once|until|till|after)(?![a-z])"#
+    /// Every Hangul syllable whose final consonant is ㄹ (할, 날, 될, 느릴 …).
+    static let rieulFinal = String((0..<399).map { Character(Unicode.Scalar(0xAC00 + $0 * 28 + 8)!) })
     /// S6-L74 (S3C-8): the Korean conditional -면/-으면 ("느리면", "오류 나면", "있으면", "하면은"), as the word that
-    /// holds it, never a noun that ends in 면 (`conditionalNouns`: "화면", "측면", "장면", …).
+    /// holds it, never a noun that ends in 면 (`conditionalNouns`: "화면", "측면", "장면", …). S6-L76 (S3D-6): also
+    /// after a Latin letter, a digit or "%" ("error면", "429면", "slow면"; `latinConditional`).
     static let conditional = #"(?<![가-힣])[가-힣]+면(?=(?:은|요)?(?![가-힣]))"#
+    static let latinConditional = #"(?<![a-z0-9])[a-z0-9][a-z0-9.\-_%]*면(?=(?:은|요)?(?![가-힣]))"#
+    /// S6-L76 (R3D-2): the nouns R3D-2 lists are added (도면, 서면, 대면, 비대면, 벽면, 곡면, 경계면, 내면, 안면; 이면 as a
+    /// word of its own, `isCondition`).
     static let conditionalNouns: Set<String> = ["화면", "측면", "전면", "후면", "표면", "지면", "국면", "장면", "방면", "단면", "평면",
-                                                "정면", "체면", "냉면", "수면", "반면", "앞면", "뒷면", "옆면", "윗면", "겉면", "양면"]
+                                                "정면", "체면", "냉면", "수면", "반면", "앞면", "뒷면", "옆면", "윗면", "겉면", "양면",
+                                                "도면", "서면", "대면", "비대면", "벽면", "곡면", "경계면", "내면", "안면"]
+    /// S6-L76 (R3D-2): discourse markers, not conditions (with 예를 들면 and 다시/간단히… 말하면, `isCondition`).
+    static let discourseMarkers: Set<String> = ["왜냐하면", "어쩌면", "요약하면", "정리하면", "말하자면"]
 
     /// The cues a text holds, in order, as written (lowercased). Read the text
     /// a reader decides on: without closed quotes and code, and for a
@@ -103,14 +130,29 @@ public enum ModelCorrection {
         let value = text.precomposedStringWithCanonicalMapping.lowercased().replacingOccurrences(of: "’", with: "'")
         let ns = value as NSString
         var found: [(Int, String)] = []
-        for pattern in [koreanCues, englishCues, koreanCues3d, englishCues3d] {
+        for pattern in [koreanCues, englishCues, koreanCues3d, englishCues3d, koreanCues3e, englishCues3e] {
             for range in ranges(pattern, in: value) { found.append((range.location, ns.substring(with: range))) }
         }
-        for range in ranges(conditional, in: value) where !conditionalNouns.contains(ns.substring(with: range)) {
-            found.append((range.location, ns.substring(with: range)))
+        for pattern in [conditional, latinConditional] {
+            for range in ranges(pattern, in: value) where isCondition(range, in: ns) {
+                found.append((range.location, ns.substring(with: range)))
+            }
         }
         // By position; at one position, in the order found (the round-3c lists first).
         return found.enumerated().sorted { ($0.element.0, $0.offset) < ($1.element.0, $1.offset) }.map(\.element.1)
+    }
+    /// A -면 word is a condition unless it is a noun that ends in 면 (`conditionalNouns`), a discourse marker
+    /// (`discourseMarkers`, "예를 들면", "다시 말하면") or a polite request ending ("하면 좋겠어", "해주면 돼",
+    /// "돌리면 되지"; S6-L76, R3D-2). 이면 is the noun as a word of its own ("책의 이면") and "if" glued to what it
+    /// follows ("0이면", "timeout이면").
+    static func isCondition(_ range: NSRange, in text: NSString) -> Bool {
+        let word = text.substring(with: range)
+        if conditionalNouns.contains(word) || discourseMarkers.contains(word) { return false }
+        let before = text.substring(to: range.location), after = text.substring(from: NSMaxRange(range))
+        if word == "이면", before.isEmpty || matches(before, #"[\s\p{P}]$"#) { return false }
+        if word == "들면", matches(before, #"예를\s*$"#) { return false }
+        if word == "말하면", matches(before, #"(?:다시|간단히|쉽게|솔직히|엄밀히|한마디로)\s*$"#) { return false }
+        return !matches(after, #"^(?:은|요)?\s*(?:좋겠|좋을|돼|되|됨|될|괜찮|고맙|감사)"#)
     }
 
     // MARK: Corrections (S6-L66, S6-L68)
@@ -143,12 +185,13 @@ public enum ModelCorrection {
     ///   `refused` with a sentence that names the routing words and says how
     ///   to say it ("another model", a superlative and "모델" alone: which
     ///   model).
-    /// `olderEfforts` (S6-L74): the efforts the older segments of the thread
-    /// give (their legacy readings, an older template's own effort); an
-    /// effort word that names one of them is effort talk (`effortWords`).
-    public static func readCorrection(_ segment: String, knownModelIDs: Set<String>, olderEfforts: Set<String> = []) -> Reading {
+    /// Lead decisions S6-L75 and S6-L76 (fix round 3e): every effort word
+    /// counts (`effortWords`), so a correction that excludes the effort the
+    /// task would run at (its own, an older segment's, or the model's native
+    /// ceiling: "Actually, not max") is refused whenever it has a cue.
+    public static func readCorrection(_ segment: String, knownModelIDs: Set<String>) -> Reading {
         let korean = RoutingIntent.hasHangul(segment)
-        let analysis = analyze(segment, knownModelIDs: knownModelIDs, olderEfforts: olderEfforts)
+        let analysis = analyze(segment, knownModelIDs: knownModelIDs)
         guard !analysis.words.isEmpty else {
             if !analysis.efforts.isEmpty, let cue = analysis.cues.first { return .refused(effortSentence(analysis.efforts, cue: cue, korean: korean, route: false)) }
             return .none
@@ -206,8 +249,8 @@ public enum ModelCorrection {
     /// phrase) keeps S6-L26 when it has no cue; with a cue it is unavailable
     /// (S6-L74: family-word routes follow the S6-L67 cue rule and the S6-L68
     /// effort rule). A route without routing words is unchanged, except that
-    /// (S6-L68: "a route's effort follows S6-L67") an effort word, where the
-    /// legacy reading finds an effort, with a cue makes it unavailable too.
+    /// (S6-L68: "a route's effort follows S6-L67") an effort word with a cue
+    /// makes it unavailable too (every effort word, S6-L76; "max 말고 설명해줘").
     /// `routeProvider`: "codex" or "claude" for the route's surface (nil for
     /// the local model, which no provider name names).
     public static func readRoute(_ text: String, knownModelIDs: Set<String>, routeProvider: String?, korean: Bool) -> RouteReading {
@@ -222,8 +265,9 @@ public enum ModelCorrection {
         let kinds = Set(words.map(\.kind))
         if kinds.isDisjoint(with: [.id, .anotherModel, .superlative]), kinds.contains(.family) {
             // S6-L74 (S3C-4): an excluded or conditional family or effort never runs through the legacy route reading.
-            // A family word only the glued spellings found is one the legacy route reading would not read: the route
-            // would run as if it were not there, so it is unavailable too (a found word never reads positively).
+            // A family word only the recall spellings found (glued, left-glued, plural) is one the legacy route reading
+            // would not read: the route would run as if it were not there, so it is unavailable too (a found word never
+            // reads positively).
             guard analysis.cues.isEmpty, !words.contains(where: \.glued) else {
                 return .unavailable(sentence(words, cues: analysis.cues, knownModelIDs: knownModelIDs, korean: korean, route: true))
             }
@@ -269,9 +313,9 @@ public enum ModelCorrection {
         var efforts: [String]
     }
 
-    /// `correction`: the text is a correction segment (S6-L74: "모델"/"model" are routing words); else a route
-    /// instruction. `olderEfforts`: a correction's older segments' efforts (`effortWords`).
-    static func analyze(_ text: String, knownModelIDs: Set<String>, correction: Bool = true, olderEfforts: Set<String> = []) -> Analysis {
+    /// `correction`: the text is a correction segment (S6-L74: "모델"/"model" are routing words; S6-L76: the glued
+    /// Korean effort spellings count); else a route instruction.
+    static func analyze(_ text: String, knownModelIDs: Set<String>, correction: Bool = true) -> Analysis {
         var body = text.precomposedStringWithCanonicalMapping.lowercased()
         // An apostrophe inside a word is no quote opener (v2, lead decision S6-L38).
         body = body.replacingOccurrences(of: #"(?<=[a-z0-9])’(?=[a-z])"#, with: "'", options: .regularExpression)
@@ -296,7 +340,7 @@ public enum ModelCorrection {
         body = RoutingIntent.versionQualifiedModelIDs(body, knownModelIDs: knownModelIDs)
         let rest = strippingMarkers(body)
         let cues = cues(rest)
-        var words = find(in: body, quoted: false, correction: correction), efforts = effortWords(rest, olderEfforts: olderEfforts)
+        var words = find(in: body, quoted: false, correction: correction), efforts = effortWords(rest, correction: correction)
         // A change of model with no target, as the whole rest ("모델 바꿔줘", "change the model"): which model.
         let whole = rest.replacingOccurrences(of: #"[\s.!~。]+$"#, with: "", options: .regularExpression)
         if matches(whole, changeOnly) { words.append(RoutingWord(kind: .anotherModel, text: whole, value: nil, quoted: false)) }
@@ -305,7 +349,7 @@ public enum ModelCorrection {
                 let inner = RoutingIntent.versionQualifiedModelIDs(content, knownModelIDs: knownModelIDs)
                 // S6-L74: "모델"/"model" count only outside quotes and code (a quoted one names no model).
                 words += find(in: inner, quoted: true, correction: false)
-                efforts += effortWords(inner, olderEfforts: olderEfforts)
+                efforts += effortWords(inner, correction: correction)
             }
         }
         return Analysis(scan: body, rest: rest, removedData: removedData, words: words, cues: cues, efforts: efforts)
@@ -325,34 +369,77 @@ public enum ModelCorrection {
     /// A change of model with no target when it is the whole correction ("모델 바꿔줘", "change the model"): it asks
     /// which model. (S6-L74: "모델" and "model" in any other correction are `genericModelPattern`.)
     static let changeOnly = #"^(?:모델\s*(?:을|를)?\s*(?:좀\s*)?(?:바꿔|변경해|교체해)\s*(?:줘요?|주세요|줄래요?\??|봐요?|요)?|(?:change|switch|swap)\s+(?:the\s+)?models?(?:\s+please)?)$"#
-    /// "제일/가장/최고 좋은·센·강한 모델", "best/strongest/smartest/most capable model" (the decision's), and their kin.
-    /// S6-L74 (S3C-3), recall: a head word (제일, 젤, 가장, 최고, 최상, 최신, 최강, 최첨단; glued: 최상위, 최고급) and up
-    /// to two words before 모델 ("가장 큰 모델", "최고 성능의 모델", "가장 최신 모델"); best, biggest, largest, latest, newest,
-    /// strongest, smartest, cheapest, fastest, smallest, greatest, highest, "most X", top(-tier), high-end, flagship
-    /// before model(s).
-    static let superlativePattern = #"(?:제일|젤|가장|최고|최상|최신|최강|최첨단)[가-힣]*(?:\s+[가-힣a-z0-9.\-]+){0,2}?\s*(?:의\s*)?모델|(?<![a-z])(?:best|biggest|largest|latest|newest|strongest|smartest|cheapest|fastest|smallest|greatest|highest|most\s+[a-z]+|top(?:[\s\-]tier)?|high[\s\-]end|flagship)\s+(?:available\s+)?models?(?![a-z])"#
+    /// "제일/가장/최고 좋은·센·강한 모델", "best/strongest/smartest/most capable model" (the decision's), and their kin:
+    /// the round-3c phrases (`superlative3c`), and lead decision S6-L76 (fix round 3e; S3D-V4: a superlative needs
+    /// 모델/model or a directive) for S6-L74's recall (S3C-3):
+    /// - a head word (제일, 젤, 가장, 최고, 최상, 최신, 최강, 최첨단; glued: 최상위, 최고급), up to two words that describe
+    ///   (`superlativeGap`: "가장 큰 모델", "최고 성능의 모델", "가장 최신 모델", "가장 많이 쓰는 모델"), then the word 모델
+    ///   (never 모델링, 모델러, 모델명) where a particle, a directive, a cue, punctuation or the end follows it (never a
+    ///   noun or 의: "가장 중요한 데이터 모델을", "제일 많이 쓰는 모델 클래스", "최신 모델의 구조" are content);
+    /// - best, biggest, largest, latest, newest, strongest, smartest, cheapest, fastest, smallest, greatest, highest,
+    ///   "most X", top(-tier), high-end, flagship before model(s), never before a noun of the code or the news ("latest
+    ///   model changes", "the largest model file", "latest model architecture");
+    /// - with a directive and no 모델: "제일 좋은 걸로 해줘", "최신 걸로 돌려줘", "use the best one", "switch to the
+    ///   latest".
+    static let superlativePattern = superlative3c + "|" + superlative3eKorean + "|" + superlative3eEnglish + "|" + superlative3eDirective
+    /// The round-3c phrases (d35a2237), kept as they were.
+    static let superlative3c = #"(?:(?:제일|젤|가장)\s*(?:좋은|센|강한|똑똑한|뛰어난|비싼|성능\s*좋은)|최고(?:로)?\s*(?:좋은|센|강한|똑똑한)?|최강|최상(?:의|급)?)\s*(?:의\s*)?모델|(?<![a-z])(?:best|strongest|smartest|top|flagship|most\s+(?:capable|powerful|intelligent|advanced))\s+(?:available\s+)?models?(?![a-z])"#
+    static let superlativeHead = #"(?:제일|젤|가장|최고|최상|최신|최강|최첨단)[가-힣]*"#
+    /// A word that describes: an adnominal (an ㄴ-final syllable: 큰, 좋은, 최신, 쓰는), a 의 form, a Latin or digit
+    /// token, or a degree adverb.
+    static let superlativeGap = #"(?:\s+(?:[가-힣]*["# + nieunFinal + #"]|[가-힣]+의|[a-z0-9.\-]+|많이|잘|자주|빨리|높게|좋게)){0,2}?"#
+    static let superlative3eKorean = superlativeHead + superlativeGap + #"\s*(?:의\s*)?모델(?![링러명])(?=\s*(?:으로|로|은|는|이|가|을|를|만|도|한테|에게|께|이랑|랑|와|과|하고|보다|처럼|이나|나|요)(?![가-힣])|\s*(?:으로|로|한테|에게)\s*[가-힣]|\s*(?:써|쓰|사용|돌려|돌리|실행|시켜|시키|맡겨|맡기|바꿔|변경|교체|말고|말구|말곤|빼|제외|대신|아니|싫)|\s*[,.!?~。…]|\s*$)"#
+    static let superlative3eEnglish = #"(?<![a-z])(?:best|biggest|largest|latest|newest|strongest|smartest|cheapest|fastest|smallest|greatest|highest|most\s+[a-z]+|top(?:[\s\-]tier)?|high[\s\-]end|flagship)\s+(?:available\s+)?models?(?![a-z])(?!['’]?s?\s+(?:files?|class(?:es)?|changes?|architectures?|weights?|cards?|config(?:s|uration)?|registry|schemas?|fields?|definitions?|layers?|code|paths?|names?|lists?|director(?:y|ies)|folders?|objects?|instances?|data|outputs?|loaders?|param(?:eter)?s?|sizes?|versions?|releases?|launch(?:es)?|updates?|news|trends?|comparisons?|benchmarks?|training|evals?|evaluations?|performance|accuracy|results?|tests?)(?![a-z]))"#
+    static let superlative3eDirective = superlativeHead + superlativeGap + #"\s*(?:걸로|거로|것으로|놈으로|녀석으로|애로|버전으로)\s*(?:해|돌려|돌리|실행|바꿔|변경|교체|써|쓰|사용|시켜|맡겨)|(?<![a-z])(?:use|switch\s+to|go\s+with|run\s+(?:it|this)\s+(?:on|with)|try)\s+(?:the\s+)?(?:best|biggest|largest|latest|newest|strongest|smartest|cheapest|fastest|most\s+(?:capable|powerful|intelligent|advanced|expensive|recent))(?:\s+(?:one|version|available\s+one))?(?=\s*(?:$|[,.!?;]|instead(?![a-z])|please(?![a-z])|for\s|to\s|then(?![a-z])))"#
+    /// Every Hangul syllable whose final consonant is ㄴ (큰, 좋은, 신, 는 …).
+    static let nieunFinal = String((0..<399).map { Character(Unicode.Scalar(0xAC00 + $0 * 28 + 4)!) })
     /// S6-L74 (S3C-1): a Korean family spelling glued to Hangul on either side ("그냥오퍼스로", "다시소네트로") when a
     /// particle, 모델 or a directive follows ("솔한테", "테라에게", "솔로", "테라모델로"). Never "콘솔"/"칫솔". A
     /// found word only refuses: a template reads the legacy spellings (`RoutingIntent.familyWords`), so "솔로 해줘"
     /// never binds sol.
-    static let gluedFollower = #"\s*모델|으로|로|한테|에게|께|은|는|이|가|을|를|만|도|랑|와|과|하고|에서|에|의|보다|처럼|까지|부터|써|쓰|사용|돌려|돌리|실행|시켜|시키|맡겨|맡기|부탁"#
-    static let gluedFamilyWords: [(family: String, pattern: String)] = [
+    /// S6-L76 (fix round 3e; S3D-2, S3D-V1): also 요, 쪽 and 나 ("솔요", "테라쪽으로", "솔나 써"), and a cue glued
+    /// after the spelling ("테라말고", "솔빼고", "솔말고 해줘"); a spelling glued on its left with the directive, 모델,
+    /// a cue or a version and a particle after white space ("그냥소네트 써줘", "다시테라 돌려줘", "그냥오퍼스 4.8로
+    /// 해줘") is `leftGluedFamilyWords`.
+    static let gluedFollower = #"\s*모델|으로|로|한테|에게|께|은|는|이|가|을|를|만|도|랑|와|과|하고|에서|에|의|보다|처럼|까지|부터|써|쓰|사용|돌려|돌리|실행|시켜|시키|맡겨|맡기|부탁|요|쪽|나|말고|말구|말곤|말아|말자|빼|제외|대신|안|못|아니|싫|그만|별로|패스|스킵|생략|없이|없애|금지"#
+    static let koreanFamilySpellings: [(family: String, spelling: String)] = [
         ("fable", "페이블"), ("opus", "오[퍼푸]스"), ("sonnet", "소네트|소넷"), ("haiku", "하이쿠"), ("sol", "(?<![콘칫])솔"),
         ("luna", "루나"), ("terra", "테라"), ("astra", "아스트라"), ("daybreak", "데이브레이크"),
-    ].map { ($0.0, "(?:" + $0.1 + ")(?=" + gluedFollower + ")") }
+    ]
+    static let gluedFamilyWords: [(family: String, pattern: String)] = koreanFamilySpellings.map {
+        ($0.family, "(?:" + $0.spelling + ")(?=" + gluedFollower + ")")
+    }
+    static let spacedFollower = #"\s*v?[0-9]+(?:[.\-][0-9]+)*\s*(?:모델\s*)?(?:으로|로|한테|에게|께)|\s+(?:모델|써|쓰|사용|돌려|돌리|실행|시켜|시키|맡겨|맡기|부탁|말고|말구|말곤|빼|제외|대신)"#
+    static let leftGluedFamilyWords: [(family: String, pattern: String)] = koreanFamilySpellings.map {
+        ($0.family, "(?<=[가-힣])(?:" + $0.spelling + ")(?=" + spacedFollower + ")")
+    }
+    /// S6-L76 (S3D-5): English plural family words and GPTs ("the Sonnets", "no haikus", "GPTs"); the singular and the
+    /// possessive are the legacy spellings ("Opus's", "the sonnet's").
+    static let pluralFamilyWords: [(family: String, pattern: String)] = [
+        ("fable", "fables"), ("opus", "opuses"), ("sonnet", "sonnets"), ("haiku", "haikus"), ("sol", "sols"), ("luna", "lunas"),
+        ("terra", "terras"), ("astra", "astras"), ("daybreak", "daybreaks"),
+    ].map { ($0.0, "(?<![a-z0-9])" + $0.1 + "(?![a-z])") }
+    static let pluralProviderWords: [(provider: String, pattern: String)] = [
+        ("chatgpt", #"(?<![a-z0-9])gpts(?![a-z])"#), ("claude", #"(?<![a-z0-9])claudes(?![a-z])"#), ("codex", #"(?<![a-z0-9])codexes(?![a-z])"#),
+    ]
     /// S6-L74 (S3C-2, S3C-3, S3C-7): "모델" and "model(s)" as words of their own are routing words in a correction
     /// ("그 모델 말고", "that model", "a better model", "최신 모델", "모델 바꿔줘"); never inside a longer word ("모델링",
     /// "데이터모델", "remodel"), a path or a file name ("src/model/user.ts", "model.py").
     static let genericModelPattern = #"(?<![가-힣])모델(?![링러명])|(?<![a-z0-9_\-/.])models?(?![a-z0-9_\-/]|\.[a-z0-9])"#
+    /// S6-L76 (S3D-4): 모델 glued to a determiner ("그모델 말고", "이모델 쓰지 마", "기존모델은 빼"), in a correction.
+    static let determinerModelPattern = #"(?<![가-힣])(?:그|이|저|요|고|조|지금|현재|기존|원래|이전|아까|방금|같은|이번|다음|새|옛|예전|그런|이런|저런|해당)모델(?![링러명])"#
 
-    /// `correction`: also the generic "모델"/"model" words (S6-L74: in a correction).
+    /// `correction`: also the generic "모델"/"model" words (S6-L74: in a correction; S6-L76: 모델 glued to a
+    /// determiner).
     static func find(in body: String, quoted: Bool, correction: Bool) -> [RoutingWord] {
         let ns = body as NSString
         var found: [(range: NSRange, word: RoutingWord)] = []
         func free(_ range: NSRange) -> Bool { !found.contains { NSIntersectionRange($0.range, range).length > 0 } }
-        func add(_ kind: Kind, _ range: NSRange, _ value: String?) {
+        func add(_ kind: Kind, _ range: NSRange, _ value: String?, glued: Bool = false) {
             let text = ns.substring(with: range)
-            found.append((range, RoutingWord(kind: kind, text: text, value: value ?? (kind == .id ? text : nil), quoted: quoted)))
+            var word = RoutingWord(kind: kind, text: text, value: value ?? (kind == .id ? text : nil), quoted: quoted)
+            word.glued = glued
+            found.append((range, word))
         }
         for range in ranges(RoutingIntent.modelIDToken, in: body) { add(.id, range, nil) }
         for range in ranges(superlativePattern, in: body) where free(range) { add(.superlative, range, nil) }
@@ -363,11 +450,17 @@ public enum ModelCorrection {
         for (family, pattern) in RoutingIntent.familyWords {
             for range in ranges(pattern, in: body) where free(range) { add(.family, range, family) }
         }
-        for (family, pattern) in gluedFamilyWords {
-            for range in ranges(pattern, in: body) where free(range) { add(.family, range, family); found[found.count - 1].word.glued = true }
+        // The recall spellings (S6-L74, S6-L76): no legacy reading reads them, so they only refuse (`glued`).
+        for (family, pattern) in gluedFamilyWords + leftGluedFamilyWords + pluralFamilyWords {
+            for range in ranges(pattern, in: body) where free(range) { add(.family, range, family, glued: true) }
+        }
+        for (provider, pattern) in pluralProviderWords {
+            for range in ranges(pattern, in: body) where free(range) { add(.provider, range, provider, glued: true) }
         }
         if correction {
-            for range in ranges(genericModelPattern, in: body) where free(range) { add(.model, range, nil) }
+            for pattern in [genericModelPattern, determinerModelPattern] {
+                for range in ranges(pattern, in: body) where free(range) { add(.model, range, nil) }
+            }
         }
         return found.sorted { $0.range.location < $1.range.location }.map(\.word)
     }
@@ -388,58 +481,28 @@ public enum ModelCorrection {
     /// S6-L68: the words a correction or a route speaks of effort with: the legacy effort lexicon (every spelling)
     /// and the reasoning words.
     static let reasoningWords = #"리즈닝|추론|(?<![a-z])(?:reasoning|effort|thinking)(?![a-z])"#
-    /// Lead decision S6-L74 (S3C-6, R3C-2): an effort word counts for S6-L68 only where the legacy reading finds an
-    /// effort, not on every occurrence of the lexicon ("최대한 짧게", "high-level", "타입 추론", "I was thinking").
-    /// - A word of the lexicon counts where `RoutingIntent.parse`'s context test passes for it: a reasoning word
-    ///   right after or before it, a family word before it, or the standalone xhigh and 울트라로; whatever its
-    ///   negation, question and description filters say (they are what a cue is about).
-    /// - In a correction, `olderEfforts` are the efforts the thread's older segments give (their legacy readings, an
-    ///   older template's own effort): a word that names one of them speaks of that effort ("Actually, not max"
-    ///   after "opus max로 리뷰해줘": max must never run), except 최대한 / 최소한 and a hyphenated compound
-    ///   ("high-level"). The reasoning words then count too.
-    /// Once one counts, the reasoning words of the text are listed with it (the sentence names them).
-    static func effortWords(_ text: String, olderEfforts: Set<String>) -> [String] {
+    /// Lead decisions S6-L75 and S6-L76 (fix round 3e): every occurrence of the legacy effort lexicon (every
+    /// spelling) and every reasoning word counts, as at d35a2237, so a correction or a route that excludes an
+    /// effort is refused (unavailable) whenever it has a cue: the effort its task names, an older segment's, or the
+    /// one it would run at without one (the model's native ceiling: "Actually, not max", "max 말고 설명해줘").
+    /// S6-L76's gate (no row moves toward running against the installed d35a2237) keeps d35a2237's refusals of
+    /// texts such as "최대한 짧게, 표는 빼고" (S6-L74's narrower reading, round 3d, bound them). A correction also
+    /// counts the Korean effort spellings glued to a particle (S6-L76, S3D-3: "맥스는 과해", "맥스로 하지 마",
+    /// "하이는 과해"; `gluedEffortWords`).
+    static func effortWords(_ text: String, correction: Bool) -> [String] {
         let ns = text as NSString
-        func after(_ range: NSRange, _ length: Int) -> String {
-            let start = NSMaxRange(range)
-            return ns.substring(with: NSRange(location: start, length: min(length, ns.length - start)))
-        }
-        func before(_ range: NSRange, _ length: Int) -> String {
-            let start = max(0, range.location - length)
-            return ns.substring(with: NSRange(location: start, length: range.location - start))
-        }
-        let families = RoutingIntent.familyWords.flatMap { ranges($0.pattern, in: text) }
-        var claimed: [NSRange] = [], found: [(Int, String)] = []
-        // Longest first; a span an earlier (longer) word claimed is not read again, as in the legacy reading.
-        for (effort, pattern) in RoutingIntent.effortWords {
-            for range in ranges(pattern, in: text) where !claimed.contains(where: { NSIntersectionRange($0, range).length > 0 }) {
-                claimed.append(range)
-                let word = ns.substring(with: range)
-                let followedByContext = matches(after(range, 20), #"^[\s,:=]*(?:으로|로|의|한|인|level|레벨)?\s*"# + RoutingIntent.reasoningContext)
-                let precededByContext = matches(before(range, 28), RoutingIntent.reasoningContext +
-                    #"\s*(?:effort|강도|레벨|level|수준)?\s*(?:을|를|은|는|이|가|:|=)?\s*(?:좀\s*)?$"#)
-                let precededByFamily = families.contains { family in
-                    guard NSMaxRange(family) <= range.location else { return false }
-                    let gap = ns.substring(with: NSRange(location: NSMaxRange(family), length: range.location - NSMaxRange(family)))
-                    return matches(gap, #"^[\s\-/,]*(?:[0-9]+(?:[.\-][0-9]+)*[\s\-/,]*)?(?:모델\s*)?(?:으로|로)?\s*$"#)
-                }
-                let standalone = effort == "xhigh" && matches(word, #"^x[\s\-]?high$"#)
-                    || effort == "ultra" && matches(after(range, 4), #"^\s*(?:으로|로)(?![가-힣])"#)
-                let compound = (["최대", "최소"].contains(word) && after(range, 1) == "한")
-                    || matches(after(range, 2), #"^-[a-z]"#) || matches(before(range, 2), #"[a-z]-$"#)
-                let thread = olderEfforts.contains(effort) && !compound
-                if followedByContext || precededByContext || precededByFamily || standalone || thread {
-                    found.append((range.location, word))
-                }
-            }
-        }
-        if !found.isEmpty || !olderEfforts.isEmpty {
-            for range in ranges(reasoningWords, in: text) where !found.contains(where: { $0.0 == range.location }) {
+        var found: [(Int, String)] = []
+        let patterns = RoutingIntent.effortWords.map(\.pattern) + (correction ? [gluedEffortWords] : []) + [reasoningWords]
+        for pattern in patterns {
+            for range in ranges(pattern, in: text) where !found.contains(where: { $0.0 == range.location }) {
                 found.append((range.location, ns.substring(with: range)))
             }
         }
         return found.sorted { $0.0 < $1.0 }.map(\.1)
     }
+    /// S6-L76 (S3D-3): the Korean effort spellings the legacy lexicon reads only before a non-Hangul character
+    /// (엑스하이, 맥스, 하이, 미디엄, 로우), glued to a particle or a cue.
+    static let gluedEffortWords = #"(?<![가-힣])(?:엑스\s?하이|맥스|하이|미디엄|로우)(?=으로|로|는|은|를|을|가|이|도|만|랑|하고|까지|면|에|의|보다|처럼|만큼|요|쪽|나|말고|빼|대신|안|못)"#
 
     // MARK: Templates (S6-L66)
 

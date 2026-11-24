@@ -154,6 +154,7 @@ private struct Fix3Setup {
         return value
     }
     func build(_ value: B.Input) throws -> Fix3Built {
+        Stage6bFix3Shared.record(value)
         let output = try B.build(value)
         let data = try B.catalogData(output, taskID: value.taskID, requestSHA256: value.requestSHA256)
         let routes = zip(value.explicitRouteSurfaces ?? [], value.explicitRouteInstructions ?? []).map { ["surface": $0, "instruction": $1] }
@@ -196,7 +197,29 @@ enum Stage6bFix3Shared {
         var value = try setup().input(request, [])
         value.explicitRouteSurfaces = nil; value.explicitRouteIntents = nil; value.explicitRouteInstructions = nil
         value.providerPreference = preference
+        record(value)
         return value
+    }
+    /// Fix round 3e (S6-L76's gate): with OS1_GATE_DUMP set to a file, every task text and route text the
+    /// fixtures build is appended to it, one JSON object per line ({"request", "pref"} or {"route", "surface"}), so
+    /// the gate reads the fixtures' own rows through each builder version. Off by default.
+    static func record(_ value: RCCNativeCatalogBuilder.Input) {
+        guard let path = ProcessInfo.processInfo.environment["OS1_GATE_DUMP"], !path.isEmpty else { return }
+        var lines: [[String: String]] = []
+        if let surfaces = value.explicitRouteSurfaces, let texts = value.explicitRouteInstructions, surfaces.count == texts.count {
+            lines = zip(surfaces, texts).map { ["route": $1, "surface": $0] }
+        } else {
+            lines = [["request": value.request, "pref": value.providerPreference]]
+        }
+        var data = Data()
+        for line in lines {
+            guard let encoded = try? JSONSerialization.data(withJSONObject: line, options: [.sortedKeys]) else { continue }
+            data.append(encoded); data.append(10)
+        }
+        lock.lock(); defer { lock.unlock() }
+        if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+        guard let handle = FileHandle(forWritingAtPath: path) else { return }
+        handle.seekToEndOfFile(); handle.write(data); handle.closeFile()
     }
     /// The catalog's models and what the real Core binds on its bytes for that task's one node.
     static func bound(_ input: RCCNativeCatalogBuilder.Input) throws -> (models: Set<String>, route: String) {
@@ -205,7 +228,9 @@ enum Stage6bFix3Shared {
     }
     /// One explicit route test's input, as the host builds it (each route's surface, v1 words and text).
     static func routeInput(_ request: String, _ routes: [(String, String)], language: String? = "ko") throws -> RCCNativeCatalogBuilder.Input {
-        try setup().input(request, routes, language: language)
+        let value = try setup().input(request, routes, language: language)
+        record(value)
+        return value
     }
     /// That route test through the builder and the real durable runtime: each route's words on the wire, the task's
     /// end state, the skipped routes ([surface, instruction, reason]) and what was dispatched.

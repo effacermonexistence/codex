@@ -14,7 +14,9 @@ import OS1Context
 ///   case, otherwise.
 /// - Family-word routes follow the cue rule and the effort rule (S3C-4).
 /// - Effort words count only where the legacy reading finds an effort (S3C-6,
-///   R3C-2), or where they name an effort an older segment gives.
+///   R3C-2), or where they name an effort an older segment gives. (Fix round
+///   3e, S6-L75 and S6-L76's gate: every effort word counts again, as at
+///   d35a2237; the rows marked C3E-2 below.)
 /// Property tests over every failure scenario of the round-3c review
 /// (review-fix6b-3c): the original's exact id never binds after a correction
 /// that contains a routing word unless the correction is a template naming
@@ -318,7 +320,8 @@ private func runFix3dModelWords(check: (Bool, String) throws -> Void) throws {
 private func runFix3dCues(check: (Bool, String) throws -> Void) throws {
     // The decision's additions and the implementer's, each found.
     for text in ["그건 안돼", "그건 안해", "안되면 다시 해", "그건 안됨", "그건 안 돼", "그건 못해", "그건 과해", "그건 과하다", "과도한 설정", "그건 불필요해", "그건 별로야", "비추",
-                 "느리면 바꿔", "오류 나면 바꿔", "있으면 써", "하면은 돼", "when it fails", "whenever it fails", "in case it fails", "otherwise use it",
+                 // Fix round 3e (C3E-3; S6-L76, R3D-2): "하면은 돼" is a polite ending now, so the -면 row is "하면은 다시 해".
+                 "느리면 바꿔", "오류 나면 바꿔", "있으면 써", "하면은 다시 해", "when it fails", "whenever it fails", "in case it fails", "otherwise use it",
                  "or else stop", "that is too much", "too expensive", "excessive", "a bad idea", "nope", "nah"] {
         fix3dTexts.append(text)
         try check(!D3MC.cues(text).isEmpty, "S6-L74: \"\(text)\" has a cue (\(D3MC.cues(text)))")
@@ -410,21 +413,24 @@ private func runFix3dFamilyRoutes(check: (Bool, String) throws -> Void) throws {
 
 private func runFix3dEffort(check: (Bool, String) throws -> Void) throws {
     let known = try D3S3.knownModelIDs()
-    // Ordinary corrections whose effort-lexicon words the legacy reading reads as no effort: unchanged.
+    // Fix round 3e (C3E-2; S6-L75, S6-L76's gate): every effort word counts again, as at d35a2237, so these
+    // corrections, each with an effort-lexicon or reasoning word and a cue, are refused as d35a2237 refused them
+    // (round 3d bound the original for them: a move toward running against the installed build). Nothing runs.
     for correction in ["그게 아니라 중간에 멈추지 말고 끝까지 해줘", "그게 아니라 최소한 테스트는 빼지 말고 해줘", "그게 아니라 최대한 짧게, 설명은 빼고",
                        "그게 아니라 타입 추론 쓰지 말고 타입을 명시해줘", "그게 아니라 높은 확률로 실패하지 않게 해줘", "Actually, don't change the high-level structure",
                        "Actually, use the max function, not a loop", "Actually, keep latency low and don't add logging",
                        "아니, 최대한 자세히 해줘. 요약하지 말고", "그게 아니라 최대한 짧게 써줘, 표는 빼고", "Actually, I was thinking we should drop the intro",
                        "Actually, keep it high-level, no code", "Actually, don't show the low priority items", "그게 아니라 중간 부분은 빼줘",
                        "그게 아니라 볼륨 좀 낮춰줘, 너무 크지 않게", "그게 아니라 해상도 높은 걸로, 압축하지 말고", "Actually, translate \"high quality\" without the footnote"] {
-        try check(D3MC.readCorrection(correction, knownModelIDs: known) == .none, "S6-L74: \"\(correction)\" is no effort talk (\(D3MC.inspect(correction, knownModelIDs: known)))")
-        try fix3dRow(fix3dOpusTask, [correction], originalID: "claude-opus-4-8", expect: .original, check: check)
+        try check({ if case .refused = D3MC.readCorrection(correction, knownModelIDs: known) { return true }; return false }(),
+                  "S6-L76: \"\(correction)\" has an effort word and a cue: refused (\(D3MC.inspect(correction, knownModelIDs: known)))")
+        try fix3dRow(fix3dOpusTask, [correction], originalID: "claude-opus-4-8", expect: .refused, check: check)
     }
-    // The same over-refusals as routes: unchanged.
+    // The same texts as routes: unavailable, as at d35a2237 (C3E-2).
     for text in ["Explain this at a high level, don't include code", "최대한 짧게 요약해줘, 표는 빼고", "중간 결과는 빼고 설명해줘"] {
         fix3dTexts.append(text)
         let reading = D3BB.routeExactReading(try D3S3.routeInput(text, [("claude", text)], language: text.first!.isASCII ? "en" : "ko"), route: 0)
-        try check(reading == .none, "S6-L74: the route \"\(text)\" is no effort talk (\(reading))")
+        try check(reading == .unresolved, "S6-L76: the route \"\(text)\" has an effort word and a cue: unavailable (\(reading))")
     }
     // Effort talk where the legacy reading finds an effort (a reasoning word beside it): refused, after any task.
     for (original, correction) in [(fix3dOpusTask, "그게 아니라 리즈닝 max는 빼줘"), (fix3dOpusTask, "그게 아니라 최대 리즈닝은 필요 없어"),
@@ -439,15 +445,15 @@ private func runFix3dEffort(check: (Bool, String) throws -> Void) throws {
     }
     try fix3dRow(fix3dOpusTask, ["그게 아니라 gpt-5.5 max로 해줘", "Actually, not max"], originalID: "claude-opus-4-8", expect: .refused,
                  excluded: ["effort:max"], check: check)
-    // A value the older segments do not give, or 최대한 and a hyphenated compound: no effort talk; the older effort runs.
+    // Fix round 3e (C3E-2): a value the older segments do not give, 최대한 and a hyphenated compound count too: with a
+    // cue they are refused (round 3d read them as no effort talk; d35a2237 refused them).
     for correction in ["Actually, not high", "그게 아니라 최대한 짧게, 표는 빼고", "Actually, keep the max-width, drop the border"] {
-        let outcome = try fix3dRow(fix3dMaxTask, [correction], originalID: "claude-opus-4-8", expect: .original, check: check)
-        try check(outcome == .exact("claude-opus-4-8"), "S6-L74: \"\(correction)\" leaves the original (\(outcome))")
+        try fix3dRow(fix3dMaxTask, [correction], originalID: "claude-opus-4-8", expect: .refused, check: check)
     }
-    // S6-L74's limit as decided (open question to the lead): with no effort named before it, a bare value without
-    // a reasoning word is no effort talk; the original binds with no effort of its own.
+    // Fix round 3e (C3E-2; S6-L75): "Actually, not max" after an effort-free task excludes the effort the task would
+    // run at (Opus 4.8's native ceiling, max): refused (round 3d's "decided limit" bound the id with no effort).
     let bare = try fix3dCorrection(fix3dOpusTask, ["Actually, not max"])
-    try check(bare.outcome == .exact("claude-opus-4-8") && bare.effort == nil, "S6-L74 (decided limit): \"Actually, not max\" after an effort-free task (\(bare))")
+    try check(bare.outcome.refusal != nil, "S6-L75: \"Actually, not max\" after an effort-free task is refused (\(bare))")
     // The sentences still name the effort words and the cue.
     try check(D3MC.readCorrection("그게 아니라 리즈닝 max는 안돼", knownModelIDs: known) ==
               .refused("고쳐 말한 문장에 '리즈닝', 'max'과(와) '안돼'이(가) 함께 있어서 리즈닝을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없어서 아무것도 실행하지 않았어. 리즈닝을 바꾸려면 '리즈닝 high로 해줘'처럼 쓸 값 하나만 보내 줘 (low, medium, high, xhigh, max, ultra)."),

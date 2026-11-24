@@ -353,7 +353,10 @@ private func runFix3cCues(check: (Bool, String) throws -> Void) throws {
         try check(!MC.cues(text).isEmpty, "S6-L69: \"\(text)\" has a cue")
     }
     // Words that only contain a cue's letters are none: "안" and "못" only as words, English words whole.
-    for text in ["이 안에 넣어줘", "못된 코드 고쳐줘", "nothing to add", "take a note", "notebook", "stopwatch", "the ifdef block", "dropbox link",
+    // Fix round 3e (C3E-4; S6-L76, S3D-1): 못 glued to a first syllable of 되다 is a cue now ("못된" is also the
+    // adjective "bad": recall), so that row moved to the cues.
+    try check(!MC.cues("못된 코드 고쳐줘").isEmpty, "S6-L76: \"못된 코드 고쳐줘\" has a cue (못 glued to 된)")
+    for text in ["이 안에 넣어줘", "nothing to add", "take a note", "notebook", "stopwatch", "the ifdef block", "dropbox link",
                  "아이디어를 정리해줘", "그게 맞아"] {
         try check(MC.cues(text).isEmpty, "S6-L69: \"\(text)\" has no cue (\(MC.cues(text)))")
     }
@@ -684,17 +687,14 @@ private func runFix3cEffort(check: (Bool, String) throws -> Void) throws {
         }
     }
     // The sentence names the effort words and the cue; a quoted effort word with a cue counts; a route's effort follows S6-L67.
-    // Fix round 3d (C3D-3): a bare effort value is effort talk when it names an effort an older segment gives (here
-    // the original's max; S6-L74), so these read the correction with that older effort; without one it is no effort
-    // talk (S6-L74: only where the legacy reading finds an effort).
+    // Fix round 3e (C3E-1; S6-L75, S6-L76): every effort word counts again, as at d35a2237, so these are read alone
+    // (round 3d's C3D-3 read them with the original's max and checked that, alone, a bare value was no effort talk).
     let known = try S3.knownModelIDs()
-    try check(MC.readCorrection("그게 아니라 max 말고 해줘", knownModelIDs: known, olderEfforts: ["max"]) ==
+    try check(MC.readCorrection("그게 아니라 max 말고 해줘", knownModelIDs: known) ==
               .refused("고쳐 말한 문장에 'max'과(와) '말고'이(가) 함께 있어서 리즈닝을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없어서 아무것도 실행하지 않았어. 리즈닝을 바꾸려면 '리즈닝 high로 해줘'처럼 쓸 값 하나만 보내 줘 (low, medium, high, xhigh, max, ultra)."),
-              "S6-L68: the sentence (\(MC.readCorrection("그게 아니라 max 말고 해줘", knownModelIDs: known, olderEfforts: ["max"])))")
-    try check(MC.readCorrection("그게 아니라 max 말고 해줘", knownModelIDs: known) == .none,
-              "S6-L74: a bare effort value with no reasoning context and no older effort is no effort talk")
-    try check({ if case .refused = MC.readCorrection("그게 아니라 \"max\" 말고 해줘", knownModelIDs: known, olderEfforts: ["max"]) { return true }; return false }() &&
-              MC.readCorrection("그게 아니라 \"max\" 문구를 고쳐줘", knownModelIDs: known, olderEfforts: ["max"]) == .none,
+              "S6-L68: the sentence (\(MC.readCorrection("그게 아니라 max 말고 해줘", knownModelIDs: known)))")
+    try check({ if case .refused = MC.readCorrection("그게 아니라 \"max\" 말고 해줘", knownModelIDs: known) { return true }; return false }() &&
+              MC.readCorrection("그게 아니라 \"max\" 문구를 고쳐줘", knownModelIDs: known) == .none,
               "S6-L68: a quoted effort word counts with a cue only")
     // A correction with a cue and no effort word or routing word leaves the original's model and effort.
     let unrelated = try fix3cCorrection(original, ["그게 아니라 테스트는 돌리지 마"])
