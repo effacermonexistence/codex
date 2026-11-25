@@ -323,6 +323,13 @@ public enum RCCNativeCatalogBuilder {
         /// (`ModelPriceTable.currentWithDigest`), or nil when unknown. The
         /// capability routes carry it beside the table's own price basis.
         public var priceTableSHA256: String? = nil
+        /// Lead decision S6-L78 (release 6c): the local reader's answer for
+        /// each correction segment the host asked about
+        /// (`CorrectionCheck.segments`, `CorrectionCheck.check`), keyed by the
+        /// segment's text. Computed before the build; nil, or a segment with
+        /// no answer (the reader unavailable, not ready or timed out), reads
+        /// as in 6b (`v1Reading`).
+        public var correctionCheck: [String: CorrectionCheck.Answer]? = nil
         public init(taskID: String, requestSHA256: String, request: String, providerPreference: String,
                     requireReadOnly: Bool, hasMaterialRefs: Bool, capacityPlan: RCCRuntimeContract.CapacityPlan?,
                     executorContractSHA256: String, now: Date, showCodex: Bool, chatLaneEligible: Bool,
@@ -611,6 +618,13 @@ public enum RCCNativeCatalogBuilder {
     ///       S6-L76, fix round 3e: more recall spellings): the next older
     ///       segment is read. An effort word with a negation or condition
     ///       cue is `refused` (S6-L68; every effort word, S6-L75 and S6-L76).
+    ///       Lead decision S6-L78 (release 6c): a segment 6b reads nothing
+    ///       from (no effort either) that the local reader read as asking,
+    ///       or perhaps asking, to change, choose, avoid or exclude a model,
+    ///       a provider or the effort (`correctionCheck`: yes or unsure) is
+    ///       `refused` with `CorrectionCheck.refusal` when the older segments
+    ///       carry a constraint (an exact id, a family, a provider or an
+    ///       effort); "no", no answer or no constraint: the older segment.
     ///     - A template (`T로 해줘`, `T한테 시켜줘`, `T 써줘`, `use T`,
     ///       `switch to T`, `run it on T`, with one effort phrase): a
     ///       registered id binds by S6-L27 (`exact` in the task's provider
@@ -646,18 +660,35 @@ public enum RCCNativeCatalogBuilder {
             if case .exact(let model) = whole { return (whole, RoutingIntent(effort: legacy.effort, exactModel: model)) }
             return (whole, legacy)
         }
-        var segments: [String] = []
-        func flatten(_ text: String, depth: Int) {
-            if depth < 8, let parts = ExecutionSteering.continuationParts(text) {
-                flatten(parts.correction, depth: depth + 1); flatten(parts.original, depth: depth + 1)
-            } else { segments.append(text) }
+        /// Lead decision S6-L78 (release 6c): whether the older segments (`older`, read by `readSegments`: `reading`)
+        /// carry a constraint a correction could run again: their reading binds an exact id (in or out of scope), a
+        /// family or an effort, or one of them names a provider, a family or an effort. Nil when their reading is
+        /// refused or unresolved (the correction is refused either way, with 6b's own sentence).
+        func olderConstraint(_ older: ArraySlice<String>, _ reading: (exact: V1ExactReading, intent: RoutingIntent)?) -> Bool? {
+            if let reading {
+                switch reading.exact {
+                case .refused, .unresolved: return nil
+                case .exact, .outOfScope: return true
+                case .none: break
+                }
+                if reading.intent.exactModel != nil || reading.intent.modelFamily != nil || reading.intent.effort != nil { return true }
+            }
+            return older.contains { segment in
+                let words = RoutingIntent.parse(segment)
+                return words.effort != nil || words.modelFamily != nil ||
+                    ModelCorrection.inspect(segment, knownModelIDs: known).words.contains { $0.kind == .provider }
+            }
         }
-        flatten(input.request, depth: 0)
-        for (index, segment) in segments.enumerated() {
+        /// The segments, latest first (the last one the original), as S6-L45 reads them; nil when no segment speaks
+        /// about the model (the whole text's legacy reading then stands). Lead decision S6-L78 reads a slice of
+        /// older segments the same way.
+        func readSegments(_ segments: ArraySlice<String>) -> (exact: V1ExactReading, intent: RoutingIntent)? {
+        for index in segments.indices {
+            let segment = segments[index]
             // The original request (the oldest segment): S6-L45's reading. Fresh words keep S6-L27 and the
             // legacy family reading (pasted text often contains ids), also when a correction follows them.
-            guard index < segments.count - 1 else {
-                let effort = segments[...index].lazy.compactMap { RoutingIntent.parse($0).effort }.first
+            guard index < segments.endIndex - 1 else {
+                let effort = segments[segments.startIndex...index].lazy.compactMap { RoutingIntent.parse($0).effort }.first
                 let own = read(segment, mentions: true), words = RoutingIntent.parse(segment)
                 guard own.words.any || words.modelFamily != nil else { continue }
                 if own.words.exactID {
@@ -672,11 +703,22 @@ public enum RCCNativeCatalogBuilder {
             }
             // A correction segment (lead decisions S6-L66 and S6-L68, fix round 3c). The effort of the newer
             // segments (none of them names a routing word, or it would have decided) comes first.
-            let newer = segments[..<index].lazy.compactMap { RoutingIntent.parse($0).effort }.first
+            let newer = segments[segments.startIndex..<index].lazy.compactMap { RoutingIntent.parse($0).effort }.first
             // S6-L75/S6-L76 (fix round 3e): every effort word of a correction counts (`ModelCorrection.effortWords`),
             // so an effort the owner excluded (the task's, an older segment's, or the native ceiling) never runs.
             switch ModelCorrection.readCorrection(segment, knownModelIDs: known) {
-            case .none: continue
+            case .none:
+                // Lead decision S6-L78 (release 6c): the local reader read this segment, which 6b reads nothing
+                // from, as asking (yes) or perhaps asking (unsure) to change, choose, avoid or exclude a model, a
+                // provider or the effort; when an older segment carries a constraint that would run again, it is
+                // refused with the sentence that says how to say it. No answer, "no", no constraint: as in 6b.
+                if let answer = input.correctionCheck?[segment], answer != .no, RoutingIntent.parse(segment).effort == nil {
+                    let older = segments[(index + 1)...]
+                    if olderConstraint(older, readSegments(older)) == true {
+                        return (.refused(CorrectionCheck.refusal(korean: RoutingIntent.hasHangul(segment))), RoutingIntent(effort: newer))
+                    }
+                }
+                continue
             case .refused(let sentence): return (.refused(sentence), RoutingIntent(effort: newer))
             case .template(let target, let own):
                 let effort = newer ?? own ?? RoutingIntent.parse(segment).effort
@@ -696,7 +738,22 @@ public enum RCCNativeCatalogBuilder {
                 }
             }
         }
-        return (.none, legacy)
+        return nil
+        }
+        return readSegments(continuationSegments(input.request)[...]) ?? (.none, legacy)
+    }
+    /// The segments of a continuation text, latest first: each correction,
+    /// then the original (S6-L45's order, nested continuations flattened to a
+    /// depth of 8); the text alone when it is no continuation.
+    public static func continuationSegments(_ request: String) -> [String] {
+        var segments: [String] = []
+        func flatten(_ text: String, depth: Int) {
+            if depth < 8, let parts = ExecutionSteering.continuationParts(text) {
+                flatten(parts.correction, depth: depth + 1); flatten(parts.original, depth: depth + 1)
+            } else { segments.append(text) }
+        }
+        flatten(request, depth: 0)
+        return segments
     }
     /// The provider whose rows could run `model`: its execution profile's,
     /// else the native inventory that lists it, else its id prefix.

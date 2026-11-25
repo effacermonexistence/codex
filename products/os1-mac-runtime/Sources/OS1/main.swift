@@ -21882,6 +21882,18 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         profiles: (config.executionProfiles ?? [:]).map { .init(action: $0.key, provider: $0.value.provider,
             model: $0.value.model, effort: $0.value.effort) })
     try RCCRoutingIntentIngress.bindCatalog(&input, request: request)
+    // Lead decision S6-L78 (release 6c): the correction segments 6b reads nothing from while an older segment
+    // mentions a model, a provider or an effort (`CorrectionCheck.segments`, with the configured ids; the builder
+    // decides the exact scope with every inventory). The local reader checks them after the task's law reading
+    // (which takes Ollama's one slot first and loads a cold model), bounded like the check-in; the answers reach the
+    // builder before it builds. Not under the hard zero, not on an explicit route test or the v2 path.
+    let correctionSegments = request.mode == .explicitRoutingTest || forbidsModel || input.routingIntentPolicyVersion != nil ? []
+        : CorrectionCheck.segments(request: request.request, knownModelIDs: Set(input.profiles.map(\.model)))
+    let correctionCheck: Task<CorrectionCheck.Receipt, Never>? = correctionSegments.isEmpty ? nil : Task.detached { [localReading] in
+        _ = await localReading?.value
+        return await rccCorrectionCheck(correctionSegments, deadline: readingDeadline)
+    }
+    defer { correctionCheck?.cancel() }
     // Build 407 admission facts (R0, R2): the owner scope, and an owner
     // contract re-bound now; the signed class table is compiled in (build
     // 440: one certificate, chat_explanatory, on the owner decision).
@@ -22218,6 +22230,9 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // observed during this call is not "from the future" (that made every
     // freshly probed Codex row an observed-but-invalid quota and the whole
     // catalog a contract failure in build 376).
+    // Lead decision S6-L78 (release 6c): the local reader's answers (none when it was unavailable, not ready or
+    // timed out: the correction then reads as in 6b).
+    if let correctionCheck { input.correctionCheck = await correctionCheck.value.answers }
     input.now = Date()
     input.providerProbesDeferred = probesDeferred
     let output: RCCNativeCatalogBuilder.Output
@@ -22271,6 +22286,29 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         sourceBound: OS1SourceWatch.containedRoot(workspace: host.workspace) != nil)
     _ = try RCCRuntimeContract.decodeCatalog(admitted, request: request)
     return admitted
+}
+
+/// Lead decision S6-L78 (release 6c): the local reader's semantic check of
+/// the correction segments 6b reads nothing from (`CorrectionCheck`): one
+/// bounded call per segment through the shared reading queue, the same local
+/// model and server as the law reading and the check-in, within the reading
+/// stage's bound (the check-in's). Never stored: every build of the task asks
+/// again (temperature 0, seed 7). The receipt line holds counts and outcomes,
+/// never the text.
+func rccCorrectionCheck(_ segments: [String], deadline: CatalogReadingDeadline?,
+                        home: URL = FileManager.default.homeDirectoryForCurrentUser) async -> CorrectionCheck.Receipt {
+    let bound = deadline?.maximum ?? LocalRequestClassifier.timeout
+    let receipt = await CorrectionCheck.check(segments, timeout: bound,
+                                              inventory: {
+                                                  await withCheckedContinuation { done in
+                                                      DispatchQueue.global(qos: .userInitiated).async {
+                                                          done.resume(returning: LocalRouterBridge.installedModelNames(timeout: bound))
+                                                      }
+                                                  }
+                                              },
+                                              queue: .shared(home: home))
+    FileHandle.standardError.write(Data(("os1 rcc-catalog: " + receipt.publicLine + "\n").utf8))
+    return receipt
 }
 
 /// Build 441 part 2: the local classifier's reading of one task's request,
