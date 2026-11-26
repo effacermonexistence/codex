@@ -19,9 +19,13 @@
 // copy of the same version is kept when it is byte-identical, else the run
 // stops. --dest is resolved to an absolute path; the App only accepts pins
 // inside its own cli/claude folder, which is the default.
+//
+// Stage 8a K (PIN-N4): `resolvePinned` is the one script-side reader of the pins file. A repository script that
+// runs Claude for OS-1 work runs what OS-1 runs: the verified pinned copy, with the auto-updater off; never
+// ~/.local/bin/claude, a PATH lookup or a hard-coded path or version (the sweep in fixtures/pin-claude-cli.test.mjs).
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, chmodSync} from 'node:fs';
+import {existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, chmodSync} from 'node:fs';
 import {homedir, tmpdir} from 'node:os';
 import {basename, join, resolve} from 'node:path';
 
@@ -58,8 +62,12 @@ export function verify(path, version, expected, run = execFileSync, hash = sha25
   if (expected && sha !== expected) throw Error(`${version}: sha256 ${sha} is not the expected ${expected}`);
   // Fix F4: the signature is checked against the anchored requirement BEFORE the file is ever executed.
   const bundle = path.includes('.app/Contents/MacOS/') ? path.slice(0, path.indexOf('.app/') + 4) : null;
-  try { run('/usr/bin/codesign', ['--verify', '--strict', ...(bundle ? ['--deep'] : []), '-R=' + REQUIREMENT, bundle ?? path], {encoding: 'utf8'}); }
-  catch { throw Error(`${version}: the code signature does not satisfy ${REQUIREMENT}`); }
+  // Stage 8a K: the signature check is bounded (60 s), like the version run below (20 s).
+  try { run('/usr/bin/codesign', ['--verify', '--strict', ...(bundle ? ['--deep'] : []), '-R=' + REQUIREMENT, bundle ?? path], {encoding: 'utf8', timeout: 60_000}); }
+  catch (error) {
+    if (error?.code === 'ETIMEDOUT') throw Error(`${version}: the signature check did not finish in 60 s`);
+    throw Error(`${version}: the code signature does not satisfy ${REQUIREMENT}`);
+  }
   // Fix F6: a pinned copy never updates itself, not even while it is verified. Fix G9: it reads no config but an
   // empty one of its own.
   const configDir = mkdtempSync(join(tmpdir(), 'os1-pin-version-'));
@@ -71,6 +79,73 @@ export function verify(path, version, expected, run = execFileSync, hash = sha25
   } finally { rmSync(configDir, {recursive: true, force: true}); }
   if (!reported.startsWith(version + ' ') && reported !== version) throw Error(`${version}: --version reported ${reported}`);
   return sha;
+}
+
+// Stage 8a K (PIN-N4): what a pinned launch adds to its environment (the App: ClaudePinVerifier.launchEnvironment).
+export const PINNED_ENV = Object.freeze({DISABLE_AUTOUPDATER: '1'});
+
+// The App's lexical rule (ClaudeCLI.pinPathInside): `dir` is absolute, `path` lies below it, and no component of
+// the rest is empty, '.' or '..'.
+export function pinPathInside(path, dir) {
+  if (typeof path !== 'string' || typeof dir !== 'string') return false;
+  const folder = dir.endsWith('/') ? dir.slice(0, -1) : dir;
+  if (!folder.startsWith('/') || !path.startsWith(folder + '/')) return false;
+  return path.slice(folder.length + 1).split('/').every(part => part !== '' && part !== '.' && part !== '..');
+}
+
+const resolved = new Map();
+
+// The pinned copy a repository script runs, verified in the App's order and with the App's refusals (ClaudeCLI
+// parsePins, resolve and check; ClaudePinVerifier.pathInside): the pins file's shape; each pin's path inside
+// `dest`; then for the primary first (B8: a secondary runs only with a verified primary) and the chosen pin: a
+// regular file whose resolved path stays inside the resolved `dest`, its sha256, its code signature, and only then
+// `--version`. Any failure throws: nothing is run and there is no fallback to the owner's CLI (S6-L14). `version`
+// (default: OS1_CLAUDE_PIN) picks a pinned secondary; without it the primary is returned. It records nothing: no
+// receipt, no status file, no backoff. The result is kept per (dest, version) for the process; `cache: null`
+// verifies again.
+export function resolvePinned({dest = defaultDest(), version = process.env.OS1_CLAUDE_PIN || null, baseEnv = process.env,
+                               run = execFileSync, hash = sha256File, realpath = realpathSync, cache = resolved} = {}) {
+  const key = dest + '\n' + (version ?? '');
+  const answer = pin => Object.freeze({path: pin.path, version: pin.version, sha256: pin.sha256, primary: pin.primary,
+                                        env: {...baseEnv, ...PINNED_ENV}});
+  if (cache?.has(key)) return answer(cache.get(key));
+  const file = join(dest, 'pins.json');
+  let bytes;
+  try { bytes = readFileSync(file); } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR')
+      throw Error(`no pins file at ${file}: pin with scripts/pin-claude-cli.mjs (scripts never run ~/.local/bin/claude or a PATH lookup)`);
+    throw Error(`pins file unreadable (${error?.code ?? 'error'}): Claude is not run`);
+  }
+  if (bytes.length > 16_384) throw Error('pins file too large: Claude is not run');
+  let parsed;
+  try { parsed = JSON.parse(bytes.toString('utf8')); } catch { throw Error('pins file is not valid JSON: Claude is not run'); }
+  const pins = parsed?.pins;
+  if (typeof parsed !== 'object' || parsed === null || parsed.schema !== 1 || !Array.isArray(pins) || pins.length < 1 || pins.length > 2 ||
+      pins.some(pin => typeof pin !== 'object' || pin === null || typeof pin.primary !== 'boolean') ||
+      pins.filter(pin => pin.primary).length !== 1 || new Set(pins.map(pin => pin.version)).size !== pins.length)
+    throw Error('pins file schema, count or primary: Claude is not run');
+  for (const pin of pins) {
+    if (typeof pin.path !== 'string' || !pinPathInside(pin.path, dest) || Buffer.byteLength(pin.path) > 1_024 ||
+        typeof pin.version !== 'string' || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(pin.version) ||
+        typeof pin.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(pin.sha256) || pin.teamID !== TEAM_ID)
+      throw Error(`pin ${String(pin.version)} is malformed: Claude is not run`);
+  }
+  const primary = pins.find(pin => pin.primary);
+  const chosen = version ? pins.find(pin => pin.version === version) : primary;
+  if (!chosen) throw Error(`${version} is not pinned (pinned: ${pins.map(pin => pin.version).join(', ')})`);
+  const check = pin => {
+    let kind;
+    try { kind = lstatSync(pin.path); } catch { throw Error(`pin ${pin.version}: file missing: Claude is not run`); }
+    if (!kind.isFile()) throw Error(`pin ${pin.version}: not a regular file: Claude is not run`);
+    let real, folder;
+    try { real = realpath(pin.path); folder = realpath(dest); } catch { throw Error(`pin ${pin.version}: file missing: Claude is not run`); }
+    if (!pinPathInside(real, folder)) throw Error(`pin ${pin.version} resolves outside ${dest}: Claude is not run`);
+    verify(pin.path, pin.version, pin.sha256, run, hash);
+  };
+  if (chosen !== primary) check(primary);
+  check(chosen);
+  cache?.set(key, chosen);
+  return answer(chosen);
 }
 
 export function main(argv = process.argv.slice(2)) {

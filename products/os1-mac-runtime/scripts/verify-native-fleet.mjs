@@ -6,6 +6,7 @@ import {execFileSync, spawn} from 'node:child_process';
 import {chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync} from 'node:fs';
 import {homedir, tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {resolvePinned} from './pin-claude-cli.mjs';
 
 const repository = 'effacermonexistence/codex';
 const objective = 'os1-fleet-objective-v1';
@@ -128,7 +129,10 @@ async function run() {
     const probes = await Promise.all(['codex','claude'].map(async profile => {
       const marker = `OS1_NATIVE_${role.toUpperCase()}_${profile.toUpperCase()}_${randomUUID()}`;
       const prompt = `Read products/os1-exo-monitor/manifest.json and report its release_id and objective_version fields. Do not change files, services, repository refs, or settings. Include the verification label ${marker} in the final answer.`;
-      const binary = profile === 'claude' ? join(home,'.local/bin/claude') : [
+      // Stage 8a K (PIN-N4): Claude is the verified pinned copy OS-1 runs (auto-updater off), never the owner's
+      // own install; a missing or failing pin stops the probe. The default config directory is unchanged.
+      const pinned = profile === 'claude' ? resolvePinned({baseEnv: env}) : null;
+      const binary = pinned ? pinned.path : [
         '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
         '/Applications/ChatGPT.app/Contents/Resources/codex',
         '/Applications/Codex.app/Contents/Resources/codex',
@@ -139,7 +143,7 @@ async function run() {
         '-p',prompt,'--output-format','stream-json','--verbose','--permission-mode','dontAsk',
         '--tools','Read,Bash','--allowedTools','Read',`Bash(${os1} fleet-result *)`,`Bash('${os1}' fleet-result *)`,
       ];
-      const launched = Date.now(), child = spawn(binary,argv,{cwd:workspace,env,stdio:['ignore','pipe','pipe']});
+      const launched = Date.now(), child = spawn(binary,argv,{cwd:workspace,env:pinned ? pinned.env : env,stdio:['ignore','pipe','pipe']});
       let output='',errors='',timedOut=false;
       child.stdout.on('data', chunk => {output+=chunk;});
       child.stderr.on('data', chunk => {errors+=chunk;});

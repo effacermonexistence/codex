@@ -14,7 +14,8 @@
 //  - Codex:  codex exec --skip-git-repo-check --ephemeral --ignore-user-config
 //            --sandbox read-only -m <model> -c model_reasoning_effort="<effort>"
 //            --json -o <last message file> -  (the request on stdin)
-//  - Claude: claude --print --safe-mode --model <model> [--effort <effort>]
+//  - Claude: <the pinned copy OS-1 runs: pin-claude-cli.mjs resolvePinned; OS1_CLAUDE_PIN=<version>
+//            picks a pinned secondary> --print --safe-mode --model <model> [--effort <effort>]
 //            --tools "" --strict-mcp-config --mcp-config {"mcpServers":{}}
 //            --no-session-persistence --output-format json  (request on stdin)
 // The draw is priced the way the law prices quota: the call's API-equivalent
@@ -39,6 +40,7 @@ import {existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {homedir, tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {resolvePinned} from './pin-claude-cli.mjs';
 
 export const paid = true;
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -47,9 +49,9 @@ const QUOTA = JSON.parse(readFileSync(join(ROOT, 'scripts/routing-law-quota-2026
 const codexConversion = model => model === 'gpt-6-astra' ? QUOTA.openai_codex['gpt-6-astra'] :
   /sol/.test(model) ? QUOTA.openai_codex.sol_family : QUOTA.openai_codex.luna_terra;
 
-function run(command, args, input, timeoutMs = 900_000) {
+function run(command, args, input, timeoutMs = 900_000, env = undefined) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {stdio: ['pipe', 'pipe', 'pipe']});
+    const child = spawn(command, args, {stdio: ['pipe', 'pipe', 'pipe'], ...(env ? {env} : {})});
     let stdout = '', stderr = '';
     const timer = setTimeout(() => { child.kill('SIGTERM'); reject(new Error(command + ' timed out')); }, timeoutMs);
     child.stdout.on('data', chunk => { stdout += chunk; });
@@ -155,9 +157,12 @@ export async function dispatch({surface, model, effort, request, style, via}) {
     } finally { rmSync(dir, {recursive: true, force: true}); }
   }
   if (surface === 'claude' || surface === 'claude-chat') {
-    const stdout = await run('claude', ['--print', '--safe-mode', '--model', model, ...(effort && effort !== 'none' ? ['--effort', effort] : []),
+    // Stage 8a K (PIN-N4): the verified pinned copy OS-1 runs, with its environment (the auto-updater off);
+    // never a PATH lookup. A missing or failing pin stops the audit here.
+    const claude = resolvePinned();
+    const stdout = await run(claude.path, ['--print', '--safe-mode', '--model', model, ...(effort && effort !== 'none' ? ['--effort', effort] : []),
       '--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--no-session-persistence',
-      '--output-format', 'json'], request);
+      '--output-format', 'json'], request, 900_000, claude.env);
     const result = JSON.parse(stdout);
     const usd = Number.isFinite(result.total_cost_usd) ? result.total_cost_usd : null;
     return {output: String(result.result ?? ''), draw: {pool: 'anthropic_shared', units: usd === null ? null : usd * QUOTA.anthropic_shared.all}};
