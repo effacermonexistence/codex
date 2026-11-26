@@ -659,5 +659,80 @@
       }
     }
   }
-}
+},
+  "service_tiers": {
+    "basis": "published_included_usage_multiplier",
+    "provisional": true,
+    "note": "S7-L13 (lead, 2026-11-26): the multipliers are OpenAI's published 'Included usage' column, shipped provisional and applied relative to kappa as it is. kappa was fitted while most Codex dollars already ran Fast (the owner's Codex default is service_tier = \"priority\"; PER-PLAN-SPEC.md:249-254, :736-737), so kappa x m prices a named Fast turn high, and a named Ultrafast turn is priced on top of a mostly-Fast kappa. Refit by the per-turn service tier later (release 8b or after), once tier-named turns exist. Stage 7a step 0 (2026-11-26) found that codex-cli 0.171 writes no per-turn service_tier into the rollout's turn_context, so that refit needs another per-turn source. Ultrafast plans list the Pro plans only (Enterprise and Edu need a workspace permission OS-1 cannot read). GPT-5.6 advertises Fast but has no published multiplier: it is advertised_unpriced and has no tier profile (S7-L10).",
+    "sources": [
+      {
+        "url": "https://learn.chatgpt.com/docs/pricing.md",
+        "section": "Speed multipliers",
+        "retrieved": "2026-11-26",
+        "sha256": "edc2e93d156ebd01ef8c3ad59fcc3fc1001e5235df7cd9d8a43ab70f746c74b5",
+        "file": "scripts/service-tier-sources-20261126/learn.chatgpt.com_docs_pricing.md"
+      },
+      {
+        "url": "https://learn.chatgpt.com/docs/whats-new/gpt-62-astra-sol.md",
+        "retrieved": "2026-11-26",
+        "sha256": "334568dfedf5ebea74a844fcc7af862cbb4af15995d2681555e8448b3dec8e32",
+        "file": "scripts/service-tier-sources-20261126/learn.chatgpt.com_docs_whats-new_gpt-62-astra-sol.md"
+      },
+      {
+        "url": "https://learn.chatgpt.com/docs/agent-configuration/speed.md",
+        "retrieved": "2026-11-26",
+        "sha256": "ea46b8409f45d012b23bf385f7f515e4c99785ccb852ce4b000dd26eb3d623ce",
+        "file": "scripts/service-tier-sources-20261126/learn.chatgpt.com_docs_agent-configuration_speed.md"
+      },
+      {
+        "url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/protocol/src/config_types.rs",
+        "retrieved": "2026-11-26",
+        "sha256": "e45e847c7ce0c9533e5e74f9b02a4cbb5fdec1156bca411a6fdf5a2206533f17",
+        "file": "scripts/service-tier-sources-20261126/raw.githubusercontent.com_openai_codex_main_codex-rs_protocol_src_config_types.rs"
+      }
+    ],
+    "tiers": {
+      "priority": {
+        "label": "Fast",
+        "multiplier": {
+          "gpt-6.2-astra": 2,
+          "gpt-6.2-sol": 2,
+          "gpt-6.1-sol": 2.5,
+          "gpt-6.1-terra": 2.5,
+          "gpt-6-astra": 2.5,
+          "gpt-6-sol": 2.5,
+          "gpt-6-luna": 2.5
+        },
+        "advertised_unpriced": [
+          "gpt-5.6-sol",
+          "gpt-5.6-terra",
+          "gpt-5.6-luna"
+        ]
+      },
+      "ultrafast": {
+        "label": "Ultrafast",
+        "multiplier": {
+          "gpt-6.2-astra": 6,
+          "gpt-6.2-sol": 6,
+          "gpt-6-astra": 8,
+          "gpt-6.1-sol": 8
+        },
+        "plans": {
+          "gpt-6.2-sol": [
+            "codex:promax",
+            "codex:pro"
+          ],
+          "gpt-6.2-astra": [
+            "codex:promax"
+          ],
+          "gpt-6-astra": [
+            "codex:promax"
+          ],
+          "gpt-6.1-sol": [
+            "codex:promax"
+          ]
+        }
+      }
+    }
+  }
 }

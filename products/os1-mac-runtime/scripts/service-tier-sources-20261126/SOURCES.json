@@ -1,0 +1,33 @@
+{
+  "purpose": "Stage 7a R1 sources for routing-law-policy.json service_tiers (fetched with a generic user agent; no owner name, email or project name was sent)",
+  "sources": [
+    {
+      "file": "learn.chatgpt.com_docs_agent-configuration_speed.md",
+      "url": "https://learn.chatgpt.com/docs/agent-configuration/speed.md",
+      "retrieved": "2026-11-26T21:32:52Z",
+      "sha256": "ea46b8409f45d012b23bf385f7f515e4c99785ccb852ce4b000dd26eb3d623ce",
+      "bytes": 4632
+    },
+    {
+      "file": "learn.chatgpt.com_docs_pricing.md",
+      "url": "https://learn.chatgpt.com/docs/pricing.md",
+      "retrieved": "2026-11-26T21:32:52Z",
+      "sha256": "edc2e93d156ebd01ef8c3ad59fcc3fc1001e5235df7cd9d8a43ab70f746c74b5",
+      "bytes": 50222
+    },
+    {
+      "file": "learn.chatgpt.com_docs_whats-new_gpt-62-astra-sol.md",
+      "url": "https://learn.chatgpt.com/docs/whats-new/gpt-62-astra-sol.md",
+      "retrieved": "2026-11-26T21:32:52Z",
+      "sha256": "334568dfedf5ebea74a844fcc7af862cbb4af15995d2681555e8448b3dec8e32",
+      "bytes": 4321
+    },
+    {
+      "file": "raw.githubusercontent.com_openai_codex_main_codex-rs_protocol_src_config_types.rs",
+      "url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/protocol/src/config_types.rs",
+      "retrieved": "2026-11-26T21:32:52Z",
+      "sha256": "e45e847c7ce0c9533e5e74f9b02a4cbb5fdec1156bca411a6fdf5a2206533f17",
+      "bytes": 31965
+    }
+  ]
+}

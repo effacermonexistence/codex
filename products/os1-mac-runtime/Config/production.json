@@ -763,6 +763,396 @@
       "provider": "claude",
       "model": "claude-sonnet-4-6",
       "effort": "max"
+    },
+    "cx_62astra_low_fast": {
+      "provider": "codex",
+      "model": "gpt-6.2-astra",
+      "effort": "low",
+      "service_tier": "priority"
+    },
+    "cx_62astra_low_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6.2-astra",
+      "effort": "low",
+      "service_tier": "ultrafast"
+    },
+    "cx_62astra_medium_fast": {
+      "provider": "codex",
+      "model": "gpt-6.2-astra",
+      "effort": "medium",
+      "service_tier": "priority"
+    },
+    "cx_62astra_medium_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6.2-astra",
+      "effort": "medium",
+      "service_tier": "ultrafast"
+    },
+    "cx_62astra_high_fast": {
+      "provider": "codex",
+      "model": "gpt-6.2-astra",
+      "effort": "high",
+      "service_tier": "priority"
+    },
+    "cx_62astra_high_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6.2-astra",
+      "effort": "high",
+      "service_tier": "ultrafast"
+    },
+    "cx_62astra_xhigh_fast": {
+      "provider": "codex",
+      "model": "gpt-6.2-astra",
+      "effort": "xhigh",
+      "service_tier": "priority"
+    },
+    "cx_62astra_xhigh_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6.2-astra",
+      "effort": "xhigh",
+      "service_tier": "ultrafast"
+    },
+    "cx_62astra_max_fast": {
+      "provider": "codex",
+      "model": "gpt-6.2-astra",
+      "effort": "max",
+      "service_tier": "priority"
+    },
+    "cx_62astra_max_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6.2-astra",
+      "effort": "max",
+      "service_tier": "ultrafast"
+    },
+    "cx_62astra_ultra_fast": {
+      "provider": "codex",
+      "model": "gpt-6.2-astra",
+      "effort": "ultra",
+      "service_tier": "priority"
+    },
+    "cx_62astra_ultra_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6.2-astra",
+      "effort": "ultra",
+      "service_tier": "ultrafast"
+    },
+    "cx_62sol_low_fast": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "low",
+      "service_tier": "priority"
+    },
+    "cx_62sol_low_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "low",
+      "service_tier": "ultrafast"
+    },
+    "cx_62sol_medium_fast": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "medium",
+      "service_tier": "priority"
+    },
+    "cx_62sol_medium_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "medium",
+      "service_tier": "ultrafast"
+    },
+    "cx_62sol_high_fast": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "high",
+      "service_tier": "priority"
+    },
+    "cx_62sol_high_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "high",
+      "service_tier": "ultrafast"
+    },
+    "cx_62sol_xhigh_fast": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "xhigh",
+      "service_tier": "priority"
+    },
+    "cx_62sol_xhigh_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "xhigh",
+      "service_tier": "ultrafast"
+    },
+    "cx_62sol_max_fast": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "max",
+      "service_tier": "priority"
+    },
+    "cx_62sol_max_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "max",
+      "service_tier": "ultrafast"
+    },
+    "cx_62sol_ultra_fast": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "ultra",
+      "service_tier": "priority"
+    },
+    "cx_62sol_ultra_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "ultra",
+      "service_tier": "ultrafast"
+    },
+    "cx_61sol_low_fast": {
+      "provider": "codex",
+      "model": "gpt-6.1-sol",
+      "effort": "low",
+      "service_tier": "priority"
+    },
+    "cx_61sol_low_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6.1-sol",
+      "effort": "low",
+      "service_tier": "ultrafast"
+    },
+    "cx_61sol_medium_fast": {
+      "provider": "codex",
+      "model": "gpt-6.1-sol",
+      "effort": "medium",
+      "service_tier": "priority"
+    },
+    "cx_61sol_medium_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6.1-sol",
+      "effort": "medium",
+      "service_tier": "ultrafast"
+    },
+    "cx_61sol_high_fast": {
+      "provider": "codex",
+      "model": "gpt-6.1-sol",
+      "effort": "high",
+      "service_tier": "priority"
+    },
+    "cx_61sol_high_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6.1-sol",
+      "effort": "high",
+      "service_tier": "ultrafast"
+    },
+    "cx_61sol_xhigh_fast": {
+      "provider": "codex",
+      "model": "gpt-6.1-sol",
+      "effort": "xhigh",
+      "service_tier": "priority"
+    },
+    "cx_61sol_xhigh_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6.1-sol",
+      "effort": "xhigh",
+      "service_tier": "ultrafast"
+    },
+    "cx_61sol_max_fast": {
+      "provider": "codex",
+      "model": "gpt-6.1-sol",
+      "effort": "max",
+      "service_tier": "priority"
+    },
+    "cx_61sol_max_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6.1-sol",
+      "effort": "max",
+      "service_tier": "ultrafast"
+    },
+    "cx_61sol_ultra_fast": {
+      "provider": "codex",
+      "model": "gpt-6.1-sol",
+      "effort": "ultra",
+      "service_tier": "priority"
+    },
+    "cx_61sol_ultra_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6.1-sol",
+      "effort": "ultra",
+      "service_tier": "ultrafast"
+    },
+    "cx_61terra_low_fast": {
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": "low",
+      "service_tier": "priority"
+    },
+    "cx_61terra_medium_fast": {
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": "medium",
+      "service_tier": "priority"
+    },
+    "cx_61terra_high_fast": {
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": "high",
+      "service_tier": "priority"
+    },
+    "cx_61terra_xhigh_fast": {
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": "xhigh",
+      "service_tier": "priority"
+    },
+    "cx_61terra_max_fast": {
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": "max",
+      "service_tier": "priority"
+    },
+    "cx_61terra_ultra_fast": {
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": "ultra",
+      "service_tier": "priority"
+    },
+    "cx_6astra_low_fast": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "effort": "low",
+      "service_tier": "priority"
+    },
+    "cx_6astra_low_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "effort": "low",
+      "service_tier": "ultrafast"
+    },
+    "cx_6astra_medium_fast": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "effort": "medium",
+      "service_tier": "priority"
+    },
+    "cx_6astra_medium_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "effort": "medium",
+      "service_tier": "ultrafast"
+    },
+    "cx_6astra_high_fast": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "effort": "high",
+      "service_tier": "priority"
+    },
+    "cx_6astra_high_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "effort": "high",
+      "service_tier": "ultrafast"
+    },
+    "cx_6astra_xhigh_fast": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "effort": "xhigh",
+      "service_tier": "priority"
+    },
+    "cx_6astra_xhigh_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "effort": "xhigh",
+      "service_tier": "ultrafast"
+    },
+    "cx_6astra_max_fast": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "effort": "max",
+      "service_tier": "priority"
+    },
+    "cx_6astra_max_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "effort": "max",
+      "service_tier": "ultrafast"
+    },
+    "cx_6astra_ultra_fast": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "effort": "ultra",
+      "service_tier": "priority"
+    },
+    "cx_6astra_ultra_ultrafast": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "effort": "ultra",
+      "service_tier": "ultrafast"
+    },
+    "cx_6sol_low_fast": {
+      "provider": "codex",
+      "model": "gpt-6-sol",
+      "effort": "low",
+      "service_tier": "priority"
+    },
+    "cx_6sol_medium_fast": {
+      "provider": "codex",
+      "model": "gpt-6-sol",
+      "effort": "medium",
+      "service_tier": "priority"
+    },
+    "cx_6sol_high_fast": {
+      "provider": "codex",
+      "model": "gpt-6-sol",
+      "effort": "high",
+      "service_tier": "priority"
+    },
+    "cx_6sol_xhigh_fast": {
+      "provider": "codex",
+      "model": "gpt-6-sol",
+      "effort": "xhigh",
+      "service_tier": "priority"
+    },
+    "cx_6sol_max_fast": {
+      "provider": "codex",
+      "model": "gpt-6-sol",
+      "effort": "max",
+      "service_tier": "priority"
+    },
+    "cx_6sol_ultra_fast": {
+      "provider": "codex",
+      "model": "gpt-6-sol",
+      "effort": "ultra",
+      "service_tier": "priority"
+    },
+    "cx_6luna_low_fast": {
+      "provider": "codex",
+      "model": "gpt-6-luna",
+      "effort": "low",
+      "service_tier": "priority"
+    },
+    "cx_6luna_medium_fast": {
+      "provider": "codex",
+      "model": "gpt-6-luna",
+      "effort": "medium",
+      "service_tier": "priority"
+    },
+    "cx_6luna_high_fast": {
+      "provider": "codex",
+      "model": "gpt-6-luna",
+      "effort": "high",
+      "service_tier": "priority"
+    },
+    "cx_6luna_xhigh_fast": {
+      "provider": "codex",
+      "model": "gpt-6-luna",
+      "effort": "xhigh",
+      "service_tier": "priority"
+    },
+    "cx_6luna_max_fast": {
+      "provider": "codex",
+      "model": "gpt-6-luna",
+      "effort": "max",
+      "service_tier": "priority"
     }
   },
   "executor_contract": {
