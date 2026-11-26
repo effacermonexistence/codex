@@ -498,19 +498,40 @@ func runLocalRequestClassifierFixtures() throws {
     try check(order.calls == ["reading", "intent"] && late.outcome == "adopted" && late.answer?.intent == .selfTest &&
               late.intentOutcome == "confirmed" && (late.intentLatencyMS ?? 0) >= 550,
               "a self-test read late in the bound is still confirmed (its own bound): \(order.calls) \(late.intentOutcome ?? "nil")")
-    // In a catalog the confirmation is not an additional full allowance:
-    // 600 ms reading + 600 ms confirmation cannot exceed a 900 ms window.
+    // In a catalog the confirmation is not an additional full allowance.
+    // Stage 8a J (S6-L31(d)): the 0.9 s / 1.15 s form (a 600 ms reading and a 600 ms confirmation in a
+    // 900 ms window, one check) stopped a build once under load (exit 133). Same proof, with margins load
+    // cannot close:
+    //  - the catalog began 17 s into a 20 s window, so 3 s of its ONE deadline remain;
+    //  - the reading spends 1.5 s of them;
+    //  - the confirmation would answer self_test 3 s AFTER the deadline: inside its own 10 s bound, a
+    //    fresh window, the reading's own remainder or a window counted from classify's start.
+    // Measured on the deadline's uptime clock; one check per clause, each printing what it measured. No
+    // watchdog here: classify itself must honour the deadline (the host's watchdog would hide an own bound).
     order.calls = []
-    let sharedDeadline = CatalogReadingDeadline(minimum: 0.9, maximum: 0.9)
-    let catalogStarted = Date()
+    let window: TimeInterval = 20, left: TimeInterval = 3, readingTakes: TimeInterval = 1.5, answersLateBy: TimeInterval = 3
+    let sharedDeadline = CatalogReadingDeadline(startedAt: ProcessInfo.processInfo.systemUptime - (window - left),
+                                                minimum: window, maximum: window)
+    let sharedCutoff = sharedDeadline.startedAt + window
+    let chargedReading: L.AskFor = { _ in { _, _ in order.calls.append("reading")
+        try await Task.sleep(for: .seconds(readingTakes), tolerance: .milliseconds(5))
+        return #"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"self_test"}"# } }
+    let confirmsAfterCutoff: L.AskFor = { _ in { _, _ in order.calls.append("intent")
+        while sharedDeadline.remaining() > 0 { try await Task.sleep(for: .milliseconds(10), tolerance: .milliseconds(5)) }
+        try await Task.sleep(for: .seconds(answersLateBy), tolerance: .milliseconds(5))
+        return #"{"intent":"self_test"}"# } }
     let catalogCut = run {
-        await L.classify("자 이제 네가 얼마나 잘하는지 보자", timeout: 1.0, inventory: installed, ask: never, readsIntent: true,
-                         askIntent: lateConfirming, askCheckIn: quietOther, readsSkills: true, askReading: lateReading,
+        await L.classify("자 이제 네가 얼마나 잘하는지 보자", timeout: 10, inventory: installed, ask: never, readsIntent: true,
+                         askIntent: confirmsAfterCutoff, askCheckIn: quietOther, readsSkills: true, askReading: chargedReading,
                          overallDeadline: sharedDeadline)
     }
-    try check(catalogCut.answer?.intent == .other && catalogCut.intentOutcome == "unconfirmed_catalog_deadline" &&
-              Date().timeIntervalSince(catalogStarted) < 1.15,
-              "catalog confirmation shares the same absolute deadline, not a second full budget")
+    let pastCutoff = ProcessInfo.processInfo.systemUptime - sharedCutoff
+    try check(catalogCut.outcome == "adopted" && order.calls == ["reading", "intent"],
+              "catalog cut: the reading is adopted and its self_test sent to the confirmation: \(catalogCut.outcome) \(order.calls)")
+    try check(catalogCut.answer?.intent == .other && catalogCut.intentOutcome == "unconfirmed_catalog_deadline",
+              "catalog confirmation shares the same absolute deadline, not a second full budget: \(catalogCut.intentOutcome ?? "nil")")
+    try check(pastCutoff > -0.01 && pastCutoff < readingTakes - 0.25,
+              "the catalog cut returns at the shared deadline, never after it: \(pastCutoff) s past it")
     order.calls = []
     let hung: L.AskFor = { _ in { _, _ in order.calls.append("intent"); try await Task.sleep(for: .seconds(30)); return #"{"intent":"self_test"}"# } }
     let hungStart = Date()
@@ -1423,9 +1444,9 @@ func runLocalRequestClassifierFixtures() throws {
         done.wait()
         return box
     }
-    func startWait(_ q: LocalReadingQueue, for seconds: TimeInterval = 5) -> (Box, DispatchSemaphore) {
+    func startWait(_ q: LocalReadingQueue, for seconds: TimeInterval = 5, bound: TimeInterval = 5) -> (Box, DispatchSemaphore) {
         let box = Box(), done = DispatchSemaphore(value: 0)
-        Task.detached { box.wait = await q.turn(until: Date().addingTimeInterval(seconds), holderBound: 5, poll: 0.01)
+        Task.detached { box.wait = await q.turn(until: Date().addingTimeInterval(seconds), holderBound: bound, poll: 0.01)
             box.at = Date(); done.signal() }
         return (box, done)
     }
@@ -1436,10 +1457,23 @@ func runLocalRequestClassifierFixtures() throws {
     try check(first.waitedMS < 1_000 && tickets().isEmpty, "a free queue gives the turn at once and leaves no ticket")
     // Arrival order: the second and third readings wait; on release the
     // second gets the turn, the third only after it (never overtaken).
-    let (second, secondDone) = startWait(queue)
-    Thread.sleep(forTimeInterval: 0.1)
-    let (third, thirdDone) = startWait(queue)
-    Thread.sleep(forTimeInterval: 0.2)
+    // Stage 8a J: each waiter's ticket is awaited (a bounded poll) instead of assumed to exist after
+    // 0.1 s and 0.2 s: under load a waiter that had not queued yet let the later one arrive first. The
+    // waiters take the turn as soon as it is free, so their 30 s deadline and holder bound cost nothing.
+    func awaitTickets(_ count: Int, within seconds: TimeInterval = 10) -> Bool {
+        let until = ProcessInfo.processInfo.systemUptime + seconds
+        while tickets().count < count {
+            if ProcessInfo.processInfo.systemUptime >= until { return false }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        return true
+    }
+    let (second, secondDone) = startWait(queue, for: 30, bound: 60)
+    try check(awaitTickets(1), "the earlier waiter queues: \(tickets())")
+    Thread.sleep(forTimeInterval: 0.1)   // the later waiter's arrival millisecond is later, whatever the load
+    let (third, thirdDone) = startWait(queue, for: 30, bound: 60)
+    try check(awaitTickets(2), "the later waiter queues: \(tickets())")
+    Thread.sleep(forTimeInterval: 0.3)   // the earlier waiter has waited at least 0.3 s when the holder ends
     try check(tickets().count == 2, "two waiters hold two tickets: \(tickets())")
     let released = Date()
     first.release()
@@ -1514,43 +1548,50 @@ func runLocalRequestClassifierFixtures() throws {
 
     // ---- Ship review 3 of 449: the bound is kept AT the bound, and a reading
     // with less time left than its recorded floor is cut at once.
-    // A call that ignores its cancellation for 1.5 s (as a URLSession child
+    // A call that ignores its cancellation for 4 s (as a URLSession child
     // behind a local generation kept the wait 0.74 s past the bound): the
     // reading returns at its 0.3 s bound, never waiting for the cancelled call.
+    // Stage 8a J: the call was deaf for 1.5 s and the ceiling 0.4 s (0.1 s of slack under load); now 4 s
+    // and 2 s: 1.7 s of slack, and a reading that awaits its cancelled call returns 2 s past the ceiling.
     @Sendable func deafReading(_ json: String) -> L.AskFor { { _ in { _, _ in
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { done.resume() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 4) { done.resume() } }
         return json } } }
-    let r3DeafStart = Date()
+    let r3DeafStart = ProcessInfo.processInfo.systemUptime
     let r3Deaf = run {
         await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 0.3, inventory: installed, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
                          askReading: deafReading(readingJSON))
     }
-    let r3DeafWall = Date().timeIntervalSince(r3DeafStart)
-    try check(r3Deaf.outcome == "model_timeout" && r3DeafWall < 0.4,
+    let r3DeafWall = ProcessInfo.processInfo.systemUptime - r3DeafStart
+    try check(r3Deaf.outcome == "model_timeout" && r3DeafWall < 2,
               "a timed-out reading returns at its bound, its cancelled call not awaited: \(r3DeafWall) s")
-    // A holder keeps the model 0.5 s; the reading's bound is 1 s and its
-    // recorded floor 0.7 s: it cannot get 0.7 s, so it leaves the queue at
-    // 0.3 s (bound minus floor) with no call; with no floor it would wait.
+    // A holder keeps the model; the reading's bound is 4 s and its recorded
+    // floor 3.7 s: it cannot get 3.7 s, so it leaves the queue at 0.3 s
+    // (bound minus floor) with no call; with no floor it would wait.
+    // Stage 8a J: the holder was released by a 0.5 s timer, the bound 1 s, the floor 0.7 s and the
+    // ceiling 0.6 s: a reading that began 0.2 s late under load got the turn and was called. Now the
+    // holder keeps the turn until the reading has returned, so the reading can only leave: at once
+    // (0.3 s, 1.7 s under the ceiling) or, without the floor, at its bound (4 s, 2 s over it).
     guard let r3FloorHolder = held(waitOf(queue)) else { throw NSError(domain: "LocalRequestClassifierFixture", code: 1,
         userInfo: [NSLocalizedDescriptionKey: "the floor holder's turn"]) }
-    DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { r3FloorHolder.release() }
     final class FloorCalls: @unchecked Sendable { var count = 0 }
     let r3Calls = FloorCalls()
-    let r3FloorStart = Date()
+    let r3FloorStart = ProcessInfo.processInfo.systemUptime
     let r3Cut = run {
-        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 1, inventory: installed, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
-                         askReading: { _ in { _, _ in r3Calls.count += 1; return readingJSON } }, queue: queue, floorMS: 700)
+        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 4, inventory: installed, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
+                         askReading: { _ in { _, _ in r3Calls.count += 1; return readingJSON } }, queue: queue, floorMS: 3_700)
     }
-    let r3FloorWall = Date().timeIntervalSince(r3FloorStart)
-    try check(r3Cut.outcome == "queue_timeout" && r3Calls.count == 0 && r3FloorWall < 0.6,
+    let r3FloorWall = ProcessInfo.processInfo.systemUptime - r3FloorStart
+    r3FloorHolder.release()
+    try check(r3Cut.outcome == "queue_timeout" && r3Calls.count == 0 && r3FloorWall < 2,
               "a reading that cannot get its recorded floor leaves the queue at once, no call: \(r3Cut.publicLine), \(r3FloorWall) s")
-    Thread.sleep(forTimeInterval: 0.3)
+    // Stage 8a J: the bound was 0.5 s (floor 0.7 s) and the ceiling 300 ms; now 3 s (floor 3.5 s) and
+    // 1500 ms: a reader that waited out its bound before skipping would return 1.5 s over the ceiling.
     let r3Skipped = run {
-        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 0.5, inventory: installed, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
-                         askReading: { _ in { _, _ in r3Calls.count += 1; return readingJSON } }, floorMS: 700)
+        await L.classify("슈뢰딩거 방정식 설명해줘", timeout: 3, inventory: installed, readsIntent: true, askCheckIn: quietOther, readsSkills: true,
+                         askReading: { _ in { _, _ in r3Calls.count += 1; return readingJSON } }, floorMS: 3_500)
     }
-    try check(r3Skipped.outcome == "budget_below_floor" && r3Calls.count == 0 && r3Skipped.latencyMS < 300,
+    try check(r3Skipped.outcome == "budget_below_floor" && r3Calls.count == 0 && r3Skipped.latencyMS < 1_500,
               "a bound below the recorded floor skips the call: \(r3Skipped.publicLine)")
     // The floor is the reader's own record: the fastest adopted reading call
     // of this prompt version and model (wall less queue, intent and subject).
@@ -1571,11 +1612,13 @@ func runLocalRequestClassifierFixtures() throws {
     r3Stored(1_500, skills: nil)           // not the one-call reading
     try check(L.recordedFloorMS(directory: r3Store, model: "qwen3.5:9b") == 2_900,
               "the floor is the fastest adopted one-call reading of this model: \(String(describing: L.recordedFloorMS(directory: r3Store, model: "qwen3.5:9b")))")
-    let cutoff = CatalogReadingDeadline(minimum: 0.1, maximum: 0.6)
-    let cutoffStart = Date()
+    // Stage 8a J: the window was 0.6 s and the ceiling 0.4 s (0.3 s of slack past the 0.1 s cutoff);
+    // now 3 s and 1.5 s: 1.4 s of slack, and a reading that discovery does not cut returns at 3 s.
+    let cutoff = CatalogReadingDeadline(minimum: 0.1, maximum: 3)
+    let cutoffStart = ProcessInfo.processInfo.systemUptime
     let cancelled = run {
         let reader = Task {
-            await L.classify("회귀 테스트를 고쳐", timeout: 0.6, inventory: installed, ask: never, readsSkills: true,
+            await L.classify("회귀 테스트를 고쳐", timeout: 3, inventory: installed, ask: never, readsSkills: true,
                 askReading: { _ in { _, _ in try await Task.sleep(for: .seconds(30)); return readingJSON } },
                 overallDeadline: cutoff)
         }
@@ -1585,8 +1628,9 @@ func runLocalRequestClassifierFixtures() throws {
         watchdog.cancel()
         return value
     }
-    try check(cancelled.outcome == "catalog_deadline" && cancelled.adopted == nil && Date().timeIntervalSince(cutoffStart) < 0.4,
-              "provider completion cancels unfinished reading and transport at the shared cutoff: \(cancelled.publicLine)")
+    let cancelledWall = ProcessInfo.processInfo.systemUptime - cutoffStart
+    try check(cancelled.outcome == "catalog_deadline" && cancelled.adopted == nil && cancelledWall < 1.5,
+              "provider completion cancels unfinished reading and transport at the shared cutoff: \(cancelled.publicLine), \(cancelledWall) s")
     let earlyTransportDeadline = CatalogReadingDeadline(minimum: 1, maximum: 1)
     let earlyTransport = run {
         await L.classify("회귀 테스트를 고쳐", timeout: 1, inventory: installed, ask: never, readsSkills: true,
@@ -1596,8 +1640,10 @@ func runLocalRequestClassifierFixtures() throws {
     try check(earlyTransport.outcome == "model_timeout" && earlyTransport.adopted == nil,
               "a transport timeout before the catalog cutoff retains its real failure class")
     // Discovery completes AFTER the bounded read has entered. Its original
-    // timer is still 600 ms away; this proves watchdog cancellation, not just
+    // timer is still 3.5 s away; this proves watchdog cancellation, not just
     // a coincident bounded-call timer returning at 100 ms.
+    // Stage 8a J: the timer was 600 ms away and the ceiling 400 ms; now 3.5 s and 1500 ms (a window of
+    // its own length, so that a mutation run can break this watchdog without touching the check above).
     actor EnteredReading {
         var continuation: CheckedContinuation<Void, Never>?
         var entered = false
@@ -1605,10 +1651,10 @@ func runLocalRequestClassifierFixtures() throws {
         func wait() async { if !entered { await withCheckedContinuation { continuation = $0 } } }
     }
     let enteredReading = EnteredReading()
-    let discoveredDuringRead = CatalogReadingDeadline(minimum: 0.1, maximum: 0.6)
+    let discoveredDuringRead = CatalogReadingDeadline(minimum: 0.1, maximum: 3.5)
     let cancelledAfterDiscovery = run {
         let reader = Task {
-            await L.classify("회귀 테스트를 고쳐", timeout: 0.6, inventory: installed, ask: never, readsSkills: true,
+            await L.classify("회귀 테스트를 고쳐", timeout: 3.5, inventory: installed, ask: never, readsSkills: true,
                 askReading: { _ in { _, _ in await enteredReading.enter(); try await Task.sleep(for: .seconds(30)); return readingJSON } },
                 overallDeadline: discoveredDuringRead)
         }
@@ -1620,8 +1666,8 @@ func runLocalRequestClassifierFixtures() throws {
         return value
     }
     try check(cancelledAfterDiscovery.outcome == "catalog_deadline" && cancelledAfterDiscovery.adopted == nil &&
-              cancelledAfterDiscovery.latencyMS < 400,
-              "discovery after read entry cancels the actual work ahead of its original timeout")
+              cancelledAfterDiscovery.latencyMS < 1_500,
+              "discovery after read entry cancels the actual work ahead of its original timeout: \(cancelledAfterDiscovery.latencyMS) ms")
     // Cancelling a watcher after a successful reading must not later cancel
     // a reused task or leave its timer behind.
     let stoppedWatcher = run {

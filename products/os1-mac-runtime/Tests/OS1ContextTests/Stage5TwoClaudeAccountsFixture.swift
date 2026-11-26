@@ -449,14 +449,27 @@ func runStage5FixRound1Fixtures(check: (Bool, String) throws -> Void, now: Date,
         }
     }
     // While lua's reading runs (it holds the stagger), a request needing claude-2's binds the retained one at once.
+    // Stage 8a J: one sample of that wait measured 0.2527 s under load (2026-11-25; exit 133 in the full
+    // run). The wait cannot end before the stagger wait has passed, whatever the load, so the FASTEST of
+    // several samples bounds the stagger wait exactly as one sample did: a 0.3 s stagger never shows a
+    // sample under 0.3 s (the 0.25 s ceiling is unchanged), while load would have to delay every one of up
+    // to 40 samples (12 s) to fail the correct 0.1 s. No sample may fetch. The constant is pinned as well.
+    try check(ClaudeQuotaStore.staggerWait == 0.1, "F6: the stagger wait is 0.1 s (just over a request's tolerance)")
+    var nestedSamples = 0
     _ = read(lua, at: now) {
-        let started = Date()
-        nested = read(two, at: now)
-        nestedElapsed = Date().timeIntervalSince(started)
+        let budget = ProcessInfo.processInfo.systemUptime + 12
+        repeat {
+            let started = ProcessInfo.processInfo.systemUptime
+            let observed = read(two, at: now)
+            let elapsed = ProcessInfo.processInfo.systemUptime - started
+            nestedSamples += 1
+            if nested == nil || observed.probed || elapsed < nestedElapsed { nested = observed; nestedElapsed = elapsed }
+            if observed.probed { break }
+        } while nestedElapsed >= 0.25 && nestedSamples < 40 && ProcessInfo.processInfo.systemUptime < budget
     }
     // Fix round 2 (G11): 0.25 s catches a stagger wait of 0.3 s.
     try check(fetches == [lua] && nested?.probed == false && nestedElapsed < 0.25,
-              "F6: two fetches never run at once; another account's reading costs a request under ~100 ms (\(nestedElapsed) s)")
+              "F6: two fetches never run at once; another account's reading costs a request under ~100 ms (\(nestedElapsed) s, the fastest of \(nestedSamples))")
     _ = read(two, at: now.addingTimeInterval(1))
     try check(fetches == [lua, two], "F6: claude-2 fetches on its own turn")
     _ = read(lua, at: now.addingTimeInterval(60)); _ = read(two, at: now.addingTimeInterval(61))
