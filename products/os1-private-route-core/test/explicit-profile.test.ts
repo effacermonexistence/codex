@@ -36,11 +36,16 @@ function input(provider = "codex") {
         completion_feedback: { schema: 1, objective_sha256: createHash("sha256").update(taskText).digest("hex"), observations: [] } },
     } };
 }
-function fixture({ budget = true, ready = true }: { budget?: boolean; ready?: boolean } = {}) {
+const tieredBundle = { ...bundle, execution_profiles: { ...profiles,
+  cx_low_fast: { provider: "codex", model: "gpt-fixture", effort: "low", service_tier: "priority" } } };
+const tieredBytes = new TextEncoder().encode(JSON.stringify(tieredBundle));
+const tieredSHA = createHash("sha256").update(tieredBytes).digest("hex");
+function fixture({ budget = true, ready = true, tiered = false }: { budget?: boolean; ready?: boolean; tiered?: boolean } = {}) {
+  const [bundleBytes, bundleSHA] = tiered ? [tieredBytes, tieredSHA] : [bytes, policySHA];
   let calls = 0, budgets = 0, begins = 0; let persisted: any;
   const env = { ROUTING_BUDGET_EPOCH: "fixture", MAX_ROUTE_STARTS_PER_HOUR: "10",
-    POLICY_BUNDLE_KEY: `os1/policies/${policySHA}.json`, POLICY_BUNDLE_SHA256: policySHA, MAX_POLICY_BUNDLE_BYTES: "65536",
-    POLICY_BUNDLES: { get: async () => ({ size: bytes.length, arrayBuffer: async () => bytes.buffer }) },
+    POLICY_BUNDLE_KEY: `os1/policies/${bundleSHA}.json`, POLICY_BUNDLE_SHA256: bundleSHA, MAX_POLICY_BUNDLE_BYTES: "65536",
+    POLICY_BUNDLES: { get: async () => ({ size: bundleBytes.length, arrayBuffer: async () => bundleBytes.buffer }) },
     RCC_V26: { fetch: async () => { calls++; throw Error("no routing inference allowed"); } },
     RESULT_EVALUATOR: { fetch: async () => { calls++; throw Error("no judge allowed"); } },
     ROUTES: { getByName: () => { throw Error("no legacy route owner"); } },
@@ -65,6 +70,41 @@ describe("exact tuple admission without routing or fallback", () => {
     { ...selected(), model: "unlisted" }, { ...selected(), permission_profile: "workspace_write" },
     { ...selected(), provider: "unknown" }])("rejects unsupported/expanded selection without fallback", value => {
     expect(() => admitExplicitProfile(value, profiles, [contract], contract.version, contract.sha256, "read_only")).toThrow();
+  });
+  it("matches the service tier as a fourth field and never substitutes a twin (stage 7a)", () => {
+    const tiered = { ...profiles, cx_low_fast: { provider: "codex", model: "gpt-fixture", effort: "low", service_tier: "priority" },
+      cx_low_ultrafast: { provider: "codex", model: "gpt-fixture", effort: "low", service_tier: "ultrafast" } } as const;
+    // A Standard tuple keeps its old action although it now has tier twins.
+    expect(admitExplicitProfile(selected(), tiered, [contract], contract.version, contract.sha256, "read_only"))
+      .toEqual({ selected: selected(), action: "cx_low" });
+    expect(admitExplicitProfile({ ...selected(), service_tier: "priority" }, tiered, [contract], contract.version, contract.sha256, "read_only").action)
+      .toBe("cx_low_fast");
+    expect(admitExplicitProfile({ ...selected(), service_tier: "ultrafast" }, tiered, [contract], contract.version, contract.sha256, "read_only").action)
+      .toBe("cx_low_ultrafast");
+    // No twin: a tier is denied, never run at Standard; "default" and unknown values are denied; Claude has no tier.
+    for (const value of [{ ...selected("codex", "high"), service_tier: "priority" }, { ...selected(), service_tier: "default" },
+      { ...selected(), service_tier: "turbo" }, { ...selected(), service_tier: null },
+      { ...selected("claude"), service_tier: "priority" }]) {
+      expect(() => admitExplicitProfile(value, tiered, [contract], contract.version, contract.sha256, "read_only")).toThrow();
+    }
+    // Without tier profiles (an older bundle) a tier tuple is denied.
+    expect(() => admitExplicitProfile({ ...selected(), service_tier: "priority" }, profiles, [contract], contract.version, contract.sha256, "read_only")).toThrow();
+  });
+  it("authorizes a Fast tuple end to end with the tier action and an unchanged startup contract (stage 7a)", async () => {
+    const f = fixture({ tiered: true }), body: any = input("codex");
+    body.selected = { ...body.selected, service_tier: "priority" };
+    const response = await call(f.env, body);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "step", provider: "codex", action: "cx_low_fast",
+      permission_profile: "read_only", startup_contract: { schema: 1, completion_feedback_schema: 1,
+        model_availability_schema: 1, executor_contract_sha256: contract.sha256, model: "gpt-fixture", effort: "low",
+        state_storage: "pool_v1" } });
+    expect(f.persisted().execution_profiles.cx_low_fast).toEqual(tieredBundle.execution_profiles.cx_low_fast);
+    // The same Standard tuple against the tiered bundle keeps its old action.
+    const g = fixture({ tiered: true }); const standard = await call(g.env, input("codex"));
+    expect((await standard.json() as any).action).toBe("cx_low");
+    // Before the v71 pin (no tier profile), the tier tuple is denied and nothing is persisted.
+    const h = fixture(); expect((await call(h.env, body)).status).toBe(400); expect(h.counts().begins).toBe(0);
   });
   it("denies ambiguous profile and mismatched executor contract", () => {
     expect(() => admitExplicitProfile(selected(), { ...profiles, duplicate: profiles.cx_low }, [contract], contract.version, contract.sha256, "read_only")).toThrow();

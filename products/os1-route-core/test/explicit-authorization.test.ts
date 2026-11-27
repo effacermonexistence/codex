@@ -97,6 +97,57 @@ describe("one exact config authorization, not a routing or result-evaluation loo
     await expect(authorizeExecution(request(payload), f.env)).rejects.toThrow();
     expect(f.counts().privateCalls).toBe(0); expect(f.counts().begins).toBe(0);
   });
+  // Stage 7a: each test builds its own tuple, catalog row and startup contract. The defect cases above mutate the
+  // module-level `selected` through body() (model "unlisted-model"), so neither `selected.model` nor body()'s
+  // catalog slug may be read here; otherwise a request is rejected by the catalog check, not by its tier.
+  const codexTuple = () => ({ provider: "codex", model: "gpt-6.1-sol", effort: "low", permission_profile: "read_only" });
+  const tierBody = (choice: Record<string, unknown>) => {
+    const payload: any = body(choice as any);
+    if (choice.provider === "codex") {
+      payload.request.available_codex_models = [{ slug: "gpt-6.1-sol", default_effort: "low", supported_efforts: ["low"], priority: 0 }];
+    }
+    return payload;
+  };
+  const tierContract = () => ({ schema: 1, completion_feedback_schema: 1, model_availability_schema: 1,
+    executor_contract_sha256: config.executor_contract.sha256, model: "gpt-6.1-sol", effort: "low", state_storage: "pool_v1" });
+  it("signs a Fast tuple with its tier action; the startup contract is unchanged (stage 7a)", async () => {
+    const fast = { ...codexTuple(), service_tier: "priority" };
+    const f = await fixture();
+    f.override({ status: "step", provider: "codex", action: "cx_61sol_low_fast", permission_profile: "read_only",
+      startup_contract: tierContract() });
+    const ticket = parseTicket(await (await authorizeExecution(request(tierBody(fast)), f.env)).json());
+    expect(ticket.action).toBe("cx_61sol_low_fast");
+    expect(Object.keys(ticket.startup_contract!).sort()).toEqual(["completion_feedback_schema", "effort",
+      "executor_contract_sha256", "model", "model_availability_schema", "schema", "state_storage"]);
+    expect(await verifyTicket(ticket, f.publicPEM)).toBe(true);
+    expect(f.privatePayload().selected).toEqual(fast);
+  });
+  it.each([
+    ["standard-request-tier-action", undefined, "cx_61sol_low_fast"],
+    ["fast-request-standard-action", "priority", "cx_61sol_low"],
+    ["fast-request-ultrafast-action", "priority", "cx_61sol_low_ultrafast"],
+    ["control-fast-request-fast-action", "priority", "cx_61sol_low_fast"],
+  ])("denies %s before ledger creation (stage 7a)", async (_name, tier, action) => {
+    const f = await fixture();
+    f.override({ status: "step", provider: "codex", action, permission_profile: "read_only",
+      startup_contract: tierContract() });
+    const attempt = authorizeExecution(request(tierBody(tier ? { ...codexTuple(), service_tier: tier } : codexTuple())), f.env);
+    if (_name.startsWith("control-")) { expect((await attempt).status).toBe(200); expect(f.counts().begins).toBe(1); return; }
+    await expect(attempt).rejects.toThrow();
+    expect(f.counts().privateCalls).toBe(1); expect(f.counts().begins).toBe(0);
+  });
+  it.each([
+    ["default", { ...codexTuple(), service_tier: "default" }], ["fast-word", { ...codexTuple(), service_tier: "fast" }],
+    ["unknown", { ...codexTuple(), service_tier: "turbo" }], ["null", { ...codexTuple(), service_tier: null }],
+    ["claude", { ...claudeSelected, service_tier: "priority" }], ["extra-key", { ...codexTuple(), service_tier: "priority", speed: "x" }],
+    ["control-priority", { ...codexTuple(), service_tier: "priority" }],
+  ])("rejects a %s service tier before private authorization (stage 7a)", async (_name, choice) => {
+    const f = await fixture();
+    await expect(authorizeExecution(request(tierBody(choice as any)), f.env)).rejects.toThrow();
+    // The control passes every check before the private call (whose default answer is the Standard action, so
+    // the tier comparison then rejects it): the cases above are stopped by their tier value alone.
+    expect(f.counts().privateCalls).toBe(_name.startsWith("control-") ? 1 : 0); expect(f.counts().begins).toBe(0);
+  });
   it("signs claude/none only for a model whose inventory row has no effort control", async () => {
     // 2026-10-15: haiku (claude-haiku-4-5-20251001) has no effort levels; OS-1 runs it without --effort.
     const haiku = { provider: "claude", model: "claude-haiku-4-5-20251001", effort: "none", permission_profile: "read_only" };

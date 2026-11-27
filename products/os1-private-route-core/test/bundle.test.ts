@@ -109,13 +109,19 @@ describe("private policy bundle", () => {
     // owner order 2026-11-16 (R7): + gpt-6.1-terra low..ultra = 91;
     // stage 3a (2026-11-17): + cx_62astra/cx_62sol low..ultra, cl_fable52/cl_haiku55 low..max = 113;
     // stage 6b (2026-11-22): + the Claude legacy models (cl_fable5, cl_opus5, cl_opus48, cl_opus47, cl_opus46,
-    // cl_sonnet5, cl_sonnet46) = 146.
-    expect(Object.keys(parsed.execution_profiles)).toHaveLength(146);
+    // cl_sonnet5, cl_sonnet46) = 146; stage 7a (2026-11-26): + 41 Fast and 24 Ultrafast service-tier profiles = 211.
+    expect(Object.keys(parsed.execution_profiles)).toHaveLength(211);
     expect(parsed.execution_profiles.cl_haiku45_none).toEqual({ provider: "claude", model: "claude-haiku-4-5-20251001", effort: "none" });
     expect(parsed.execution_profiles.cl_sonnet55_medium).toEqual({ provider: "claude", model: "claude-sonnet-5-5", effort: "medium" });
     expect(parsed.execution_profiles.cl_opus55_high).toEqual({ provider: "claude", model: "claude-opus-5-5", effort: "high" });
     expect(parsed.execution_profiles.cl_fable51_medium).toEqual({ provider: "claude", model: "claude-fable-5-1", effort: "medium" });
     expect(new Set(Object.values(parsed.execution_profiles).map(p => `${p.provider}/${p.model}/${p.effort}`)).size).toBe(146);
+    expect(new Set(Object.values(parsed.execution_profiles)
+      .map(p => `${p.provider}/${p.model}/${p.effort}/${p.service_tier ?? ""}`)).size).toBe(211);
+    expect(parsed.execution_profiles.cx_6astra_high_fast).toEqual({ provider: "codex", model: "gpt-6-astra", effort: "high", service_tier: "priority" });
+    expect(parsed.execution_profiles.cx_62astra_medium_ultrafast).toEqual({ provider: "codex", model: "gpt-6.2-astra", effort: "medium", service_tier: "ultrafast" });
+    // A Standard profile keeps exactly three keys after parsing (no service_tier: undefined).
+    expect(Object.keys(parsed.execution_profiles.cx_6astra_high!).sort()).toEqual(["effort", "model", "provider"]);
     expect(parsed.execution_profiles.cx_61terra_ultra).toEqual({ provider: "codex", model: "gpt-6.1-terra", effort: "ultra" });
     expect(parsed.execution_profiles.cx_62astra_ultra).toEqual({ provider: "codex", model: "gpt-6.2-astra", effort: "ultra" });
     expect(parsed.execution_profiles.cx_62sol_low).toEqual({ provider: "codex", model: "gpt-6.2-sol", effort: "low" });
@@ -148,6 +154,24 @@ describe("private policy bundle", () => {
       { provider: "claude", model: "claude-haiku-4-5-20251001", effort: "unbounded" }]) {
       expect(() => parsePolicyBundle(withProfile(invalid))).toThrow();
     }
+  });
+  it("admits a Codex service_tier of priority or ultrafast only (stage 7a)", () => {
+    const withProfile = (profile: Record<string, string>) => JSON.stringify({ ...bundle,
+      execution_profiles: { ...bundle.execution_profiles, candidate: profile } });
+    for (const service_tier of ["priority", "ultrafast"]) {
+      expect(parsePolicyBundle(withProfile({ provider: "codex", model: "gpt-6-astra", effort: "high", service_tier }))
+        .execution_profiles.candidate).toEqual({ provider: "codex", model: "gpt-6-astra", effort: "high", service_tier });
+    }
+    for (const invalid of [{ provider: "codex", model: "gpt-6-astra", effort: "high", service_tier: "default" },
+      { provider: "codex", model: "gpt-6-astra", effort: "high", service_tier: "fast" },
+      { provider: "codex", model: "gpt-6-astra", effort: "high", service_tier: "" },
+      { provider: "claude", model: "claude-opus-5-5", effort: "high", service_tier: "priority" },
+      { provider: "local", model: "local-deterministic", effort: "none", service_tier: "priority" },
+      { provider: "codex", model: "gpt-6-astra", effort: "high", service_tier: "priority", speed: "fast" }]) {
+      expect(() => parsePolicyBundle(withProfile(invalid))).toThrow();
+    }
+    expect(() => parsePolicyBundle(JSON.stringify({ ...bundle, execution_profiles: { ...bundle.execution_profiles,
+      candidate: { provider: "codex", model: "gpt-6-astra", effort: "high", service_tier: null } } }))).toThrow();
   });
   it("rejects unknown fields and invalid contract hashes", () => {
     expect(() => parsePolicyBundle(JSON.stringify({ ...bundle, rationale: "leak" }))).toThrow();

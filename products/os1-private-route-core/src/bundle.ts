@@ -5,7 +5,11 @@ const MODEL_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{1,95}$/;
 const EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 
 export type ExecutionProvider = "local" | "codex" | "claude";
-export type ExecutionProfile = { provider: ExecutionProvider; model: string; effort: string };
+/** Stage 7a (design §2.2, §6.1): Fast is "priority", Ultrafast "ultrafast"; Standard is the absent key. "default"
+ * is a request value, never a profile value (S7-L2). */
+export const SERVICE_TIERS: ReadonlySet<string> = new Set(["priority", "ultrafast"]);
+export type ServiceTier = "priority" | "ultrafast";
+export type ExecutionProfile = { provider: ExecutionProvider; model: string; effort: string; service_tier?: ServiceTier };
 export type ExecutionProfiles = Record<string, ExecutionProfile>;
 export type RccPolicyIdentity = {
   adapter_version: string;
@@ -33,13 +37,21 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Exactly provider, model and effort, or those three plus a Codex-only service_tier (stage 7a). */
+function profileKeys(value: Record<string, unknown>): boolean {
+  return exact(value, ["provider", "model", "effort"]) ||
+    (exact(value, ["provider", "model", "effort", "service_tier"]) && value.provider === "codex" &&
+      typeof value.service_tier === "string" && SERVICE_TIERS.has(value.service_tier));
+}
+
 function parseExecutionProfile(value: unknown): ExecutionProfile {
-  if (!record(value) || !exact(value, ["provider", "model", "effort"]) ||
+  if (!record(value) || !profileKeys(value) ||
     !["local", "codex", "claude"].includes(String(value.provider)) ||
     typeof value.model !== "string" || !MODEL_IDENTIFIER.test(value.model) ||
     typeof value.effort !== "string" || !EFFORTS.has(value.effort)
   ) throw new Error("invalid policy bundle");
-  return { provider: value.provider as ExecutionProvider, model: value.model, effort: value.effort };
+  return { provider: value.provider as ExecutionProvider, model: value.model, effort: value.effort,
+    ...(value.service_tier !== undefined ? { service_tier: value.service_tier as ServiceTier } : {}) };
 }
 
 export function parseExecutionProfiles(value: unknown): ExecutionProfiles {
@@ -50,7 +62,7 @@ export function parseExecutionProfiles(value: unknown): ExecutionProfiles {
   const output: ExecutionProfiles = {};
   for (const [action, candidate] of entries) {
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(action) || !record(candidate) ||
-      !exact(candidate, ["provider", "model", "effort"]) ||
+      !profileKeys(candidate) ||
       !["local", "codex", "claude"].includes(String(candidate.provider))) {
       throw new Error("invalid policy bundle");
     }

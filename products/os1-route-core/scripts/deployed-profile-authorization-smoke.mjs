@@ -40,15 +40,26 @@ const actions = actionList ? actionList.split(',').filter(Boolean) : [
   ...efforts('cl_opus47', FIVE), ...efforts('cl_opus46', NO_XHIGH), ...efforts('cl_sonnet5', FIVE),
   ...efforts('cl_sonnet46', NO_XHIGH),
   'cl_opus55_medium', 'cx_61terra_max', 'cx_6astra_ultra', 'cl_fable51_max', 'cl_haiku45_none', 'cx_6sol_ultra',
-  'cx_56sol_max', 'cx_56terra_max', 'cx_56luna_max', 'cx_daybreak_low'];
+  'cx_56sol_max', 'cx_56terra_max', 'cx_56luna_max', 'cx_daybreak_low',
+  // Stage 7a (2026-11-26, 146 -> 211 profiles, design §6.3 step 6): every one of the 65 service-tier tuples, and
+  // Standard tuples that now have tier twins (they must keep their old action).
+  ...Object.keys(config.execution_profiles).filter(action => config.execution_profiles[action].service_tier),
+  'cx_62astra_low', 'cx_62sol_medium', 'cx_61sol_high', 'cx_61terra_xhigh', 'cx_6astra_max', 'cx_6luna_low'];
+// Stage 7a: tuples that must be denied (no ticket): a tier the model has no profile for, a Claude model with a
+// tier, an unknown tier value, and "default" (S7-L2: never sent to the route core).
+const denied = actionList ? [] : [
+  { name: 'deny_luna_ultrafast', base: 'cx_6luna_low', service_tier: 'ultrafast' },
+  { name: 'deny_claude_priority', base: 'cl_fable51_max', service_tier: 'priority' },
+  { name: 'deny_unknown_tier', base: 'cx_6astra_low', service_tier: 'turbo' },
+  { name: 'deny_default_tier', base: 'cx_6astra_low', service_tier: 'default' },
+  { name: 'deny_56sol_priority', base: 'cx_56sol_low', service_tier: 'priority' },
+];
 const task = 'Reply with exactly PROFILE_AUTHORIZATION_OK. Do not use tools or modify any files.';
 const results = [];
-for (const action of actions) {
-  const profile = config.execution_profiles[action];
-  assert(profile && ['claude', 'codex'].includes(profile.provider), `${action} is not a signed Claude or Codex profile in this checkout`);
+async function authorize(profile, serviceTier) {
   const codex = profile.provider === 'codex';
-  const selected = { provider: profile.provider, model: profile.model, effort: profile.effort, permission_profile: 'read_only' };
-  const started = performance.now();
+  const selected = { provider: profile.provider, model: profile.model, effort: profile.effort, permission_profile: 'read_only',
+    ...(serviceTier !== undefined ? { service_tier: serviceTier } : {}) };
   const response = await fetch(config.api_url + '/v1/execution-authorizations', { method: 'POST', headers,
     signal: AbortSignal.timeout(45_000), body: JSON.stringify({ schema: 1, selected, request: { task,
       provider_preference: profile.provider, capacity_plan: codex ? { codex: 100, claude: 0 } : { codex: 0, claude: 100 },
@@ -60,10 +71,25 @@ for (const action of actions) {
         available_claude_models: codex ? [] : [{ model: profile.model, supported_efforts: [profile.effort] }],
         completion_feedback: { schema: 1, objective_sha256: createHash('sha256').update(task).digest('hex'),
           observations: [] } } } }) });
-  const reply = await response.json().catch(() => null);
+  return { response, reply: await response.json().catch(() => null) };
+}
+for (const action of actions) {
+  const profile = config.execution_profiles[action];
+  assert(profile && ['claude', 'codex'].includes(profile.provider), `${action} is not a signed Claude or Codex profile in this checkout`);
+  const started = performance.now();
+  const { response, reply } = await authorize(profile, profile.service_tier);
   const pass = response.status === 200 && reply?.action === action && reply?.provider === profile.provider &&
     reply?.startup_contract?.model === profile.model && reply?.startup_contract?.effort === profile.effort;
   results.push({ action, status: pass ? 'PASS' : 'FAIL', httpStatus: response.status,
+    milliseconds: Math.round(performance.now() - started) });
+}
+for (const { name, base, service_tier } of denied) {
+  const profile = config.execution_profiles[base];
+  assert(profile, `${base} is not a signed profile in this checkout`);
+  const started = performance.now();
+  const { response, reply } = await authorize(profile, service_tier);
+  const pass = response.status !== 200 && !reply?.action;
+  results.push({ action: name, expected: 'denied', status: pass ? 'PASS' : 'FAIL', httpStatus: response.status,
     milliseconds: Math.round(performance.now() - started) });
 }
 const failed = results.filter(result => result.status !== 'PASS');

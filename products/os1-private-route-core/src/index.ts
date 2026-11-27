@@ -100,7 +100,8 @@ async function boundedBindingJson(binding: Fetcher, path: string, body: unknown)
 }
 
 function profileAction(profiles: ExecutionProfiles, provider: ExecutionProvider, model: string, effort: string): string {
-  const matches = Object.entries(profiles).filter(([, profile]) =>
+  // Stage 7a (design §6.1): the legacy /decide route never returns a service-tier action.
+  const matches = Object.entries(profiles).filter(([, profile]) => profile.service_tier === undefined &&
     profile.provider === provider && profile.model === model && profile.effort === effort);
   if (matches.length !== 1) throw new Error("execution profile unavailable");
   return matches[0]![0];

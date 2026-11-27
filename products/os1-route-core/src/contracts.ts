@@ -6,6 +6,16 @@ export const PROVIDERS = ["local", "codex", "claude"] as const;
 export const BACKEND_PROVIDERS = ["codex", "claude"] as const;
 export const ACTIONS = Object.freeze(Object.keys(runtimeConfig.execution_profiles));
 const ACTION_PROVIDERS = runtimeConfig.execution_profiles as Record<string, { provider: string }>;
+/** Stage 7a (design §2.2, S7-L2): a service tier ("priority" Fast, "ultrafast" Ultrafast) is a Codex request value;
+ * Standard is the absent key and "default" never reaches the route core. */
+export const SERVICE_TIERS: ReadonlySet<string> = new Set(["priority", "ultrafast"]);
+const ACTION_SERVICE_TIERS = runtimeConfig.execution_profiles as Record<string, { service_tier?: unknown }>;
+/** The compiled profile's service tier of an action; undefined for Standard and for an unknown action. */
+export function actionServiceTier(action: string): string | undefined {
+  if (!Object.hasOwn(ACTION_SERVICE_TIERS, action)) return undefined;
+  const tier = ACTION_SERVICE_TIERS[action]!.service_tier;
+  return typeof tier === "string" ? tier : undefined;
+}
 export const PERMISSION_PROFILES = [
   "read_only",
   "workspace_write",

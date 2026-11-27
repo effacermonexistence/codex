@@ -1,4 +1,6 @@
 import {
+  actionServiceTier,
+  SERVICE_TIERS,
   parseAuthIdentity,
   parseArtifactUploadRequest,
   parseDeviceId,
@@ -208,7 +210,11 @@ export async function authorizeExecution(request: Request, env: Env): Promise<Re
   if (Object.keys(value).sort().join("|") !== "request|schema|selected" || value.schema !== 1) reject();
   if (!value.selected || typeof value.selected !== "object" || Array.isArray(value.selected)) reject();
   const selected = value.selected as Record<string, unknown>;
-  if (Object.keys(selected).sort().join("|") !== "effort|model|permission_profile|provider" ||
+  // Stage 7a (design §6.1): the four keys, or the four plus a Codex-only service_tier ("priority" | "ultrafast").
+  const selectedKeys = Object.keys(selected).sort().join("|");
+  if ((selectedKeys !== "effort|model|permission_profile|provider" &&
+       !(selectedKeys === "effort|model|permission_profile|provider|service_tier" && selected.provider === "codex" &&
+         typeof selected.service_tier === "string" && SERVICE_TIERS.has(selected.service_tier))) ||
       typeof selected.provider !== "string" || !["codex", "claude"].includes(selected.provider) ||
       typeof selected.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(selected.model) ||
       typeof selected.effort !== "string" || !backendEffort(selected.provider, selected.effort) ||
@@ -234,7 +240,8 @@ export async function authorizeExecution(request: Request, env: Env): Promise<Re
   if (decision.status !== "step" || !decision.startup_contract) reject();
   if (decision.provider !== selected.provider || decision.permission_profile !== selected.permission_profile ||
       decision.startup_contract.model !== selected.model || decision.startup_contract.effort !== selected.effort ||
-      decision.startup_contract.executor_contract_sha256 !== r.executor_contract_sha256) reject();
+      decision.startup_contract.executor_contract_sha256 !== r.executor_contract_sha256 ||
+      actionServiceTier(decision.action) !== selected.service_tier) reject();
   const pool = env.EXECUTION_POOLS.getByName("startup-v1");
   if (!(await pool.ready())) reject();
   const ticket = await issueTicket(env, executionId, 1, decision, r.executor_contract_sha256);

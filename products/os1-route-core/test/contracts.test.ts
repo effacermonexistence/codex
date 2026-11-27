@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ACTIONS,
+  actionServiceTier,
   parsePrivateDecision,
   parseResultRequest,
   parseStartRequest,
@@ -85,12 +86,32 @@ describe("strict trust-boundary contracts", () => {
     })).toThrow();
   });
 
+  it("compiles the stage 7a service-tier actions with their tier and keeps every Standard action tier-free", () => {
+    const tiers = ACTIONS.map(action => [action, actionServiceTier(action)] as const);
+    expect(tiers.filter(([, tier]) => tier === "priority")).toHaveLength(41);
+    expect(tiers.filter(([, tier]) => tier === "ultrafast")).toHaveLength(24);
+    expect(tiers.filter(([, tier]) => tier === undefined)).toHaveLength(146);
+    expect(actionServiceTier("cx_6astra_high_fast")).toBe("priority");
+    expect(actionServiceTier("cx_62sol_ultra_ultrafast")).toBe("ultrafast");
+    expect(actionServiceTier("cx_6astra_high")).toBeUndefined();
+    expect(actionServiceTier("no_such_action")).toBeUndefined();
+    expect(actionServiceTier("__proto__")).toBeUndefined();
+    for (const action of ["cx_6astra_high_fast", "cx_62astra_medium_ultrafast", "cx_6luna_max_fast"]) {
+      expect(parsePrivateDecision({ status: "step", provider: "codex", action, permission_profile: "read_only" }))
+        .toEqual({ status: "step", provider: "codex", action, permission_profile: "read_only" });
+      expect(() => parsePrivateDecision({ status: "step", provider: "claude", action, permission_profile: "read_only" })).toThrow();
+    }
+    expect(ACTIONS).not.toContain("cx_6luna_low_ultrafast");
+    expect(ACTIONS).not.toContain("cx_56sol_low_fast");
+  });
+
   it("signs the 2026-10-15 Claude medium/high ladder and the effortless haiku action", () => {
     // Gateway ACTIONS are compiled from Config/production.json: 78 + 7 = 85;
     // owner order 2026-11-16 (R7): + cx_61terra_low..ultra = 91;
     // stage 3a (2026-11-17): + cx_62astra/cx_62sol low..ultra, cl_fable52/cl_haiku55 low..max = 113;
-    // stage 6b (2026-11-22): + the 33 Claude legacy actions = 146.
-    expect(ACTIONS).toHaveLength(146);
+    // stage 6b (2026-11-22): + the 33 Claude legacy actions = 146;
+    // stage 7a (2026-11-26): + 41 Fast and 24 Ultrafast service-tier actions = 211.
+    expect(ACTIONS).toHaveLength(211);
     expect(new Set(ACTIONS).size).toBe(ACTIONS.length);
     for (const action of ["cl_opus55_medium", "cl_opus55_high", "cl_sonnet55_medium", "cl_sonnet55_high",
       "cl_fable51_medium", "cl_fable51_high", "cl_haiku45_none"]) {

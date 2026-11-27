@@ -27,7 +27,15 @@ function input(required: unknown = 1) {
         available_claude_models: [], completion_feedback: { schema: 1, objective_sha256: objective, observations: [] } },
     } };
 }
-function fixture(capability: unknown, capStatus = 200) {
+// Stage 7a: the same bundle with Fast/Ultrafast twins listed before their Standard twin.
+const tieredBundle = { ...bundle, execution_profiles: { exact: bundle.execution_profiles.exact,
+  cx_medium_fast: { provider: "codex", model: "gpt-test", effort: "medium", service_tier: "priority" },
+  cx_medium_ultrafast: { provider: "codex", model: "gpt-test", effort: "medium", service_tier: "ultrafast" },
+  ...bundle.execution_profiles } };
+const tieredBytes = new TextEncoder().encode(JSON.stringify(tieredBundle));
+const tieredPolicy = createHash("sha256").update(tieredBytes).digest("hex");
+function fixture(capability: unknown, capStatus = 200, source = { bytes, policy }) {
+  const { bytes: bundleBytes, policy: bundleSHA } = source;
   let caps = 0, routes = 0, persisted = 0, oldLookups = 0;
   const env = { ROUTING_BUDGET_EPOCH: "fixture", MAX_ROUTE_STARTS_PER_HOUR: "10",
     ROUTES: { getByName: () => { oldLookups++; return {}; } },
@@ -38,8 +46,8 @@ function fixture(capability: unknown, capStatus = 200) {
       } };
     } },
     ROUTING_BUDGETS: { getByName: () => ({ consumeStart: async () => true, learningRows: async () => [], record: async () => {} }) },
-    POLICY_BUNDLE_KEY: `os1/policies/${policy}.json`, POLICY_BUNDLE_SHA256: policy, MAX_POLICY_BUNDLE_BYTES: "65536",
-    POLICY_BUNDLES: { get: async () => ({ size: bytes.length, arrayBuffer: async () => bytes.buffer }) },
+    POLICY_BUNDLE_KEY: `os1/policies/${bundleSHA}.json`, POLICY_BUNDLE_SHA256: bundleSHA, MAX_POLICY_BUNDLE_BYTES: "65536",
+    POLICY_BUNDLES: { get: async () => ({ size: bundleBytes.length, arrayBuffer: async () => bundleBytes.buffer }) },
     RCC_V26: { fetch: async (request: Request | string) => {
       if (typeof request === "string") { caps++; return Response.json(capability, { status: capStatus }); }
       routes++;
@@ -69,6 +77,14 @@ describe("critical startup source-bound capability and typed pooled receipt", ()
     await call(f.env, input());
     expect(f.counts().caps).toBe(1); // Positive metadata only, actual route executes again.
     expect(f.counts().routes).toBe(2);
+  });
+  it("never returns a service-tier action from the legacy route, even with tier twins in the bundle (stage 7a)", async () => {
+    const f = fixture({ completion_feedback_schema: 1, model_availability_schema: 1,
+      route_learning_schema: 3, policy_sha256: bundle.rcc.policy_sha256 }, 200, { bytes: tieredBytes, policy: tieredPolicy });
+    const response = await call(f.env, input());
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ status: "step", provider: "codex", action: "cx_medium",
+      startup_contract: { model: "gpt-test", effort: "medium" } });
   });
   it.each([
     [{ completion_feedback_schema: 1, model_availability_schema: 1, policy_sha256: hex("f") }, 200],
