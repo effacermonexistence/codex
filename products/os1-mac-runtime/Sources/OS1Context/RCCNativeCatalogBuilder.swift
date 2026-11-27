@@ -704,129 +704,16 @@ public enum RCCNativeCatalogBuilder {
         -> (exact: V1ExactReading, intent: RoutingIntent) {
         guard input.routingIntentPolicyVersion == nil, input.explicitRouteSurfaces == nil else { return (.none, RoutingIntent()) }
         let known = knownModelIDs(input)
-        /// S6-L27's exact reading of one text alone, and the model words it names.
-        func read(_ text: String, mentions: Bool) -> (exact: V1ExactReading, words: RoutingIntent.ModelWords) {
-            let reading = RoutingIntent.parseV2ModelWords(text, knownModelIDs: known)
-            let named = reading.words.exactIDSetting || (mentions && reading.words.exactIDMention)
-            guard reading.intent.valid, reading.intent.state == "resolved" else { return (named ? .unresolved(text) : .none, reading.words) }
-            guard let model = reading.intent.exactModel else { return (.none, reading.words) }
-            let scoped = modelProvider(model, input).map { providerSurfaces($0).contains(where: { admits(preference: input.providerPreference, surface: $0) }) }
-            return (scoped == true ? .exact(model) : .outOfScope(model), reading.words)
-        }
         let legacy = RoutingIntent.parse(input.request)
         guard ExecutionSteering.continuationParts(input.request) != nil else {
-            let whole = read(input.request, mentions: false).exact
+            let whole = CorrectionReading.exactReading(input.request, mentions: false, input: input, known: known).exact
             if case .exact(let model) = whole { return (whole, RoutingIntent(effort: legacy.effort, exactModel: model)) }
             return (whole, legacy)
         }
-        /// Lead decision S6-L78 (release 6c): whether the older segments (`older`, read by `readSegments`: `reading`)
-        /// carry a constraint a correction could run again: their reading binds an exact id (in or out of scope), a
-        /// family or an effort, or one of them names a family or an effort, or directs a provider (lead decision
-        /// S6-L84: `ProviderRequest.directed` is not nil; a provider word alone, such as a transcript or a product
-        /// the work mentions, is no constraint). Nil when their reading is refused or unresolved (the correction is
-        /// refused either way, with 6b's own sentence).
-        func olderConstraint(_ older: ArraySlice<String>, _ reading: (exact: V1ExactReading, intent: RoutingIntent)?) -> Bool? {
-            if let reading {
-                switch reading.exact {
-                case .refused, .unresolved: return nil
-                case .exact, .outOfScope: return true
-                case .none: break
-                }
-                if reading.intent.exactModel != nil || reading.intent.modelFamily != nil || reading.intent.effort != nil { return true }
-            }
-            return older.contains { segment in
-                let words = RoutingIntent.parse(segment)
-                return words.effort != nil || words.modelFamily != nil || ProviderRequest.directed(segment) != nil
-            }
-        }
-        /// Lead decision S6-L90 (fix round 6c-2b): which model word the sentence's example shows, so that the
-        /// example, sent as the next correction, binds and the thread stays on its provider: "sol" (true) or
-        /// "opus". On a Codex or a Claude tile the tile is the thread's provider (a model of the other provider is
-        /// held there, never bound, and a provider the words direct does not move the task), so the tile decides.
-        /// On the Auto tile the thread decides: the provider of the model the older segments' 6b reading binds
-        /// (an exact id's, a family word's), else the provider the newest older segment that directs one names;
-        /// with neither, "opus".
-        func exampleNamesCodex(_ older: ArraySlice<String>, _ reading: (exact: V1ExactReading, intent: RoutingIntent)?) -> Bool {
-            let task = normalizedPreference(input.providerPreference)
-            guard task == "auto" else { return task == "codex" }
-            if let reading {
-                if case .exact(let model) = reading.exact, let provider = modelProvider(model, input) { return provider == "codex" }
-                if let model = reading.intent.exactModel, let provider = modelProvider(model, input) { return provider == "codex" }
-                if let family = reading.intent.modelFamily { return RoutingIntent.openAIFamilies.contains(family) }
-            }
-            if let provider = older.lazy.compactMap({ ProviderRequest.directed($0) }).first { return provider == "codex" }
-            return false
-        }
-        /// The segments, latest first (the last one the original), as S6-L45 reads them (6b's reading: no answer of
-        /// the local reader is read here); nil when no segment speaks about the model (the whole text's legacy
-        /// reading then stands). Lead decision S6-L78 reads the older segments of the latest correction the same way.
-        func readSegments(_ segments: ArraySlice<String>) -> (exact: V1ExactReading, intent: RoutingIntent)? {
-        for index in segments.indices {
-            let segment = segments[index]
-            // The original request (the oldest segment): S6-L45's reading. Fresh words keep S6-L27 and the
-            // legacy family reading (pasted text often contains ids), also when a correction follows them.
-            guard index < segments.endIndex - 1 else {
-                let effort = segments[segments.startIndex...index].lazy.compactMap { RoutingIntent.parse($0).effort }.first
-                let own = read(segment, mentions: true), words = RoutingIntent.parse(segment)
-                guard own.words.any || words.modelFamily != nil else { continue }
-                if own.words.exactID {
-                    switch own.exact {
-                    case .exact(let model): return (own.exact, RoutingIntent(effort: effort, exactModel: model))
-                    case .outOfScope, .unresolved, .refused: return (own.exact, RoutingIntent(effort: effort, modelFamily: words.modelFamily))
-                    // An id only mentioned, in a text v2 resolves with no model: this segment's own legacy words.
-                    case .none: break
-                    }
-                }
-                return (.none, RoutingIntent(effort: effort, modelFamily: words.modelFamily))
-            }
-            // A correction segment (lead decisions S6-L66 and S6-L68, fix round 3c). The effort of the newer
-            // segments (none of them names a routing word, or it would have decided) comes first.
-            let newer = segments[segments.startIndex..<index].lazy.compactMap { RoutingIntent.parse($0).effort }.first
-            // S6-L75/S6-L76 (fix round 3e): every effort word of a correction counts (`ModelCorrection.effortWords`),
-            // so an effort the owner excluded (the task's, an older segment's, or the native ceiling) never runs.
-            switch ModelCorrection.readCorrection(segment, knownModelIDs: known, outputLanguage: outputLanguage) {
-            case .none: continue
-            case .refused(let sentence): return (.refused(sentence), RoutingIntent(effort: newer))
-            case .template(let target, let own):
-                let effort = newer ?? own ?? RoutingIntent.parse(segment).effort
-                switch target {
-                case .id(let model):
-                    let scoped = modelProvider(model, input).map { providerSurfaces($0).contains(where: { admits(preference: input.providerPreference, surface: $0) }) }
-                    return scoped == true ? (.exact(model), RoutingIntent(effort: effort, exactModel: model))
-                        : (.outOfScope(model), RoutingIntent(effort: effort))
-                case .family(let family): return (.none, RoutingIntent(effort: effort, modelFamily: family))
-                case .provider(let provider):
-                    // The provider is the task's, as the App set it (`ProviderRequest.directed`); the builder never
-                    // moves a task to another provider.
-                    let task = normalizedPreference(input.providerPreference)
-                    if provider == task || (provider == "claude" && task == "claude-chat") { return (.none, RoutingIntent(effort: effort)) }
-                    return (.refused(ModelCorrection.providerTemplateRefusal(provider, task: task, segment: segment, knownModelIDs: known, outputLanguage: outputLanguage)),
-                            RoutingIntent(effort: effort))
-                }
-            }
-        }
-        return nil
-        }
-        let segments = continuationSegments(input.request)
-        // Lead decisions S6-L78 and S6-L79 (release 6c): the local reader's answer counts for the newest segment of
-        // the whole continuation only, and only when 6b reads nothing from it (`CorrectionCheck.readsNothing`).
-        // Read as asking (yes) or perhaps asking (unsure) to change, choose, avoid or exclude a model, a provider
-        // or the effort, it is refused with the sentence that says how to say it, in its own language, when the
-        // older segments carry a constraint that would run again (their 6b reading, read once; the sentence's
-        // example word follows that reading, S6-L90). No answer, "no", no constraint, an older reading 6b itself
-        // refuses: 6b's reading of the whole continuation, below.
-        // Release 8a, at the rebase (FIXES-8A.md cross-release-2): "its own language" is the one request-language
-        // rule's on that latest segment (`OS1ReplyLanguage.sentenceIsKorean`), as every correction sentence's is.
-        if segments.count > 1, let answer = input.correctionCheck?[segments[0]], answer != .no,
-           CorrectionCheck.readsNothing(segments[0], knownModelIDs: known) {
-            let older = segments[1...], olderReading = readSegments(older)
-            if olderConstraint(older, olderReading) == true {
-                return (.refused(CorrectionCheck.refusal(korean: OS1ReplyLanguage.sentenceIsKorean(for: segments[0], outputLanguage: outputLanguage),
-                                                         codex: exampleNamesCodex(older, olderReading))),
-                        RoutingIntent())
-            }
-        }
-        return readSegments(segments[...]) ?? (.none, legacy)
+        // Lead decision S6D-L6 (release 6d): every correction rule lives in the one parser, `CorrectionReading`; the
+        // response language (8a D4) goes with it (fix design T5-D4).
+        return CorrectionReading.read(input, segments: continuationSegments(input.request), known: known, legacy: legacy,
+                                      outputLanguage: outputLanguage)
     }
     /// The segments of a continuation text, latest first: each correction,
     /// then the original (S6-L45's order, nested continuations flattened to a

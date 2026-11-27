@@ -2438,21 +2438,27 @@ check("case .ask(let segment):" in run_body and "let receipt = await check([segm
       "public static func bound(stage: TimeInterval) -> TimeInterval { min(stage, maximumBound) }" in CORRECTION and
       'home.appendingPathComponent(".os1/rcc-runtime/correction-checks", isDirectory: true)' in CORRECTION,
       "6c: the run asks about, keeps and reuses the plan's segment, and the answers are keyed by that segment")
-reading_body = section(BUILDER, "func readSegments(_ segments: ArraySlice<String>) -> (exact: V1ExactReading, intent: RoutingIntent)? {",
-                       "let segments = continuationSegments(input.request)")
-check(BUILDER.count("input.correctionCheck") == 1 and
+# Release 6d (lead decision S6D-L6): the correction reading lives in the one parser, CorrectionReading.swift; v1Reading
+# calls it for every continuation and reads no answer itself.
+READER = (ROOT / "Sources/OS1Context/CorrectionReading.swift").read_text()
+reading_body = section(READER, "static func readSegments(_ segments: ArraySlice<String>, input: B.Input, known: Set<String>, outputLanguage: String) -> Reading? {",
+                       "\n        return nil\n    }\n}")
+check(BUILDER.count("input.correctionCheck") == 0 and READER.count("input.correctionCheck") == 1 and
+      "return CorrectionReading.read(input, segments: continuationSegments(input.request), known: known, legacy: legacy,\n"
+      "                                      outputLanguage: outputLanguage)" in BUILDER and
       "if segments.count > 1, let answer = input.correctionCheck?[segments[0]], answer != .no,\n"
       "           CorrectionCheck.readsNothing(segments[0], knownModelIDs: known) {\n"
-      "            let older = segments[1...], olderReading = readSegments(older)\n"
-      "            if olderConstraint(older, olderReading) == true {" in BUILDER and
-      BUILDER.count("readSegments(older)") == 1 and "correctionCheck" not in reading_body and "readSegments(" not in reading_body and
-      "return readSegments(segments[...]) ?? (.none, legacy)" in BUILDER and
-      "codex: exampleNamesCodex(older, olderReading))" in BUILDER and BUILDER.count("exampleNamesCodex(") == 2 and
-      'guard task == "auto" else { return task == "codex" }' in section(BUILDER, "func exampleNamesCodex(", "func readSegments("),
+      "            let older = segments[1...], olderReading = readSegments(older, input: input, known: known, outputLanguage: outputLanguage)\n"
+      "            if olderConstraint(older, olderReading) == true {" in READER and
+      READER.count("readSegments(older, input: input, known: known, outputLanguage: outputLanguage)") == 1 and "correctionCheck" not in reading_body and
+      "readSegments(" not in reading_body and
+      "return readSegments(segments[...], input: input, known: known, outputLanguage: outputLanguage) ?? (.none, legacy)" in READER and
+      "codex: exampleNamesCodex(older, olderReading, input: input))" in READER and READER.count("exampleNamesCodex(") == 2 and
+      'guard task == "auto" else { return task == "codex" }' in section(READER, "static func exampleNamesCodex(", "static func readSegments("),
       "6c (S6-L79): the builder reads the reader's answer for the newest segment only, under that segment's text; the "
-      "older segments are read once, by 6b's reading, which consults no answer")
-check("return words.effort != nil || words.modelFamily != nil || ProviderRequest.directed(segment) != nil" in BUILDER and
-      "$0.kind == .provider" not in section(BUILDER, "func olderConstraint(", "func readSegments("),
+      "older segments are read once, by 6b's reading, which consults no answer (6d S6D-L6: in CorrectionReading)")
+check("return words.effort != nil || words.modelFamily != nil || ProviderRequest.directed(segment) != nil" in READER and
+      "$0.kind == .provider" not in section(READER, "static func olderConstraint(", "static func exampleNamesCodex("),
       "6c (S6-L84): an older segment's provider is a constraint only when the segment directs a provider")
 check(catalog_profile.count("try RCCRoutingIntentIngress.bindCatalog(&input, request: request)") == 1 and
       catalog_profile.index("try RCCRoutingIntentIngress.bindCatalog(&input, request: request)") <
