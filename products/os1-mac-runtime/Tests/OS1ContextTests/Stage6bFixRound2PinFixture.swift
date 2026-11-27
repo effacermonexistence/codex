@@ -436,7 +436,8 @@ private func runFix2HostSources(check: (Bool, String) throws -> Void) throws {
     try check(host.contains("clock: { Date() },") && host.contains("outcome: { data, start in measure(data, directory: directory, home: home, now: start) })") &&
               !host.contains("now: { now }") && host.components(separatedBy: "runEnd: { end = $0 }").count == 2 &&
               host.contains("run(executable, arguments, environment, { end = $0 })") && host.contains("environmentOverrides: environment, runEnd: runEnd)") &&
-              main.contains("runEnd?(.stopped)") &&
+              // Release 8a G (edited): a cancellation is told apart from the call's own time bound.
+              main.contains("runEnd?(ExecutionCancellation.isCancelled ? .cancelled : .stopped)") &&
               main.contains("runEnd?(process.terminationReason == .uncaughtSignal ? .signaled(process.terminationStatus) : .exited)"),
               "S6-L23: the host decides with the current time, measures with its start time, and reports aborted codesign/--version runs")
     let pending = availability.components(separatedBy: "case .pending(let reasons):").dropFirst().first?

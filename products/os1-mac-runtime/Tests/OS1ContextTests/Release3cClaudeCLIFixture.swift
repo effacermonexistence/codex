@@ -438,7 +438,9 @@ func runRelease3cClaudeCLIFixtures() throws {
         ("ClaudeCLIHost.swift", #"signatureCheck(path, executable: "/usr/bin/codesign")"#, 1),
         ("ClaudeCLIHost.swift", "let output = try? commandOutput(executable, arguments ?? ClaudePinVerifier.signatureArguments(path: path), timeout: timeout,\n                                        runEnd: { end = $0 })", 1),
         // Fix round 3b (S6-L58): the `--version` run goes through an injectable runner that is told the run's end.
-        ("ClaudeCLIHost.swift", "(try? commandOutput(executable, arguments, timeout: 20, environmentOverrides: environment, runEnd: runEnd)).map { ($0.0, $0.1) }", 1),
+        // Release 8a G (edited): the bound is named, so an interruption's cause can state it; its value is pinned here.
+        ("ClaudeCLIHost.swift", "(try? commandOutput(executable, arguments, timeout: versionTimeout, environmentOverrides: environment, runEnd: runEnd)).map { ($0.0, $0.1) }", 1),
+        ("ClaudeCLIHost.swift", "static let versionTimeout = 20", 1),
         ("ClaudeCLIHost.swift", "commandOutput(", 2),
         ("ClaudeCLIHost.swift", "versionReport: { versionCheck($0, pinsDirectory: directory) },", 1),
         ("ClaudeCLIHost.swift", "guard case .done(let version) = versionCheck(path, pinsDirectory: pinsDirectory) else { return nil }", 1),

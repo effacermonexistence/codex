@@ -182,12 +182,15 @@ enum ClaudeCLIHost {
         ClaudeCLI.pinsDirectory(home: home).appendingPathComponent("status.json")
     }
     private static func io(directory: String) -> ClaudePinVerifier.IO {
-        ClaudePinVerifier.IO(stamp: ClaudePinVerifier.fileStamp,
+        var io = ClaudePinVerifier.IO(stamp: ClaudePinVerifier.fileStamp,
                              pathAllowed: { ClaudePinVerifier.pathInside($0, directory: directory) },
                              sha256: ClaudePinVerifier.hashFile,
                              signature: signatureCheck,
                              versionReport: { versionCheck($0, pinsDirectory: directory) },
                              pathProblem: { ClaudePinVerifier.pathProblem($0, directory: directory) })
+        // Release 8a G, review F-G-H-2: the time once a pin's runs have ended (a failure recorded at the bound waits from it).
+        io.now = { Date() }
+        return io
     }
     /// F4/H1: runs `codesign` with `ClaudePinVerifier.signatureArguments` (the
     /// anchored requirement). Reads the signature only; never executes the file.
@@ -198,6 +201,11 @@ enum ClaudeCLIHost {
     /// a run that never started (codesign is the executable here, so a launch
     /// failure says nothing about the pinned file). A crash signal of
     /// codesign is a negative result.
+    /// Release 8a G: a check OS-1 stopped at its time bound, one killed by
+    /// SIGKILL and one that could not be started are `.interrupted` with
+    /// their cause (`ClaudePinVerifier.signatureVerdict`): counted toward the
+    /// bound after which the pin is recorded as failed. A cancellation and
+    /// the other outside signals stay `.aborted` (deliberate stops).
     static func signatureCheck(_ path: String) -> ClaudePinVerifier.Run<Bool> {
         signatureCheck(path, executable: "/usr/bin/codesign")
     }
@@ -207,8 +215,10 @@ enum ClaudeCLIHost {
         var end = ClaudePinVerifier.RunEnd.notStarted(pinnedFile: false)
         let output = try? commandOutput(executable, arguments ?? ClaudePinVerifier.signatureArguments(path: path), timeout: timeout,
                                         runEnd: { end = $0 })
-        return ClaudePinVerifier.aborted(end) ? .aborted : .done(output?.0 == 0)
+        return ClaudePinVerifier.signatureVerdict(end: end, verified: output?.0 == 0, timeout: timeout)
     }
+    /// Release 8a G: the time bound of a `--version` run, in seconds (named in its interruption cause).
+    static let versionTimeout = 20
     /// G9: every `--version` run (a pin, the base lookup) uses OS-1's own empty
     /// config directory and the auto-updater off (`ClaudePinVerifier.versionEnvironment`).
     private static func versionRun(_ path: String, pinsDirectory: String) -> String? {
@@ -228,15 +238,19 @@ enum ClaudeCLIHost {
     /// launch failed because of the pinned file itself (ENOENT, EACCES,
     /// EPERM, ENOEXEC, EBADARCH). A resource failure (EAGAIN, ENOMEM, EMFILE,
     /// ENFILE; the capture directory or its handles) stays an abort.
+    /// Release 8a G: a resource failure, OS-1's own time bound and a SIGKILL
+    /// are `.interrupted` with their cause (counted toward the bound); a
+    /// cancellation and the other outside signals stay `.aborted`.
     static func versionCheck(_ path: String, pinsDirectory: String) -> ClaudePinVerifier.Run<String?> {
         versionCheck(path, versionHome: ClaudePinVerifier.versionHome(pinsDirectory: pinsDirectory)) {
             executable, arguments, environment, runEnd in
-            (try? commandOutput(executable, arguments, timeout: 20, environmentOverrides: environment, runEnd: runEnd)).map { ($0.0, $0.1) }
+            (try? commandOutput(executable, arguments, timeout: versionTimeout, environmentOverrides: environment, runEnd: runEnd)).map { ($0.0, $0.1) }
         }
     }
     /// `run` is the process runner (the host self-test passes its own): it
     /// tells `runEnd` how the child ended, or that its launch failed.
-    static func versionCheck(_ path: String, versionHome: String?,
+    /// `timeout` is the bound `run` uses (named in an interruption's cause).
+    static func versionCheck(_ path: String, versionHome: String?, timeout: Int = versionTimeout,
                              run: (String, [String], [String: String], @escaping (ClaudePinVerifier.RunEnd) -> Void) -> (Int32, Data)?)
         -> ClaudePinVerifier.Run<String?> {
         // Nothing told: the run never started for a reason other than the file (the capture directory or its handles).
@@ -244,7 +258,7 @@ enum ClaudeCLIHost {
         let version = ClaudePinVerifier.reportedVersion(path, versionHome: versionHome) { executable, arguments, environment in
             run(executable, arguments, environment, { end = $0 })
         }
-        return ClaudePinVerifier.versionVerdict(versionHomeUsable: versionHome != nil, end: end, version: version)
+        return ClaudePinVerifier.versionVerdict(versionHomeUsable: versionHome != nil, end: end, version: version, timeout: timeout)
     }
     /// S6-L58: the errno of a launch that failed (`Process.run`). A POSIX
     /// error is its own code (ENOEXEC, EBADARCH, EACCES for a directory,

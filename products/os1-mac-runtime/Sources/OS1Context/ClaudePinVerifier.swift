@@ -38,15 +38,59 @@ public enum ClaudePinVerifier {
             self.stamp = stamp; self.failures = failures; self.retryAt = retryAt; self.reason = reason
         }
     }
+    /// Release 8a G: a pin's streak of interrupted measurements of the same
+    /// file (`stamp`): how many in a row, and the latest cause. Review gap1-1:
+    /// `at` is when the latest counted one was seen (nil in a streak written
+    /// without it); one less than `interruptionSpacing` later is not counted.
+    public struct Interruption: Codable, Equatable, Sendable {
+        public let stamp: String
+        public let count: Int
+        public let cause: String
+        public let at: Date?
+        public init(stamp: String, count: Int, cause: String, at: Date? = nil) {
+            self.stamp = stamp; self.count = count; self.cause = cause; self.at = at
+        }
+    }
     public struct State: Codable, Equatable, Sendable {
         public var schema = 1
         public var verified: [String: Verified] = [:]
         public var failed: [String: Failure] = [:]
+        /// Release 8a G: the streaks by pinned path. Optional and nil when
+        /// there is none, so a state without streaks is encoded exactly as
+        /// before, a file an earlier build wrote (no key) decodes, and an
+        /// earlier build ignores the key (and drops it at its next write).
+        public var interrupted: [String: Interruption]?
         public init() {}
     }
 
     /// Retry backoff after the n-th consecutive failure of the same file: 60 s doubling, at most 1 h.
     public static func retryDelay(failures: Int) -> TimeInterval { min(3_600, 60 * pow(2, Double(max(0, min(failures, 16) - 1)))) }
+    /// Release 8a G, review gap1-1 (lead decision 2026-11-26): an interrupted
+    /// measurement counts toward `abortBound` only when the last counted one
+    /// of the same file is at least this old (the first retry delay, 60 s); a
+    /// sooner one keeps the pin pending without counting. Every caller that
+    /// resolves the pins measures an interrupted pin again, so one catalog
+    /// build, one health poll or one adapter would otherwise count up to three.
+    public static let interruptionSpacing = retryDelay(failures: 1)
+    /// Release 8a G, review gap1-1 (round 2, lead decision 2026-11-26 22:00):
+    /// the interruptions an os1 process has counted, by pinned path and stamp.
+    /// A process counts each file at most once (`IO.counted`), on top of the
+    /// spacing between processes: a measurement stopped at its bound lasts
+    /// longer than the spacing, so the callers of one build (its catalog, its
+    /// probes, its adapter) could otherwise still count it two or three times.
+    public final class CountedInterruptions: @unchecked Sendable {
+        private let lock = NSLock()
+        private var counted = Set<String>() // guarded by lock
+        public init() {}
+        /// Records the file's interruption as counted: true only the first time in this set.
+        public func first(_ path: String, stamp: String) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            return counted.insert(path + "\u{0}" + stamp).inserted
+        }
+    }
+    /// The process's own set: every `IO` uses it unless a fixture gives a
+    /// measurement that stands for another process its own set.
+    public static let processCounted = CountedInterruptions()
 
     /// Lead decision S6-L23 (release 6b fix round 2): what one `codesign` or
     /// `--version` run answered, or that it was aborted: cancelled, killed
@@ -54,18 +98,28 @@ public enum ClaudePinVerifier {
     /// Lead decision S6-L58 (fix round 3b): `failed` is a negative result
     /// that names its own cause (a run that could not start for a stable
     /// local reason): recorded for that pin with the usual backoff.
+    /// Release 8a G: `interrupted` is an abort that counts toward the bound
+    /// (`abortBound`), with its cause: not a result now, but one that can
+    /// repeat for the same file for ever (OS-1's own time bound, a SIGKILL,
+    /// a run that could not be started for a reason other than the pinned
+    /// file). `aborted` is a deliberate stop (a cancellation, SIGTERM, SIGINT,
+    /// SIGHUP, SIGQUIT): never counted.
     public enum Run<Value: Equatable>: Equatable {
         case done(Value)
         case aborted
         case failed(String)
+        case interrupted(String)
     }
     /// Lead decision S6-L51 (release 6b fix round 3; PV-F4, PV-F5): how one
     /// `codesign` or `--version` run ended, as the host observed it.
     public enum RunEnd: Equatable, Sendable {
         /// The child ran and exited on its own, whatever its status: a result.
         case exited
-        /// OS-1 stopped the run: its timeout or a cancellation.
+        /// OS-1 stopped the run at its own time bound (release 8a G: a
+        /// cancellation is `cancelled`).
         case stopped
+        /// Release 8a G: OS-1 cancelled the run (`ExecutionCancellation`): a deliberate stop.
+        case cancelled
         /// The child died by this signal.
         case signaled(Int32)
         /// The run never started (or its result could not be read).
@@ -89,7 +143,7 @@ public enum ClaudePinVerifier {
     public static func aborted(_ end: RunEnd) -> Bool {
         switch end {
         case .exited: return false
-        case .stopped: return true
+        case .stopped, .cancelled: return true
         case .signaled(let signal): return abortSignals.contains(signal)
         case .notStarted(let pinnedFile): return !pinnedFile
         // The executable of this run is not the pinned file (codesign): its
@@ -135,17 +189,62 @@ public enum ClaudePinVerifier {
     /// - No usable version-home: this pin's own negative result (`failed`).
     /// - The launch failed because of the file (`unrunnableFileErrors`), or
     ///   the file was missing or not executable before the launch: `failed`.
-    /// - A resource failure (EAGAIN, ENOMEM, EMFILE, ENFILE, any other or an
-    ///   unknown errno; the capture directory or its handles), OS-1's own
-    ///   stop, an outside signal: `aborted` (not a result, nothing recorded).
+    /// - Release 8a G: a resource failure (EAGAIN, ENOMEM, EMFILE, ENFILE,
+    ///   any other or an unknown errno; the capture directory or its
+    ///   handles), OS-1's own time bound (`timeout` seconds) or a SIGKILL:
+    ///   `interrupted` with its cause (not a result now; counted toward
+    ///   `abortBound`).
+    /// - A cancellation or another outside signal: `aborted` (a deliberate
+    ///   stop: not a result, nothing recorded, never counted).
     /// - Any exit or a crash signal: the answer itself (`done`).
-    public static func versionVerdict(versionHomeUsable: Bool, end: RunEnd, version: String?) -> Run<String?> {
+    public static func versionVerdict(versionHomeUsable: Bool, end: RunEnd, version: String?, timeout: Int = 20) -> Run<String?> {
         guard versionHomeUsable else { return .failed(versionHomeUnusableReason) }
         switch end {
         case .launchFailed(let code) where unrunnableFileErrors.contains(code): return .failed(unrunnableFileReason(code))
         case .notStarted(pinnedFile: true): return .failed(unrunnableFileReason(nil))
-        default: return aborted(end) ? .aborted : .done(version)
+        default:
+            if let cause = interruption(end, run: "--version", timeout: timeout) { return .interrupted(cause) }
+            return aborted(end) ? .aborted : .done(version)
         }
+    }
+
+    // MARK: release 8a G — bounded interruptions
+
+    /// Release 8a G (LEAD-DECISIONS-6 lines 516 and 534; amends S6-L23,
+    /// S6-L51 and S6-L58): after this many consecutive interrupted
+    /// measurements of the same pinned file the pin is recorded as failed,
+    /// with the usual backoff and a reason that names the cause. Before 8a a
+    /// pinned copy whose `codesign` or `--version` always timed out stayed
+    /// "verification still running" for ever: measured again by every catalog
+    /// build, never recorded, never given a repair.
+    public static let abortBound = 3
+    /// The cause of an interrupted run, or nil when `end` is a result or a
+    /// deliberate stop. Counted: OS-1 stopped the run at its own time bound;
+    /// the run died by SIGKILL (OS-1 sends it only inside its time bound,
+    /// which reports `stopped`; jetsam, `kill -9` and the kernel send it); the
+    /// run could not be started for a reason other than the pinned file (the
+    /// capture files or handles; a launch failure, which for `--version`
+    /// reaches here only when it is not one of `unrunnableFileErrors`). Not
+    /// counted: a cancellation, SIGTERM (OS-1's own deferral of a zero-model
+    /// build stops its probes with it), SIGINT, SIGHUP, SIGQUIT.
+    public static func interruption(_ end: RunEnd, run: String, timeout: Int) -> String? {
+        switch end {
+        case .stopped: return "\(run) did not finish within \(timeout) s (stopped by OS-1)"
+        case .signaled(SIGKILL): return "\(run) was killed (SIGKILL)"
+        case .notStarted(pinnedFile: false): return "\(run) could not be started (no capture files or handles)"
+        case .launchFailed(let code): return "\(run) could not be started (\(errorName(code)))"
+        case .exited, .cancelled, .signaled, .notStarted: return nil
+        }
+    }
+    /// What one `codesign` run answered, from how it ended: interrupted with
+    /// its cause, a deliberate stop (`aborted`), or the answer itself.
+    public static func signatureVerdict(end: RunEnd, verified: Bool, timeout: Int) -> Run<Bool> {
+        if let cause = interruption(end, run: "codesign", timeout: timeout) { return .interrupted(cause) }
+        return aborted(end) ? .aborted : .done(verified)
+    }
+    /// The failure reason of a pin recorded at the bound.
+    public static func interruptedReason(_ cause: String, count: Int) -> String {
+        "\(cause) in \(count) consecutive measurements; counted as a failure"
     }
 
     /// What measuring reads and runs (fix F4 order, all injected).
@@ -163,6 +262,14 @@ public enum ClaudePinVerifier {
         public var versionReport: (String) -> Run<String?>
         /// Fix H2: why a refused path is refused (`pathProblem`); nil = outside the folder.
         public var pathProblem: (String) -> String?
+        /// Release 8a G: the host's clock (nil: the measurement's start time, a
+        /// fixed clock). Review F-G-H-2: read once a pin's runs have ended (a
+        /// counted interruption is stamped with it) and, in round 2, when the
+        /// measurement ends: a failure recorded at the bound waits from then.
+        public var now: (() -> Date)? = nil
+        /// Release 8a G, review gap1-1 (round 2): the os1 process's counted
+        /// interruptions (`CountedInterruptions`, by default `processCounted`).
+        public var counted = ClaudePinVerifier.processCounted
         /// Runs that always finish (fixtures; a run's own negative answer is a result).
         public init(stamp: @escaping (String) -> String?, pathAllowed: @escaping (String) -> Bool,
                     sha256: @escaping (String) -> String?, signatureVerified: @escaping (String) -> Bool,
@@ -414,6 +521,8 @@ public enum ClaudePinVerifier {
         // Lead decision S6-L51: an abort is per pin.
         var abortedPrimary = false, abortedAny = false
         var abortedPaths = Set<String>()
+        // Review F-G-H-2 (round 2): the pins recorded failed at the bound; their retry time is taken when the measurement ends.
+        var atBound: [String] = []
         for pin in pins {
             let current = io.stamp(pin.path)
             if let failure = backoff(pin, state: state, stamp: current, now: now) {
@@ -426,6 +535,8 @@ public enum ClaudePinVerifier {
             var pinAborted = false
             // Lead decision S6-L58: a run that could not start for a stable local cause names its own reason.
             var ownFailure: String?
+            // Release 8a G: a run that was interrupted (a counted abort), with its cause.
+            var pinInterrupted: String?
             var measurer = ClaudeCLI.Measurer(pathAllowed: io.pathAllowed,
                 sha256: { entry?.sha256 ?? io.sha256($0) },
                 signatureVerified: { path in
@@ -433,6 +544,7 @@ public enum ClaudePinVerifier {
                     switch io.signature(path) {
                     case .done(let verified): return verified
                     case .aborted: pinAborted = true; return false
+                    case .interrupted(let cause): pinInterrupted = cause; return false
                     case .failed(let why): ownFailure = why; return false
                     }
                 },
@@ -441,37 +553,82 @@ public enum ClaudePinVerifier {
                     switch io.versionReport(path) {
                     case .done(let version): return version
                     case .aborted: pinAborted = true; return nil
+                    case .interrupted(let cause): pinInterrupted = cause; return nil
                     case .failed(let why): ownFailure = why; return nil
                     }
                 })
             measurer.pathProblem = io.pathProblem
             var outcome = ClaudeCLI.check(pin, measure: measurer)
             if let ownFailure, case .failed = outcome { outcome = .failed(ownFailure) }
+            let key = current ?? "missing"
+            // Release 8a G: an interrupted run adds to this file's streak. Below the bound it is an abort as
+            // before (S6-L23: nothing failed, the pin pending for this caller); at the bound it is this pin's own
+            // failure, with the usual backoff and a reason that names the cause. The streak is then kept, so
+            // every further interruption after a backoff is recorded at once (the backoff doubling) until a
+            // run answers.
+            var keepStreak = false
+            // Review gap1-1: at most one counted interruption per file and spacing. Every caller that resolves the
+            // pins measures an interrupted pin again (a catalog build, a health poll and an adapter each have up to
+            // three), so an interruption sooner than `interruptionSpacing` after the last counted one keeps the pin
+            // pending without counting (S6-L23, as below the bound).
+            let last = state.interrupted?[pin.path].flatMap { $0.stamp == key ? $0 : nil }
+            if pinInterrupted != nil, let at = last?.at, now < at.addingTimeInterval(interruptionSpacing) {
+                pinAborted = true
+            } else if pinInterrupted != nil, !io.counted.first(pin.path, stamp: key) {
+                // Review gap1-1 (round 2): and at most once per file in one os1 process (`IO.counted`): a measurement
+                // stopped at its bound lasts longer than the spacing, so the next caller of the same build would count
+                // it again. Pending without counting, as inside the spacing.
+                pinAborted = true
+            } else if let cause = pinInterrupted {
+                let streak = (last?.count ?? 0) + 1
+                var streaks = state.interrupted ?? [:]
+                streaks[pin.path] = Interruption(stamp: key, count: streak, cause: cause, at: io.now?() ?? now)
+                state.interrupted = streaks
+                if streak < abortBound { pinAborted = true } else { outcome = .failed(interruptedReason(cause, count: streak)); keepStreak = true }
+            }
             // S6-L23: record nothing for an aborted pin: no failure, no backoff, its verified entry kept.
             // S6-L51: the pin is skipped for this caller only, with the pending note (never a failed-pin reason).
+            // Release 8a G: a deliberate stop neither adds to the streak nor ends it.
             if pinAborted {
                 abortedAny = true; abortedPrimary = abortedPrimary || pin.primary
                 abortedPaths.insert(pin.path)
                 outcomes.append(.skipped(ClaudeCLI.pinPendingNote)); continue
             }
             outcomes.append(outcome)
-            let key = current ?? "missing"
             switch outcome {
             case .verified:
                 state.verified[pin.path] = Verified(stamp: key, sha256: pin.sha256, version: pin.version)
                 state.failed[pin.path] = nil
+                state.interrupted?[pin.path] = nil
             case .failed(let reason):
                 // G3: only this pin's own failure; another pin keeps its entry.
                 let failures = (state.failed[pin.path].map { $0.stamp == key ? $0.failures : 0 } ?? 0) + 1
                 state.failed[pin.path] = Failure(stamp: key, failures: failures,
                     retryAt: now.addingTimeInterval(retryDelay(failures: failures)), reason: reason)
+                // Review F-G-H-2 (round 2): a failure recorded at the bound waits from the end of the measurement (below).
+                if keepStreak { atBound.append(pin.path) }
                 state.verified[pin.path] = nil
+                // Release 8a G: a result of the run itself ends the streak.
+                if !keepStreak { state.interrupted?[pin.path] = nil }
             case .skipped: break
             }
         }
-        for path in Set(state.verified.keys).union(state.failed.keys) where !pins.contains(where: { $0.path == path }) {
-            state.verified[path] = nil; state.failed[path] = nil
+        // Review F-G-H-2 (round 2): a failure recorded at the bound waits from when this measurement ends, as the host
+        // publishes it then: its own counted run and every later pin's runs can each take their whole time bound, so a
+        // retry time taken when its own runs ended could already have passed.
+        if !atBound.isEmpty {
+            let end = io.now?() ?? now
+            for path in atBound {
+                guard let failure = state.failed[path] else { continue }
+                state.failed[path] = Failure(stamp: failure.stamp, failures: failure.failures,
+                                             retryAt: end.addingTimeInterval(retryDelay(failures: failure.failures)), reason: failure.reason)
+            }
         }
+        for path in Set(state.verified.keys).union(state.failed.keys).union((state.interrupted ?? [:]).keys)
+            where !pins.contains(where: { $0.path == path }) {
+            state.verified[path] = nil; state.failed[path] = nil; state.interrupted?[path] = nil
+        }
+        if state.interrupted?.isEmpty == true { state.interrupted = nil }
         // S6-L23, refined by S6-L51: only an aborted PRIMARY leaves this caller without a result ("verification
         // in progress"; nothing publishes it); the other pins' own results (verified or failed) are kept.
         if abortedPrimary { return Measurement(resolution: inProgress, state: state, validUntil: nil, partial: true) }

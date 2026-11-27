@@ -3386,7 +3386,12 @@ func commandOutput(
         guard let reader, let onOutput else { return }
         while let bytes = try reader.read(upToCount: 65_536), !bytes.isEmpty { onOutput(bytes) }
     }
-    while process.isRunning && !watchdog.expired() && !ExecutionCancellation.isCancelled {
+    // Release 8a G, review gap1-2: a run whose end the pin verifier judges (`runEnd`: codesign, --version) is bounded
+    // on the awake clock (ProcessInfo.systemUptime stops while the Mac sleeps), so a run that slept past its
+    // wall-clock ceiling is not stopped as if it had used its whole bound. Every other run keeps the watchdog.
+    let awakeCeiling = runEnd == nil ? nil : ProcessInfo.processInfo.systemUptime + TimeInterval(timeout)
+    while process.isRunning && !(awakeCeiling.map({ ProcessInfo.processInfo.systemUptime >= $0 }) ?? watchdog.expired()) &&
+          !ExecutionCancellation.isCancelled {
         try drain()
         if idleTimeout != nil {
             let bytes = writtenBytes()
@@ -3421,7 +3426,8 @@ func commandOutput(
         process.terminate()
         Thread.sleep(forTimeInterval: 1)
         if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-        runEnd?(.stopped)
+        // Release 8a G: a cancellation is a deliberate stop; this call's own time bound is not.
+        runEnd?(ExecutionCancellation.isCancelled ? .cancelled : .stopped)
         if ExecutionCancellation.isCancelled { throw OS1Error.backendBlocked(.cancelled) }
         if isProvider {
             throw OS1Error.message(idleTimeout == nil ? ProviderActivityWatchdog.timeoutText : watchdog.expiryReason())
@@ -16066,14 +16072,66 @@ func claudePinsHostSelfTest() throws {
     }
     try check(ended("exit 0") == .done(true) && ended("exit 3") == .done(false),
               "S6-L51: a run that exits on its own is a result, whatever its status")
-    // (SIGTERM and SIGUSR1 can be inherited as ignored; each script then ends another way with the same answer.)
-    try check(ended("kill -KILL $$") == .aborted && ended("kill -TERM $$; kill -KILL $$") == .aborted,
-              "S6-L51: a run killed from outside (SIGKILL, SIGTERM) is aborted, not a result")
+    // (SIGUSR1 can be inherited as ignored; that script then ends another way with the same answer.)
+    // Release 8a G (edited): SIGKILL, OS-1's own time bound and a check that could not be started are interrupted
+    // runs with their cause (counted toward the bound); SIGTERM stays a deliberate stop, never counted.
+    // Review gap4-3: SIGTERM, then SIGKILL in case SIGTERM is inherited as ignored: never a result; the SIGKILL
+    // fallback (interrupted) is accepted only while this process ignores SIGTERM.
+    var termAction = sigaction()
+    let termIgnored = sigaction(SIGTERM, nil, &termAction) == 0 && unsafeBitCast(termAction.__sigaction_u.__sa_handler, to: Int.self) == 1
+    let killed = ended("kill -KILL $$"), terminated = ended("kill -TERM $$; kill -KILL $$")
+    try check(killed == .interrupted("codesign was killed (SIGKILL)") &&
+              (terminated == .aborted || (termIgnored && terminated == .interrupted("codesign was killed (SIGKILL)"))),
+              "S6-L51/8a G: a run killed by SIGKILL is interrupted (counted), one ended by SIGTERM is a deliberate stop, " +
+              "neither is a result (review gap4-3; SIGTERM ignored here: \(termIgnored)): \(killed) \(terminated)")
     try check(ended("kill -USR1 $$; exit 7") == .done(false),
               "S6-L51: a run that died by any other signal is a negative result (recorded with the usual backoff)")
-    try check(ended("sleep 30", timeout: 1) == .aborted, "S6-L51: a run OS-1 stopped at its timeout is aborted")
-    try check(ClaudeCLIHost.signatureCheck(primary, executable: home.appendingPathComponent("no-such-codesign").path) == .aborted,
-              "S6-L51: a check that never started (a spawn failure, not the pinned file) is aborted")
+    let timedOut = ended("sleep 30", timeout: 1)
+    try check(timedOut == .interrupted("codesign did not finish within 1 s (stopped by OS-1)"),
+              "S6-L51/8a G: a run OS-1 stopped at its time bound is interrupted, with its cause: \(timedOut)")
+    let unstarted = ClaudeCLIHost.signatureCheck(primary, executable: home.appendingPathComponent("no-such-codesign").path)
+    try check(unstarted == .interrupted("codesign could not be started (ENOENT)"),
+              "S6-L51/8a G: a check that never started (a spawn failure, not the pinned file) is interrupted, with its cause: \(unstarted)")
+    // Review gap4-1: a pin run the owner cancels (OS1_CANCEL_FILE, as an rcc-adapter has) is a deliberate stop on a
+    // real run: commandOutput reports the end before it throws the cancellation, so it is never counted.
+    let cancelMarker = home.appendingPathComponent("pin-run-cancel-\(UUID().uuidString)")
+    try Data("cancel\n".utf8).write(to: cancelMarker)
+    var cancelledRun = ClaudePinVerifier.Run<Bool>.done(true)
+    do {
+        let oldCancel = ProcessInfo.processInfo.environment["OS1_CANCEL_FILE"]
+        setenv("OS1_CANCEL_FILE", cancelMarker.path, 1)
+        defer { if let oldCancel { setenv("OS1_CANCEL_FILE", oldCancel, 1) } else { unsetenv("OS1_CANCEL_FILE") } }
+        cancelledRun = ended("sleep 30", timeout: 20)
+    }
+    try? FileManager.default.removeItem(at: cancelMarker)
+    try check(cancelledRun == .aborted && !ExecutionCancellation.isCancelled,
+              "8a G (review gap4-1): a pin run cancelled by the owner is a deliberate stop on a real run, never counted: \(cancelledRun)")
+    // Release 8a G: three such measurements of the same file in a row are that pin's own failure, with the usual
+    // backoff and the repair; before 8a the pin stayed "verification still running" for ever. Each measurement
+    // gets the verdict of the real timed-out run above, each a spacing after the last (review gap1-1) and each in a
+    // later os1 process: its own counted interruptions (one process counts a file once, review gap1-1 round 2).
+    let boundPins = try JSONEncoder().encode(ClaudeCLI.PinsFile(pins: [ClaudeCLI.Pin(version: "2.1.290", path: primary,
+        sha256: ClaudePinsSelfTestGate.sha256, teamID: ClaudeCLI.expectedTeamID, primary: true)]))
+    let boundIO = ClaudePinVerifier.IO(stamp: { _ in "fixture-stamp" }, pathAllowed: { _ in true }, sha256: { _ in ClaudePinsSelfTestGate.sha256 },
+        signature: { _ in timedOut }, versionReport: { _ in .done("2.1.290") })
+    var boundState = ClaudePinVerifier.State(), boundResolutions: [ClaudeCLI.Resolution] = []
+    let boundStart = Date()
+    let boundLast = boundStart.addingTimeInterval(Double(ClaudePinVerifier.abortBound - 1) * ClaudePinVerifier.interruptionSpacing)
+    for index in 0..<ClaudePinVerifier.abortBound {
+        var processIO = boundIO; processIO.counted = ClaudePinVerifier.CountedInterruptions()
+        let measured = ClaudePinVerifier.measure(pinsData: boundPins, pinsDirectory: ClaudeCLI.pinsDirectory(home: home).path,
+                                                 state: boundState,
+                                                 now: boundStart.addingTimeInterval(Double(index) * ClaudePinVerifier.interruptionSpacing), io: processIO)
+        boundState = measured.state; boundResolutions.append(measured.resolution)
+    }
+    let boundReason = "claude pin 2.1.290: codesign did not finish within 1 s (stopped by OS-1) in 3 consecutive measurements; counted as a failure"
+    try check(ClaudePinVerifier.abortBound == 3 && boundResolutions.dropLast().allSatisfy { $0 == ClaudePinVerifier.inProgress } &&
+              boundResolutions.last?.unavailable == true && boundResolutions.last?.verificationPending == false &&
+              boundResolutions.last?.diagnostics.first == boundReason && boundState.failed[primary]?.failures == 1 &&
+              boundState.failed[primary]?.retryAt == boundLast.addingTimeInterval(60) && boundState.interrupted?[primary]?.count == 3 &&
+              boundResolutions.last.flatMap(ClaudeCLI.repair) == ClaudeCLI.pinRepair,
+              "8a G: three timed-out checks of the same pinned file are recorded as its failure, with the repair: " +
+              "\(boundResolutions.map(\.diagnostics))")
     let pinsFolder = ClaudeCLI.pinsDirectory(home: home).path
     let plain = ClaudeCLI.pinsDirectory(home: home).appendingPathComponent("not-executable")
     try Data("#!/bin/sh\necho 2.1.290\n".utf8).write(to: plain)
@@ -16118,17 +16176,26 @@ func claudePinsHostSelfTest() throws {
     try check(homeIsFile == .failed(ClaudePinVerifier.versionHomeUnusableReason) && homeIsLink == homeIsFile && homeRuns == 0,
               "S6-L58: a version-home that is a file or a symlink is the pin's own negative result, and nothing is run: " +
               "\(homeIsFile) \(homeIsLink) (\(homeRuns) runs)")
-    // A resource failure is still an abort: the launch failed for want of processes, memory or descriptors, or
+    // A resource failure is still no result: the launch failed for want of processes, memory or descriptors, or
     // nothing was told at all (the capture directory or its handles failed before the launch).
+    // Release 8a G (edited): it is an interrupted run with its cause (counted toward the bound), as OS-1's own
+    // time bound is; a cancellation and SIGTERM are deliberate stops (aborted, never counted).
     func launchEnded(_ end: ClaudePinVerifier.RunEnd?) -> ClaudePinVerifier.Run<String?> {
         ClaudeCLIHost.versionCheck(plain.path, versionHome: pinsFolder + "/version-home") { _, _, _, runEnd in
             if let end { runEnd(end) }
             return nil
         }
     }
-    try check([EAGAIN, ENOMEM, EMFILE, ENFILE].allSatisfy { launchEnded(.launchFailed($0)) == .aborted } && launchEnded(nil) == .aborted &&
+    try check([(EAGAIN, "EAGAIN"), (ENOMEM, "ENOMEM"), (EMFILE, "EMFILE"), (ENFILE, "ENFILE")].allSatisfy { code, name in
+                  launchEnded(.launchFailed(code)) == .interrupted("--version could not be started (\(name))") } &&
+              launchEnded(nil) == .interrupted("--version could not be started (no capture files or handles)") &&
               launchEnded(.launchFailed(ENOEXEC)) == .failed(ClaudePinVerifier.unrunnableFileReason(ENOEXEC)),
-              "S6-L58: a launch that failed for a resource (EAGAIN, ENOMEM, EMFILE, ENFILE), or a run nothing was told about, is aborted")
+              "S6-L58/8a G: a launch that failed for a resource (EAGAIN, ENOMEM, EMFILE, ENFILE), or a run nothing was told about, " +
+              "is interrupted with its cause, never a result")
+    try check(launchEnded(.stopped) == .interrupted("--version did not finish within 20 s (stopped by OS-1)") &&
+              ClaudeCLIHost.versionTimeout == 20 && launchEnded(.cancelled) == .aborted && launchEnded(.signaled(SIGTERM)) == .aborted &&
+              launchEnded(.signaled(SIGKILL)) == .interrupted("--version was killed (SIGKILL)"),
+              "8a G: OS-1's own time bound and a SIGKILL are interrupted --version runs; a cancellation and SIGTERM are deliberate stops")
 
     // S6-L50: a reader of the published resolution (the Fleet heartbeat, the usage probe) can always get one.
     // In a fresh process (nothing published, no measurement running) it reads nothing for this round and starts
@@ -16244,7 +16311,7 @@ func claudePinsHostSelfTest() throws {
     let elapsed = Date().timeIntervalSince(started)
     try check(!ready && elapsed < 4.5, "S6-L39: the local probe against a silent server ends within about 4 s (\(elapsed) s)")
     // S6-L54: the release build compares this count (scripts/build-release.sh), so no check can go missing unseen.
-    let expectedChecks = 37
+    let expectedChecks = 40
     guard checks == expectedChecks else {
         throw OS1Error.message("Claude pins host self-test: \(checks) checks ran, \(expectedChecks) expected")
     }

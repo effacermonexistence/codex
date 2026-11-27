@@ -25,6 +25,7 @@ func runStage8aFixtures() throws {
     let groups: [(String, ((Bool, String) throws -> Void) throws -> Void)] = [
         ("H status.json size", runStage8aStatusSize),
         ("F PR2-11 install line", runStage8aInstallLine),
+        ("G bounded interruptions", runStage8aInterruptions),
     ]
     var ran: [String] = []
     for (name, body) in groups where only == nil || name.hasPrefix(only! + " ") {
@@ -50,4 +51,33 @@ func stage8aSame(_ left: Any?, _ right: Any?) -> Bool {
     guard let a = try? JSONSerialization.data(withJSONObject: left ?? NSNull(), options: options),
           let b = try? JSONSerialization.data(withJSONObject: right ?? NSNull(), options: options) else { return false }
     return a == b
+}
+
+/// The builder's input as the host builds it while the Claude pins do not verify (`pinsReason`:
+/// `ClaudeCLI.unavailableReason` of the resolution): Claude's sign-in unobserved, no Claude rows; Codex signed in.
+func stage8aPinsInput(_ request: String, pinsReason: String?, preference: String = "auto") -> RCCNativeCatalogBuilder.Input {
+    typealias B = RCCNativeCatalogBuilder
+    typealias C = RCCRuntimeContract
+    let profiles: [B.Profile] = [
+        .init(action: "a_sol_low", provider: "codex", model: "gpt-6-sol", effort: "low"),
+        .init(action: "a_sol_high", provider: "codex", model: "gpt-6-sol", effort: "high"),
+        .init(action: "c_opus_high", provider: "claude", model: "claude-opus-5-5", effort: "high"),
+        .init(action: "d_fable_max", provider: "claude", model: "claude-fable-5-1", effort: "max"),
+        .init(action: "e_haiku_low", provider: "claude", model: "claude-haiku-5-5", effort: "low"),
+    ]
+    let now = Date()
+    var value = B.Input(taskID: "task-stage8a", requestSHA256: C.digest(Data(request.utf8)), request: request,
+        providerPreference: preference, requireReadOnly: false, hasMaterialRefs: false, capacityPlan: nil,
+        executorContractSHA256: String(repeating: "c", count: 64), now: now, showCodex: true, chatLaneEligible: false,
+        profiles: profiles)
+    value.codexModels = [.init(slug: "gpt-6-sol", supportedEfforts: ["low", "medium", "high", "xhigh"], priority: 0)]
+    value.claudeModels = []
+    value.auth = ["codex": .subscription]
+    value.accountIDs = ["codex": "acct-codex", "claude": "0a1b2c3d-1111-4a4d-8b24-00000000000a"]
+    value.claudePinsUnverified = pinsReason
+    value.ownerScope = .workspaceWrite
+    value.routingLaw = C.RoutingLaw(tableSHA256: RoutingLaw.tableSHA256, reader: "local_llm:qwen3.5:9b",
+                                    reading: .init(taskType: "chat", difficulty: "light", needsTools: "none", domain: "general", intent: nil))
+    value.localModel = .init(ready: true, at: now)
+    return value
 }

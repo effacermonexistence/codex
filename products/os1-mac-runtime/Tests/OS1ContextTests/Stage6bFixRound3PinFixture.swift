@@ -98,8 +98,11 @@ private let pinDisk: [String: (stamp: String, sha: String, version: String)] = [
     pinPrimary.path: ("s290", pinPrimary.sha256, "2.1.290"), pinSecondary.path: ("s325", pinSecondary.sha256, "2.1.325")]
 private func pinIO(signature: @escaping (String) -> ClaudePinVerifier.Run<Bool> = { _ in .done(true) },
                    version: @escaping (String) -> ClaudePinVerifier.Run<String?> = { .done(pinDisk[$0]?.version) }) -> ClaudePinVerifier.IO {
-    ClaudePinVerifier.IO(stamp: { pinDisk[$0]?.stamp }, pathAllowed: { ClaudeCLI.pinPathInside($0, directory: pinDirectory) },
-                         sha256: { pinDisk[$0]?.sha }, signature: signature, versionReport: version)
+    // Release 8a G, review gap1-1 (round 2): each measurement made here is its own os1 process (its own counted stamps).
+    var io = ClaudePinVerifier.IO(stamp: { pinDisk[$0]?.stamp }, pathAllowed: { ClaudeCLI.pinPathInside($0, directory: pinDirectory) },
+                                  sha256: { pinDisk[$0]?.sha }, signature: signature, versionReport: version)
+    io.counted = ClaudePinVerifier.CountedInterruptions()
+    return io
 }
 private let pinPinned = ClaudeCLI.Resolution(primary: pinPrimary, secondaries: [pinSecondary], diagnostics: [], pinsConfigured: true)
 private let pinFailedReason = "Claude CLI pins not verified; Claude is not run (claude pin 2.1.290: sha256 mismatch; " +
@@ -553,8 +556,9 @@ private func runFix3PerPinAbort(check: (Bool, String) throws -> Void) throws {
               primaryAborted.state.failed.isEmpty,
               "S6-L51: an aborted primary run is 'verification in progress' (S6-L23); the secondary's own result is recorded")
 
-    // Only a real abort counts as one.
-    func run(_ end: ClaudePinVerifier.RunEnd) -> ClaudePinVerifier.Run<Bool> { ClaudePinVerifier.aborted(end) ? .aborted : .done(false) }
+    // Only a real abort counts as one. Release 8a G (review J-K-cross-3, edited): the host's codesign verdict
+    // (ClaudeCLIHost.signatureCheck), not the 6ff1ab71 rule.
+    func run(_ end: ClaudePinVerifier.RunEnd) -> ClaudePinVerifier.Run<Bool> { ClaudePinVerifier.signatureVerdict(end: end, verified: false, timeout: 60) }
     let crashes: [Int32] = [SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGTRAP, SIGFPE, SIGSYS], outside: [Int32] = [SIGKILL, SIGTERM, SIGINT, SIGHUP, SIGQUIT]
     try check(crashes.allSatisfy { !ClaudePinVerifier.aborted(.signaled($0)) } && outside.allSatisfy { ClaudePinVerifier.aborted(.signaled($0)) } &&
               ClaudePinVerifier.abortSignals == Set(outside) && !ClaudePinVerifier.aborted(.signaled(SIGUSR1)),
@@ -576,14 +580,24 @@ private func runFix3PerPinAbort(check: (Bool, String) throws -> Void) throws {
                   "S6-L51: a run that died by signal \(crash) is recorded as the pin's failure with its backoff, and names the repair " +
                   "(\(String(describing: failure)))")
     }
-    // A spawn failure (the run never started, not because of the pinned file) records nothing; so does an outside signal.
+    // A spawn failure (the run never started, not because of the pinned file), SIGKILL and OS-1's own timeout are
+    // interruptions (release 8a G, review J-K-cross-3): below the bound the pin is pending, nothing failed, streak 1.
+    // A deliberate stop (SIGTERM, a cancellation) records nothing and starts no streak.
     for (label, end) in [("a spawn failure", ClaudePinVerifier.RunEnd.notStarted(pinnedFile: false)), ("SIGKILL", .signaled(SIGKILL)),
                          ("OS-1's own timeout", .stopped)] {
         let measured = ClaudePinVerifier.measure(pinsData: pins, pinsDirectory: pinDirectory, state: .init(), now: pinT0,
             io: pinIO(signature: { $0 == pinSecondary.path ? run(end) : .done(true) }))
         try check(measured.state.failed.isEmpty && measured.state.verified[pinSecondary.path] == nil && measured.partial &&
+                  measured.resolution.diagnostics == [pendingLine] && measured.state.interrupted?[pinSecondary.path]?.count == 1,
+                  "S6-L51/8a G: \(label) is an interruption: below the bound the pin is pending, nothing failed, streak 1 " +
+                  "(\(measured.state.failed.keys.sorted()), \(String(describing: measured.state.interrupted)))")
+    }
+    for (label, end) in [("SIGTERM", ClaudePinVerifier.RunEnd.signaled(SIGTERM)), ("a cancellation", .cancelled)] {
+        let measured = ClaudePinVerifier.measure(pinsData: pins, pinsDirectory: pinDirectory, state: .init(), now: pinT0,
+            io: pinIO(signature: { $0 == pinSecondary.path ? run(end) : .done(true) }))
+        try check(run(end) == .aborted && measured.state.failed.isEmpty && measured.partial && measured.state.interrupted == nil &&
                   measured.resolution.diagnostics == [pendingLine],
-                  "S6-L51: \(label) records nothing for the pin (\(measured.state.failed.keys.sorted()))")
+                  "S6-L51/8a G: \(label) is a deliberate stop: it records nothing and starts no streak")
     }
     // A pinned file that is missing or not executable is its own negative result (the `--version` run).
     // Fix round 3b (S6-L58): with its own diagnostic (the host's verdict, `versionVerdict`).
@@ -856,24 +870,34 @@ private func runFix3bCannotStart(check: (Bool, String) throws -> Void) throws {
     try check(V.unrunnableFileErrors == Set(unrunnable.map(\.0)) && unrunnable.allSatisfy { code, name in
                   verdict(.launchFailed(code)) == .failed("pinned file cannot be executed (\(name)); --version not run") },
               "S6-L58: a launch that failed with ENOENT, EACCES, EPERM, ENOEXEC or EBADARCH is the pin's own negative result")
-    // A resource failure is still an abort (nothing recorded), and so is an errno that names neither class.
-    try check([EAGAIN, ENOMEM, EMFILE, ENFILE].allSatisfy { verdict(.launchFailed($0)) == .aborted } &&
-              verdict(.launchFailed(0)) == .aborted && verdict(.launchFailed(EIO)) == .aborted &&
-              verdict(.notStarted(pinnedFile: false)) == .aborted,
+    // A resource failure is still no result (nothing failed), and so is an errno that names neither class.
+    // Release 8a G (edited): it is an interrupted run with its cause (counted toward the bound), no longer a bare abort.
+    try check([(EAGAIN, "EAGAIN"), (ENOMEM, "ENOMEM"), (EMFILE, "EMFILE"), (ENFILE, "ENFILE"), (0, "errno 0"), (EIO, "errno \(EIO)")]
+                  .allSatisfy { code, name in verdict(.launchFailed(code)) == .interrupted("--version could not be started (\(name))") } &&
+              verdict(.notStarted(pinnedFile: false)) == .interrupted("--version could not be started (no capture files or handles)"),
               "S6-L58: a launch that failed for a resource (EAGAIN, ENOMEM, EMFILE, ENFILE), an unknown errno, or a run nothing " +
-              "was told about (the capture directory or its handles) is aborted")
+              "was told about (the capture directory or its handles) is no result (8a G: interrupted, with its cause)")
     // The version-home cannot be used: negative whatever else, and before any run.
     try check(verdict(.notStarted(pinnedFile: false), home: false) == .failed(V.versionHomeUnusableReason) &&
               verdict(.exited, home: false, version: "2.1.325") == .failed(V.versionHomeUnusableReason) &&
               V.versionHomeUnusableReason.hasPrefix("version-home cannot be used"),
               "S6-L58: an unusable version-home is the pin's own negative result")
-    // Every other end keeps S6-L51: an exit or a crash signal is the answer itself; OS-1's stop or an outside signal aborts.
+    // Every other end keeps S6-L51: an exit or a crash signal is the answer itself; OS-1's stop or an outside signal is none.
+    // Release 8a G (edited): OS-1's own time bound and SIGKILL are interrupted runs (counted); a cancellation and
+    // the other outside signals are deliberate stops (aborted).
     try check(verdict(.exited, version: "2.1.325") == .done("2.1.325") && verdict(.exited) == .done(nil) &&
-              verdict(.signaled(SIGSEGV)) == .done(nil) && verdict(.stopped) == .aborted && verdict(.signaled(SIGKILL)) == .aborted,
-              "S6-L58: an exit or a crash signal is still the answer; OS-1's own stop and an outside signal are still aborts")
-    // For codesign (not the pinned file) a failed launch says nothing about the pin: aborted, whatever the errno.
-    try check(unrunnable.allSatisfy { V.aborted(.launchFailed($0.0)) } && V.aborted(.launchFailed(EAGAIN)),
-              "S6-L58: a failed launch of codesign itself stays an abort (it says nothing about the pinned file)")
+              verdict(.signaled(SIGSEGV)) == .done(nil) &&
+              verdict(.stopped) == .interrupted("--version did not finish within 20 s (stopped by OS-1)") &&
+              verdict(.signaled(SIGKILL)) == .interrupted("--version was killed (SIGKILL)") &&
+              verdict(.cancelled) == .aborted && [SIGTERM, SIGINT, SIGHUP, SIGQUIT].allSatisfy { verdict(.signaled($0)) == .aborted },
+              "S6-L58: an exit or a crash signal is still the answer; OS-1's own stop and an outside signal are still no result " +
+              "(8a G: interrupted or a deliberate stop)")
+    // For codesign (not the pinned file) a failed launch says nothing about the pinned file. Release 8a G (review
+    // J-K-cross-3, edited): it is an interruption with its cause, counted toward the bound, whatever the errno.
+    try check(unrunnable.allSatisfy { V.signatureVerdict(end: .launchFailed($0.0), verified: false, timeout: 60) ==
+                                      .interrupted("codesign could not be started (\($0.1))") } &&
+              V.signatureVerdict(end: .launchFailed(EAGAIN), verified: false, timeout: 60) == .interrupted("codesign could not be started (EAGAIN)"),
+              "S6-L58/8a G: a failed launch of codesign itself is an interruption with its cause (counted toward the bound), whatever the errno")
 
     // The measurement records such a run as that pin's own failure: its own reason, the usual backoff, a repair.
     for (label, reason, run) in [
@@ -1078,8 +1102,10 @@ private func runFix3PinHostSources(check: (Bool, String) throws -> Void) throws 
     try check(host.contains("return (result.resolution, result.validUntil, !result.partial)") &&
               count(host, "var end = ClaudePinVerifier.RunEnd.notStarted(pinnedFile: false)") == 2 &&
               !host.contains("isExecutableFile") &&
-              count(host, "return ClaudePinVerifier.aborted(end) ? .aborted : .done(") == 1 &&
-              host.contains("return ClaudePinVerifier.versionVerdict(versionHomeUsable: versionHome != nil, end: end, version: version)") &&
+              // Release 8a G (edited): both runs' ends are judged by the verifier's verdicts, with their time bounds.
+              count(host, "return ClaudePinVerifier.signatureVerdict(end: end, verified: output?.0 == 0, timeout: timeout)") == 1 &&
+              !host.contains("ClaudePinVerifier.aborted(end)") &&
+              host.contains("return ClaudePinVerifier.versionVerdict(versionHomeUsable: versionHome != nil, end: end, version: version, timeout: timeout)") &&
               host.contains("versionCheck(path, versionHome: ClaudePinVerifier.versionHome(pinsDirectory: pinsDirectory)) {") &&
               main.contains("runEnd?(.launchFailed(ClaudeCLIHost.launchErrno(error, executable: executable)))") &&
               count(main, "try launch()") == 3,
