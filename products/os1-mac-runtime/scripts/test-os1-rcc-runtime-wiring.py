@@ -2452,7 +2452,8 @@ check(BUILDER.count("input.correctionCheck") == 0 and READER.count("input.correc
       "            if olderConstraint(older, olderReading) == true {" in READER and
       READER.count("readSegments(older, input: input, known: known, outputLanguage: outputLanguage)") == 1 and "correctionCheck" not in reading_body and
       "readSegments(" not in reading_body and
-      "return readSegments(segments[...], input: input, known: known, outputLanguage: outputLanguage) ?? (.none, legacy)" in READER and
+      "if let reading = readSegments(segments[...], input: input, known: known, outputLanguage: outputLanguage) { return reading }" in READER and
+      READER.count("readSegments(segments[...]") == 1 and
       "codex: exampleNamesCodex(older, olderReading, input: input))" in READER and READER.count("exampleNamesCodex(") == 2 and
       'guard task == "auto" else { return task == "codex" }' in section(READER, "static func exampleNamesCodex(", "static func readSegments("),
       "6c (S6-L79): the builder reads the reader's answer for the newest segment only, under that segment's text; the "

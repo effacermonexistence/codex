@@ -968,16 +968,16 @@ private func runFix6cSentence(check: (Bool, String) throws -> Void) throws {
             }
         }
     }
-    // Known limit (a 6b reading, the same at 02348dfc; recorded for the lead, not this round's): on a thread whose only
-    // constraint is the original's effort, the effort example does not bind its effort. No segment speaks about the
-    // model, so the whole text's legacy reading stands, and two different effort words read as no effort at all.
+    // Release 6d (lead decision S6D-L13; was the known limit recorded by fix round 6c-2b): on a thread whose only
+    // constraint is the original's effort, the effort example binds its effort: the newest segment that names one
+    // effort decides it, with or without the reader.
     for example in ["그게 아니라 리즈닝 high로 해줘", "Actually, reasoning: high"] {
         let effortOnly = ["리즈닝 max로 이 함수 리뷰해줘", fix6cNeutralKO, example]
         let refused = try fix6cThread(Array(effortOnly.dropLast()), .latest(.yes))
         let base = try fix6cThread(effortOnly, .none), read = try fix6cThread(effortOnly, .every(.yes))
-        try check(refused.outcome == .refused(fix6cRefusal(Array(effortOnly.dropLast()))) && base.outcome == .noConstraint && base.effort == nil &&
+        try check(refused.outcome == .refused(fix6cRefusal(Array(effortOnly.dropLast()))) && base.outcome == .noConstraint && base.effort == "high" &&
                   read.outcome == base.outcome && read.effort == base.effort,
-                  "known limit (6b): after an effort-only original the effort example reads no effort, with or without the reader (\(base.outcome), \(base.effort ?? "-")): \(example)")
+                  "S6D-L13: after an effort-only original the effort example binds high, with or without the reader (\(base.outcome), \(base.effort ?? "-")): \(example)")
     }
     // S6-L90 on chains (the Auto tile): the model the older segments' 6b reading binds decides, not the original's.
     for (thread, word) in [([fix6cSolTask, "그게 아니라 소네트로 해줘", fix6cNeutralKO], "opus"), ([fix6cOpusTask, "그게 아니라 sol로 해줘", fix6cNeutralEN], "sol"),

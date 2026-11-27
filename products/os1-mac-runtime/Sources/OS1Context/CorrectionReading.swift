@@ -45,7 +45,14 @@ public enum CorrectionReading {
                         RoutingIntent())
             }
         }
-        return readSegments(segments[...], input: input, known: known, outputLanguage: outputLanguage) ?? (.none, legacy)
+        if let reading = readSegments(segments[...], input: input, known: known, outputLanguage: outputLanguage) { return reading }
+        // Lead decision S6D-L13 (release 6d): no segment speaks about the model, so the whole text's legacy reading
+        // stands, except the effort: the newest segment that names exactly one effort decides it (an older
+        // segment's effort is superseded, never merged with it; two different effort words across segments no
+        // longer read as none).
+        var intent = legacy
+        if let effort = segments.lazy.compactMap({ RoutingIntent.parse($0).effort }).first { intent.effort = effort }
+        return (.none, intent)
     }
 
     /// Lead decision S6-L78 (release 6c): whether the older segments (`older`, read by `readSegments`: `reading`)
