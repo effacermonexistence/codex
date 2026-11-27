@@ -15952,7 +15952,7 @@ func claudePinsHostSelfTest() throws {
     let pendingSetup = BackendAccountCommands.setupProbe(provider: "claude", home: home, isDefault: true, accountID: lua,
                                                          claudeResolution: { setupSequence.resolve() })
     try check(pendingSetup.state == .unverified && pendingSetup.detail == pendingDetail && pendingSetup.executablePath == nil &&
-              setupSequence.resolutions == 1,
+              pendingSetup.pinsPending == true && setupSequence.resolutions == 1,
               "S6-L49: the setup probe reads the pins once: pending, never 'missing' (Installation needed) " +
               "(\(pendingSetup.state) \(pendingSetup.detail ?? "nil"), \(setupSequence.resolutions) reads)")
     let legacySequence = try abortsOnce()
@@ -16018,9 +16018,18 @@ func claudePinsHostSelfTest() throws {
     let probedSetup = BackendAccountCommands.setupProbe(provider: "claude", home: home, isDefault: true, accountID: lua,
                                                         claudeResolution: { resolution })
     try check(probedSetup.state == .unverified && probedSetup.detail == problem && probedSetup.executablePath == nil &&
-              probedSetup.accountID == lua && probedSetup.provider == "claude",
+              probedSetup.accountID == lua && probedSetup.provider == "claude" &&
+              probedSetup.installLine == .pinsUnverified && probedSetup.pinsPending == false,
               "S6-L54: the setup probe answers 'unverified' with the pin detail while the pins fail, never 'missing': " +
-              "\(probedSetup.state) \(probedSetup.detail ?? "nil")")
+              "\(probedSetup.state) \(probedSetup.detail ?? "nil") \(probedSetup.installLine)")
+    // Release 8a F (PR2-11): a verification that has no result yet is the pins line 'still running', never the
+    // failed-pins line and never an unchecked "Installed".
+    let verifyingSetup = BackendAccountCommands.setupProbe(provider: "claude", home: home, isDefault: true, accountID: lua,
+                                                           claudeResolution: { ClaudeCLI.verificationInProgress })
+    try check(verifyingSetup.state == .unverified && verifyingSetup.executablePath == nil && verifyingSetup.detail == pendingDetail &&
+              verifyingSetup.installLine == .pinsVerifying && verifyingSetup.pinsPending == true,
+              "8a F: the setup probe marks a pending verification for the panel's install line: " +
+              "\(verifyingSetup.state) \(verifyingSetup.installLine) \(verifyingSetup.detail ?? "nil")")
 
     // S6-L48: a pin-guard refusal of the Claude dispatch branch always writes its one reason line.
     var written: [String] = []
@@ -16235,7 +16244,7 @@ func claudePinsHostSelfTest() throws {
     let elapsed = Date().timeIntervalSince(started)
     try check(!ready && elapsed < 4.5, "S6-L39: the local probe against a silent server ends within about 4 s (\(elapsed) s)")
     // S6-L54: the release build compares this count (scripts/build-release.sh), so no check can go missing unseen.
-    let expectedChecks = 36
+    let expectedChecks = 37
     guard checks == expectedChecks else {
         throw OS1Error.message("Claude pins host self-test: \(checks) checks ran, \(expectedChecks) expected")
     }

@@ -1005,7 +1005,9 @@ private func runFix3PinHostSources(check: (Bool, String) throws -> Void) throws 
     let setupProbe = body(accounts, from: "static func setupProbe(provider: String, home: URL, isDefault: Bool,", to: "static func probe(provider: String")
     try check(count(setupProbe, "claudeResolution()") == 1 && setupProbe.contains("resolution.map({ ClaudeCLIHost.executable(for: $0) })") &&
               setupProbe.contains("if let resolution, let problem = ClaudeCLI.unavailableDetail(resolution) {") &&
-              setupProbe.contains("return BackendSetup.pinsUnverified(accountID: accountID, checkedAt: checkedAt, detail: problem)") &&
+              // Release 8a F (PR2-11): the same resolution also says whether the verification is still running.
+              setupProbe.contains("return BackendSetup.pinsUnverified(accountID: accountID, checkedAt: checkedAt, detail: problem,\n" +
+                                  "                                                   pending: resolution.verificationPending)") &&
               !setupProbe.contains("primaryExecutable") && !setupProbe.contains("pinsProblem"),
               "S6-L49/S6-L54: the setup probe reads the pins once; its pinsUnverified branch answers from that resolution")
     let legacy = body(main, from: "func claudeUnavailableDescription(workspace: String,", to: "private func claudeActiveUnavailableDescription(")

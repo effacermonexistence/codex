@@ -20,15 +20,58 @@ public struct BackendSetupProvider: Codable, Equatable, Sendable, Identifiable {
     public let authMethod: String?
     public let detail: String?
     public let installURL: String
+    /// Release 8a F (PR2-11): set only on the Claude row while a pins file
+    /// exists and the primary does not verify: true while the verification
+    /// has no result yet (S6-L52: never shown as a failed pin), false when
+    /// the pins failed. Nil on every other row and then absent from its JSON
+    /// (the synthesized coding skips a nil), so earlier builds read and write
+    /// those rows byte for byte as before and ignore the key on this one.
+    public let pinsPending: Bool?
 
     public init(provider: String, executablePath: String?, state: BackendSetupState,
                 checkedAt: Date, accountID: String, signedInAs: String? = nil,
-                authMethod: String? = nil, detail: String? = nil) {
+                authMethod: String? = nil, detail: String? = nil, pinsPending: Bool? = nil) {
         self.provider = provider; self.executablePath = executablePath; self.state = state
         self.checkedAt = checkedAt; self.accountID = accountID; self.signedInAs = signedInAs
         self.authMethod = authMethod; self.detail = detail
         self.installURL = provider == "claude" ? "https://code.claude.com/docs/en/setup"
             : "https://developers.openai.com/codex/cli"
+        self.pinsPending = pinsPending
+    }
+}
+
+/// Release 8a F (PR2-11): the first line of a provider's row in the accounts
+/// panel. While the Claude pins do not verify the row has no executable (an
+/// unverified copy is never advertised or run), and an unchecked "Installed"
+/// read as "not installed": the line then names the pins instead, and a
+/// verification that has no result yet reads as still running, not as failed.
+public enum BackendSetupInstallLine: Equatable, Sendable {
+    case installed, notInstalled, pinsVerifying, pinsUnverified
+
+    /// The panel's words for the line, Korean and English (review F-G-H-1: each case carries its own, so a check
+    /// ties each pins case to its label; a pending verification reads as still running, never as failed: S6-L52).
+    public var label: (korean: String, english: String) {
+        switch self {
+        case .installed, .notInstalled: return ("설치", "Installed")
+        case .pinsVerifying: return ("Claude CLI 고정본(pin) 검증 진행 중", "Claude CLI pin verification still running")
+        case .pinsUnverified: return ("Claude CLI 고정본(pin) 검증되지 않음", "Claude CLI pins not verified")
+        }
+    }
+    /// The panel's icon for the line (SF Symbol name).
+    public var systemImage: String {
+        switch self {
+        case .installed: return "checkmark.circle.fill"
+        case .notInstalled: return "circle"
+        case .pinsVerifying: return "clock"
+        case .pinsUnverified: return "exclamationmark.triangle"
+        }
+    }
+}
+
+public extension BackendSetupProvider {
+    var installLine: BackendSetupInstallLine {
+        if let pending = pinsPending { return pending ? .pinsVerifying : .pinsUnverified }
+        return executablePath != nil ? .installed : .notInstalled
     }
 }
 
@@ -38,9 +81,11 @@ public extension BackendSetup {
     /// `unverified` state (never `missing`, so never "Installation needed"),
     /// with the pin failure and its repair as the detail the accounts panel
     /// shows. The pins are global: no Claude account runs until they verify.
-    static func pinsUnverified(accountID: String, checkedAt: Date, detail: String) -> BackendSetupProvider {
+    /// Release 8a F (PR2-11): `pending` (the verification has no result
+    /// yet) is carried as `pinsPending`, for the row's install line.
+    static func pinsUnverified(accountID: String, checkedAt: Date, detail: String, pending: Bool = false) -> BackendSetupProvider {
         BackendSetupProvider(provider: "claude", executablePath: nil, state: .unverified, checkedAt: checkedAt,
-                             accountID: accountID, detail: detail)
+                             accountID: accountID, detail: detail, pinsPending: pending)
     }
 }
 

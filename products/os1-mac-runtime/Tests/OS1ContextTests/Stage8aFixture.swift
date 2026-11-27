@@ -24,6 +24,7 @@ func runStage8aFixtures() throws {
     // Each name begins with its item letter and a space.
     let groups: [(String, ((Bool, String) throws -> Void) throws -> Void)] = [
         ("H status.json size", runStage8aStatusSize),
+        ("F PR2-11 install line", runStage8aInstallLine),
     ]
     var ran: [String] = []
     for (name, body) in groups where only == nil || name.hasPrefix(only! + " ") {

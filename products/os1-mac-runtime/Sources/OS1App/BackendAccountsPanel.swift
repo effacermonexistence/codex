@@ -268,7 +268,12 @@ struct BackendAccountsPanel: View {
         let state = connection?.state ?? .unverified
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
-                Label(os1Tr("설치", "Installed"), systemImage: connection?.executablePath != nil ? "checkmark.circle.fill" : "circle")
+                // Release 8a F (PR2-11): while the Claude pins do not verify the line names the pins (failed,
+                // or still being verified) instead of an unchecked "Installed". The words and the icon are the
+                // install line's own (BackendSetupInstallLine.label and .systemImage, checked case by case).
+                let line = connection?.installLine ?? .notInstalled
+                Label(os1Tr(line.label.korean, line.label.english), systemImage: line.systemImage)
+                    .accessibilityIdentifier("os1.setup.\(provider).install")
                 Label(state == .signedIn ? os1Tr("로그인 연결됨", "Sign-in connected") :
                         state == .signedOut ? os1Tr("로그인 필요", "Sign-in needed") :
                         state == .missing ? os1Tr("설치 필요", "Installation needed") : os1Tr("상태 미확인", "Status unconfirmed"),
@@ -418,6 +423,8 @@ func backendSetupSurfaceSelfTest() async throws {
         var calls: [[String]] = []
         var fail = false
         var state: BackendSetupState = .signedIn
+        /// Release 8a F: nil = no pins (the Claude row is the missing CLI); else the pins row, pending or failed.
+        var claudePins: Bool?
         let book = BackendAccounts.normalized(BackendAccountBook())
         func run(_ args: [String], _ timeout: TimeInterval) async throws -> String {
             calls.append(args)
@@ -427,8 +434,9 @@ func backendSetupSurfaceSelfTest() async throws {
             let snapshot = BackendSetupSnapshot(book: book, providers: [
                 BackendSetupProvider(provider: "codex", executablePath: "/fixture/codex", state: state,
                                      checkedAt: now, accountID: "codex.default"),
-                BackendSetupProvider(provider: "claude", executablePath: nil, state: .missing,
-                                     checkedAt: now, accountID: "claude.default")
+                claudePins.map { BackendSetup.pinsUnverified(accountID: "claude.default", checkedAt: now, detail: "fixture pin detail", pending: $0) }
+                    ?? BackendSetupProvider(provider: "claude", executablePath: nil, state: .missing,
+                                            checkedAt: now, accountID: "claude.default")
             ], checkedAt: now)
             let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
             return String(decoding: try encoder.encode(snapshot), as: UTF8.self)
@@ -452,6 +460,23 @@ func backendSetupSurfaceSelfTest() async throws {
     await model.signIn(provider: "codex", accountID: "codex.default")
     try check(fixture.calls.allSatisfy { $0 == ["accounts", "discover", "--json"] },
               "unknown status may refresh but never trigger OAuth")
+    // Release 8a F (PR2-11): the row's first line. Without pins it is "Installed", checked or not; while the
+    // Claude pins do not verify it names the pins (failed, or still being verified), decoded from the CLI's JSON.
+    try check(model.connection("codex")?.installLine == .installed && model.connection("claude")?.installLine == .notInstalled &&
+              model.connection("claude")?.pinsPending == nil,
+              "rows without pins keep the Installed line")
+    for pending in [false, true] {
+        fixture.claudePins = pending
+        await model.refresh()
+        let row = model.connection("claude")
+        try check(row?.state == .unverified && row?.executablePath == nil && row?.detail == "fixture pin detail" &&
+                  row?.pinsPending == pending && row?.installLine == (pending ? .pinsVerifying : .pinsUnverified),
+                  "unverified pins show the pins line (pending \(pending)), never an unchecked Installed")
+        let pinsPanel = NSHostingView(rootView: BackendAccountsPanel(model: model, readOnly: true, onContinue: {}))
+        pinsPanel.frame = NSRect(x: 0, y: 0, width: 580, height: 620)
+        pinsPanel.layoutSubtreeIfNeeded()
+    }
+    fixture.claudePins = nil
     fixture.fail = true
     await model.refresh()
     try check(model.setup == nil && model.notice != nil && model.book == fixture.book,
@@ -462,5 +487,5 @@ func backendSetupSurfaceSelfTest() async throws {
     rendered.layoutSubtreeIfNeeded()
     try check(fixture.calls.allSatisfy { $0 == ["accounts", "discover", "--json"] },
               "preview must not start an install or sign-in")
-    print("Backend setup UI: single-flight / native-login reuse / unknown-state / preview fixtures PASS; model calls 0")
+    print("Backend setup UI: single-flight / native-login reuse / unknown-state / pins install line / preview fixtures PASS; model calls 0")
 }

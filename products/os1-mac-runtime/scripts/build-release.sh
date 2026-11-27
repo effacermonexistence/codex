@@ -593,7 +593,7 @@ task_quality_line="$(grep '^RCC hard local-effects admission: ' <<< "$task_quali
 # silent-server check fails the self-test when the loopback listener cannot be opened, and the number of checks
 # that ran is compared here (update it together with claudePinsHostSelfTest's expectedChecks).
 pins_host_line="$("$stage_dir/usr/local/bin/os1" self-test-claude-pins | grep '^Claude pins host ' || true)"
-[[ "$pins_host_line" == *": 36 checks OK" ]] || {
+[[ "$pins_host_line" == *": 37 checks OK" ]] || {
   echo "Claude pins host self-test ran an unexpected number of checks: ${pins_host_line:-no count line}" >&2; exit 1;
 }
 "$stage_dir/Applications/OS-1 CLODEX.app/Contents/MacOS/OS1App" --self-test

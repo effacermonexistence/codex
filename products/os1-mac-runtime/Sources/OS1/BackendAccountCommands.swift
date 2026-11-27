@@ -131,8 +131,11 @@ enum BackendAccountCommands {
             // panel shows.
             // Lead decision S6-L49 (fix round 3): by the one resolution read
             // above, so an aborted first resolution never ends as "missing".
+            // Release 8a F (PR2-11): the same one resolution says whether the
+            // verification is still running (the panel's install line).
             if let resolution, let problem = ClaudeCLI.unavailableDetail(resolution) {
-                return BackendSetup.pinsUnverified(accountID: accountID, checkedAt: checkedAt, detail: problem)
+                return BackendSetup.pinsUnverified(accountID: accountID, checkedAt: checkedAt, detail: problem,
+                                                   pending: resolution.verificationPending)
             }
             return BackendSetupProvider(provider: provider, executablePath: nil, state: .missing,
                 checkedAt: checkedAt, accountID: accountID, detail: "The native executable was not found.")
@@ -196,9 +199,11 @@ enum BackendAccountCommands {
             guard let checked = checks.first(where: { $0.provider == provider }) else { return nil }
             let active = BackendAccounts.active(provider: provider, in: book)
             if active.id == checked.accountID { return checked }
+            // Release 8a F (PR2-11): the pins are global, so the install line stays the pins' own.
             return BackendSetupProvider(provider: provider, executablePath: checked.executablePath,
                 state: .unverified, checkedAt: Date(), accountID: active.id,
-                detail: "The selected account changed during the check. Refresh to verify it.")
+                detail: "The selected account changed during the check. Refresh to verify it.",
+                pinsPending: checked.pinsPending)
         }
         let snapshot = BackendSetupSnapshot(book: book, providers: providers, checkedAt: Date())
         let encoder = JSONEncoder()
