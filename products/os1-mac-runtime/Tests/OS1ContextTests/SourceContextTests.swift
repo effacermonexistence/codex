@@ -71,6 +71,7 @@ final class SourceContextTests {
         if CommandLine.arguments.contains("--stage6b-fix3e-only") { try runStage6bFixRound3eFixtures(); return }
         if CommandLine.arguments.contains("--stage6c-correction-check-only") { try runStage6cCorrectionCheckFixtures(); return }
         if CommandLine.arguments.contains("--stage6d-only") { try runStage6dCorrectionFixtures(); return }
+        if CommandLine.arguments.contains("--stage7a-service-tier-intent-only") { try runStage7aServiceTierIntentFixtures(); return }
         if CommandLine.arguments.contains("--r9-reference-succession-only") { try runR9ReferenceSuccessionFixtures(); return }
         if CommandLine.arguments.contains("--stage8a-only") { try runStage8aFixtures(); return }
         if CommandLine.arguments.contains("--stage8b-only") { try runStage8bFixtures(); return }
@@ -142,6 +143,7 @@ final class SourceContextTests {
         try runStage6bFixRound3eFixtures()
         try runStage6cCorrectionCheckFixtures()
         try runStage6dCorrectionFixtures()
+        try runStage7aServiceTierIntentFixtures()
         try runR9ReferenceSuccessionFixtures()
         try runStage8aFixtures()
         try runStage8bFixtures()

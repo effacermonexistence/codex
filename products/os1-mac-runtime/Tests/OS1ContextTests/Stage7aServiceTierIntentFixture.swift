@@ -1,0 +1,398 @@
+import CryptoKit
+import Foundation
+import OS1Context
+
+/// Release 7a phase 1 (design DESIGN-7A §3 and §8.1 T-N1..T-N5; lead decisions S7-L2, S7-L5, S7-L11, S7-L12,
+/// S7-L15): the zero-model speed reader `ServiceTierIntent`, with only the reader and the existing parsers.
+/// - T-N1 the must-select table of §3.3 (tier and the exact `intentText`);
+/// - T-N2 the never-select table of §3.4 (no tier, `intentText` is the request) and stage 6a's 95,850-phrase
+///   I-4 grid (regenerated here from `stage6-20261122/impl-6a/i4/grid2.py`; its sha is pinned) through the reader:
+///   identity for every phrase with no lexeme, the phrases with a lexeme listed with their class;
+/// - T-N3 property 1 of §3.1 over a generated grid (models x efforts x tier phrases x particles, both languages):
+///   the model and effort reading of `intentText` equals the reading of the sentence written without the tier;
+/// - T-N4 refusals T1-T5, negation, the four values of S7-L2, the corrections table of §3.6 and the carry rule;
+/// - T-N5 "울트라" inside "울트라패스트" is no longer read as effort Ultra (and is, by the legacy reader, today).
+/// Not wired into the builder or the host in phase 1. No provider, model or network call.
+func runStage7aServiceTierIntentFixtures() throws {
+    var checks = 0, failed = 0, group = ""
+    let collect = ProcessInfo.processInfo.environment["OS1_FIXTURE_COLLECT_FAILURES"] == "1"
+    func check(_ pass: Bool, _ label: String) throws {
+        guard pass else {
+            guard collect else { throw NSError(domain: "Stage7aServiceTierIntentFixture", code: 1, userInfo: [NSLocalizedDescriptionKey: label]) }
+            failed += 1; FileHandle.standardError.write(Data("FAILED CHECK [\(group)] \(label)\n".utf8)); return
+        }
+        checks += 1
+    }
+    let groups: [(String, ((Bool, String) throws -> Void) throws -> Void)] = [
+        ("T-N1 must select", runFix7aMustSelect),
+        ("T-N2 never select and the I-4 grid", runFix7aNeverSelect),
+        ("T-N3 property 1 grid", runFix7aPropertyGrid),
+        ("T-N4 refusals, negation, four values, corrections, carry", runFix7aRefusalsAndCorrections),
+        ("T-N5 ultra inside ultrafast", runFix7aUltra),
+        ("S7-L16 S1 follows the model reader", runFix7aS1Coupling),
+    ]
+    for (name, body) in groups {
+        group = name
+        let before = checks + failed
+        do { try body(check) } catch let error where collect {
+            failed += 1; FileHandle.standardError.write(Data("FAILED GROUP [\(name)] stopped: \(error)\n".utf8))
+        }
+        if collect { FileHandle.standardError.write(Data("GROUP [\(name)] \(checks + failed - before) checks\n".utf8)) }
+    }
+    if failed > 0 { throw NSError(domain: "Stage7aServiceTierIntentFixture", code: 1, userInfo: [NSLocalizedDescriptionKey: "\(failed) checks failed"]) }
+    print("Release 7a phase 1 (ServiceTierIntent, the zero-model speed reader): \(checks) checks OK; model calls 0")
+}
+
+private typealias STI = ServiceTierIntent
+/// The Codex and Claude ids of `Config/production.json` at 6ff1ab71 (stage 6a's `known-ids.json` plus the 6b
+/// Claude legacy ids); a fixture never reads the installed config.
+private let fix7aKnownIDs: Set<String> = [
+    "claude-fable-5-1", "claude-fable-5-2", "claude-haiku-4-5-20251001", "claude-haiku-5-5", "claude-opus-5-5",
+    "claude-sonnet-5-5", "gpt-5.3-codex-spark", "gpt-5.4", "gpt-5.4-mini", "gpt-5.5", "gpt-5.6-luna", "gpt-5.6-sol",
+    "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra",
+    "gpt-6.2-sol", "gpt-daybreak-blue-latest", "claude-fable-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7",
+    "claude-opus-4-6", "claude-sonnet-5", "claude-sonnet-4-6",
+]
+private func fix7aRead(_ text: String) -> STI.Reading { STI.read(text, knownModelIDs: fix7aKnownIDs) }
+private func fix7aShown(_ reading: STI.Reading) -> String {
+    "tier=\(reading.tier ?? "nil") refusal=\(reading.refusal?.rawValue ?? "nil") text=\(reading.intentText.debugDescription)"
+}
+/// The model and effort reading of the existing readers (v2 and legacy), for property 1.
+private func fix7aModelReading(_ text: String) -> String {
+    let v2 = RoutingIntent.parseV2(text, knownModelIDs: fix7aKnownIDs)
+    let v1 = RoutingIntent.parse(text)
+    return "v2 \(v2.exactModel ?? "-")/\(v2.modelFamily ?? "-")/\(v2.effort ?? "-")/\(v2.state) v1 \(v1.exactModel ?? "-")/\(v1.modelFamily ?? "-")/\(v1.effort ?? "-")"
+}
+
+private func runFix7aMustSelect(_ check: (Bool, String) throws -> Void) throws {
+    let cases: [(String, String, String)] = [
+        ("gpt-6-astra fast로 돌려. 리즈닝 low.", "priority", "gpt-6-astra로 돌려. 리즈닝 low."),
+        ("아스트라 패스트로 이 함수 설명해줘", "priority", "아스트라로 이 함수 설명해줘"),
+        ("astra high fast", "priority", "astra high"),
+        ("astra fast high", "priority", "astra high"),
+        ("패스트 모드로 해줘", "priority", "해줘"),
+        ("fast mode로 돌려", "priority", "돌려"),
+        ("use fast mode", "priority", ""),
+        ("in fast mode, summarize this", "priority", "summarize this"),
+        ("패스트 모드로 이 함수 설명해줘", "priority", "이 함수 설명해줘"),
+        ("이거 패스트 모드로 해줘", "priority", "이거 해줘"),
+        ("speed: fast", "priority", ""),
+        ("service_tier=priority", "priority", ""),
+        ("아스트라 페스트로", "priority", "아스트라로"),
+        ("페스트 모드로 해줘", "priority", "해줘"),
+        ("울트라패스트로 해줘", "ultrafast", "해줘"),
+        ("use ultrafast", "ultrafast", ""),
+        ("아스트라 울트라패스트로", "ultrafast", "아스트라로"),
+        ("6.2 sol ultrafast로 돌려", "ultrafast", "6.2 sol로 돌려"),
+        ("울트라 패스트 모드로 돌려", "ultrafast", "돌려"),
+        ("ultra-fast mode로", "ultrafast", ""),
+        ("울트라패스트로, 리즈닝 울트라", "ultrafast", "리즈닝 울트라"),
+        // The removal rule of §3.1.
+        ("패스트 모드로 아스트라로 돌려", "priority", "아스트라로 돌려"),
+        ("use astra in fast mode", "priority", "use astra"),
+        ("gpt-6.2-sol ultrafast로 이 버그 고쳐줘", "ultrafast", "gpt-6.2-sol로 이 버그 고쳐줘"),
+        ("Fast Mode로 해줘", "priority", "해줘"),
+    ]
+    for (request, tier, text) in cases {
+        let reading = fix7aRead(request)
+        try check(reading.tier == tier && reading.refusal == nil && reading.intentText == text,
+                  "must select \(request.debugDescription): \(fix7aShown(reading)), expected \(tier) \(text.debugDescription)")
+    }
+    // §3.1 property 1 on the table: the model reading of intentText is the reading of the sentence without the tier.
+    for (request, _, text) in cases {
+        try check(fix7aModelReading(fix7aRead(request).intentText) == fix7aModelReading(text), "property 1 \(request.debugDescription)")
+    }
+}
+
+private func runFix7aNeverSelect(_ check: (Bool, String) throws -> Void) throws {
+    let never = [
+        "빨리 해줘", "빠르게 설명해줘", "빠른 답 줘", "얼른 해줘", "신속하게 처리해줘", "최대한 빨리", "금방 끝내줘",
+        "quickly summarize this", "a quick check", "make it faster", "the fastest way", "asap please", "rapid review",
+        "as fast as possible", "make it fast", "do this fast", "패스트하게 해줘", "패스트로 해줘", "fast model",
+        "빠른 모델", "fast answer", "fast path", "빠른 모드로", "고속 모드로", "스피드 모드", "패스트푸드 추천해줘",
+        "패스트트랙 일정", "패스트볼 연습", "FastAPI 서버 고쳐줘", "fastlane 설정", "fast-forward merge", "breakfast menu",
+        "fast.ai course", "`fast mode`라는 문구를 찾아줘", "```\nuse fast mode\n```", "\"패스트 모드로\"라는 말이 들어간 문서",
+        "패스트 모드가 뭐야?", "is ultrafast available on my plan?", "울트라패스트 요금 알려줘",
+        "explain how codex behaves in fast mode", "Codex의 fast mode 문서 요약해줘", "write a note about ultrafast mode",
+        "pytest를 fast mode로 돌려줘", "run the tests in fast mode", "패스트 모드로 동작하는 서버를 고쳐줘",
+        "summarize this in fast mode", "/fast", "/ultrafast", "브렉퍼스트 메뉴", "fast mode 설정을 비교해줘",
+        // Pinned by this fixture (design §3.3 S1 "selects only where the model binds"; the §3.3 table lists it as
+        // selecting): "6.2 sol" alone is read as a setting by neither v2 nor the legacy reader, so the tier is not.
+        "6.2 sol ultrafast",
+    ]
+    for request in never {
+        let reading = fix7aRead(request)
+        try check(reading.tier == nil && reading.refusal == nil && reading.intentText == request,
+                  "never select \(request.debugDescription): \(fix7aShown(reading))")
+    }
+    // Identity is byte for byte, not up to normalisation: a decomposed (NFD) text with no lexeme is returned as is.
+    let nfd = "아스트라로 이 함수 설명해줘".decomposedStringWithCanonicalMapping
+    try check(fix7aRead(nfd).intentText.utf8.elementsEqual(nfd.utf8), "NFD identity")
+    try check(STI.lexemes("FastAPI fastlane breakfast /fast 패스트푸드").isEmpty, "longer words are no lexemes")
+    try check(STI.lexemes("ultra-fast, fast mode, 패스트, 울트라 패스트") == [.ultrafast, .fastMode, .fastWord, .ultrafastSpaced],
+              "lexeme classes in order: \(STI.lexemes("ultra-fast, fast mode, 패스트, 울트라 패스트"))")
+
+    // Stage 6a's I-4 grid (95,850 phrases), regenerated exactly; its sha over the UTF-8-sorted list is grid2.json's.
+    let grid = fix7aI4Grid().phrases
+    let sorted = grid.sorted { Array($0.utf8).lexicographicallyPrecedes(Array($1.utf8)) }
+    let digest = SHA256.hash(data: Data(sorted.joined(separator: "\n").utf8)).map { String(format: "%02x", $0) }.joined()
+    try check(grid.count == 95_850, "I-4 grid has \(grid.count) phrases, expected 95,850")
+    try check(digest == "14080f55dd933f157b2fbb86102041a397bee7d48ed56c60b8eda910ed07b750", "I-4 grid sha \(digest)")
+    var withLexeme: [String: Int] = [:], identity = 0
+    for phrase in sorted {
+        let classes = STI.lexemes(phrase)
+        if classes.isEmpty {
+            let reading = fix7aRead(phrase)
+            try check(reading.tier == nil && reading.refusal == nil && reading.intentText.utf8.elementsEqual(phrase.utf8), "grid identity \(phrase.debugDescription)")
+            identity += 1
+        } else {
+            for lexeme in classes { withLexeme[lexeme.rawValue, default: 0] += 1 }
+        }
+    }
+    try check(identity + withLexeme.values.reduce(0, +) >= grid.count, "grid accounted")
+    print("  I-4 grid through the reader: \(identity) phrases with no lexeme, all identity; with a lexeme: \(withLexeme.isEmpty ? "none" : withLexeme.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))")
+}
+
+/// `stage6-20261122/impl-6a/i4/grid2.py`, line for line.
+private func fix7aI4Grid() -> (phrases: Set<String>, names: Set<String>) {
+    let ids = ["claude-fable-5-1", "claude-fable-5-2", "claude-haiku-4-5-20251001", "claude-haiku-5-5", "claude-opus-5-5",
+               "claude-sonnet-5-5", "gpt-5.3-codex-spark", "gpt-5.4", "gpt-5.4-mini", "gpt-5.5", "gpt-5.6-luna", "gpt-5.6-sol",
+               "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra",
+               "gpt-6.2-sol", "gpt-daybreak-blue-latest"]
+    let famEN = ["fable", "opus", "sonnet", "haiku", "sol", "luna", "terra", "astra", "daybreak"]
+    let famKO = ["페이블", "오퍼스", "오푸스", "소네트", "소넷", "하이쿠", "솔", "루나", "테라", "아스트라", "데이브레이크"]
+    let versions = ["5", "5.1", "5.2", "5.5", "5.6", "6", "6.1", "6.2", "4.5", "4.6", "4.7", "4.8", "7"]
+    let prefixes = ["", "gpt ", "gpt-", "claude ", "claude-", "클로드 ", "model ", "모델 "]
+    let efforts = ["", " low", " medium", " high", " xhigh", " max", " ultra", " 최대", " 최소", " 맥스", " reasoning:max", " 리즈닝 최대"]
+    let punct = ["", ".", "!", "?", ","]
+    var names = Set(ids)
+    for fam in famEN + famKO {
+        names.insert(fam)
+        for v in versions { names.formUnion(["\(fam) \(v)", "\(v) \(fam)", "\(fam)-\(v)", "\(fam)\(v)"]) }
+    }
+    for p in prefixes {
+        for fam in famEN + famKO {
+            names.insert(p + fam)
+            for v in ["5", "5.6", "6", "6.1", "6.2", "5.5", "4.6", "5.1", "5.2"] { names.formUnion(["\(p)\(v) \(fam)", "\(p)\(fam) \(v)"]) }
+        }
+    }
+    let legacy = ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-sol", "GPT-5.6 Sol", "GPT-5.6 Terra", "GPT-5.6 Luna", "GPT-6 Sol",
+                  "5.6 sol", "5.6 솔", "5.6 terra", "5.6 테라", "5.6 luna", "5.6 루나", "6 sol", "6 솔", "gpt 5.6 sol", "gpt 5.6 솔",
+                  "gpt 6 sol", "gpt 6 솔", "sol 5.6", "솔 5.6", "terra 5.6", "테라 5.6", "luna 5.6", "루나 5.6", "sol 6", "솔 6",
+                  "gpt-daybreak-blue-latest", "daybreak", "데이브레이크", "daybreak blue", "claude-fable-5", "claude-opus-5", "claude-opus-4-8",
+                  "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-5", "claude-sonnet-4-6", "fable 5", "페이블 5", "opus 5", "오퍼스 5",
+                  "opus 4.8", "오퍼스 4.8", "opus 4.7", "opus 4.6", "오퍼스 4.6", "sonnet 5", "소네트 5", "sonnet 4.6", "소네트 4.6", "haiku 4.5",
+                  "하이쿠 4.5", "claude opus 4.6", "claude sonnet 5", "클로드 소네트 5", "클로드 오퍼스 4.6"]
+    names.formUnion(legacy)
+    let shapes = ["{x}", "use {x}", "use {x} for this", "run this on {x}", "run it with {x}", "switch to {x}", "{x}로 돌려", "{x}로 돌려줘",
+                  "{x} 써줘", "{x}으로 실행해", "{x}로 설명해줘", "{x}한테 시켜", "please use {x} to answer", "what is {x}?", "{x} 장점이 뭐야?",
+                  "explain {x} pricing", "{x} 말고 다른 걸로 해줘", "use {x} please"]
+    func fill(_ shape: String, _ x: String) -> String { shape.replacingOccurrences(of: "{x}", with: x) }
+    var phrases = Set<String>()
+    for x in names { for s in shapes { phrases.insert(fill(s, x)) } }
+    var base = Set(ids).union(famEN + famKO)
+    for f in famEN + famKO { for v in versions { base.formUnion(["\(f) \(v)", "\(v) \(f)"]) } }
+    for x in base.union(legacy) {
+        for e in efforts { phrases.formUnion(["use \(x)\(e)", "\(x)\(e)로 돌려"]) }
+        for p in punct { phrases.formUnion(["use \(x)\(p)", "\(x)로 돌려\(p)"]) }
+    }
+    for x in legacy { for s in shapes { for e in efforts { phrases.insert(fill(s, x) + e) } } }
+    phrases.formUnion(["소네트 5편 써줘", "opus 3곡 추천해줘", "1.5 테라바이트", "테라 2개 주문해줘", "sol 6시에 알려줘", "2테라 디스크로 바꿔줘",
+                       "astra 6월 일정", "10 테라 서버 견적", "아이폰 6.1 인치 화면", "디스크를 1.5 테라로 늘려줘", "외장하드 2테라로 바꿔줘",
+                       "500 테라로 돌려", "3 opus로 돌려", "1.5 테라로", "5.6 테라바이트 디스크", "솔 5개 사줘", "루나 5.6 킬로그램", "luna 5.6 kg",
+                       "소네트 5편이랑 오퍼스 3곡", "sol 5.6% 할인"])
+    return (phrases, names)
+}
+
+private func runFix7aPropertyGrid(_ check: (Bool, String) throws -> Void) throws {
+    let models = ["gpt-6-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna", "astra", "sol", "아스트라", "루나", "테라", "6.2 sol", "sol 6.2", "6.2 아스트라"]
+    let efforts = ["", " high", " low", " max"]
+    var s1Selected = 0, s1Unbound = 0, s2 = 0
+    // S1: MODEL [EFFORT] TIER [particle] + task, and the English directive.
+    for model in models {
+        for effort in efforts {
+            for (tierWord, tier) in [("fast", "priority"), ("패스트", "priority"), ("fast mode", "priority"), ("패스트 모드", "priority"),
+                                     ("ultrafast", "ultrafast"), ("울트라패스트", "ultrafast"), ("ultra-fast", "ultrafast")] {
+                for (with, without) in [("\(model)\(effort) \(tierWord)로 이거 해줘", "\(model)\(effort)로 이거 해줘"),
+                                        ("\(model)\(effort) \(tierWord) 써줘", "\(model)\(effort) 써줘"),
+                                        ("use \(model)\(effort) \(tierWord)", "use \(model)\(effort)"),
+                                        ("use \(model) \(tierWord)\(effort) for this", "use \(model)\(effort) for this")] {
+                    let reading = fix7aRead(with)
+                    if reading.tier == tier {
+                        s1Selected += 1
+                        try check(reading.intentText == without && fix7aModelReading(reading.intentText) == fix7aModelReading(without),
+                                  "S1 property 1 \(with.debugDescription): \(fix7aShown(reading))")
+                    } else {
+                        // S1 selects only where the model binds; otherwise the text is left alone (§3.3).
+                        try check(reading.tier == nil && reading.refusal == nil && reading.intentText == with,
+                                  "S1 unbound left alone \(with.debugDescription): \(fix7aShown(reading))")
+                        try check(fix7aModelReading(without).contains("v2 -/-") && fix7aModelReading(without).contains("v1 -/-"),
+                                  "S1 left alone only when no reader binds \(without.debugDescription): \(fix7aModelReading(without))")
+                        s1Unbound += 1
+                    }
+                }
+            }
+        }
+    }
+    // S2: the mode phrase heading the request, Korean and English.
+    for model in models {
+        for effort in efforts {
+            for (phrase, tier) in [("패스트 모드", "priority"), ("fast mode", "priority"), ("페스트 모드", "priority"),
+                                   ("울트라패스트", "ultrafast"), ("ultrafast", "ultrafast"), ("울트라 패스트 모드", "ultrafast")] {
+                for (with, without) in [("\(phrase)로 \(model)\(effort)로 돌려", "\(model)\(effort)로 돌려"),
+                                        ("in \(phrase), use \(model)\(effort)", "use \(model)\(effort)"),
+                                        ("use \(phrase), \(model)\(effort)로 돌려", "\(model)\(effort)로 돌려")] {
+                    let reading = fix7aRead(with)
+                    try check(reading.tier == tier && reading.intentText == without &&
+                              fix7aModelReading(reading.intentText) == fix7aModelReading(without),
+                              "S2 property 1 \(with.debugDescription): \(fix7aShown(reading))")
+                    s2 += 1
+                }
+            }
+        }
+    }
+    try check(s1Selected > 0 && s2 > 0, "grid non-empty")
+    print("  property 1 grid: S1 \(s1Selected) selected, \(s1Unbound) left alone (model does not bind); S2 \(s2) selected")
+}
+
+private func runFix7aRefusalsAndCorrections(_ check: (Bool, String) throws -> Void) throws {
+    func expect(_ request: String, tier: String?, refusal: STI.Refusal?, text: String? = nil, _ label: String) throws {
+        let reading = fix7aRead(request)
+        try check(reading.tier == tier && reading.refusal == refusal && reading.intentText == (text ?? request),
+                  "\(label) \(request.debugDescription): \(fix7aShown(reading))")
+    }
+    // T1-T5 (a refusal keeps the request as is).
+    for request in ["가능하면 패스트 모드로 해줘", "if available use ultrafast", "가능하면 아스트라 패스트로 해줘", "if possible, use fast mode"] {
+        try expect(request, tier: nil, refusal: .conditional, "T1")
+    }
+    for request in ["speed: fast, 울트라패스트로 해줘", "패스트 모드로, 울트라패스트로 돌려", "use fast mode, use ultrafast"] {
+        try expect(request, tier: nil, refusal: .twoTiers, "T2")
+    }
+    for request in ["astra ultra fast로 해줘", "아스트라 울트라 패스트로", "gpt-6-astra ultra fast", "astra high ultra fast mode로 해줘"] {
+        try expect(request, tier: nil, refusal: .ultraFastAfterModel, "T3")
+    }
+    for request in ["패스트 모드 켜줘", "항상 패스트로", "turn on fast mode", "from now on use fast mode", "울트라패스트 켜 줘",
+                    "앞으로 패스트 모드로 해줘", "enable ultrafast", "always use fast mode"] {
+        try expect(request, tier: nil, refusal: .standingSwitch, "T5")
+    }
+    for request in ["패스트 모드 꺼줘", "turn off fast mode", "from now on without fast mode", "disable fast mode"] {
+        try expect(request, tier: nil, refusal: .standingSwitchOff, "T5 off")
+    }
+    try check(STI.message(.standingSwitch, korean: true).hasPrefix("OS-1에는 Fast·Ultrafast를 켜 두는 설정이 따로 없어."), "T5 KO sentence (S7-L5)")
+    try check(STI.message(.standingSwitchOff, korean: false).hasSuffix("send the request with \"not in fast mode\"."), "T5 off EN example")
+    for refusal in [STI.Refusal.conditional, .twoTiers, .ultraFastAfterModel, .unclearCorrection, .standingSwitch, .standingSwitchOff] {
+        try check(STI.message(refusal, korean: true).contains("아무 모델도 실행하지 않았어") &&
+                  STI.message(refusal, korean: false).localizedCaseInsensitiveContains("no model was run"), "T\(refusal) says nothing ran")
+    }
+    // A standing word does not refuse bare Fast without its particle, or a word that only contains 늘.
+    // "오늘" is no standing word (and no filler of S2 either, so the phrase does not head its clause).
+    try expect("오늘 패스트 모드로 해줘", tier: nil, refusal: nil, "오늘 is no standing word")
+    try expect("always reply fast", tier: nil, refusal: nil, "bare fast with a standing word")
+
+    // The four values (S7-L2): "default" from S3 and from a negated Fast; a negated Ultrafast reads none.
+    for (request, text) in [("speed: standard", ""), ("speed=default", ""), ("속도: 표준", ""), ("스피드: 스탠다드", ""),
+                            ("speed: standard, 이거 해줘", "이거 해줘")] {
+        try expect(request, tier: "default", refusal: nil, text: text, "S3 standard")
+    }
+    for (request, text) in [("패스트 모드 말고 이거 해줘", "이거 해줘"), ("패스트 모드 빼고 해줘", "해줘"),
+                            ("패스트 모드는 쓰지 마", ""), ("not in fast mode, summarize this", "summarize this"),
+                            ("without fast mode", ""), ("no fast mode please", "please")] {
+        try expect(request, tier: "default", refusal: nil, text: text, "negated Fast reads default")
+    }
+    for (request, text) in [("울트라패스트 말고 이거 해줘", "이거 해줘"), ("울트라패스트 빼고", ""), ("without ultrafast", "")] {
+        try expect(request, tier: nil, refusal: nil, text: text, "negated Ultrafast reads none")
+    }
+    try expect("패스트 모드 말고 울트라패스트로 해줘", tier: "ultrafast", refusal: nil, text: "해줘", "a set beats a negation in one segment")
+
+    // §3.6 corrections and the carry rule (L-5, S7-L11), with continuations as the host builds them.
+    func follow(_ original: String, _ corrections: [String]) -> String {
+        corrections.reduce(original) { ExecutionSteering.continuation(original: $0, correction: $1) }
+    }
+    let astraFast = "아스트라 패스트로 이거 해줘"
+    let rows: [(String, [String], String?, STI.Refusal?)] = [
+        (astraFast, ["아니 리즈닝 high로 다시"], "priority", nil),
+        (astraFast, ["아니 테라로 해"], nil, nil),
+        ("이거 해줘", ["패스트 모드로 다시"], "priority", nil),
+        (astraFast, ["패스트 모드 빼고 다시"], "default", nil),
+        ("이거 해줘", ["좀 패스트하게 다시"], nil, nil),
+        ("이거 해줘", ["패스트 모드 같은 걸로 좀"], nil, .unclearCorrection),
+        (astraFast, ["그리고 결과는 짧게 써줘"], "priority", nil),
+        (astraFast, ["아니 클로드로 해"], nil, nil),
+        ("이거 해줘", ["울트라패스트로 다시", "아니 리즈닝 high로"], "ultrafast", nil),
+        ("이거 해줘", ["울트라패스트로 다시", "아니 루나로 해"], nil, nil),
+        ("이거 해줘", ["울트라패스트로 다시", "울트라패스트 말고 다시"], nil, nil),
+        ("이거 해줘", ["again in fast mode"], "priority", nil),
+        ("이거 해줘", ["Actually, again without fast mode"], "default", nil),
+        ("이거 해줘", ["패스트 모드로 리즈닝 high로 다시"], nil, .unclearCorrection),
+        ("이거 해줘", ["패스트 모드 켜줘"], nil, .standingSwitch),
+    ]
+    for (original, corrections, tier, refusal) in rows {
+        let request = follow(original, corrections)
+        let reading = fix7aRead(request)
+        try check(reading.tier == tier && reading.refusal == refusal,
+                  "correction \(original.debugDescription) + \(corrections): tier=\(reading.tier ?? "nil") refusal=\(reading.refusal?.rawValue ?? "nil")")
+        if refusal != nil { try check(reading.intentText == request, "a refused correction keeps the text") }
+    }
+    // A continuation is rewritten segment by segment and rebuilt with the same headers.
+    let rewritten = fix7aRead(follow(astraFast, ["아니 리즈닝 high로 다시"])).intentText
+    try check(rewritten == follow("아스트라로 이거 해줘", ["아니 리즈닝 high로 다시"]), "continuation rebuilt: \(rewritten.debugDescription)")
+    let plain = follow("이거 해줘", ["아니 테라로 해"])
+    try check(fix7aRead(plain).intentText == plain, "a continuation with no lexeme is identity")
+}
+
+private func runFix7aUltra(_ check: (Bool, String) throws -> Void) throws {
+    // Before the change (the legacy lexicon reads 울트라 inside 울트라패스트 as effort Ultra):
+    try check(RoutingIntent.parse("아스트라 울트라패스트로").effort == "ultra", "today 울트라패스트 reads effort Ultra (legacy)")
+    let ultrafast = fix7aRead("아스트라 울트라패스트로")
+    try check(ultrafast.tier == "ultrafast" && RoutingIntent.parse(ultrafast.intentText).effort == nil &&
+              RoutingIntent.parseV2(ultrafast.intentText, knownModelIDs: fix7aKnownIDs).effort == nil,
+              "아스트라 울트라패스트로 reads Ultrafast and no effort: \(fix7aShown(ultrafast))")
+    let ultra = fix7aRead("아스트라 울트라로")
+    try check(ultra.tier == nil && ultra.intentText == "아스트라 울트라로" && RoutingIntent.parse(ultra.intentText).effort == "ultra",
+              "아스트라 울트라로 still reads effort Ultra")
+    let both = fix7aRead("울트라패스트로, 리즈닝 울트라")
+    try check(both.tier == "ultrafast" && RoutingIntent.parse(both.intentText).effort == "ultra", "Ultrafast and effort Ultra: \(fix7aShown(both))")
+    for spelling in ["ultra fast mode로 돌려", "ultra-fast mode로 돌려", "울트라 패스트 모드로 돌려", "울트라페스트로 돌려", "얼트라패스트로 돌려"] {
+        let reading = fix7aRead(spelling)
+        try check(reading.tier == "ultrafast" && RoutingIntent.parse(reading.intentText).effort == nil, "no effort from \(spelling.debugDescription): \(fix7aShown(reading))")
+    }
+}
+
+/// S7-L16: for every model spelling of the I-4 grid, a tier word in an S1 position selects exactly when the same text
+/// without the tier phrase binds that model in the existing readers (v2 or legacy), and otherwise leaves the text
+/// alone. One check over all of them. The binding is read here from the readers themselves, not through the reader
+/// under test; if a later release makes a bare model token bind, S1 follows with no change here.
+private func runFix7aS1Coupling(_ check: (Bool, String) throws -> Void) throws {
+    let spellings = fix7aI4Grid().names.sorted()
+    var boundCache: [String: Bool] = [:]
+    func binds(_ text: String) -> Bool {
+        if let known = boundCache[text] { return known }
+        let v2 = RoutingIntent.parseV2(text, knownModelIDs: fix7aKnownIDs)
+        let v1 = RoutingIntent.parse(text)
+        let bound = v2.exactModel != nil || v2.modelFamily != nil || v1.exactModel != nil || v1.modelFamily != nil
+        boundCache[text] = bound
+        return bound
+    }
+    var readings = 0, selected = 0, leftAlone = 0
+    var boundSpellings = Set<String>(), mismatches: [String] = []
+    for x in spellings {
+        for (tierWord, tier) in [("fast", "priority"), ("울트라패스트", "ultrafast")] {
+            for (with, without) in [("\(x) \(tierWord)", x), ("\(x) \(tierWord)로 돌려", "\(x)로 돌려"),
+                                    ("use \(x) \(tierWord)", "use \(x)"), ("\(x) \(tierWord)로 이거 해줘", "\(x)로 이거 해줘")] {
+                let reading = fix7aRead(with)
+                let bound = binds(without)
+                readings += 1
+                let ok = bound
+                    ? reading.tier == tier && reading.refusal == nil && reading.intentText == without
+                    : reading.tier == nil && reading.refusal == nil && reading.intentText == with
+                if ok { if bound { selected += 1; boundSpellings.insert(x) } else { leftAlone += 1 } }
+                else { mismatches.append("\(with.debugDescription) binds=\(bound) \(fix7aShown(reading))") }
+            }
+        }
+    }
+    try check(mismatches.isEmpty && selected > 0 && leftAlone > 0,
+              "S7-L16 coupling: \(mismatches.count) of \(readings) readings break 'S1 selects exactly when the model binds' " +
+              "(selected \(selected), left alone \(leftAlone)); first: \(mismatches.prefix(12).joined(separator: " | "))")
+    print("  S7-L16 coupling: \(spellings.count) model spellings (\(boundSpellings.count) bind in some shape), \(readings) readings: " +
+          "\(selected) selected where the model binds, \(leftAlone) left alone where no reader binds, mismatches \(mismatches.count)")
+}
