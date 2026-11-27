@@ -38,14 +38,14 @@ public enum CorrectionReading {
         // refuses: 6b's reading of the whole continuation, below.
         if segments.count > 1, let answer = input.correctionCheck?[segments[0]], answer != .no,
            CorrectionCheck.readsNothing(segments[0], knownModelIDs: known) {
-            let older = segments[1...], olderReading = readSegments(older, input: input, known: known, outputLanguage: outputLanguage)
+            let older = segments[1...], olderReading = readSegments(older, input: input, known: known, korean: korean)
             if olderConstraint(older, olderReading) == true {
                 return (.refused(CorrectionCheck.refusal(korean: korean,
                                                          codex: exampleNamesCodex(older, olderReading, input: input))),
                         RoutingIntent())
             }
         }
-        if let reading = readSegments(segments[...], input: input, known: known, outputLanguage: outputLanguage) { return reading }
+        if let reading = readSegments(segments[...], input: input, known: known, korean: korean) { return reading }
         // Lead decision S6D-L13 (release 6d): no segment speaks about the model, so the whole text's legacy reading
         // stands, except the effort: the newest segment that names exactly one effort decides it (an older
         // segment's effort is superseded, never merged with it; two different effort words across segments no
@@ -98,19 +98,41 @@ public enum CorrectionReading {
     /// The segments, latest first (the last one the original), as S6-L45 reads them (6b's reading: no answer of
     /// the local reader is read here); nil when no segment speaks about the model (the whole text's legacy
     /// reading then stands). Lead decision S6-L78 reads the older segments of the latest correction the same way.
-    static func readSegments(_ segments: ArraySlice<String>, input: B.Input, known: Set<String>, outputLanguage: String) -> Reading? {
+    static func readSegments(_ segments: ArraySlice<String>, input: B.Input, known: Set<String>, korean: Bool) -> Reading? {
         let task = B.normalizedPreference(input.providerPreference)
         // Lead decision S6D-L5 (release 6d, item 4): the provider of a tile task ("codex", "claude"; nil on Auto).
         let tile: String? = task == "codex" ? "codex" : ["claude", "claude-chat"].contains(task) ? "claude" : nil
         /// The sentence of a refused correction segment: on a tile, when its routing words (outside closed quotes and
         /// code) name the other provider, the sentence that names that provider (S6D-L5); else 6b's own.
-        func refusalSentence(_ segment: String, _ sixB: String) -> String {
+        func refusalSentence(_ segment: String, _ sixB: String, korean: Bool, prefixed: Bool) -> String {
             guard let tile else { return sixB }
             let analysis = ModelCorrection.analyze(segment, knownModelIDs: known)
             guard let word = analysis.words.first(where: { !$0.quoted && $0.kind == .provider && ["codex", "claude"].contains($0.value ?? "") && $0.value != tile }),
                   let provider = word.value else { return sixB }
             return ModelCorrection.providerWordMismatchSentence(word.text, provider: provider, task: task, quoteAdvice: analysis.cues.isEmpty,
-                                                                korean: OS1ReplyLanguage.sentenceIsKorean(for: segment, outputLanguage: outputLanguage))
+                                                                korean: korean, prefixed: prefixed)
+        }
+        // Lead decisions S6D-L2 and S6D-L3 (release 6d, item 2): a refusal that is not the latest segment's says so first
+        // (`ModelCorrection.earlierPrefix`) and is rendered in the thread's language (fix design T5-D1), without its own "nothing
+        // was run" clause. `sentence(korean, prefixed)` renders the refusal.
+        func say(_ index: Int, _ segment: String, _ sentence: (_ korean: Bool, _ prefixed: Bool) -> String) -> String {
+            guard index != segments.startIndex else { return sentence(korean, false) }
+            return ModelCorrection.earlierPrefix(korean: korean) + sentence(korean, true)
+        }
+        func sixB(_ segment: String, korean: Bool, prefixed: Bool) -> String {
+            guard case .refused(let text) = ModelCorrection.readCorrection(segment, knownModelIDs: known, korean: korean, prefixed: prefixed) else { return "" }
+            return refusalSentence(segment, text, korean: korean, prefixed: prefixed)
+        }
+        /// S6D-L4: the newest correction older than `index` that is an effort refusal no newer older segment answered
+        /// (by naming an effort): a model template without an effort of its own would run at the native ceiling the
+        /// owner may have excluded.
+        func unansweredEffortRefusal(olderThan index: Int) -> (segment: String, index: Int)? {
+            for older in segments.indices where older > index && older < segments.endIndex - 1 {
+                let segment = segments[older]
+                if ModelCorrection.refusalField(segment, knownModelIDs: known) == .effort { return (segment, older) }
+                if RoutingIntent.parse(segment).effort != nil { return nil }
+            }
+            return nil
         }
         for index in segments.indices {
             let segment = segments[index]
@@ -135,11 +157,22 @@ public enum CorrectionReading {
             let newer = segments[segments.startIndex..<index].lazy.compactMap { RoutingIntent.parse($0).effort }.first
             // S6-L75/S6-L76 (fix round 3e): every effort word of a correction counts (`ModelCorrection.effortWords`),
             // so an effort the owner excluded (the task's, an older segment's, or the native ceiling) never runs.
-            switch ModelCorrection.readCorrection(segment, knownModelIDs: known, outputLanguage: outputLanguage) {
+            switch ModelCorrection.readCorrection(segment, knownModelIDs: known, korean: korean, prefixed: false) {
             case .none: continue
-            case .refused(let sentence): return (.refused(refusalSentence(segment, sentence)), RoutingIntent(effort: newer))
+            case .refused:
+                // S6D-L2: an effort refusal is superseded by a newer segment that names an effort: the older segments
+                // decide the model, and the effort is the newer one. A model refusal is superseded only by a newer
+                // template (which decides before this segment is read).
+                if newer != nil, ModelCorrection.refusalField(segment, knownModelIDs: known) == .effort { continue }
+                return (.refused(say(index, segment) { sixB(segment, korean: $0, prefixed: $1) }), RoutingIntent(effort: newer))
             case .template(let target, let own):
                 let effort = newer ?? own ?? RoutingIntent.parse(segment).effort
+                // S6D-L4: a model template without an effort over an older effort refusal nothing answered holds with that
+                // refusal's sentence; a template that names its own effort answers it and runs.
+                if effort == nil, target != .provider("codex"), target != .provider("claude"),
+                   let refused = unansweredEffortRefusal(olderThan: index) {
+                    return (.refused(say(refused.index, refused.segment) { sixB(refused.segment, korean: $0, prefixed: $1) }), RoutingIntent())
+                }
                 switch target {
                 case .id(let model):
                     let scoped = B.modelProvider(model, input).map { B.providerSurfaces($0).contains(where: { B.admits(preference: input.providerPreference, surface: $0) }) }
@@ -149,17 +182,18 @@ public enum CorrectionReading {
                     // S6D-L5: on a tile, a family of the other provider is refused, naming the provider (before 6d the
                     // catalog was filtered empty and held without naming it).
                     if let tile, ModelCorrection.familyProvider(family) != tile {
-                        return (.refused(ModelCorrection.familyMismatchSentence(family, provider: ModelCorrection.familyProvider(family), task: task,
-                                                                                korean: OS1ReplyLanguage.sentenceIsKorean(for: segment, outputLanguage: outputLanguage))), RoutingIntent(effort: effort))
+                        return (.refused(say(index, segment) {
+                            ModelCorrection.familyMismatchSentence(family, provider: ModelCorrection.familyProvider(family), task: task, korean: $0, prefixed: $1)
+                        }), RoutingIntent(effort: effort))
                     }
                     return (.none, RoutingIntent(effort: effort, modelFamily: family))
                 case .provider(let provider):
                     // The provider is the task's, as the App set it (`ProviderRequest.directed`); the builder never
                     // moves a task to another provider.
                     if provider == task || (provider == "claude" && task == "claude-chat") { return (.none, RoutingIntent(effort: effort)) }
-                    return (.refused(ModelCorrection.providerTemplateRefusal(provider, task: task, segment: segment, knownModelIDs: known,
-                                                                         outputLanguage: outputLanguage)),
-                            RoutingIntent(effort: effort))
+                    return (.refused(say(index, segment) {
+                        ModelCorrection.providerTemplateRefusal(provider, task: task, segment: segment, knownModelIDs: known, korean: $0, prefixed: $1)
+                    }), RoutingIntent(effort: effort))
                 }
             }
         }

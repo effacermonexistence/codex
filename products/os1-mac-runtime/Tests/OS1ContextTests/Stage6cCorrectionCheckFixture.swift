@@ -846,8 +846,14 @@ private func runFix6cLatest(check: (Bool, String) throws -> Void) throws {
     for refusedBy6b in ["그게 아니라 그 모델 말고", "그게 아니라 max 말고 해줘", "Actually, not this model", "그게 아니라 다른 모델로 해줘"] {
         let alone = try fix6cThread([fix6cOpusTask, refusedBy6b], .none)
         let base = try fix6cThread([fix6cOpusTask, refusedBy6b, fix6cNeutralEN], .none)
-        try check(alone.outcome.isRefused && !fix6cIs6cRefusal(alone.outcome) && base.outcome == alone.outcome,
-                  "6b refuses \"\(refusedBy6b)\" with its own sentence, also behind a later unread correction (\(alone.outcome))")
+        // Release 6d (lead decision S6D-L3): behind the later correction 6b's own refusal starts with the earlier-correction
+        // prefix, in the later correction's language (here English), and drops its own "nothing was run" clause.
+        var prefixed = false
+        if case .refused(let sentence) = base.outcome {
+            prefixed = sentence.hasPrefix(ModelCorrection.earlierPrefix(korean: false)) && sentence.components(separatedBy: "nothing was run").count == 2
+        }
+        try check(alone.outcome.isRefused && !fix6cIs6cRefusal(alone.outcome) && base.outcome.isRefused && !fix6cIs6cRefusal(base.outcome) && prefixed,
+                  "6b refuses \"\(refusedBy6b)\" with its own sentence, also behind a later unread correction, there prefixed (S6D-L3) (\(base.outcome))")
         for answers in [Fix6cAnswers.latest(.yes), .every(.yes), .latest(.unsure)] {
             let read = try fix6cThread([fix6cOpusTask, refusedBy6b, fix6cNeutralEN], answers)
             try check(read.outcome == base.outcome, "[original, 6b-refused C1, C3 (yes)] keeps 6b's own sentence for C1 (\(read.outcome); answers \(answers))")

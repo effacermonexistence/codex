@@ -2441,18 +2441,18 @@ check("case .ask(let segment):" in run_body and "let receipt = await check([segm
 # Release 6d (lead decision S6D-L6): the correction reading lives in the one parser, CorrectionReading.swift; v1Reading
 # calls it for every continuation and reads no answer itself.
 READER = (ROOT / "Sources/OS1Context/CorrectionReading.swift").read_text()
-reading_body = section(READER, "static func readSegments(_ segments: ArraySlice<String>, input: B.Input, known: Set<String>, outputLanguage: String) -> Reading? {",
+reading_body = section(READER, "static func readSegments(_ segments: ArraySlice<String>, input: B.Input, known: Set<String>, korean: Bool) -> Reading? {",
                        "\n        return nil\n    }\n}")
 check(BUILDER.count("input.correctionCheck") == 0 and READER.count("input.correctionCheck") == 1 and
       "return CorrectionReading.read(input, segments: continuationSegments(input.request), known: known, legacy: legacy,\n"
       "                                      outputLanguage: outputLanguage)" in BUILDER and
       "if segments.count > 1, let answer = input.correctionCheck?[segments[0]], answer != .no,\n"
       "           CorrectionCheck.readsNothing(segments[0], knownModelIDs: known) {\n"
-      "            let older = segments[1...], olderReading = readSegments(older, input: input, known: known, outputLanguage: outputLanguage)\n"
+      "            let older = segments[1...], olderReading = readSegments(older, input: input, known: known, korean: korean)\n"
       "            if olderConstraint(older, olderReading) == true {" in READER and
-      READER.count("readSegments(older, input: input, known: known, outputLanguage: outputLanguage)") == 1 and "correctionCheck" not in reading_body and
+      READER.count("readSegments(older, input: input, known: known, korean: korean)") == 1 and "correctionCheck" not in reading_body and
       "readSegments(" not in reading_body and
-      "if let reading = readSegments(segments[...], input: input, known: known, outputLanguage: outputLanguage) { return reading }" in READER and
+      "if let reading = readSegments(segments[...], input: input, known: known, korean: korean) { return reading }" in READER and
       READER.count("readSegments(segments[...]") == 1 and
       "codex: exampleNamesCodex(older, olderReading, input: input))" in READER and READER.count("exampleNamesCodex(") == 2 and
       'guard task == "auto" else { return task == "codex" }' in section(READER, "static func exampleNamesCodex(", "static func readSegments("),

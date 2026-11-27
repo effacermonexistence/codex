@@ -193,10 +193,16 @@ public enum ModelCorrection {
                                       outputLanguage: String = OS1Localization.outputLanguage) -> Reading {
         // Release 8a, at the rebase (FIXES-8A.md A-2, A-n3; FIXES-8A-R.md D4): the one request-language rule on the
         // segment's words, under the given response language.
-        let korean = OS1ReplyLanguage.sentenceIsKorean(for: segment, outputLanguage: outputLanguage)
+        readCorrection(segment, knownModelIDs: knownModelIDs, korean: OS1ReplyLanguage.sentenceIsKorean(for: segment, outputLanguage: outputLanguage),
+                       prefixed: false)
+    }
+    /// Release 6d (lead decision S6D-L3; fix design T5-D1): `korean` (the language the caller chose: the thread's, in
+    /// `CorrectionReading`) and `prefixed` (the sentence follows `earlierPrefix`, so it drops its own "nothing was
+    /// run" clause) only change a refusal's sentence.
+    static func readCorrection(_ segment: String, knownModelIDs: Set<String>, korean: Bool, prefixed: Bool) -> Reading {
         let analysis = analyze(segment, knownModelIDs: knownModelIDs)
         guard !analysis.words.isEmpty else {
-            if !analysis.efforts.isEmpty, let cue = analysis.cues.first { return .refused(effortSentence(analysis.efforts, cue: cue, korean: korean, route: false)) }
+            if !analysis.efforts.isEmpty, let cue = analysis.cues.first { return .refused(effortSentence(analysis.efforts, cue: cue, korean: korean, route: false, prefixed: prefixed)) }
             return .none
         }
         if !analysis.removedData, let (target, effort) = template(analysis.rest) {
@@ -210,7 +216,20 @@ public enum ModelCorrection {
                 return .template(target, effort: effort)
             }
         }
-        return .refused(sentence(analysis.words, cues: analysis.cues, knownModelIDs: knownModelIDs, korean: korean, route: false))
+        return .refused(sentence(analysis.words, cues: analysis.cues, knownModelIDs: knownModelIDs, korean: korean, route: false, prefixed: prefixed))
+    }
+
+    /// Release 6d (lead decision S6D-L2): what a refused correction segment is about. `effort`: no routing word,
+    /// an effort word with a cue (`effortSentence`); `model`: any routing word. Nil when the segment is not refused.
+    public enum RefusalField: Equatable, Sendable { case effort, model }
+    public static func refusalField(_ segment: String, knownModelIDs: Set<String>) -> RefusalField? {
+        guard case .refused = readCorrection(segment, knownModelIDs: knownModelIDs) else { return nil }
+        return analyze(segment, knownModelIDs: knownModelIDs).words.isEmpty ? .effort : .model
+    }
+    /// S6D-L2: the sentence of a refused correction that is not the latest one starts with this, in the latest
+    /// correction's language.
+    public static func earlierPrefix(korean: Bool) -> String {
+        korean ? "앞서 고쳐 말한 문장에 아직 답이 없어서 아무것도 실행하지 않았어. " : "An earlier correction is still unanswered, so nothing was run. "
     }
 
     /// S6-L66: the sentence for a provider template whose provider is not the
@@ -219,32 +238,38 @@ public enum ModelCorrection {
     /// names the word and says how to say it so that the App reads it.
     public static func providerTemplateRefusal(_ provider: String, task: String, segment: String, knownModelIDs: Set<String>,
                                                outputLanguage: String = OS1Localization.outputLanguage) -> String {
-        let korean = OS1ReplyLanguage.sentenceIsKorean(for: segment, outputLanguage: outputLanguage)  // release 8a, at the rebase: the one rule (A-n3, D4)
-        guard task == "auto" else { return providerMismatchSentence(provider, task: task, korean: korean) }
-        return sentence(analyze(segment, knownModelIDs: knownModelIDs).words, cues: [], knownModelIDs: knownModelIDs, korean: korean, route: false)
+        // Release 8a, at the rebase: the one rule (A-n3, D4) on the segment's words.
+        providerTemplateRefusal(provider, task: task, segment: segment, knownModelIDs: knownModelIDs,
+                                korean: OS1ReplyLanguage.sentenceIsKorean(for: segment, outputLanguage: outputLanguage), prefixed: false)
+    }
+    /// Release 6d (S6D-L3, fix design T5-D1): the caller's language and the prefixed form; no fallback detector.
+    static func providerTemplateRefusal(_ provider: String, task: String, segment: String, knownModelIDs: Set<String>,
+                                        korean: Bool, prefixed: Bool) -> String {
+        guard task == "auto" else { return providerMismatchSentence(provider, task: task, korean: korean, prefixed: prefixed) }
+        return sentence(analyze(segment, knownModelIDs: knownModelIDs).words, cues: [], knownModelIDs: knownModelIDs, korean: korean, route: false, prefixed: prefixed)
     }
     /// The task runs on another provider (`task`), so it is not moved; nothing runs.
-    static func providerMismatchSentence(_ provider: String, task: String, korean: Bool) -> String {
+    static func providerMismatchSentence(_ provider: String, task: String, korean: Bool, prefixed: Bool = false) -> String {
         let asked = providerLabel(provider), current = providerLabel(task)
         return korean
-            ? "이 작업은 \(current)에서 실행하도록 정해져 있어서 \(asked)\(instrumental(asked)) 바꾸지 않았고 아무것도 실행하지 않았어. \(asked)에서 실행하려면 제공자를 \(asked)나 Auto로 골라서 다시 보내 줘."
-            : "This task is set to run on \(current), so it was not moved to \(asked) and nothing was run. To run on \(asked), choose \(asked) or Auto and send it again."
+            ? "이 작업은 \(current)에서 실행하도록 정해져 있어서 \(asked)\(instrumental(asked)) 바꾸지 않\(prefixed ? "았어" : "았고 아무것도 실행하지 않았어"). \(asked)에서 실행하려면 제공자를 \(asked)나 Auto로 골라서 다시 보내 줘."
+            : "This task is set to run on \(current), so it was not moved to \(asked)\(prefixed ? "" : " and nothing was run"). To run on \(asked), choose \(asked) or Auto and send it again."
     }
     /// Release 6d (lead decision S6D-L5, item 4): on a tile task (`task`: "codex", "claude", "claude-chat"), a
     /// refused correction that names the other provider (`word`, as the owner wrote it). The quote advice only
     /// when the correction has no cue (a quoted routing word still counts beside a cue, so quoting would not help).
-    static func providerWordMismatchSentence(_ word: String, provider: String, task: String, quoteAdvice: Bool, korean: Bool) -> String {
+    static func providerWordMismatchSentence(_ word: String, provider: String, task: String, quoteAdvice: Bool, korean: Bool, prefixed: Bool = false) -> String {
         let asked = providerLabel(provider), current = providerLabel(task), text = shown(word)
         return korean
-            ? "이 작업은 \(current)에서 실행하도록 정해져 있는데 고쳐 말한 문장에 '\(text)'이(가) 있어서 \(asked)\(instrumental(asked)) 옮기지 않았고 아무것도 실행하지 않았어. \(asked)에서 실행하려면 제공자를 \(asked)나 Auto로 골라서 다시 보내 \(quoteAdvice ? "주고, 내용일 뿐이면 '\(text)'를 따옴표로 감싸 줘." : "줘.")"
-            : "This task is set to run on \(current) and the correction contains '\(text)', so it was not moved to \(asked) and nothing was run. To run on \(asked), choose \(asked) or Auto and send it again\(quoteAdvice ? "; if it is only text, put '\(text)' in quotes." : ".")"
+            ? "이 작업은 \(current)에서 실행하도록 정해져 있는데 고쳐 말한 문장에 '\(text)'이(가) 있어서 \(asked)\(instrumental(asked)) 옮기지 않\(prefixed ? "았어" : "았고 아무것도 실행하지 않았어"). \(asked)에서 실행하려면 제공자를 \(asked)나 Auto로 골라서 다시 보내 \(quoteAdvice ? "주고, 내용일 뿐이면 '\(text)'를 따옴표로 감싸 줘." : "줘.")"
+            : "This task is set to run on \(current) and the correction contains '\(text)', so it was not moved to \(asked)\(prefixed ? "" : " and nothing was run"). To run on \(asked), choose \(asked) or Auto and send it again\(quoteAdvice ? "; if it is only text, put '\(text)' in quotes." : ".")"
     }
     /// S6D-L5: on a tile task, a family template whose family belongs only to the other provider.
-    static func familyMismatchSentence(_ family: String, provider: String, task: String, korean: Bool) -> String {
+    static func familyMismatchSentence(_ family: String, provider: String, task: String, korean: Bool, prefixed: Bool = false) -> String {
         let asked = providerLabel(provider), current = providerLabel(task)
         return korean
-            ? "이 작업은 \(current)에서 실행하도록 정해져 있어서 \(asked) 모델인 \(family)\(instrumental(family)) 바꾸지 않았고 아무것도 실행하지 않았어. \(family)\(instrumental(family)) 실행하려면 제공자를 \(asked)나 Auto로 골라서 다시 보내 줘."
-            : "This task is set to run on \(current), so it was not moved to \(family), a \(asked) model, and nothing was run. To run \(family), choose \(asked) or Auto and send it again."
+            ? "이 작업은 \(current)에서 실행하도록 정해져 있어서 \(asked) 모델인 \(family)\(instrumental(family)) 바꾸지 않\(prefixed ? "았어" : "았고 아무것도 실행하지 않았어"). \(family)\(instrumental(family)) 실행하려면 제공자를 \(asked)나 Auto로 골라서 다시 보내 줘."
+            : "This task is set to run on \(current), so it was not moved to \(family), a \(asked) model\(prefixed ? "" : ", and nothing was run"). To run \(family), choose \(asked) or Auto and send it again."
     }
     /// S6D-L5: the provider whose models a family word names: Claude's families (`ClaudeCLI.families`), else Codex.
     public static func familyProvider(_ family: String) -> String { ClaudeCLI.families.contains(family) ? "claude" : "codex" }
@@ -591,28 +616,30 @@ public enum ModelCorrection {
     /// The sentence of a refused correction (or, `route`, an unavailable route), in the given language. It names
     /// the routing words found and says how to say it; "another model", a superlative and (S6-L74) "모델"/"model"
     /// alone ask which model.
-    static func sentence(_ words: [RoutingWord], cues: [String], knownModelIDs: Set<String>, korean: Bool, route: Bool) -> String {
+    static func sentence(_ words: [RoutingWord], cues: [String], knownModelIDs: Set<String>, korean: Bool, route: Bool, prefixed: Bool = false) -> String {
         let subjectKO = route ? "이 경로의 지시" : "고쳐 말한 문장", subjectEN = route ? "This route's instruction" : "The correction"
         let outcomeKO = route ? "이 경로는 실행하지 않았어" : "아무것도 실행하지 않았어"
         let outcomeEN = route ? "this route was not run" : "nothing was run"
+        // S6D-L3: after `earlierPrefix` the clause that says nothing was run is dropped (never for a route).
+        let short = prefixed && !route
         if let phrase = words.first(where: { [.anotherModel, .superlative].contains($0.kind) }) {
             return korean
-                ? "\(subjectKO)의 '\(shown(phrase.text))'은(는) 어떤 모델인지 정하지 않아서 \(outcomeKO). 쓸 모델을 '모델 이름으로 해줘'처럼 말해 줘."
-                : "'\(shown(phrase.text))' in \(route ? "this route's instruction" : "the correction") does not say which model, so \(outcomeEN). Please name the model to use, for example 'use <model id>'."
+                ? "\(subjectKO)의 '\(shown(phrase.text))'은(는) 어떤 모델인지 정하지 않\(short ? "았어" : "아서 \(outcomeKO)"). 쓸 모델을 '모델 이름으로 해줘'처럼 말해 줘."
+                : "'\(shown(phrase.text))' in \(route ? "this route's instruction" : "the correction") does not say which model\(short ? "" : ", so \(outcomeEN)"). Please name the model to use, for example 'use <model id>'."
         }
         // S6-L74: beside a word that names a model, a generic "모델"/"model" is not named; alone, it asks which model.
         let unique = distinct(words.contains(where: { $0.kind != .model }) ? words.filter { $0.kind != .model } : words)
         let list = listed(unique.map(\.text), korean: korean)
         if let cue = cues.first {
             return korean
-                ? "\(subjectKO)에 \(list)과(와) '\(shown(cue))'이(가) 함께 있어서 모델을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없어서 \(outcomeKO). 모델을 정하려면 쓸 모델 하나만 '모델 이름으로 해줘'처럼 \(route ? "적어" : "보내") 줘."
-                : "\(subjectEN) contains \(list) together with '\(shown(cue))', which reads as excluding a model or setting a condition. That cannot be applied yet, so \(outcomeEN). To choose the model, \(route ? "write" : "send") only the one to use, for example 'use <model>'."
+                ? "\(subjectKO)에 \(list)과(와) '\(shown(cue))'이(가) 함께 있어서 모델을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없\(short ? "어" : "어서 \(outcomeKO)"). 모델을 정하려면 쓸 모델 하나만 '모델 이름으로 해줘'처럼 \(route ? "적어" : "보내") 줘."
+                : "\(subjectEN) contains \(list) together with '\(shown(cue))', which reads as excluding a model or setting a condition. That cannot be applied yet\(short ? "" : ", so \(outcomeEN)"). To choose the model, \(route ? "write" : "send") only the one to use, for example 'use <model>'."
         }
         if let word = unique.first, unique.allSatisfy({ $0.kind == .model }) {
             let text = shown(word.text)
             return korean
-                ? "\(subjectKO)의 '\(text)'은(는) 어떤 모델인지 정하지 않아서 \(outcomeKO). 모델을 바꾸려면 쓸 모델을 '모델 이름으로 해줘'처럼 그 말만 \(route ? "적어" : "보내") 주고, 내용일 뿐이면 '\(text)'를 따옴표로 감싸 줘."
-                : "'\(text)' in \(route ? "this route's instruction" : "the correction") does not say which model, so \(outcomeEN). To change the model, \(route ? "write" : "send") only the one to use, for example 'use <model id>'; if it is only text, put '\(text)' in quotes."
+                ? "\(subjectKO)의 '\(text)'은(는) 어떤 모델인지 정하지 않\(short ? "았어" : "아서 \(outcomeKO)"). 모델을 바꾸려면 쓸 모델을 '모델 이름으로 해줘'처럼 그 말만 \(route ? "적어" : "보내") 주고, 내용일 뿐이면 '\(text)'를 따옴표로 감싸 줘."
+                : "'\(text)' in \(route ? "this route's instruction" : "the correction") does not say which model\(short ? "" : ", so \(outcomeEN)"). To change the model, \(route ? "write" : "send") only the one to use, for example 'use <model id>'; if it is only text, put '\(text)' in quotes."
         }
         if unique.count == 1, let word = unique.first {
             if word.kind == .id, !knownModelIDs.contains(where: { $0.lowercased() == word.text }) {
@@ -632,11 +659,12 @@ public enum ModelCorrection {
     }
 
     /// S6-L68: an effort-only correction (or route) with a cue.
-    static func effortSentence(_ efforts: [String], cue: String, korean: Bool, route: Bool) -> String {
+    static func effortSentence(_ efforts: [String], cue: String, korean: Bool, route: Bool, prefixed: Bool = false) -> String {
+        let short = prefixed && !route
         let list = listed(efforts.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }, korean: korean)
         return korean
-            ? "\(route ? "이 경로의 지시" : "고쳐 말한 문장")에 \(list)과(와) '\(shown(cue))'이(가) 함께 있어서 리즈닝을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없어서 \(route ? "이 경로는 실행하지 않았어" : "아무것도 실행하지 않았어"). 리즈닝을 바꾸려면 '리즈닝 high로 해줘'처럼 쓸 값 하나만 \(route ? "적어" : "보내") 줘 (low, medium, high, xhigh, max, ultra)."
-            : "\(route ? "This route's instruction" : "The correction") mentions \(list) together with '\(shown(cue))', which reads as excluding a reasoning level or setting a condition. That cannot be applied yet, so \(route ? "this route was not run" : "nothing was run"). To change the reasoning, \(route ? "write" : "send") only the level to use, for example 'reasoning: high' (low, medium, high, xhigh, max or ultra)."
+            ? "\(route ? "이 경로의 지시" : "고쳐 말한 문장")에 \(list)과(와) '\(shown(cue))'이(가) 함께 있어서 리즈닝을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없\(short ? "어" : "어서 " + (route ? "이 경로는 실행하지 않았어" : "아무것도 실행하지 않았어")). 리즈닝을 바꾸려면 '리즈닝 high로 해줘'처럼 쓸 값 하나만 \(route ? "적어" : "보내") 줘 (low, medium, high, xhigh, max, ultra)."
+            : "\(route ? "This route's instruction" : "The correction") mentions \(list) together with '\(shown(cue))', which reads as excluding a reasoning level or setting a condition. That cannot be applied yet\(short ? "" : ", so " + (route ? "this route was not run" : "nothing was run")). To change the reasoning, \(route ? "write" : "send") only the level to use, for example 'reasoning: high' (low, medium, high, xhigh, max or ultra)."
     }
 
     /// An id this host does not have: v2's own sentence (it names the registered ids of its family), and how to

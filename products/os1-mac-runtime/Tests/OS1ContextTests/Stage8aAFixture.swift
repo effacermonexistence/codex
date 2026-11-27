@@ -259,16 +259,17 @@ func runStage8aHoldLanguage(_ check: (Bool, String) throws -> Void) throws {
             try check(sentence == CorrectionCheck.refusal(korean: korean, codex: false),
                       "A-12d (\(tag)): the correction check refuses '\(latest)' under response language \(output) in \(a12Named(korean)), the one rule on the latest segment (cross-release-2): \(sentence)")
         }
-        // A-12e (FIXES-8A-R.md D6): the known limit until release 6d (S6D-L8 and S6D-L14 remove it; 6d changes this
-        // row): when the latest correction reads nothing, the refusal comes from an older correction and takes that
-        // segment's language, while its receipt note takes the latest correction's (ownerWords: a continuation's latest).
+        // A-12e (FIXES-8A-R.md D6), changed by release 6d as D6 says (S6D-L8, S6D-L14; fix design T5-D1): when the
+        // latest correction reads nothing, the refusal comes from an older correction (with the earlier-correction
+        // prefix, S6D-L3) and takes the thread's language, the language of its receipt note (the latest correction's).
         let olderThread = ExecutionSteering.continuation(original: ExecutionSteering.continuation(original: original, correction: strayEN),
                                                          correction: "그게 아니라 표로 정리해 줘")
         let olderInput = try Stage6bFix3Shared.legacy(olderThread)
         let olderSentence = RCCNativeCatalogBuilder.unresolvedIntentMessage(olderInput, outputLanguage: "auto")
         let olderNote = OS1ReplyLanguage.forRequest(olderThread, outputLanguage: "auto")
-        try check(a12Says(olderSentence, korean: false) && olderNote == "ko",
-                  "A-12e (\(tag)): known limit until 6d (S6D-L8): a refusal from an older correction is in that segment's language (English) and its receipt note in the latest correction's (\(olderNote ?? "nil")): \(olderSentence)")
+        try check(a12Says(olderSentence, korean: true) && olderSentence.hasPrefix(ModelCorrection.earlierPrefix(korean: true)) &&
+                  olderSentence.contains("another model") && olderNote == "ko",
+                  "A-12e (\(tag)): S6D-L8/T5: one language, the limit removed: the older correction's refusal is in the thread's language (Korean), as its receipt note (\(olderNote ?? "nil")): \(olderSentence)")
         // A-12f (FIXES-8A-R.md D4): no fixture reads the owner's Response-language setting: the harness pins it to auto
         // (OS1_OUTPUT_LANGUAGE), which OS1Localization reads before settings.json, as OS1_INTERFACE_LANGUAGE.
         let harnessOutput = ProcessInfo.processInfo.environment["OS1_OUTPUT_LANGUAGE"]

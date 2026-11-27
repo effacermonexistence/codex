@@ -6,6 +6,7 @@ import OS1Context
 /// - S6D-L13: on a thread in which no segment speaks about the model, the newest segment that names one effort decides it.
 /// - Item 1 (S6D-L1): an amendment on Auto carries the provider its thread directs (`ProviderRequest.threadDirected`).
 /// - Item 4 (S6D-L5): a provider word or a family of the other provider under a tile is refused naming that provider.
+/// - Item 2 (S6D-L2, S6D-L3, S6D-L4): an effort refusal is superseded by a newer effort; an older refusal is prefixed.
 /// No provider, model or network call.
 func runStage6dCorrectionFixtures() throws {
     var checks = 0, failed = 0, group = ""
@@ -22,6 +23,7 @@ func runStage6dCorrectionFixtures() throws {
         ("S6D-L13: an effort-only thread, the newest effort decides", runFix6dEffortOnly),
         ("S6D-L1 item 1: the provider of the thread carries", runFix6dProvider),
         ("S6D-L5 item 4: the other provider under a tile", runFix6dOtherProvider),
+        ("S6D-L2/L3/L4 item 2: a refused correction and what supersedes it", runFix6dSuperseded),
     ]
     for (name, body) in groups {
         group = name
@@ -281,5 +283,106 @@ private func runFix6dOtherProvider(_ check: (Bool, String) throws -> Void) throw
     // Nothing new runs on a tile: every row above that ran before still runs and none that did not runs now.
     for correction in [t2, t3, t7, "그게 아니라 sol로 해줘", "Actually, use luna"] {
         try check(!(try d6Thread([review, correction], provider: "claude")).outcome.runs, "on Claude, \(correction) does not run")
+    }
+}
+
+// MARK: Item 2, a refused correction and what supersedes it (S6D-L2, S6D-L3, S6D-L4)
+
+private func d6Hangul(_ text: String) -> Bool { text.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) } }
+private func d6Count(_ text: String, _ part: String) -> Int { text.components(separatedBy: part).count - 1 }
+/// A prefixed refusal: the prefix in the latest correction's language, and the inner sentence without its own outcome.
+private func d6Prefixed(_ outcome: D6Outcome, latest: String) -> Bool {
+    guard case .refused(let sentence) = outcome else { return false }
+    let korean = d6Hangul(latest)
+    return sentence.hasPrefix(ModelCorrection.earlierPrefix(korean: korean)) &&
+        d6Count(sentence, korean ? "아무것도 실행하지 않았어" : "nothing was run") == 1
+}
+private func runFix6dSuperseded(_ check: (Bool, String) throws -> Void) throws {
+    let opus = "claude-opus-4-8로 이 함수 리뷰해줘"
+    let r1 = "그게 아니라 max 말고 high로 해줘"
+    // R2, R7: an effort refusal, then an effort: runs the original id at that effort (refused before 6d).
+    for thread in [[opus, r1, "그게 아니라 리즈닝 high로 해줘"], [opus, "Actually, not max", "Actually, reasoning: high"],
+                   [opus, r1, "그게 아니라 더 짧게 해줘", "그게 아니라 리즈닝 high로 해줘"]] {
+        let read = try d6Thread(thread)
+        try check(read.outcome == .exact("claude-opus-4-8") && read.effort == "high", "S6D-L2: \(thread.dropFirst()) binds the id at high (\(read.outcome), \(read.effort ?? "none"))")
+    }
+    // R3, R4, R6, V6: stay refused, with the prefix in the latest correction's language.
+    for thread in [[opus, "그게 아니라 다른 모델로 해줘", "그게 아니라 리즈닝 high로 해줘"], [opus, "그게 아니라 다른 모델로 해줘", "그게 아니라 더 짧게 해줘"],
+                   [opus, "그게 아니라 opus 말고 다른 거", "그게 아니라 더 짧게 해줘"], [opus, r1, "그게 아니라 더 짧게 해줘"],
+                   [opus, r1, "Actually, make it shorter"], [opus, "Actually, not opus", "그게 아니라 리즈닝 high로 해줘"]] {
+        let read = try d6Thread(thread)
+        try check(d6Prefixed(read.outcome, latest: thread.last!), "S6D-L2/L3: \(thread.dropFirst()) stays refused with the prefix (\(read.outcome))")
+    }
+    // The lead's prefix texts.
+    try check(ModelCorrection.earlierPrefix(korean: true) == "앞서 고쳐 말한 문장에 아직 답이 없어서 아무것도 실행하지 않았어. " &&
+              ModelCorrection.earlierPrefix(korean: false) == "An earlier correction is still unanswered, so nothing was run. ", "S6D-L2: the prefix texts")
+    // V6 in full: the inner effort sentence without its outcome clause.
+    let v6 = try d6Thread([opus, r1, "그게 아니라 더 짧게 해줘"])
+    try check(v6.outcome == .refused("앞서 고쳐 말한 문장에 아직 답이 없어서 아무것도 실행하지 않았어. 고쳐 말한 문장에 'max', 'high'과(와) '말고'이(가) 함께 있어서 리즈닝을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없어. 리즈닝을 바꾸려면 '리즈닝 high로 해줘'처럼 쓸 값 하나만 보내 줘 (low, medium, high, xhigh, max, ultra)."),
+              "S6D-L3: V6's sentence (\(v6.outcome))")
+    // R5: a newer template supersedes a model refusal (unchanged).
+    try check((try d6Thread([opus, "그게 아니라 다른 모델로 해줘", "그게 아니라 sonnet으로 해줘"])).outcome == .family("sonnet"), "R5: a newer template supersedes")
+    // R8, R9 (S6D-L4): an older effort refusal, then a model template without an effort: held with the prefixed effort
+    // sentence; the template with its own effort runs; the effort example sent next binds.
+    for (refusal, template, own, example) in [("Actually, not max", "Actually, use opus", "Actually, use opus at high", "Actually, reasoning: high"),
+                                              (r1, "그게 아니라 opus로 해줘", "그게 아니라 opus high로 해줘", "그게 아니라 리즈닝 high로 해줘"),
+                                              (r1, "그게 아니라 claude-opus-4-8로 해줘", "그게 아니라 claude-opus-4-8 high로 해줘", "그게 아니라 리즈닝 high로 해줘")] {
+        let held = try d6Thread([opus, refusal, template])
+        try check(d6Prefixed(held.outcome, latest: template), "S6D-L4: \(refusal) then \(template) holds with the prefixed effort sentence (\(held.outcome))")
+        let ownRead = try d6Thread([opus, refusal, own])
+        try check(ownRead.outcome.runs && ownRead.effort == "high", "S6D-L4: \(own) answers the effort and runs (\(ownRead.outcome), \(ownRead.effort ?? "none"))")
+        let next = try d6Thread([opus, refusal, template, example])
+        try check(next.outcome.runs && next.effort == "high", "S6D-L4: the example \(example) sent next binds at high (\(next.outcome))")
+        // An effort named between them answers the refusal: the template runs as before 6d.
+        let answered = try d6Thread([opus, refusal, "그게 아니라 리즈닝 high로 해줘", template])
+        try check(answered.outcome.runs, "S6D-L4: an effort named between the refusal and the template answers it (\(answered.outcome))")
+    }
+    // The grid: {effort refusal, model refusal} x {effort-only, neutral, template without / with an effort} on every tile.
+    let originals = [opus, "gpt-6.1-sol로 이 함수 리뷰해줘", "이 함수 리뷰해줘", "Review this function"]
+    let effortRefusals = [r1, "Actually, not max"], modelRefusals = ["그게 아니라 다른 모델로 해줘", "그게 아니라 opus 말고 다른 거", "Actually, use the best model"]
+    let efforts = [("그게 아니라 리즈닝 high로 해줘", "high"), ("Actually, reasoning: low", "low")]
+    let neutrals = ["그게 아니라 더 짧게 해줘", "Actually, keep the tests."]
+    for tile in ["auto", "claude", "codex"] {
+        let family = tile == "codex" ? "sol" : "opus"
+        let bare = ["그게 아니라 \(family)로 해줘", "Actually, use \(family)"], withEffort = ["그게 아니라 \(family) high로 해줘", "Actually, use \(family) at high"]
+        for original in originals {
+            for refusal in effortRefusals + modelRefusals {
+                let isEffort = effortRefusals.contains(refusal)
+                for (effort, value) in efforts {
+                    let read = try d6Thread([original, refusal, effort], provider: tile)
+                    if isEffort {
+                        let alone = try d6Thread([original, effort], provider: tile)
+                        try check(read.outcome == alone.outcome && read.effort == value, "grid \(tile): effort refusal then \(effort) reads as [original, \(effort)] (\(read.outcome))")
+                    } else {
+                        try check(d6Prefixed(read.outcome, latest: effort), "grid \(tile): model refusal then \(effort) stays refused, prefixed (\(read.outcome))")
+                    }
+                }
+                for neutral in neutrals {
+                    let read = try d6Thread([original, refusal, neutral], provider: tile)
+                    try check(d6Prefixed(read.outcome, latest: neutral), "grid \(tile): \(refusal) then a neutral correction stays refused, prefixed (\(read.outcome))")
+                    // The sentence's example, sent next, binds as it says: the effort example reads as [original, example]
+                    // (the original's own model, held where it is out of the tile's scope), the model example binds the family.
+                    let next = isEffort ? (d6Hangul(neutral) ? "그게 아니라 리즈닝 high로 해줘" : "Actually, reasoning: high") : (d6Hangul(neutral) ? bare[0] : bare[1])
+                    let answered = try d6Thread([original, refusal, neutral, next], provider: tile)
+                    let expected = try isEffort ? d6Thread([original, next], provider: tile) : (outcome: D6Outcome.family(family), effort: nil as String?)
+                    try check(answered.outcome == expected.outcome && (isEffort ? answered.effort == "high" : answered.outcome.runs),
+                              "grid \(tile): after \(refusal) and a neutral correction, \(next) binds as it says (\(answered.outcome), \(answered.effort ?? "none"))")
+                }
+                for template in bare {
+                    let read = try d6Thread([original, refusal, template], provider: tile)
+                    if isEffort {
+                        try check(d6Prefixed(read.outcome, latest: template), "grid \(tile): effort refusal then \(template) holds (S6D-L4) (\(read.outcome))")
+                    } else {
+                        let alone = try d6Thread([original, template], provider: tile)
+                        try check(read.outcome == alone.outcome && read.effort == alone.effort, "grid \(tile): model refusal then \(template) reads as [original, template] (\(read.outcome))")
+                    }
+                }
+                for template in withEffort {
+                    let read = try d6Thread([original, refusal, template], provider: tile), alone = try d6Thread([original, template], provider: tile)
+                    try check(read.outcome == alone.outcome && read.effort == alone.effort && read.effort == "high",
+                              "grid \(tile): \(refusal) then \(template) reads as [original, template] (\(read.outcome))")
+                }
+            }
+        }
     }
 }
