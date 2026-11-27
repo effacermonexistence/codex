@@ -2447,17 +2447,32 @@ check(BUILDER.count("input.correctionCheck") == 0 and READER.count("input.correc
       "return CorrectionReading.read(input, segments: continuationSegments(input.request), known: known, legacy: legacy,\n"
       "                                      outputLanguage: outputLanguage)" in BUILDER and
       "if segments.count > 1, let answer = input.correctionCheck?[segments[0]], answer != .no,\n"
-      "           CorrectionCheck.readsNothing(segments[0], knownModelIDs: known) {\n"
+      "           CorrectionCheck.readsNothing(segments[0], knownModelIDs: known) || CorrectionCheck.effortReading(segments[0], knownModelIDs: known) {\n"
       "            let older = segments[1...], olderReading = readSegments(older, input: input, known: known, korean: korean)\n"
       "            if olderConstraint(older, olderReading) == true {" in READER and
       READER.count("readSegments(older, input: input, known: known, korean: korean)") == 1 and "correctionCheck" not in reading_body and
       "readSegments(" not in reading_body and
       "if let reading = readSegments(segments[...], input: input, known: known, korean: korean) { return reading }" in READER and
       READER.count("readSegments(segments[...]") == 1 and
-      "codex: exampleNamesCodex(older, olderReading, input: input))" in READER and READER.count("exampleNamesCodex(") == 2 and
+      "codex = exampleNamesCodex(older, olderReading, input: input)" in READER and READER.count("exampleNamesCodex(") == 2 and
       'guard task == "auto" else { return task == "codex" }' in section(READER, "static func exampleNamesCodex(", "static func readSegments("),
       "6c (S6-L79): the builder reads the reader's answer for the newest segment only, under that segment's text; the "
       "older segments are read once, by 6b's reading, which consults no answer (6d S6D-L6: in CorrectionReading)")
+# Release 6d, at the rebase onto 8a (fix design T5, K9; S6D-L14): one request-language rule and one thread language. No
+# second detector: the correction reading and ModelCorrection choose no language from a segment's letters, and the
+# reading computes the thread's language once from the whole request under the response language it is given.
+MODEL_CORRECTION = (ROOT / "Sources/OS1Context/ModelCorrection.swift").read_text()
+SOURCES_TEXT = "\n".join(f.read_text() for f in sorted((ROOT / "Sources").rglob("*.swift")))
+check("RoutingIntent.hasHangul(" not in READER and "RoutingIntent.hasHangul(" not in MODEL_CORRECTION and
+      "language ??" not in MODEL_CORRECTION and "detectOwnerWords" not in SOURCES_TEXT and
+      READER.count("OS1ReplyLanguage.sentenceIsKorean(for: input.request, outputLanguage: outputLanguage)") == 1 and
+      READER.count("sentenceIsKorean(") == 1 and "forRequest(" not in READER and
+      "legacy: legacy,\n                                      outputLanguage: outputLanguage)" in BUILDER and
+      "v1ExactReading(input, outputLanguage: outputLanguage)" in BUILDER and
+      "if let parts = ExecutionSteering.continuationParts(request) { return detect(parts.correction) ?? detect(parts.original) }" in
+      (ROOT / "Sources/OS1Context/Localization.swift").read_text(),
+      "6d T5 (K9, S6D-L14): no second language detector; CorrectionReading computes one thread language from the whole "
+      "request under the given response language; A-OPT lives in OS1ReplyLanguage.detect")
 check("return words.effort != nil || words.modelFamily != nil || ProviderRequest.directed(segment) != nil" in READER and
       "$0.kind == .provider" not in section(READER, "static func olderConstraint(", "static func exampleNamesCodex("),
       "6c (S6-L84): an older segment's provider is a constraint only when the segment directs a provider")

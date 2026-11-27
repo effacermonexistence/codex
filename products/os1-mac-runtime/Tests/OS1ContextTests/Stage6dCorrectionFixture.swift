@@ -7,6 +7,7 @@ import OS1Context
 /// - Item 1 (S6D-L1): an amendment on Auto carries the provider its thread directs (`ProviderRequest.threadDirected`).
 /// - Item 4 (S6D-L5): a provider word or a family of the other provider under a tile is refused naming that provider.
 /// - Item 2 (S6D-L2, S6D-L3, S6D-L4): an effort refusal is superseded by a newer effort; an older refusal is prefixed.
+/// - Item 3 (S6D-L7): a latest correction 6b reads only an effort from is asked the effort question (not a bare effort form).
 /// No provider, model or network call.
 func runStage6dCorrectionFixtures() throws {
     var checks = 0, failed = 0, group = ""
@@ -24,6 +25,7 @@ func runStage6dCorrectionFixtures() throws {
         ("S6D-L1 item 1: the provider of the thread carries", runFix6dProvider),
         ("S6D-L5 item 4: the other provider under a tile", runFix6dOtherProvider),
         ("S6D-L2/L3/L4 item 2: a refused correction and what supersedes it", runFix6dSuperseded),
+        ("S6D-L7 item 3: an effort plus model talk the lists miss", runFix6dEffortQuestion),
     ]
     for (name, body) in groups {
         group = name
@@ -382,6 +384,118 @@ private func runFix6dSuperseded(_ check: (Bool, String) throws -> Void) throws {
                     try check(read.outcome == alone.outcome && read.effort == alone.effort && read.effort == "high",
                               "grid \(tile): \(refusal) then \(template) reads as [original, template] (\(read.outcome))")
                 }
+            }
+        }
+    }
+}
+
+// MARK: Item 3, an effort plus model talk the lists miss (S6D-L7)
+
+private final class D6Capture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: [String] = []
+    func add(_ system: String) { lock.lock(); value.append(system); lock.unlock() }
+    var systems: [String] { lock.lock(); defer { lock.unlock() }; return value }
+}
+private final class D6Box<T>: @unchecked Sendable { var value: T? }
+/// Run an async body to its end from the synchronous fixture.
+private func d6Await<T: Sendable>(_ body: @escaping @Sendable () async -> T) -> T {
+    let semaphore = DispatchSemaphore(value: 0), box = D6Box<T>()
+    Task.detached { box.value = await body(); semaphore.signal() }
+    semaphore.wait()
+    return box.value!
+}
+private let d6Active = LocalModelSelection.candidates[LocalModelSelection.candidates.count - 1]
+private let d6Installed: LocalRequestClassifier.Inventory = { [d6Active.name] }
+private func d6Stub(_ answer: CorrectionCheck.Answer, capture: D6Capture) -> LocalRequestClassifier.AskFor {
+    { _ in { system, _ in capture.add(system); return #"{"answer":""# + answer.rawValue + #""}"# } }
+}
+
+private func runFix6dEffortQuestion(_ check: (Bool, String) throws -> Void) throws {
+    let known = try D6S3.knownModelIDs()
+    let opus = "claude-opus-4-8로 이 함수 리뷰해줘", sol = "gpt-6.1-sol로 이 함수 리뷰해줘"
+    // The compiled question is the measured candidate, byte for byte (stage6d/impl/measure: chosen.json).
+    try check(RCCRuntimeContract.digest(Data(CorrectionCheck.effortSystemPrompt.utf8)) == "79b174f52f8b65731e99dc70e4eab232a56ae23419ecb57a3046eea68cffdd99" &&
+              CorrectionCheck.effortPromptVersion == "local_corr_v2_e1",
+              "the effort question is candidate a as measured, and its version is local_corr_v2_e1")
+    // The bare effort forms keep 6b's reading and are never asked (L3, E5, E6, E8, V3).
+    for bare in ["Actually, reasoning: high", "그게 아니라 리즈닝 high로 해줘", "Actually, use high reasoning", "그게 아니라 리즈닝 낮춰줘",
+                 "그게 아니라 추론 high로 해줘", "Actually, reasoning: low!"] {
+        try check(CorrectionCheck.effortOnlyForm(bare) && !CorrectionCheck.effortReading(bare, knownModelIDs: known), "a bare effort form: \(bare)")
+        try check(CorrectionCheck.scope(request: fix6dFollow(opus, [bare]), knownModelIDs: known) == .skip(.latestEffort), "a bare effort form is never asked: \(bare)")
+        let read = try d6Thread([opus, bare], answers: [bare: .yes])
+        try check(read.outcome == .exact("claude-opus-4-8") && read.effort != nil, "a bare effort form reads as 6b whatever an answer says (\(read.outcome))")
+    }
+    // A bare form the legacy reading takes no effort from ("high" without a reasoning word, the English relative form) is
+    // no item 3 correction: 6b reads nothing from it, so 6c's question asks it as in 6c (the 6c sentence on yes, 6b's
+    // reading on no); item 3 changes nothing for it.
+    for unread in ["Actually, lower the reasoning.", "그게 아니라 high로 해줘"] {
+        let korean = unread.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) }
+        let scoped = CorrectionCheck.scope(request: fix6dFollow(opus, [unread]), knownModelIDs: known)
+        let askedAs6c: Bool = { if case .segment = scoped { return true }; return false }()
+        try check(CorrectionCheck.effortOnlyForm(unread) && !CorrectionCheck.effortReading(unread, knownModelIDs: known) && askedAs6c,
+                  "6b reads nothing from \(unread): asked as in 6c (\(scoped))")
+        let yes = try d6Thread([opus, unread], answers: [unread: .yes]), no = try d6Thread([opus, unread], answers: [unread: .no])
+        try check(yes.outcome == .refused(CorrectionCheck.refusal(korean: korean, codex: false)) && no.outcome == .exact("claude-opus-4-8"),
+                  "\(unread): the 6c sentence on yes, 6b's reading on no (\(yes.outcome); \(no.outcome))")
+    }
+    // Asked, with the effort question: an effort plus other words (L1, L2, L4, E9).
+    let asked = ["Actually, use a different LLM at high reasoning", "그게 아니라 다른 엔진으로 리즈닝 high로 해줘", "Actually, at high reasoning and keep it short",
+                 "그게 아니라 리즈닝은 high로 하고 더 짧게 해줘"]
+    for correction in asked {
+        try check(CorrectionCheck.effortReading(correction, knownModelIDs: known) && !CorrectionCheck.effortOnlyForm(correction),
+                  "6b reads only an effort from: \(correction)")
+        try check(CorrectionCheck.scope(request: fix6dFollow(opus, [correction]), knownModelIDs: known) == .segment(correction), "asked: \(correction)")
+        let korean = correction.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) }
+        for answer in [CorrectionCheck.Answer.yes, .unsure] {
+            let read = try d6Thread([opus, correction], answers: [correction: answer])
+            try check(read.outcome == .refused(CorrectionCheck.effortRefusal(korean: korean, codex: false)), "\(answer): refused with the effort sentence (\(read.outcome))")
+        }
+        for answers in [[correction: CorrectionCheck.Answer.no], nil] as [[String: CorrectionCheck.Answer]?] {
+            let read = try d6Thread([opus, correction], answers: answers)
+            try check(read.outcome == .exact("claude-opus-4-8") && read.effort == "high", "no or no answer: 6b's reading, the id at high (\(read.outcome))")
+        }
+        // Only the latest correction's answer counts, as in 6c: an older asked correction is read as 6b.
+        let older = try d6Thread([opus, correction, "그게 아니라 3번만 다시 해줘"], answers: [correction: .yes])
+        try check(older.outcome == .exact("claude-opus-4-8") && older.effort == "high", "an older correction's answer is not read (\(older.outcome))")
+        // No older constraint: not asked, 6b's reading.
+        try check(CorrectionCheck.scope(request: fix6dFollow("이 함수 리뷰해줘", [correction]), knownModelIDs: known) == .skip(.noOlderConstraint),
+                  "no older constraint: not asked (\(correction))")
+    }
+    // The call asks the effort question for a segment with an effort and the 6c question otherwise; the receipt line
+    // names the question asked.
+    let capture = D6Capture()
+    func run(_ segment: String) -> CorrectionCheck.Receipt {
+        let ask = d6Stub(.yes, capture: capture)
+        return d6Await { await CorrectionCheck.check([segment], timeout: 5, inventory: d6Installed, ask: ask, active: d6Active) }
+    }
+    let effortReceipt = run(asked[2]), neutralReceipt = run("그게 아니라 더 짧게 해줘")
+    try check(capture.systems == [CorrectionCheck.effortSystemPrompt, CorrectionCheck.systemPrompt] &&
+              effortReceipt.answers == [asked[2]: .yes] && neutralReceipt.answers == ["그게 아니라 더 짧게 해줘": .yes],
+              "the effort question for an effort correction, the 6c question for the other (\(capture.systems.count) calls)")
+    try check(effortReceipt.publicLine.contains("(local_corr_v2_e1)") && neutralReceipt.publicLine.contains("(" + CorrectionCheck.promptVersion + ")") &&
+              !effortReceipt.publicLine.contains("짧게") && !effortReceipt.publicLine.contains("reasoning"),
+              "the receipt line names the question, never the text: \(effortReceipt.publicLine)")
+    // The sentence's examples bind as they say when sent next, on every tile they can appear on (S6-L83, S6D-L10).
+    let threads: [(String, String, Bool, D6Outcome)] = [(opus, "auto", false, .exact("claude-opus-4-8")), (opus, "claude", false, .exact("claude-opus-4-8")),
+                                                         (sol, "codex", true, .exact("gpt-6.1-sol")), ("코덱스로 이 함수 리뷰해줘", "auto", true, .noConstraint)]
+    for (original, tile, codex, kept) in threads {
+        for correction in [asked[1], asked[2]] {
+            let korean = correction.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) }
+            let thread = [original, correction]
+            let provider = tile == "auto" ? d6AppProvider(thread) : tile
+            let refused = try d6Thread(thread, provider: provider, answers: [correction: .yes])
+            try check(refused.outcome == .refused(CorrectionCheck.effortRefusal(korean: korean, codex: codex)),
+                      "on \(tile) (\(original.prefix(10))): refused, the example word \(codex ? "sol" : "opus") (\(refused.outcome))")
+            let word = codex ? "sol" : "opus"
+            let effortOnly = korean ? "그게 아니라 리즈닝 high로 해줘" : "Actually, reasoning: high"
+            let modelToo = korean ? "그게 아니라 \(word) high로 해줘" : "Actually, use \(word) at high"
+            // The effort-only example keeps the thread's model (or no constraint) at high; the other binds the family at high.
+            for (example, expected) in [(effortOnly, kept), (modelToo, D6Outcome.family(word))] {
+                let next = thread + [example]
+                let read = try d6Thread(next, provider: tile == "auto" ? d6AppProvider(next) : tile, answers: [example: .yes])
+                try check(read.outcome == expected && read.effort == "high",
+                          "on \(tile): the example \(example) binds as it says (\(read.outcome), \(read.effort ?? "none"))")
             }
         }
     }

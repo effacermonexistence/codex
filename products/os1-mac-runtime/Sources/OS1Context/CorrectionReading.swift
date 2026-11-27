@@ -36,13 +36,17 @@ public enum CorrectionReading {
         // older segments carry a constraint that would run again (their 6b reading, read once; the sentence's
         // example word follows that reading, S6-L90). No answer, "no", no constraint, an older reading 6b itself
         // refuses: 6b's reading of the whole continuation, below.
+        // Lead decision S6D-L7 (release 6d, item 3): the same for a latest correction 6b reads only an effort from
+        // (`CorrectionCheck.effortReading`; the host asked it the effort question): read as asking (yes) or perhaps
+        // asking (unsure) to change the model or the provider as well, it is refused with `effortRefusal`.
         if segments.count > 1, let answer = input.correctionCheck?[segments[0]], answer != .no,
-           CorrectionCheck.readsNothing(segments[0], knownModelIDs: known) {
+           CorrectionCheck.readsNothing(segments[0], knownModelIDs: known) || CorrectionCheck.effortReading(segments[0], knownModelIDs: known) {
             let older = segments[1...], olderReading = readSegments(older, input: input, known: known, korean: korean)
             if olderConstraint(older, olderReading) == true {
-                return (.refused(CorrectionCheck.refusal(korean: korean,
-                                                         codex: exampleNamesCodex(older, olderReading, input: input))),
-                        RoutingIntent())
+                let codex = exampleNamesCodex(older, olderReading, input: input)  // the thread's `korean` (T5-D1)
+                return (.refused(CorrectionCheck.readsNothing(segments[0], knownModelIDs: known)
+                                    ? CorrectionCheck.refusal(korean: korean, codex: codex)
+                                    : CorrectionCheck.effortRefusal(korean: korean, codex: codex)), RoutingIntent())
             }
         }
         if let reading = readSegments(segments[...], input: input, known: known, korean: korean) { return reading }

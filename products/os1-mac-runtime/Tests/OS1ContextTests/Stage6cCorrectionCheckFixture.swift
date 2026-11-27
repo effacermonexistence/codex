@@ -870,13 +870,13 @@ private func runFix6cLatest(check: (Bool, String) throws -> Void) throws {
     // (the reader would say yes) and the latest about the work (no): read as in 6b, the older id runs.
     let together = try fix6cThread([fix6cOpusTask, fix6cNeutralKO, fix6cWorkEN], .each([fix6cNeutralKO: .yes, fix6cWorkEN: .no]))
     try check(together.outcome == .exact("claude-opus-4-8"), "known limit: model talk in an older correction of one build reads as in 6b (\(together.outcome))")
-    // Known limit (S6-L85, recorded): a correction 6b reads an effort from is not checked, also when it speaks of the
-    // model: the older model runs at that effort, as at 02348dfc, whatever the reader would say.
+    // Release 6d (lead decision S6D-L7; was the known limit S6-L85): a correction 6b reads only an effort from is checked
+    // with the effort question when it is no bare effort form, and read as asking it is refused with the effort sentence.
     for correction in ["Actually, use a different LLM at high reasoning", "그게 아니라 더 똑똑한 애한테 리즈닝 high로 시켜줘"] {
         let read = try fix6cThread([fix6cOpusTask, correction], .latest(.yes))
-        try check(read.outcome == .exact("claude-opus-4-8") && read.effort == "high" &&
-                  C6CC.scope(request: fix6cFollow(fix6cOpusTask, [correction]), knownModelIDs: try fix6cHostIDs()) == .skip(.latestEffort),
-                  "known limit: an effort correction that also speaks of the model is not checked (\(read.outcome), \(read.effort ?? "-")): \(correction)")
+        try check(read.outcome == .refused(C6CC.effortRefusal(korean: correction.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) }, codex: false)) &&
+                  C6CC.scope(request: fix6cFollow(fix6cOpusTask, [correction]), knownModelIDs: try fix6cHostIDs()) == .segment(correction),
+                  "S6D-L7: an effort correction that also speaks of the model is checked and refused (\(read.outcome)): \(correction)")
     }
     // A long chain of unread corrections, all answered yes, reads the older segments once: the reading is a refusal
     // by the latest, and no older answer is consulted (B6C-1's 2^k chain).
