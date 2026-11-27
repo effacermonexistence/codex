@@ -2343,4 +2343,112 @@ swift_aliases = dict(re.findall(r'"([^"]+)"\s*:\s*"([^"]+)"', alias_line[0].spli
 check(swift_aliases and swift_aliases == SHIPPED_POLICY["price_aliases"] and
       json.loads(SHIPPED_TABLE_TEXT)["price_aliases"] == SHIPPED_POLICY["price_aliases"],
       "stage 6b: the Swift price alias map, the policy's price_aliases and the compiled table's agree")
+# Release 6c, fix round 2 (lead decisions S6-L79, S6-L80, S6-L81, S6-L84; review finding S6C-T2): the host wiring of
+# the local reader's correction check. main.swift only calls the pure plan (`CorrectionCheck.plan`, fixture-tested per
+# guard), runs it (`CorrectionCheck.run`) and assigns the answers before the build. Each pin below fails under its
+# mutation: the hard-zero argument dropped, the assignment deleted, the answers keyed by the whole request.
+# Fix round 6c-2b (lead decisions S6-L86 to S6-L90 and S6-L94): the pins follow the round's edits, and three more pin
+# what the first ones let through (review finding T2-5): the plan's facts read before bindCatalog, a second call or a
+# hand-built plan in main.swift, the assignment inside a condition or followed by another write to `input`.
+CORRECTION = (ROOT / "Sources/OS1Context/CorrectionCheck.swift").read_text()
+check(MAIN.count("CorrectionCheck.plan(") == 1 and
+      "let (correctionRouteTest, correctionV2, correctionIDs) =\n"
+      "        (request.mode == .explicitRoutingTest, input.routingIntentPolicyVersion != nil, Set(input.profiles.map(\\.model)))" in catalog_profile and
+      "let plan = CorrectionCheck.plan(explicitRouteTest: correctionRouteTest, hardZero: forbidsModel, v2Intent: correctionV2,\n"
+      "            request: readingText, knownModelIDs: correctionIDs, lawReading: lawReading,\n"
+      "            stored: CorrectionCheck.stored(key: correctionKey, directory: CorrectionCheck.storeDirectory()))" in catalog_profile and
+      "let forbidsModel = request.budget.forbidModelGeneration == true" in catalog_profile and
+      "let (readingTaskID, readingSHA256, readingText) = (request.taskID, request.requestSHA256, request.request)" in catalog_profile and
+      "let correctionKey = CorrectionCheck.storeKey(taskID: readingTaskID, requestSHA256: readingSHA256)" in catalog_profile,
+      "6c: the host's plan gets the build's facts: the explicit route test, the hard zero (forbidsModel), the v2 path, "
+      "the request, the configured ids, the reading's state and the task's stored receipt")
+check("let readingStoredBefore = consultLocal &&\n"
+      "        LocalRequestClassifier.cachedReceipt(key: readingKey, directory: readingDirectory) != nil" in catalog_profile and
+      catalog_profile.index("let readingStoredBefore = consultLocal &&") < catalog_profile.index("let localReading = consultLocal ? Task.detached {") and
+      "let lawReading: CorrectionCheck.LawReading\n"
+      "        if let reading = await localReading?.value {\n"
+      "            lawReading = readingStoredBefore ? .storedBefore : .taken(outcome: reading.outcome)\n"
+      "        } else { lawReading = .notConsulted }" in catalog_profile and
+      catalog_profile.index("if let reading = await localReading?.value {") < catalog_profile.index("let plan = CorrectionCheck.plan("),
+      "6c: the first-build marker is read before the reading starts, and the plan is made after the task's reading "
+      "(its outcome is one of the plan's facts)")
+check("return await rccCorrectionCheck(plan, key: correctionKey, deadline: readingDeadline)" in catalog_profile and
+      "func rccCorrectionCheck(_ plan: CorrectionCheck.Plan, key: String, deadline: CatalogReadingDeadline?," in MAIN and
+      "let stage = deadline?.maximum ?? LocalRequestClassifier.timeout\n    let bound = CorrectionCheck.bound(stage: stage)" in MAIN and
+      "let receipt = await CorrectionCheck.run(plan, key: key, directory: CorrectionCheck.storeDirectory(home: home), stage: stage," in MAIN and
+      "done.resume(returning: LocalRouterBridge.installedModelNames(timeout: bound))" in MAIN and
+      "if let line = CorrectionCheck.receiptLine(plan, receipt) {" in MAIN and
+      "CorrectionCheck.check(" not in MAIN and "CorrectionCheck.store(" not in MAIN and "ollamaAsk" not in section(MAIN, "func rccCorrectionCheck(", "/// Build 441 part 2: the local classifier's reading"),
+      "6c: the host runs the plan through CorrectionCheck.run (the per-task store, one bounded call within min(stage, 20 s)), "
+      "and never calls the reader or the store itself")
+check(MAIN.count("input.correctionCheck") == 1 and
+      "input.correctionCheck = await correctionCheck.value?.answers" in catalog_profile and
+      catalog_profile.index("let correctionCheck = Task.detached { [localReading] () -> CorrectionCheck.Receipt? in") <
+      catalog_profile.index("input.correctionCheck = await correctionCheck.value?.answers") <
+      catalog_profile.index("do { output = try RCCNativeCatalogBuilder.build(input) }") and
+      "defer { correctionCheck.cancel() }" in catalog_profile,
+      "6c: the check is awaited and its answers are assigned to input.correctionCheck before the catalog build")
+plan_body = section(CORRECTION, "public static func plan(explicitRouteTest: Bool, hardZero: Bool, v2Intent: Bool, request: String,",
+                    "/// The check's own bound:")
+run_body = section(CORRECTION, "public static func run(_ plan: Plan, key: String, directory: URL,", "/// The private stderr receipt line of a build:")
+scope_body = section(CORRECTION, "public static func scope(request: String, knownModelIDs: Set<String>) -> Scope {", "/// Whether an older segment mentions")
+check("if explicitRouteTest { return .nothing(.explicitRouteTest) }\n        if hardZero { return .nothing(.hardZero) }\n"
+      "        if v2Intent { return .nothing(.v2Intent) }" in plan_body and
+      "switch scope(request: request, knownModelIDs: knownModelIDs) {\n        case .skip(let why): return .nothing(why)\n"
+      "        case .segment(let latest): segment = latest\n        }" in plan_body and
+      "if let stored { return .reuse(segment: segment, stored) }" in plan_body and
+      "case .storedBefore: return .nothing(.notFirstBuild)" in plan_body and
+      'case .taken(let outcome) where outcome != "adopted": return .unavailable(segment: segment)' in plan_body and
+      "case .notConsulted: return .nothing(.noLocalReading)" in plan_body and
+      "case .taken: return .ask(segment: segment)" in plan_body and plan_body.count(".ask(segment:") == 1 and
+      "let all = RCCNativeCatalogBuilder.continuationSegments(request)" in scope_body and "let latest = all[0]" in scope_body and
+      "return .segment(latest)" in scope_body and ".segment(request)" not in CORRECTION and "segment: request" not in CORRECTION,
+      "6c: the plan's guards, and its one segment is the latest correction (continuationSegments(request)[0]), never the whole request")
+check("case .ask(let segment):" in run_body and "let receipt = await check([segment], timeout: bound(stage: stage)," in run_body and
+      'if receipt.outcomes != ["cancelled"], !Task.isCancelled { store(Stored(receipt, asked: [segment]), key: key, directory: directory) }' in run_body and
+      "if !Task.isCancelled { store(Stored(receipt, asked: [segment]), key: key, directory: directory) }" in run_body and
+      run_body.count("store(") == 2 and
+      "public static let maximumStoredBytes = 4_096, maximumStoredFiles = 2_048" in CORRECTION and
+      "public static let maximumStoredAge: TimeInterval = 7 * 24 * 3600" in CORRECTION and
+      "let entry = stored.segments[segmentKey(segment)]" in run_body and
+      "answers: entry?.answer.map { [segment: $0] } ?? [:]" in run_body and
+      "if let answer = decode(raw) { answers[segment] = answer; outcomes.append(answer.rawValue) }" in CORRECTION and
+      "public static let maximumBound: TimeInterval = 20" in CORRECTION and
+      "public static func bound(stage: TimeInterval) -> TimeInterval { min(stage, maximumBound) }" in CORRECTION and
+      'home.appendingPathComponent(".os1/rcc-runtime/correction-checks", isDirectory: true)' in CORRECTION,
+      "6c: the run asks about, keeps and reuses the plan's segment, and the answers are keyed by that segment")
+reading_body = section(BUILDER, "func readSegments(_ segments: ArraySlice<String>) -> (exact: V1ExactReading, intent: RoutingIntent)? {",
+                       "let segments = continuationSegments(input.request)")
+check(BUILDER.count("input.correctionCheck") == 1 and
+      "if segments.count > 1, let answer = input.correctionCheck?[segments[0]], answer != .no,\n"
+      "           CorrectionCheck.readsNothing(segments[0], knownModelIDs: known) {\n"
+      "            let older = segments[1...], olderReading = readSegments(older)\n"
+      "            if olderConstraint(older, olderReading) == true {" in BUILDER and
+      BUILDER.count("readSegments(older)") == 1 and "correctionCheck" not in reading_body and "readSegments(" not in reading_body and
+      "return readSegments(segments[...]) ?? (.none, legacy)" in BUILDER and
+      "codex: exampleNamesCodex(older, olderReading))" in BUILDER and BUILDER.count("exampleNamesCodex(") == 2 and
+      'guard task == "auto" else { return task == "codex" }' in section(BUILDER, "func exampleNamesCodex(", "func readSegments("),
+      "6c (S6-L79): the builder reads the reader's answer for the newest segment only, under that segment's text; the "
+      "older segments are read once, by 6b's reading, which consults no answer")
+check("return words.effort != nil || words.modelFamily != nil || ProviderRequest.directed(segment) != nil" in BUILDER and
+      "$0.kind == .provider" not in section(BUILDER, "func olderConstraint(", "func readSegments("),
+      "6c (S6-L84): an older segment's provider is a constraint only when the segment directs a provider")
+check(catalog_profile.count("try RCCRoutingIntentIngress.bindCatalog(&input, request: request)") == 1 and
+      catalog_profile.index("try RCCRoutingIntentIngress.bindCatalog(&input, request: request)") <
+      catalog_profile.index("let (correctionRouteTest, correctionV2, correctionIDs) ="),
+      "6c-2b (S6-L94): the plan's facts are read after bindCatalog (which sets the v2 policy version the plan reads)")
+check(MAIN.count("rccCorrectionCheck(") == 2 and
+      not any(shape in MAIN for shape in (".ask(segment:", ".reuse(segment:", ".unavailable(segment:")),
+      "6c-2b (S6-L94): main.swift calls rccCorrectionCheck once (its definition and one call) and builds no plan by hand")
+check("\n    input.correctionCheck = await correctionCheck.value?.answers\n    input.now = Date()\n"
+      "    input.providerProbesDeferred = probesDeferred\n    let output: RCCNativeCatalogBuilder.Output\n"
+      "    do { output = try RCCNativeCatalogBuilder.build(input) }\n" in catalog_profile,
+      "6c-2b (S6-L94): the assignment of input.correctionCheck is unconditional and the last write to input before the build "
+      "but the build time and the probe flag")
+check("!ModelCorrection.inspect(text, knownModelIDs: knownModelIDs).words.isEmpty || idPrefixed(text)" in CORRECTION and
+      '.range(of: #"(?:gpt|claude|codex)-[a-z0-9]"#, options: .regularExpression) != nil' in CORRECTION,
+      "6c-2b (S6-L88): the host's mention test counts every token that starts with gpt-, claude- or codex-")
+check('if CommandLine.arguments.contains("--stage6c-correction-check-only") { try runStage6cCorrectionCheckFixtures(); return }' in CONTEXT_TESTS and
+      CONTEXT_TESTS.count("try runStage6cCorrectionCheckFixtures()") == 2,
+      "6c: the correction-check fixture runs on its own flag and in the full (release-gated) OS1ContextTests run")
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

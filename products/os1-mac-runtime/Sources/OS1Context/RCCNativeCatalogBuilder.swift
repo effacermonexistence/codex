@@ -323,12 +323,14 @@ public enum RCCNativeCatalogBuilder {
         /// (`ModelPriceTable.currentWithDigest`), or nil when unknown. The
         /// capability routes carry it beside the table's own price basis.
         public var priceTableSHA256: String? = nil
-        /// Lead decision S6-L78 (release 6c): the local reader's answer for
-        /// each correction segment the host asked about
-        /// (`CorrectionCheck.segments`, `CorrectionCheck.check`), keyed by the
-        /// segment's text. Computed before the build; nil, or a segment with
-        /// no answer (the reader unavailable, not ready or timed out), reads
-        /// as in 6b (`v1Reading`).
+        /// Lead decisions S6-L78 and S6-L79 (release 6c): the local reader's
+        /// answer for the latest correction (the one segment the host may
+        /// ask about: `CorrectionCheck.plan`, `CorrectionCheck.run`), keyed
+        /// by the segment's text. Computed before the build; nil, or no
+        /// answer for the newest segment (the reader unavailable, not ready
+        /// or timed out), reads as in 6b; an answer keyed by any other text
+        /// (an older correction, the whole request) is never read
+        /// (`v1Reading`).
         public var correctionCheck: [String: CorrectionCheck.Answer]? = nil
         public init(taskID: String, requestSHA256: String, request: String, providerPreference: String,
                     requireReadOnly: Bool, hasMaterialRefs: Bool, capacityPlan: RCCRuntimeContract.CapacityPlan?,
@@ -618,13 +620,20 @@ public enum RCCNativeCatalogBuilder {
     ///       S6-L76, fix round 3e: more recall spellings): the next older
     ///       segment is read. An effort word with a negation or condition
     ///       cue is `refused` (S6-L68; every effort word, S6-L75 and S6-L76).
-    ///       Lead decision S6-L78 (release 6c): a segment 6b reads nothing
-    ///       from (no effort either) that the local reader read as asking,
-    ///       or perhaps asking, to change, choose, avoid or exclude a model,
-    ///       a provider or the effort (`correctionCheck`: yes or unsure) is
-    ///       `refused` with `CorrectionCheck.refusal` when the older segments
-    ///       carry a constraint (an exact id, a family, a provider or an
-    ///       effort); "no", no answer or no constraint: the older segment.
+    ///       Lead decisions S6-L78 and S6-L79 (release 6c): the LATEST
+    ///       correction only (the newest segment of the continuation), when
+    ///       6b reads nothing from it (no effort either) and the local
+    ///       reader read it as asking, or perhaps asking, to change, choose,
+    ///       avoid or exclude a model, a provider or the effort
+    ///       (`correctionCheck`: yes or unsure), is `refused` with
+    ///       `CorrectionCheck.refusal` when the older segments carry a
+    ///       constraint (an exact id, a family, an effort, or a provider a
+    ///       segment directs, S6-L84); "no", no answer or no constraint: the
+    ///       older segments, as in 6b. An older correction is always read as
+    ///       in 6b, whatever the reader would say about it (a refusal is a
+    ///       question to the owner; the next message answers it). The
+    ///       sentence's example names a model word of the thread's provider
+    ///       (lead decision S6-L90: "sol" or "opus").
     ///     - A template (`T로 해줘`, `T한테 시켜줘`, `T 써줘`, `use T`,
     ///       `switch to T`, `run it on T`, with one effort phrase): a
     ///       registered id binds by S6-L27 (`exact` in the task's provider
@@ -662,8 +671,10 @@ public enum RCCNativeCatalogBuilder {
         }
         /// Lead decision S6-L78 (release 6c): whether the older segments (`older`, read by `readSegments`: `reading`)
         /// carry a constraint a correction could run again: their reading binds an exact id (in or out of scope), a
-        /// family or an effort, or one of them names a provider, a family or an effort. Nil when their reading is
-        /// refused or unresolved (the correction is refused either way, with 6b's own sentence).
+        /// family or an effort, or one of them names a family or an effort, or directs a provider (lead decision
+        /// S6-L84: `ProviderRequest.directed` is not nil; a provider word alone, such as a transcript or a product
+        /// the work mentions, is no constraint). Nil when their reading is refused or unresolved (the correction is
+        /// refused either way, with 6b's own sentence).
         func olderConstraint(_ older: ArraySlice<String>, _ reading: (exact: V1ExactReading, intent: RoutingIntent)?) -> Bool? {
             if let reading {
                 switch reading.exact {
@@ -675,13 +686,30 @@ public enum RCCNativeCatalogBuilder {
             }
             return older.contains { segment in
                 let words = RoutingIntent.parse(segment)
-                return words.effort != nil || words.modelFamily != nil ||
-                    ModelCorrection.inspect(segment, knownModelIDs: known).words.contains { $0.kind == .provider }
+                return words.effort != nil || words.modelFamily != nil || ProviderRequest.directed(segment) != nil
             }
         }
-        /// The segments, latest first (the last one the original), as S6-L45 reads them; nil when no segment speaks
-        /// about the model (the whole text's legacy reading then stands). Lead decision S6-L78 reads a slice of
-        /// older segments the same way.
+        /// Lead decision S6-L90 (fix round 6c-2b): which model word the sentence's example shows, so that the
+        /// example, sent as the next correction, binds and the thread stays on its provider: "sol" (true) or
+        /// "opus". On a Codex or a Claude tile the tile is the thread's provider (a model of the other provider is
+        /// held there, never bound, and a provider the words direct does not move the task), so the tile decides.
+        /// On the Auto tile the thread decides: the provider of the model the older segments' 6b reading binds
+        /// (an exact id's, a family word's), else the provider the newest older segment that directs one names;
+        /// with neither, "opus".
+        func exampleNamesCodex(_ older: ArraySlice<String>, _ reading: (exact: V1ExactReading, intent: RoutingIntent)?) -> Bool {
+            let task = normalizedPreference(input.providerPreference)
+            guard task == "auto" else { return task == "codex" }
+            if let reading {
+                if case .exact(let model) = reading.exact, let provider = modelProvider(model, input) { return provider == "codex" }
+                if let model = reading.intent.exactModel, let provider = modelProvider(model, input) { return provider == "codex" }
+                if let family = reading.intent.modelFamily { return RoutingIntent.openAIFamilies.contains(family) }
+            }
+            if let provider = older.lazy.compactMap({ ProviderRequest.directed($0) }).first { return provider == "codex" }
+            return false
+        }
+        /// The segments, latest first (the last one the original), as S6-L45 reads them (6b's reading: no answer of
+        /// the local reader is read here); nil when no segment speaks about the model (the whole text's legacy
+        /// reading then stands). Lead decision S6-L78 reads the older segments of the latest correction the same way.
         func readSegments(_ segments: ArraySlice<String>) -> (exact: V1ExactReading, intent: RoutingIntent)? {
         for index in segments.indices {
             let segment = segments[index]
@@ -707,18 +735,7 @@ public enum RCCNativeCatalogBuilder {
             // S6-L75/S6-L76 (fix round 3e): every effort word of a correction counts (`ModelCorrection.effortWords`),
             // so an effort the owner excluded (the task's, an older segment's, or the native ceiling) never runs.
             switch ModelCorrection.readCorrection(segment, knownModelIDs: known) {
-            case .none:
-                // Lead decision S6-L78 (release 6c): the local reader read this segment, which 6b reads nothing
-                // from, as asking (yes) or perhaps asking (unsure) to change, choose, avoid or exclude a model, a
-                // provider or the effort; when an older segment carries a constraint that would run again, it is
-                // refused with the sentence that says how to say it. No answer, "no", no constraint: as in 6b.
-                if let answer = input.correctionCheck?[segment], answer != .no, RoutingIntent.parse(segment).effort == nil {
-                    let older = segments[(index + 1)...]
-                    if olderConstraint(older, readSegments(older)) == true {
-                        return (.refused(CorrectionCheck.refusal(korean: RoutingIntent.hasHangul(segment))), RoutingIntent(effort: newer))
-                    }
-                }
-                continue
+            case .none: continue
             case .refused(let sentence): return (.refused(sentence), RoutingIntent(effort: newer))
             case .template(let target, let own):
                 let effort = newer ?? own ?? RoutingIntent.parse(segment).effort
@@ -740,7 +757,24 @@ public enum RCCNativeCatalogBuilder {
         }
         return nil
         }
-        return readSegments(continuationSegments(input.request)[...]) ?? (.none, legacy)
+        let segments = continuationSegments(input.request)
+        // Lead decisions S6-L78 and S6-L79 (release 6c): the local reader's answer counts for the newest segment of
+        // the whole continuation only, and only when 6b reads nothing from it (`CorrectionCheck.readsNothing`).
+        // Read as asking (yes) or perhaps asking (unsure) to change, choose, avoid or exclude a model, a provider
+        // or the effort, it is refused with the sentence that says how to say it, in its own language, when the
+        // older segments carry a constraint that would run again (their 6b reading, read once; the sentence's
+        // example word follows that reading, S6-L90). No answer, "no", no constraint, an older reading 6b itself
+        // refuses: 6b's reading of the whole continuation, below.
+        if segments.count > 1, let answer = input.correctionCheck?[segments[0]], answer != .no,
+           CorrectionCheck.readsNothing(segments[0], knownModelIDs: known) {
+            let older = segments[1...], olderReading = readSegments(older)
+            if olderConstraint(older, olderReading) == true {
+                return (.refused(CorrectionCheck.refusal(korean: RoutingIntent.hasHangul(segments[0]),
+                                                         codex: exampleNamesCodex(older, olderReading))),
+                        RoutingIntent())
+            }
+        }
+        return readSegments(segments[...]) ?? (.none, legacy)
     }
     /// The segments of a continuation text, latest first: each correction,
     /// then the original (S6-L45's order, nested continuations flattened to a

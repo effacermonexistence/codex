@@ -21823,6 +21823,11 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     let readingDirectory = LocalRequestClassifier.cacheDirectory()
     let readsFirst = consultLocal && lawReads &&
         LocalRequestClassifier.cachedReceipt(key: readingKey, directory: readingDirectory) == nil
+    // Lead decision S6-L80 (release 6c, fix round 2): whether the task's local reading was stored before this build
+    // (a later build of the task: a refresh). Read before the reading starts, which stores the first one. Only the
+    // task's first build asks the local reader about a correction (`CorrectionCheck.plan`).
+    let readingStoredBefore = consultLocal &&
+        LocalRequestClassifier.cachedReceipt(key: readingKey, directory: readingDirectory) != nil
     // Legacy readers use discovery's already-required time. The routing-law
     // reader keeps bounded stages: queued reading, optional cold load, then
     // a separately bounded confirmation, whose result can save native quota.
@@ -21882,18 +21887,27 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         profiles: (config.executionProfiles ?? [:]).map { .init(action: $0.key, provider: $0.value.provider,
             model: $0.value.model, effort: $0.value.effort) })
     try RCCRoutingIntentIngress.bindCatalog(&input, request: request)
-    // Lead decision S6-L78 (release 6c): the correction segments 6b reads nothing from while an older segment
-    // mentions a model, a provider or an effort (`CorrectionCheck.segments`, with the configured ids; the builder
-    // decides the exact scope with every inventory). The local reader checks them after the task's law reading
-    // (which takes Ollama's one slot first and loads a cold model), bounded like the check-in; the answers reach the
-    // builder before it builds. Not under the hard zero, not on an explicit route test or the v2 path.
-    let correctionSegments = request.mode == .explicitRoutingTest || forbidsModel || input.routingIntentPolicyVersion != nil ? []
-        : CorrectionCheck.segments(request: request.request, knownModelIDs: Set(input.profiles.map(\.model)))
-    let correctionCheck: Task<CorrectionCheck.Receipt, Never>? = correctionSegments.isEmpty ? nil : Task.detached { [localReading] in
-        _ = await localReading?.value
-        return await rccCorrectionCheck(correctionSegments, deadline: readingDeadline)
+    // Lead decisions S6-L78 to S6-L81 (release 6c): the local reader's check of the latest correction. What this
+    // build does is one pure function of its facts (`CorrectionCheck.plan`): nothing on an explicit route test,
+    // under the hard zero, on the v2 path, or without a latest correction 6b reads nothing from; the task's stored
+    // receipt when there is one; else only the task's first build asks (one bounded call, kept for the task), and
+    // not when its own reading just failed; a build that consults no local reading asks nothing (S6-L86). It runs
+    // after the task's reading (which takes Ollama's one slot first and loads a cold model, and whose outcome the
+    // plan reads); the answer reaches the builder before it builds.
+    let correctionKey = CorrectionCheck.storeKey(taskID: readingTaskID, requestSHA256: readingSHA256)
+    let (correctionRouteTest, correctionV2, correctionIDs) =
+        (request.mode == .explicitRoutingTest, input.routingIntentPolicyVersion != nil, Set(input.profiles.map(\.model)))
+    let correctionCheck = Task.detached { [localReading] () -> CorrectionCheck.Receipt? in
+        let lawReading: CorrectionCheck.LawReading
+        if let reading = await localReading?.value {
+            lawReading = readingStoredBefore ? .storedBefore : .taken(outcome: reading.outcome)
+        } else { lawReading = .notConsulted }
+        let plan = CorrectionCheck.plan(explicitRouteTest: correctionRouteTest, hardZero: forbidsModel, v2Intent: correctionV2,
+            request: readingText, knownModelIDs: correctionIDs, lawReading: lawReading,
+            stored: CorrectionCheck.stored(key: correctionKey, directory: CorrectionCheck.storeDirectory()))
+        return await rccCorrectionCheck(plan, key: correctionKey, deadline: readingDeadline)
     }
-    defer { correctionCheck?.cancel() }
+    defer { correctionCheck.cancel() }
     // Build 407 admission facts (R0, R2): the owner scope, and an owner
     // contract re-bound now; the signed class table is compiled in (build
     // 440: one certificate, chat_explanatory, on the owner decision).
@@ -22230,9 +22244,11 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // observed during this call is not "from the future" (that made every
     // freshly probed Codex row an observed-but-invalid quota and the whole
     // catalog a contract failure in build 376).
-    // Lead decision S6-L78 (release 6c): the local reader's answers (none when it was unavailable, not ready or
-    // timed out: the correction then reads as in 6b).
-    if let correctionCheck { input.correctionCheck = await correctionCheck.value.answers }
+    // Lead decision S6-L78 (release 6c): the local reader's answer for the latest correction, keyed by that segment
+    // (nil when nothing was asked or reused; no answer when the reader was unavailable, not ready or timed out:
+    // the correction then reads as in 6b). Lead decision S6-L94: assigned unconditionally, the last write to
+    // `input` before the build but the build time and the probe flag below.
+    input.correctionCheck = await correctionCheck.value?.answers
     input.now = Date()
     input.providerProbesDeferred = probesDeferred
     let output: RCCNativeCatalogBuilder.Output
@@ -22288,26 +22304,30 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     return admitted
 }
 
-/// Lead decision S6-L78 (release 6c): the local reader's semantic check of
-/// the correction segments 6b reads nothing from (`CorrectionCheck`): one
-/// bounded call per segment through the shared reading queue, the same local
-/// model and server as the law reading and the check-in, within the reading
-/// stage's bound (the check-in's). Never stored: every build of the task asks
-/// again (temperature 0, seed 7). The receipt line holds counts and outcomes,
-/// never the text.
-func rccCorrectionCheck(_ segments: [String], deadline: CatalogReadingDeadline?,
-                        home: URL = FileManager.default.homeDirectoryForCurrentUser) async -> CorrectionCheck.Receipt {
-    let bound = deadline?.maximum ?? LocalRequestClassifier.timeout
-    let receipt = await CorrectionCheck.check(segments, timeout: bound,
-                                              inventory: {
-                                                  await withCheckedContinuation { done in
-                                                      DispatchQueue.global(qos: .userInitiated).async {
-                                                          done.resume(returning: LocalRouterBridge.installedModelNames(timeout: bound))
-                                                      }
-                                                  }
-                                              },
-                                              queue: .shared(home: home))
-    FileHandle.standardError.write(Data(("os1 rcc-catalog: " + receipt.publicLine + "\n").utf8))
+/// Lead decisions S6-L78 to S6-L81 (release 6c): carry out one build's plan
+/// for the local reader's check of the latest correction (`CorrectionCheck
+/// .run`): the task's stored receipt, or (the task's first build) one bounded
+/// call through the shared reading queue, the same local model and server as
+/// the law reading and the check-in, within min(the reading stage's bound,
+/// 20 s), kept in the private per-task store
+/// (~/.os1/rcc-runtime/correction-checks; outcomes and the segment's SHA-256,
+/// never the text). The receipt line holds counts and outcomes only.
+func rccCorrectionCheck(_ plan: CorrectionCheck.Plan, key: String, deadline: CatalogReadingDeadline?,
+                        home: URL = FileManager.default.homeDirectoryForCurrentUser) async -> CorrectionCheck.Receipt? {
+    let stage = deadline?.maximum ?? LocalRequestClassifier.timeout
+    let bound = CorrectionCheck.bound(stage: stage)
+    let receipt = await CorrectionCheck.run(plan, key: key, directory: CorrectionCheck.storeDirectory(home: home), stage: stage,
+                                            inventory: {
+                                                await withCheckedContinuation { done in
+                                                    DispatchQueue.global(qos: .userInitiated).async {
+                                                        done.resume(returning: LocalRouterBridge.installedModelNames(timeout: bound))
+                                                    }
+                                                }
+                                            },
+                                            queue: .shared(home: home))
+    if let line = CorrectionCheck.receiptLine(plan, receipt) {
+        FileHandle.standardError.write(Data(("os1 rcc-catalog: " + line + "\n").utf8))
+    }
     return receipt
 }
 
