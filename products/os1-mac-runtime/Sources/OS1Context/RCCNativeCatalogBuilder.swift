@@ -396,6 +396,10 @@ public enum RCCNativeCatalogBuilder {
         /// a route's own family word never binds (catalog
         /// `family_word_excluded_models`; empty elsewhere).
         public var familyWordExcludedModels: [String] = []
+        /// Release 8a C (PR2-8): why each model's own profiles were excluded in
+        /// this build (the profile loop's reasons, sorted). Host-only: the
+        /// catalog never carries it (`catalogData` writes named keys only).
+        public var modelExclusionReasons: [String: [String]] = [:]
     }
 
     /// Stage 5: the Claude family as one inventory, for what is judged per
@@ -1288,10 +1292,38 @@ public enum RCCNativeCatalogBuilder {
             if input.claudePinsUnverified == nil, input.claudeSecondaryPinsUnverified != nil,
                let model = namedExactClaudeModel(input, intent, v2),
                !output.candidates.contains(where: { ($0["model"] as? String) == model }) {
+                // Release 8a C (PR2-8): the two unlinked facts of M-1 are stated only when the unverified
+                // secondary can be why the model is missing. A model missing for another reason (its quota,
+                // a cooldown, a sign-in, a provider refusal receipt) keeps its own hold: re-pinning the
+                // secondary would change nothing for it.
+                if secondaryPinExplainsAbsence(input, model: model, reasons: output.modelExclusionReasons[model] ?? []) {
+                    throw Failure.claudeSecondaryPinUnverified(model)
+                }
+                // 6ff1ab71 refused every such request before Core decided anything, so nothing may run in its
+                // place: the local worker row is not offered, and Core holds the empty catalog with the
+                // model's own exclusion reasons (`no_routable_candidate:<reasons>`).
+                var held = output
+                held.candidates = []
+                if held.exclusions.contains(where: { !RCCRuntimeContract.Exclusion.informational.contains($0.reason) }) { return held }
+                // No reason of its own to hold with: the refusal of 6ff1ab71 stands (never a catalog that could run).
                 throw Failure.claudeSecondaryPinUnverified(model)
             }
         }
         return output
+    }
+    /// Release 8a C (PR2-8): whether the unverified secondary pin can explain
+    /// that `model` has no row: some signed-in, uncooled Claude account has no
+    /// native row for it (`model_unavailable` among the model's own exclusion
+    /// reasons), and no verified binary of any dispatch account lists the
+    /// model (the raw inventory, before the provider-refusal receipts). Used
+    /// up quota, a cooldown, a sign-in or a refusal receipt is that model's
+    /// own hold: an account that is signed out or cooled has an empty
+    /// inventory too, so "not listed" alone does not tell them apart.
+    static func secondaryPinExplainsAbsence(_ input: Input, model: String, reasons: [String]) -> Bool {
+        let listed = input.claudeAccounts.count >= 2
+            ? input.claudeAccounts.contains { $0.models.contains { $0.model == model } }
+            : input.claudeModels.contains { $0.model == model }
+        return !listed && reasons.contains("model_unavailable")
     }
 
     /// Lead decision S6-L47 (release 6b fix round 3; PR2-1, PR2-3): the law
@@ -1933,7 +1965,8 @@ public enum RCCNativeCatalogBuilder {
                       admission: admissionFacts(input, references: references),
                       referenceSuccession: ["codex", "claude"].compactMap { successions[$0] },
                       claudeSessionAccountID: multiClaude ? input.claudeSessionAccountID : nil,
-                      referenceModels: referenceModels, familyWordExcludedModels: familyWordExcluded.sorted())
+                      referenceModels: referenceModels, familyWordExcludedModels: familyWordExcluded.sorted(),
+                      modelExclusionReasons: modelReasons.mapValues { $0.sorted() })
     }
 
     /// Build 441 part 2: one row's estimated USD for a typical call, or null.

@@ -26,6 +26,7 @@ func runStage8aFixtures() throws {
         ("H status.json size", runStage8aStatusSize),
         ("F PR2-11 install line", runStage8aInstallLine),
         ("G bounded interruptions", runStage8aInterruptions),
+        ("C PR2-8 secondary-pin sentence", runStage8aSecondaryPinSentence),
     ]
     var ran: [String] = []
     for (name, body) in groups where only == nil || name.hasPrefix(only! + " ") {
