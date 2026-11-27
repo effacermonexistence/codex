@@ -4,6 +4,7 @@ import OS1Context
 /// Release 6d (lead decisions S6D-L1 to S6D-L13): corrections, the follow-up.
 /// - A-OPT (S6D-L8): the latest correction decides the reply language.
 /// - S6D-L13: on a thread in which no segment speaks about the model, the newest segment that names one effort decides it.
+/// - Item 1 (S6D-L1): an amendment on Auto carries the provider its thread directs (`ProviderRequest.threadDirected`).
 /// No provider, model or network call.
 func runStage6dCorrectionFixtures() throws {
     var checks = 0, failed = 0, group = ""
@@ -18,6 +19,7 @@ func runStage6dCorrectionFixtures() throws {
     let groups: [(String, ((Bool, String) throws -> Void) throws -> Void)] = [
         ("S6D-L8 A-OPT: the latest correction decides the language", runFix6dLanguage),
         ("S6D-L13: an effort-only thread, the newest effort decides", runFix6dEffortOnly),
+        ("S6D-L1 item 1: the provider of the thread carries", runFix6dProvider),
     ]
     for (name, body) in groups {
         group = name
@@ -156,4 +158,60 @@ private func runFix6dEffortOnly(_ check: (Bool, String) throws -> Void) throws {
     try check(model.outcome == .exact("claude-opus-4-8") && model.effort == "high", "a model thread: unchanged (\(model.outcome), \(model.effort ?? "none"))")
     let effortRefused = try d6Thread(["리즈닝 max로 이 함수 리뷰해줘", "그게 아니라 max 말고 high로 해줘"])
     try check(effortRefused.outcome.isRefused, "an effort correction with a cue is still refused (\(effortRefused.outcome))")
+}
+
+// MARK: Item 1, provider carry-over (S6D-L1)
+
+/// The App's provider for a thread on the Auto tile (S6D-L1: `ProviderRequest.threadDirected`, the App's known ids: none).
+private func d6AppProvider(_ segments: [String]) -> String {
+    ProviderRequest.threadDirected(fix6dFollow(segments[0], Array(segments.dropFirst())), knownModelIDs: []) ?? "auto"
+}
+private func runFix6dProvider(_ check: (Bool, String) throws -> Void) throws {
+    let codex = "코덱스로 이 함수 리뷰해줘"
+    // P1, P3, P5, P7: the provider carries; the reading is the same as on Auto.
+    for (thread, provider) in [([codex, "그게 아니라 더 짧게 해줘"], "codex"), (["클로드한테 이 함수 리뷰 시켜줘", "Actually, make it shorter"], "claude"),
+                               ([codex, "그게 아니라 리즈닝 high로 해줘"], "codex"), ([codex, "그게 아니라 더 짧게 해줘", "그게 아니라 리즈닝 high로 해줘"], "codex"),
+                               (["Use codex to review this function", "Actually, reasoning: high"], "codex")] {
+        try check(d6AppProvider(thread) == provider, "S6D-L1: \(thread.last!) after a \(provider)-directed task carries \(provider) (\(d6AppProvider(thread)))")
+        let carried = try d6Thread(thread, provider: provider), auto = try d6Thread(thread, provider: "auto")
+        try check(carried.outcome == auto.outcome && carried.effort == auto.effort && carried.outcome.runs,
+                  "S6D-L1: the carried provider reads as on Auto (\(carried.outcome), \(carried.effort ?? "none"))")
+    }
+    // P9, S6: a provider template in a middle correction carries, and the thread runs (6b's sentence asked for it).
+    for (thread, effort) in [(["이 함수 리뷰해줘", "그게 아니라 코덱스한테 시켜줘", "그게 아니라 더 짧게 해줘"], nil as String?),
+                             (["이 함수 리뷰해줘", "그게 아니라 코덱스로 해줘", "그게 아니라 리즈닝 high로 해줘"], "high"),
+                             (["Review this function", "Actually, use claude", "Actually, make it shorter"], nil)] {
+        let provider = d6AppProvider(thread)
+        let before = try d6Thread(thread, provider: "auto"), after = try d6Thread(thread, provider: provider)
+        try check(provider != "auto" && before.outcome.isRefused && after.outcome == .noConstraint && after.effort == effort,
+                  "S6D-L1: \(thread[1]) then \(thread[2]): \(provider), refused on Auto before 6d, runs now (\(after.outcome), \(after.effort ?? "none"))")
+    }
+    // P4, P6: unchanged (a newer model word stops the walk; the latest provider decides).
+    try check(d6AppProvider([codex, "그게 아니라 opus로 해줘"]) == "auto" && (try d6Thread([codex, "그게 아니라 opus로 해줘"])).outcome == .family("opus"),
+              "P4: a newer family word stops the walk, Auto, family opus")
+    try check(d6AppProvider([codex, "그게 아니라 클로드로 해줘"]) == "claude", "P6: the latest provider decides")
+    try check(d6AppProvider(["claude-opus-4-8로 이 함수 리뷰해줘", "그게 아니라 더 짧게 해줘"]) == "auto", "an original with a model id and no provider: Auto")
+    try check(d6AppProvider([codex, "그게 아니라 다른 모델로 해줘"]) == "auto", "a newer refused model word stops the walk: Auto")
+    // A quoted provider never carries.
+    for thread in [["'코덱스'로 이 함수 리뷰해줘", "그게 아니라 더 짧게 해줘"], ["이 함수 리뷰해줘", "그게 아니라 '코덱스'가 쓴 코드 말이야", "그게 아니라 더 짧게 해줘"],
+                   ["Review what \"codex\" wrote", "Actually, make it shorter"]] {
+        try check(d6AppProvider(thread) == "auto", "a quoted provider never carries: \(thread)")
+    }
+    // A provider word in the work that directs nothing does not carry (S6-L84's reading of `directed`).
+    try check(d6AppProvider(["코덱스 로그를 요약해줘", "그게 아니라 더 짧게 해줘"]) == ProviderRequest.directed("코덱스 로그를 요약해줘") ?? "auto",
+              "the original's provider is the App's own reading of it")
+    // The latest message directs as the App reads it on its own (lead decision S6-L70, unchanged by 6d), a quoted
+    // provider in it included; only an older segment's provider is filtered (it carries only outside quotes).
+    for latest in ["그게 아니라 '클로드'로 해줘", "그게 아니라 클로드로 해줘", "Actually, use 'codex'", "그게 아니라 코덱스한테 시켜줘",
+                   "Actually, use claude", "그게 아니라 '코덱스'로 해줘", "그게 아니라 더 짧게 해줘", "그게 아니라 opus로 해줘"] {
+        for original in [codex, "클로드한테 이 함수 리뷰 시켜줘", "이 함수 리뷰해줘"] {
+            guard let direct = ProviderRequest.directed(latest) else { continue }
+            try check(d6AppProvider([original, latest]) == direct,
+                      "the latest message's own provider decides: \(latest) after \(original.prefix(12)) (\(d6AppProvider([original, latest])))")
+        }
+    }
+    // Not a continuation: `threadDirected` is `directed` of the text.
+    for text in [codex, "이 함수 리뷰해줘", "Use codex to review this function"] {
+        try check(ProviderRequest.threadDirected(text, knownModelIDs: []) == ProviderRequest.directed(text), "no continuation: threadDirected == directed: \(text)")
+    }
 }

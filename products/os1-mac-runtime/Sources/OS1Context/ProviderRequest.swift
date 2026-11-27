@@ -131,3 +131,31 @@ public enum ProviderRequest {
         return NSRange(location: lower, length: upper - lower)
     }
 }
+
+extension ProviderRequest {
+    /// Release 6d (lead decision S6D-L1, item 1): the provider a correction follow-up (a continuation text) directs
+    /// its work to, as the App chooses it for an amendment on the Auto tile. The segments are walked latest first
+    /// (`RCCNativeCatalogBuilder.continuationSegments`):
+    /// - the latest message directs as the App reads it on its own (`directed`, lead decision S6-L70: unchanged);
+    /// - an older segment carries the provider it directs only when that provider's name is a routing word of it,
+    ///   outside closed quotes and code (`ModelCorrection.routingWords`): a quoted provider never carries;
+    /// - a segment that speaks about the model without directing a provider stops the walk (nil, Auto: the model
+    ///   decides the provider); any other segment, an effort-only one included, passes the decision to the next
+    ///   older one. "Speaks about the model": a correction segment's routing words; the original's model words or
+    ///   family (the S6-L45 test the builder uses).
+    /// Nil when no segment decides. A text that is no continuation: `directed` of it.
+    public static func threadDirected(_ request: String, knownModelIDs: Set<String>) -> String? {
+        let segments = RCCNativeCatalogBuilder.continuationSegments(request)
+        for (index, segment) in segments.enumerated() {
+            let original = index == segments.count - 1
+            let words = ModelCorrection.routingWords(segment, knownModelIDs: knownModelIDs)
+            if let provider = directed(segment),
+               index == 0 || words.contains(where: { $0.kind == .provider && $0.value == provider && !$0.quoted }) { return provider }
+            let speaks = original
+                ? (RoutingIntent.parseV2ModelWords(segment, knownModelIDs: knownModelIDs).words.any || RoutingIntent.parse(segment).modelFamily != nil)
+                : !words.isEmpty
+            if speaks { return nil }
+        }
+        return nil
+    }
+}

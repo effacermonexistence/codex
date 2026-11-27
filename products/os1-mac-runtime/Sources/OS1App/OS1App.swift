@@ -6891,6 +6891,26 @@ private func requestedProvider(for request: String, configured: ProviderChoice) 
     return configured == .auto ? (explicitlyRequestedProvider(in: request) ?? .auto) : configured
 }
 
+/// Release 6d (lead decisions S6D-L1 and S6D-L12): an amendment (a submission whose `amendedRequest` is set) of a
+/// task on the Auto tile without a v2 marker takes the provider its whole thread directs
+/// (`ProviderRequest.threadDirected` over `executionRequest`: the latest segment that directs a provider, unless a
+/// newer one speaks about the model), and its surface follows that provider (`surface`). The latest message's
+/// per-part routes still mean Auto. A tile, a v2-stamped submission and a submission that is no amendment are
+/// unchanged. Called after `amendedRequest` is set: the send path, `sendCorrectionToCurrentRun`, `updateQueued`.
+private func applyThreadProvider(_ submission: inout PendingSubmission, configured: ProviderChoice,
+                                 surface: (ProviderSurface.Backend) -> String) {
+    guard submission.amendedRequest != nil, configured == .auto, submission.routingIntentPolicyVersion == nil,
+          !routesPerPart(submission.request) else { return }
+    let provider: ProviderChoice
+    switch ProviderRequest.threadDirected(submission.executionRequest, knownModelIDs: []) {
+    case "codex": provider = .codex
+    case "claude": provider = .claude
+    default: provider = .auto
+    }
+    submission.provider = provider
+    submission.surfaceRaw = ProviderSurface.Backend(rawValue: provider.rawValue).map(surface)
+}
+
 /// The request runs as explicit routes: named parts (`RouteFanout`, or with the
 /// local model `RouteAllIntent.namedParts`) or a supported route-all order.
 /// Only the deterministic parsers decide here: the CLI's routing interpreter
@@ -9701,6 +9721,50 @@ private enum OS1Runner {
     }
 }
 
+/// Release 6d (lead decision S6D-L12): an amendment of a provider-directed Auto task submits that provider and its
+/// surface; a tile, a v2-stamped new submission and a submission that is no amendment are unchanged.
+private func threadProviderAppSelfTest() throws {
+    func check(_ condition: Bool, _ label: String) throws {
+        guard condition else { throw RunnerError.message("S6D-L12 App thread provider: " + label) }
+    }
+    let surface: (ProviderSurface.Backend) -> String = { "surface-" + $0.rawValue }
+    func amendment(_ original: String, _ correction: String, configured: ProviderChoice = .auto, live: [String]? = nil,
+                   version: String? = nil, amended: Bool = true) -> PendingSubmission {
+        var item = PendingSubmission(sessionID: UUID(), userMessageID: UUID(), request: correction,
+            provider: requestedProvider(for: correction, configured: configured), workspace: "/tmp", codexCapacity: 100, claudeCapacity: 100)
+        item.configuredProvider = configured
+        item.routingIntentPolicyVersion = version
+        item.surfaceRaw = ProviderSurface.Backend(rawValue: item.provider.rawValue).map(surface)
+        if amended { item.amendedRequest = original }
+        item.liveCorrections = live
+        applyThreadProvider(&item, configured: configured, surface: surface)
+        return item
+    }
+    let codexTask = "코덱스로 이 함수 리뷰해줘"
+    let p1 = amendment(codexTask, "그게 아니라 더 짧게 해줘")
+    try check(p1.provider == .codex && p1.surfaceRaw == "surface-codex", "P1: a codex-directed task's amendment submits codex and the codex surface (\(p1.provider), \(p1.surfaceRaw ?? "nil"))")
+    let p3 = amendment("클로드한테 이 함수 리뷰 시켜줘", "Actually, make it shorter")
+    try check(p3.provider == .claude && p3.surfaceRaw == "surface-claude", "P3: claude carries (\(p3.provider))")
+    let p5 = amendment(codexTask, "그게 아니라 리즈닝 high로 해줘")
+    try check(p5.provider == .codex, "P5: an effort-only correction keeps the provider (\(p5.provider))")
+    let p9 = amendment(ExecutionSteering.continuation(original: "이 함수 리뷰해줘", correction: "그게 아니라 코덱스한테 시켜줘"), "그게 아니라 더 짧게 해줘")
+    try check(p9.provider == .codex, "P9: a middle correction's provider carries (\(p9.provider))")
+    let live = amendment("이 함수 리뷰해줘", "그게 아니라 더 짧게 해줘", live: ["그게 아니라 코덱스한테 시켜줘"])
+    try check(live.provider == .codex, "a live correction that directs codex carries into the amendment (\(live.provider))")
+    let p4 = amendment(codexTask, "그게 아니라 opus로 해줘")
+    try check(p4.provider == .auto && p4.surfaceRaw == nil, "P4: a newer model word stops the walk: Auto (\(p4.provider))")
+    let p6 = amendment(codexTask, "그게 아니라 클로드로 해줘")
+    try check(p6.provider == .claude && p6.surfaceRaw == "surface-claude", "P6: the latest provider decides (\(p6.provider))")
+    let quoted = amendment("'코덱스'로 이 함수 리뷰해줘", "그게 아니라 더 짧게 해줘")
+    try check(quoted.provider == .auto, "a quoted provider never carries (\(quoted.provider))")
+    let tile = amendment(codexTask, "그게 아니라 더 짧게 해줘", configured: .claude)
+    try check(tile.provider == .claude && tile.surfaceRaw == "surface-claude", "a tile keeps the tile (\(tile.provider))")
+    let v2 = amendment(codexTask, "그게 아니라 더 짧게 해줘", version: RCCRuntimeContract.RoutingIntentV2.version)
+    try check(v2.provider == .auto && v2.surfaceRaw == nil, "a v2-stamped submission is unchanged (\(v2.provider))")
+    let fresh = amendment(codexTask, "더 짧게 해줘", amended: false)
+    try check(fresh.provider == .auto && fresh.surfaceRaw == nil, "a submission that is no amendment is unchanged (\(fresh.provider))")
+}
+
 /// App persistence and argument forwarding with a fake run only. The fixture
 /// switch cannot affect the live store or the compiled production gate.
 @MainActor
@@ -9708,6 +9772,7 @@ private func rccIntentIngressAppSelfTest() async throws {
     func check(_ condition: Bool, _ label: String) throws {
         guard condition else { throw RunnerError.message("R10 App ingress: " + label) }
     }
+    try threadProviderAppSelfTest()
     let version = RCCRuntimeContract.RoutingIntentV2.version
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("os1-r10-app-ingress-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -12001,6 +12066,8 @@ private final class SessionStore: ObservableObject {
                   let objective = sessions[index].taskContext?.objective.requestText, !objective.isEmpty {
             submission.amendedRequest = objective
         }
+        // S6D-L1: an amendment on Auto runs on the provider its thread directs.
+        applyThreadProvider(&submission, configured: configuredProvider, surface: { appSettings.surface(for: $0).rawValue })
         if isSessionRunning(submission.sessionID) || !canStartAdditionalRun ||
             sessions[index].lastFailure != nil || sessions[index].lastBackendFailure != nil ||
             sessions[index].queuePaused == true || selfUpdateHold != nil ||
@@ -12075,6 +12142,8 @@ private final class SessionStore: ObservableObject {
         if !ExecutionSteering.isTaskReplacement(text), let active = inFlightSubmissions[session.id], active.recoveryParentID == nil {
             item.amendedRequest = active.executionRequest
         }
+        // S6D-L1: an amendment on Auto runs on the provider its thread directs.
+        applyThreadProvider(&item, configured: session.provider, surface: { appSettings.surface(for: $0).rawValue })
         queuedSubmissions.append(item)
         // The owner took the explicit steer action, so this input is accepted
         // even though the live turn could not take it yet. Show it now instead
@@ -14891,6 +14960,8 @@ private final class SessionStore: ObservableObject {
         if let preference = queuedSubmissions[index].configuredProvider {
             queuedSubmissions[index].provider = queuedSubmissions[index].routingIntentPolicyVersion == nil
                 ? requestedProvider(for: request, configured: preference) : .auto
+            // S6D-L1: a queued amendment on Auto runs on the provider its thread directs.
+            applyThreadProvider(&queuedSubmissions[index], configured: preference, surface: { appSettings.surface(for: $0).rawValue })
         }
         // An already visible, still undelivered request shows what the queue
         // now actually holds, keeping its identity and place in the transcript.
