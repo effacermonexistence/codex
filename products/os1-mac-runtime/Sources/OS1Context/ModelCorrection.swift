@@ -230,6 +230,24 @@ public enum ModelCorrection {
             ? "이 작업은 \(current)에서 실행하도록 정해져 있어서 \(asked)\(instrumental(asked)) 바꾸지 않았고 아무것도 실행하지 않았어. \(asked)에서 실행하려면 제공자를 \(asked)나 Auto로 골라서 다시 보내 줘."
             : "This task is set to run on \(current), so it was not moved to \(asked) and nothing was run. To run on \(asked), choose \(asked) or Auto and send it again."
     }
+    /// Release 6d (lead decision S6D-L5, item 4): on a tile task (`task`: "codex", "claude", "claude-chat"), a
+    /// refused correction that names the other provider (`word`, as the owner wrote it). The quote advice only
+    /// when the correction has no cue (a quoted routing word still counts beside a cue, so quoting would not help).
+    static func providerWordMismatchSentence(_ word: String, provider: String, task: String, quoteAdvice: Bool, korean: Bool) -> String {
+        let asked = providerLabel(provider), current = providerLabel(task), text = shown(word)
+        return korean
+            ? "이 작업은 \(current)에서 실행하도록 정해져 있는데 고쳐 말한 문장에 '\(text)'이(가) 있어서 \(asked)\(instrumental(asked)) 옮기지 않았고 아무것도 실행하지 않았어. \(asked)에서 실행하려면 제공자를 \(asked)나 Auto로 골라서 다시 보내 \(quoteAdvice ? "주고, 내용일 뿐이면 '\(text)'를 따옴표로 감싸 줘." : "줘.")"
+            : "This task is set to run on \(current) and the correction contains '\(text)', so it was not moved to \(asked) and nothing was run. To run on \(asked), choose \(asked) or Auto and send it again\(quoteAdvice ? "; if it is only text, put '\(text)' in quotes." : ".")"
+    }
+    /// S6D-L5: on a tile task, a family template whose family belongs only to the other provider.
+    static func familyMismatchSentence(_ family: String, provider: String, task: String, korean: Bool) -> String {
+        let asked = providerLabel(provider), current = providerLabel(task)
+        return korean
+            ? "이 작업은 \(current)에서 실행하도록 정해져 있어서 \(asked) 모델인 \(family)\(instrumental(family)) 바꾸지 않았고 아무것도 실행하지 않았어. \(family)\(instrumental(family)) 실행하려면 제공자를 \(asked)나 Auto로 골라서 다시 보내 줘."
+            : "This task is set to run on \(current), so it was not moved to \(family), a \(asked) model, and nothing was run. To run \(family), choose \(asked) or Auto and send it again."
+    }
+    /// S6D-L5: the provider whose models a family word names: Claude's families (`ClaudeCLI.families`), else Codex.
+    public static func familyProvider(_ family: String) -> String { ClaudeCLI.families.contains(family) ? "claude" : "codex" }
 
     // MARK: Routes (S6-L67)
 

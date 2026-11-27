@@ -99,6 +99,19 @@ public enum CorrectionReading {
     /// the local reader is read here); nil when no segment speaks about the model (the whole text's legacy
     /// reading then stands). Lead decision S6-L78 reads the older segments of the latest correction the same way.
     static func readSegments(_ segments: ArraySlice<String>, input: B.Input, known: Set<String>, outputLanguage: String) -> Reading? {
+        let task = B.normalizedPreference(input.providerPreference)
+        // Lead decision S6D-L5 (release 6d, item 4): the provider of a tile task ("codex", "claude"; nil on Auto).
+        let tile: String? = task == "codex" ? "codex" : ["claude", "claude-chat"].contains(task) ? "claude" : nil
+        /// The sentence of a refused correction segment: on a tile, when its routing words (outside closed quotes and
+        /// code) name the other provider, the sentence that names that provider (S6D-L5); else 6b's own.
+        func refusalSentence(_ segment: String, _ sixB: String) -> String {
+            guard let tile else { return sixB }
+            let analysis = ModelCorrection.analyze(segment, knownModelIDs: known)
+            guard let word = analysis.words.first(where: { !$0.quoted && $0.kind == .provider && ["codex", "claude"].contains($0.value ?? "") && $0.value != tile }),
+                  let provider = word.value else { return sixB }
+            return ModelCorrection.providerWordMismatchSentence(word.text, provider: provider, task: task, quoteAdvice: analysis.cues.isEmpty,
+                                                                korean: OS1ReplyLanguage.sentenceIsKorean(for: segment, outputLanguage: outputLanguage))
+        }
         for index in segments.indices {
             let segment = segments[index]
             // The original request (the oldest segment): S6-L45's reading. Fresh words keep S6-L27 and the
@@ -124,7 +137,7 @@ public enum CorrectionReading {
             // so an effort the owner excluded (the task's, an older segment's, or the native ceiling) never runs.
             switch ModelCorrection.readCorrection(segment, knownModelIDs: known, outputLanguage: outputLanguage) {
             case .none: continue
-            case .refused(let sentence): return (.refused(sentence), RoutingIntent(effort: newer))
+            case .refused(let sentence): return (.refused(refusalSentence(segment, sentence)), RoutingIntent(effort: newer))
             case .template(let target, let own):
                 let effort = newer ?? own ?? RoutingIntent.parse(segment).effort
                 switch target {
@@ -132,11 +145,17 @@ public enum CorrectionReading {
                     let scoped = B.modelProvider(model, input).map { B.providerSurfaces($0).contains(where: { B.admits(preference: input.providerPreference, surface: $0) }) }
                     return scoped == true ? (.exact(model), RoutingIntent(effort: effort, exactModel: model))
                         : (.outOfScope(model), RoutingIntent(effort: effort))
-                case .family(let family): return (.none, RoutingIntent(effort: effort, modelFamily: family))
+                case .family(let family):
+                    // S6D-L5: on a tile, a family of the other provider is refused, naming the provider (before 6d the
+                    // catalog was filtered empty and held without naming it).
+                    if let tile, ModelCorrection.familyProvider(family) != tile {
+                        return (.refused(ModelCorrection.familyMismatchSentence(family, provider: ModelCorrection.familyProvider(family), task: task,
+                                                                                korean: OS1ReplyLanguage.sentenceIsKorean(for: segment, outputLanguage: outputLanguage))), RoutingIntent(effort: effort))
+                    }
+                    return (.none, RoutingIntent(effort: effort, modelFamily: family))
                 case .provider(let provider):
                     // The provider is the task's, as the App set it (`ProviderRequest.directed`); the builder never
                     // moves a task to another provider.
-                    let task = B.normalizedPreference(input.providerPreference)
                     if provider == task || (provider == "claude" && task == "claude-chat") { return (.none, RoutingIntent(effort: effort)) }
                     return (.refused(ModelCorrection.providerTemplateRefusal(provider, task: task, segment: segment, knownModelIDs: known,
                                                                          outputLanguage: outputLanguage)),

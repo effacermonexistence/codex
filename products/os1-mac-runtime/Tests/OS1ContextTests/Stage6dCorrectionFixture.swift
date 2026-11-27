@@ -5,6 +5,7 @@ import OS1Context
 /// - A-OPT (S6D-L8): the latest correction decides the reply language.
 /// - S6D-L13: on a thread in which no segment speaks about the model, the newest segment that names one effort decides it.
 /// - Item 1 (S6D-L1): an amendment on Auto carries the provider its thread directs (`ProviderRequest.threadDirected`).
+/// - Item 4 (S6D-L5): a provider word or a family of the other provider under a tile is refused naming that provider.
 /// No provider, model or network call.
 func runStage6dCorrectionFixtures() throws {
     var checks = 0, failed = 0, group = ""
@@ -20,6 +21,7 @@ func runStage6dCorrectionFixtures() throws {
         ("S6D-L8 A-OPT: the latest correction decides the language", runFix6dLanguage),
         ("S6D-L13: an effort-only thread, the newest effort decides", runFix6dEffortOnly),
         ("S6D-L1 item 1: the provider of the thread carries", runFix6dProvider),
+        ("S6D-L5 item 4: the other provider under a tile", runFix6dOtherProvider),
     ]
     for (name, body) in groups {
         group = name
@@ -213,5 +215,71 @@ private func runFix6dProvider(_ check: (Bool, String) throws -> Void) throws {
     // Not a continuation: `threadDirected` is `directed` of the text.
     for text in [codex, "이 함수 리뷰해줘", "Use codex to review this function"] {
         try check(ProviderRequest.threadDirected(text, knownModelIDs: []) == ProviderRequest.directed(text), "no continuation: threadDirected == directed: \(text)")
+    }
+}
+
+// MARK: Item 4, a word of the other provider under a tile (S6D-L5)
+
+private func runFix6dOtherProvider(_ check: (Bool, String) throws -> Void) throws {
+    let review = "이 함수 리뷰해줘"
+    let t2 = "그게 아니라 코덱스가 이거 하게 해줘", t3 = "Actually, have codex do it instead", t7 = "그게 아니라 클로드 말고 코덱스로"
+    // The provider-word sentence (the quote advice only without a cue).
+    let expected: [(String, String, String)] = [
+        (t2, "claude", "이 작업은 Claude에서 실행하도록 정해져 있는데 고쳐 말한 문장에 '코덱스'이(가) 있어서 Codex로 옮기지 않았고 아무것도 실행하지 않았어. Codex에서 실행하려면 제공자를 Codex나 Auto로 골라서 다시 보내 주고, 내용일 뿐이면 '코덱스'를 따옴표로 감싸 줘."),
+        (t3, "claude", "This task is set to run on Claude and the correction contains 'codex', so it was not moved to Codex and nothing was run. To run on Codex, choose Codex or Auto and send it again."),
+        (t7, "claude", "이 작업은 Claude에서 실행하도록 정해져 있는데 고쳐 말한 문장에 '코덱스'이(가) 있어서 Codex로 옮기지 않았고 아무것도 실행하지 않았어. Codex에서 실행하려면 제공자를 Codex나 Auto로 골라서 다시 보내 줘."),
+        ("그게 아니라 클로드가 이거 하게 해줘", "codex", "이 작업은 Codex에서 실행하도록 정해져 있는데 고쳐 말한 문장에 '클로드'이(가) 있어서 Claude로 옮기지 않았고 아무것도 실행하지 않았어. Claude에서 실행하려면 제공자를 Claude나 Auto로 골라서 다시 보내 주고, 내용일 뿐이면 '클로드'를 따옴표로 감싸 줘."),
+        ("Actually, have claude do it", "codex", "This task is set to run on Codex and the correction contains 'claude', so it was not moved to Claude and nothing was run. To run on Claude, choose Claude or Auto and send it again; if it is only text, put 'claude' in quotes."),
+    ]
+    for (correction, tile, sentence) in expected {
+        let read = try d6Thread([review, correction], provider: tile)
+        try check(read.outcome == .refused(sentence), "S6D-L5 on \(tile): \(correction) names the provider (\(read.outcome))")
+        // Auto: unchanged (6b's own sentence, not the tile sentence).
+        let auto = try d6Thread([review, correction], provider: d6AppProvider([review, correction]))
+        try check(auto.outcome != .refused(sentence), "S6D-L5: on Auto \(correction) keeps 6b's reading (\(auto.outcome))")
+    }
+    // The family sentence: T5 (sol on Claude), S4 (opus on Codex after a Codex task); held before 6d, refused now.
+    let familyRows: [([String], String, String)] = [
+        ([review, "그게 아니라 sol로 해줘"], "claude", "이 작업은 Claude에서 실행하도록 정해져 있어서 Codex 모델인 sol로 바꾸지 않았고 아무것도 실행하지 않았어. sol로 실행하려면 제공자를 Codex나 Auto로 골라서 다시 보내 줘."),
+        (["코덱스로 이 함수 리뷰해줘", "그게 아니라 opus로 해줘"], "codex", "이 작업은 Codex에서 실행하도록 정해져 있어서 Claude 모델인 opus로 바꾸지 않았고 아무것도 실행하지 않았어. opus로 실행하려면 제공자를 Claude나 Auto로 골라서 다시 보내 줘."),
+        (["Review this function", "Actually, use sonnet"], "codex", "This task is set to run on Codex, so it was not moved to sonnet, a Claude model, and nothing was run. To run sonnet, choose Claude or Auto and send it again."),
+        (["Review this function", "Actually, use luna"], "claude", "This task is set to run on Claude, so it was not moved to luna, a Codex model, and nothing was run. To run luna, choose Codex or Auto and send it again."),
+    ]
+    for (thread, tile, sentence) in familyRows {
+        let read = try d6Thread(thread, provider: tile)
+        try check(read.outcome == .refused(sentence), "S6D-L5 on \(tile): \(thread.last!) is refused naming the provider (\(read.outcome))")
+        // The example ("choose <provider> or Auto and send it again") binds: the same correction on that tile and on Auto.
+        let family = thread.last!.contains("sol") ? "sol" : thread.last!.contains("opus") ? "opus" : thread.last!.contains("sonnet") ? "sonnet" : "luna"
+        let other = ModelCorrection.familyProvider(family)
+        for target in [other, d6AppProvider(thread)] {
+            let again = try d6Thread(thread, provider: target)
+            try check(again.outcome == .family(family), "S6D-L5: sent again on \(target), \(thread.last!) binds family \(family) (\(again.outcome))")
+        }
+    }
+    // The quote advice binds: the same correction with the provider word quoted reads nothing on the tile.
+    for (correction, tile) in [("그게 아니라 '코덱스'가 이거 하게 해줘", "claude"), ("그게 아니라 '코덱스'가 쓴 코드 말이야", "claude"),
+                               ("Actually, have 'claude' do it", "codex")] {
+        let read = try d6Thread([review, correction], provider: tile)
+        try check(read.outcome == .noConstraint, "S6D-L5: quoted, \(correction) reads nothing on \(tile) (\(read.outcome))")
+    }
+    // "Choose Codex and send it again": on the Codex tile the provider-word correction gets 6b's own sentence, whose
+    // example binds there.
+    let onCodex = try d6Thread([review, t2], provider: "codex")
+    let template = try d6Thread([review, "그게 아니라 코덱스로 해줘"], provider: "codex")
+    try check(onCodex.outcome.isRefused && template.outcome == .noConstraint, "on the Codex tile T2 keeps 6b's sentence and its example runs (\(template.outcome))")
+    // Unchanged: a provider template of the other provider (T1, T4), an id of the other provider (T6), a newer template (S1).
+    let t1 = try d6Thread([review, "그게 아니라 코덱스로 해줘"], provider: "claude")
+    try check(t1.outcome == .refused("이 작업은 Claude에서 실행하도록 정해져 있어서 Codex로 바꾸지 않았고 아무것도 실행하지 않았어. Codex에서 실행하려면 제공자를 Codex나 Auto로 골라서 다시 보내 줘."),
+              "T1: the provider template keeps its sentence (\(t1.outcome))")
+    let t6 = try d6Thread([review, "그게 아니라 gpt-5.6-sol로 해줘"], provider: "claude")
+    try check(t6.outcome == .outOfScope("gpt-5.6-sol"), "T6: an id of the other provider is held, named (\(t6.outcome))")
+    let s1 = try d6Thread([review, t2, "그게 아니라 sonnet으로 해줘"], provider: "claude")
+    try check(s1.outcome == .family("sonnet"), "S1: a newer template supersedes (\(s1.outcome))")
+    // A family of the tile's own provider binds as before.
+    try check((try d6Thread([review, "그게 아니라 opus로 해줘"], provider: "claude")).outcome == .family("opus") &&
+              (try d6Thread([review, "그게 아니라 sol로 해줘"], provider: "codex")).outcome == .family("sol"), "a family of the tile's provider binds")
+    // Nothing new runs on a tile: every row above that ran before still runs and none that did not runs now.
+    for correction in [t2, t3, t7, "그게 아니라 sol로 해줘", "Actually, use luna"] {
+        try check(!(try d6Thread([review, correction], provider: "claude")).outcome.runs, "on Claude, \(correction) does not run")
     }
 }
