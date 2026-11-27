@@ -445,8 +445,12 @@ public enum OS1ReplyLanguage {
     /// keeps its English terms ("OpenClaw gateway 다시 restart 하고 확인해줘"):
     /// Korean wins when the request ends in a Korean word, when more than a
     /// third of its words are Korean, or with three Korean words around a
-    /// pasted English log.
+    /// pasted English log. Release 6d (lead decisions S6D-L8, A-OPT, and S6D-L14; fix design T5-D2): a correction
+    /// follow-up (`ExecutionSteering.continuationParts`) reads its latest correction's words, and the older parts'
+    /// when the latest correction has no Korean or Latin words (recursively), never the English preamble; this is the
+    /// one request-language rule, so `forRequest` and `sentenceIsKorean` follow it.
     public static func detect(_ request: String) -> String? {
+        if let parts = ExecutionSteering.continuationParts(request) { return detect(parts.correction) ?? detect(parts.original) }
         var korean = 0, latin = 0, other = 0, endsKorean = false
         for word in ownerWords(request).split(whereSeparator: { $0.isWhitespace }) {
             var hasKorean = false, hasLatin = false, hasOther = false
@@ -475,7 +479,8 @@ public enum OS1ReplyLanguage {
     /// readback (`BackendRecovery.isReadbackPrompt`), whose owner's words are
     /// its quoted objective. The request's bytes never change. Review A-n2: a
     /// continuation's owner words are its latest correction's, and a text is a
-    /// readback only when it starts as the template does.
+    /// readback only when it starts as the template does. Release 6d (T5-D2): `detect` splits a continuation itself,
+    /// so it reaches this function's continuation branch no more; the branch stays for every other caller.
     public static func ownerWords(_ request: String) -> String {
         // Review A-n2: a continuation first: its latest correction's owner words decide, whatever its original is (a
         // readback, a request with files attached, an earlier continuation); 6d's A-OPT puts the same words here.
@@ -509,6 +514,8 @@ public enum OS1ReplyLanguage {
     /// `CorrectionCheck.refusal`) is in Korean when the one rule (`forRequest`: a pinned response language, else
     /// `detect` on that correction segment's owner words) reads Korean; nil leaves the interface language. Before,
     /// each went by Hangul alone, so one Korean word made an English correction's sentence Korean.
+    /// Release 6d (fix design T5-D1): `CorrectionReading.read` also applies it to a whole task request, so every
+    /// sentence a correction thread gets takes that thread's language.
     public static func sentenceIsKorean(for segment: String, outputLanguage: String = OS1Localization.outputLanguage) -> Bool {
         pick("ko", "en", language: forRequest(segment, outputLanguage: outputLanguage)) == "ko"
     }
