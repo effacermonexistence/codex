@@ -1,0 +1,52 @@
+import Foundation
+import OS1Context
+
+/// Release 8a (BRIEF-8A, DESIGN-8A): the bounded fixes left over from the
+/// stage 6 reviews, one or more groups per item whose change is in Swift.
+/// Items J (timing fixtures) and K (repository scripts) have their checks in
+/// the fixtures they harden and in scripts/fixtures/pin-claude-cli.test.mjs.
+/// With OS1_FIXTURE_COLLECT_FAILURES=1 a mutation run lists every failing
+/// check, per group, instead of stopping at the first (the run still fails at
+/// its end). OS1_STAGE8A_GROUP=<item letter> runs only that item's groups (a
+/// cheap mutation run; the count line then says so).
+/// No provider, model or network call; no real HOME.
+func runStage8aFixtures() throws {
+    var checks = 0, failed = 0, group = ""
+    let collect = ProcessInfo.processInfo.environment["OS1_FIXTURE_COLLECT_FAILURES"] == "1"
+    let only = ProcessInfo.processInfo.environment["OS1_STAGE8A_GROUP"].flatMap { $0.isEmpty ? nil : $0 }
+    func check(_ pass: Bool, _ label: String) throws {
+        guard pass else {
+            guard collect else { throw NSError(domain: "Stage8aFixture", code: 1, userInfo: [NSLocalizedDescriptionKey: label]) }
+            failed += 1; FileHandle.standardError.write(Data("FAILED CHECK [\(group)] \(label)\n".utf8)); return
+        }
+        checks += 1
+    }
+    // Each name begins with its item letter and a space.
+    let groups: [(String, ((Bool, String) throws -> Void) throws -> Void)] = [
+        ("H status.json size", runStage8aStatusSize),
+    ]
+    var ran: [String] = []
+    for (name, body) in groups where only == nil || name.hasPrefix(only! + " ") {
+        group = name; ran.append(name)
+        let before = checks + failed
+        do { try body(check) } catch let error where collect {
+            failed += 1; FileHandle.standardError.write(Data("FAILED GROUP [\(name)] stopped: \(error)\n".utf8))
+        }
+        if collect { FileHandle.standardError.write(Data("GROUP [\(name)] \(checks + failed - before) checks\n".utf8)) }
+    }
+    if failed > 0 { throw NSError(domain: "Stage8aFixture", code: 1, userInfo: [NSLocalizedDescriptionKey: "\(failed) checks failed"]) }
+    if let only { print("Release 8a, item \(only) only (\(ran.joined(separator: "; "))): \(checks) checks OK"); return }
+    print("Release 8a (\(ran.joined(separator: "; "))): \(checks) checks OK; model calls 0")
+}
+
+/// The bytes a value takes in status.json (sorted keys, as `ClaudeStatusFile` writes it).
+func stage8aWrittenBytes(_ value: Any) -> Int {
+    (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .fragmentsAllowed]).count) ?? .max
+}
+/// Whether two JSON values are the same as written (nil and null alike).
+func stage8aSame(_ left: Any?, _ right: Any?) -> Bool {
+    let options: JSONSerialization.WritingOptions = [.sortedKeys, .fragmentsAllowed]
+    guard let a = try? JSONSerialization.data(withJSONObject: left ?? NSNull(), options: options),
+          let b = try? JSONSerialization.data(withJSONObject: right ?? NSNull(), options: options) else { return false }
+    return a == b
+}

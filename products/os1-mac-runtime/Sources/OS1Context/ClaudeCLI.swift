@@ -449,12 +449,12 @@ public enum ClaudeCLI {
         var status: [String: Any] = ["schema": 1, "checked_at": at, "mode": resolution.mode.rawValue,
                                      "primary": resolution.primary?.version ?? NSNull(),
                                      "secondaries": resolution.secondaries.map(\.version),
-                                     "diagnostics": Array(resolution.diagnostics.prefix(16))]
+                                     "diagnostics": resolution.diagnostics.prefix(16).map(boundedNote)]
         if let repair = repair(resolution) { status["repair"] = repair }
         for key in ["inventory_diagnostics", "inventory_checked_at", "accounts"] {
             if let kept = stored[key] { status[key] = kept }
         }
-        return status
+        return fitted(status, keeping: nil)
     }
     /// Lead decision S6-L25 (release 6b fix round 2): at most this many
     /// accounts keep an inventory record (the least recently checked go first).
@@ -472,7 +472,7 @@ public enum ClaudeCLI {
         var accounts = storedAccounts(stored)
         var entry = accounts[account] ?? [:]
         entry["ran"] = ran
-        entry["diagnostics"] = Array(diagnostics.prefix(16))
+        entry["diagnostics"] = diagnostics.prefix(16).map(boundedNote)
         entry["checked_at"] = at
         accounts[account] = entry
         return withAccounts(stored, accounts, keeping: account, inventoryAt: at)
@@ -514,6 +514,118 @@ public enum ClaudeCLI {
         }
         status["inventory_diagnostics"] = Array(notes.prefix(16))
         if let inventoryAt { status["inventory_checked_at"] = inventoryAt }
+        return fitted(status, keeping: keeping)
+    }
+
+    // MARK: Stage 8a H — status.json stays within the 6a reader's 64 KiB
+
+    /// Stage 8a H: the largest status.json this build writes: 60 KiB, 4 KiB
+    /// under the 64 KiB the 6a build (8563580b) reads; every later reader
+    /// reads more (`ClaudeStatusFile.readLimit`).
+    public static let maximumStatusBytes = 61_440
+    /// Stage 8a H: one stored diagnostic line (an account's `diagnostics`,
+    /// the measurement's `diagnostics`) adds at most this many bytes to
+    /// status.json, measured as written (JSON escaping included); a longer
+    /// line is cut and ends in "…". Real lines are about 260 bytes.
+    public static let maximumNoteBytes = 512
+    /// The bytes `value` takes inside status.json (sorted keys, as the writer writes it).
+    static func writtenBytes(_ value: Any) -> Int {
+        (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .fragmentsAllowed]).count) ?? .max
+    }
+    /// `text` within `limit` bytes as written inside status.json (a JSON
+    /// string: escaping included); unchanged when it already is, else cut
+    /// and ended with "…".
+    static func boundedText(_ text: String, limit: Int) -> String {
+        func bytes(_ text: String) -> Int { writtenBytes(text) - 2 }   // without the two quotes
+        guard bytes(text) > limit else { return text }
+        // A character is at least one byte as written, so at most `limit` characters can stay; then
+        // characters are dropped from the end (a sixth of the excess at a time: an escaped byte takes up
+        // to six) until the text and its mark fit.
+        var kept = text.prefix(limit)
+        while !kept.isEmpty {
+            let excess = bytes(String(kept) + "…") - limit
+            guard excess > 0 else { break }
+            kept = kept.dropLast(max(1, excess / 6))
+        }
+        return String(kept) + "…"
+    }
+    /// A diagnostic line within `maximumNoteBytes` as written; unchanged when it already is.
+    public static func boundedNote(_ line: String) -> String { boundedText(line, limit: maximumNoteBytes) }
+    /// A stored lineup report without its verbatim values (`disabled`,
+    /// `unavailable`), their number added to `omitted`; nil when it has none.
+    static func withoutVerbatim(_ report: [String: Any]) -> [String: Any]? {
+        let left = (report["disabled"] as? [Any])?.count ?? (report["disabled"] == nil ? 0 : 1)
+        let total = left + (report["unavailable"] == nil ? 0 : 1)
+        guard total > 0 else { return nil }
+        var report = report
+        report["disabled"] = nil; report["unavailable"] = nil
+        report["omitted"] = (report["omitted"] as? Int ?? 0) + total
+        return report
+    }
+    /// Stage 8a H (the backstop): `status` within `limit` bytes as written,
+    /// unchanged when it already fits. Otherwise content is left out in this
+    /// order, measured again after each step, until it fits:
+    ///  0. every stored diagnostic line is cut to `maximumNoteBytes` (a file
+    ///     an earlier build wrote may hold longer ones);
+    ///  1. the verbatim values of the other accounts' lineup reports, the
+    ///     least recently checked account first (`omitted` counts them);
+    ///  2. those of `keeping`'s reports (the account being written);
+    ///  3. the other accounts' `lineup` and `lineup_checked_at`, in that order;
+    ///  4. the other accounts' whole records, in that order
+    ///     (`inventory_diagnostics` then holds the remaining records' notes);
+    ///  5. `keeping`'s `lineup`.
+    /// Never left out: the measurement (`schema`, `checked_at`, `mode`,
+    /// `primary`, `secondaries`, `diagnostics`, `repair`), the 6a reader's
+    /// keys (`inventory_diagnostics` as strings, `inventory_checked_at`) and
+    /// `keeping`'s `ran`, `diagnostics` and `checked_at`. With bounded notes
+    /// that remainder is far below the limit, so step 5 ends within it. A
+    /// pure transform: no I/O, so the S6-L25/S6-L43 locked write is unchanged.
+    public static func fitted(_ status: [String: Any], keeping: String?, limit: Int = maximumStatusBytes) -> [String: Any] {
+        guard writtenBytes(status) > limit else { return status }
+        var status = status
+        var accounts = storedAccounts(status)
+        func time(_ entry: [String: Any]) -> String {
+            max(entry["checked_at"] as? String ?? "", entry["lineup_checked_at"] as? String ?? "")
+        }
+        func notes(_ value: Any?) -> [String]? { (value as? [String]).map { $0.map(boundedNote) } }
+        func fits() -> Bool {
+            if status["accounts"] != nil || !accounts.isEmpty { status["accounts"] = accounts }
+            return writtenBytes(status) <= limit
+        }
+        // 0. Notes an earlier build stored at any length.
+        for key in ["diagnostics", "inventory_diagnostics"] { if let cut = notes(status[key]) { status[key] = cut } }
+        for id in accounts.keys { if let cut = notes(accounts[id]?["diagnostics"]) { accounts[id]?["diagnostics"] = cut } }
+        if fits() { return status }
+        let others = accounts.keys.filter { $0 != keeping }.sorted { (time(accounts[$0] ?? [:]), $0) < (time(accounts[$1] ?? [:]), $1) }
+        func leaveOutVerbatim(_ id: String) -> Bool {
+            guard var lineup = accounts[id]?["lineup"] as? [String: Any] else { return false }
+            var changed = false
+            for version in lineup.keys {
+                if let report = lineup[version] as? [String: Any], let bare = withoutVerbatim(report) { lineup[version] = bare; changed = true }
+            }
+            if changed { accounts[id]?["lineup"] = lineup }
+            return changed
+        }
+        // 1, 2. Verbatim values: the other accounts' first, then the written account's.
+        for id in others + (keeping.map { [$0] } ?? []) where leaveOutVerbatim(id) { if fits() { return status } }
+        // 3. The other accounts' lineup reports.
+        for id in others where accounts[id]?["lineup"] != nil || accounts[id]?["lineup_checked_at"] != nil {
+            accounts[id]?["lineup"] = nil; accounts[id]?["lineup_checked_at"] = nil
+            if fits() { return status }
+        }
+        // 4. The other accounts' records; the 6a reader's notes follow the remaining records (withAccounts' rule).
+        for id in others {
+            accounts[id] = nil
+            var remaining: [String] = []
+            for key in accounts.keys.sorted() {
+                for line in accounts[key]?["diagnostics"] as? [String] ?? [] where !remaining.contains(line) { remaining.append(line) }
+            }
+            status["inventory_diagnostics"] = Array(remaining.prefix(16))
+            if fits() { return status }
+        }
+        // 5. The written account's lineup reports.
+        if let keeping, accounts[keeping]?["lineup"] != nil { accounts[keeping]?["lineup"] = nil }
+        _ = fits()
         return status
     }
     /// S6-L25: each account's last inventory, for `os1 doctor`: its label
@@ -616,35 +728,65 @@ public enum ClaudeCLI {
         public var disabled: [String]
         /// The response's `unavailable` key as JSON, verbatim; nil when absent.
         public var unavailable: String?
-        public init(lineupRows: [String], coveredByBuiltIn: [String], missing: [String], disabled: [String], unavailable: String?) {
+        /// Stage 8a H: how many verbatim values (`disabled` entries, the
+        /// `unavailable` key) were left out at the report's bound.
+        public var omitted: Int
+        public init(lineupRows: [String], coveredByBuiltIn: [String], missing: [String], disabled: [String], unavailable: String?,
+                    omitted: Int = 0) {
             self.lineupRows = lineupRows; self.coveredByBuiltIn = coveredByBuiltIn; self.missing = missing
-            self.disabled = disabled; self.unavailable = unavailable
+            self.disabled = disabled; self.unavailable = unavailable; self.omitted = omitted
         }
+        /// Stage 8a H (the critic's finding under S6-L25): one binary's report
+        /// adds at most 1 KiB to status.json, measured on its own JSON as
+        /// written (sorted keys, escaping included). 8 accounts x 2 binaries
+        /// x 36 KiB was possible, above the 64 KiB the 6a build reads.
+        public static let maximumJSONBytes = 1_024
         /// The listed lineup ids, in lineup order.
         public var listed: [String] { lineupIDs.filter { lineupRows.contains($0) || coveredByBuiltIn.contains($0) } }
-        public var json: [String: Any] {
+        private var unboundedJSON: [String: Any] {
             var value: [String: Any] = ["listed": listed, "lineup_rows": lineupRows, "covered_by_builtin": coveredByBuiltIn,
                                         "missing": missing]
             if !disabled.isEmpty { value["disabled"] = disabled }
             if let unavailable { value["unavailable"] = unavailable }
+            if omitted > 0 { value["omitted"] = omitted }
             return value
         }
+        /// Stage 8a H: this report within `maximumJSONBytes`. Verbatim values
+        /// are left out from the end of `disabled` (built-in rows' entries are
+        /// last, so they go first, then the lineup rows' entries, last first),
+        /// then `unavailable`; `omitted` counts them. The four id lists (R9's
+        /// and the owner's facts, at most the eight lineup ids) always stay.
+        public func bounded() -> LineupReport {
+            var report = self
+            while ClaudeCLI.writtenBytes(report.unboundedJSON) > Self.maximumJSONBytes {
+                if !report.disabled.isEmpty { report.disabled.removeLast() }
+                else if report.unavailable != nil { report.unavailable = nil }
+                else { break }
+                report.omitted += 1
+            }
+            return report
+        }
+        /// What status.json stores: always within the bound.
+        public var json: [String: Any] { bounded().unboundedJSON }
         /// The inventory diagnostic lines (stderr, `os1 doctor`), only when
         /// something is not listed or carries a flag; empty otherwise.
         public func diagnostics(version: String) -> [String] {
             var lines: [String] = []
             if !missing.isEmpty { lines.append("claude cli: \(version) lineup: not listed: \(missing.joined(separator: ", "))") }
-            if !disabled.isEmpty || unavailable != nil {
-                lines.append("claude cli: \(version) lineup: disabled/unavailable keys recorded verbatim in status.json")
+            if !disabled.isEmpty || unavailable != nil || omitted > 0 {
+                lines.append("claude cli: \(version) lineup: disabled/unavailable keys recorded verbatim in status.json" +
+                             (omitted > 0 ? " (\(omitted) left out at its 1 KiB bound)" : ""))
             }
             return lines
         }
     }
-    /// The verbatim JSON of one value (bounded); nil when it cannot be written.
+    /// The verbatim JSON of one value, at most `limit` bytes as written
+    /// inside status.json (stage 8a H: the JSON text is escaped again there,
+    /// so the bound counts what the file holds); nil when it cannot be written.
     static func verbatim(_ value: Any, limit: Int) -> String? {
         guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .fragmentsAllowed]),
               let text = String(data: data, encoding: .utf8) else { return nil }
-        return text.utf8.count <= limit ? text : String(decoding: Data(text.utf8.prefix(limit)), as: UTF8.self) + "…"
+        return boundedText(text, limit: limit)
     }
     public static func lineupReport(rows: [[String: Any]], body: [String: Any]) -> LineupReport {
         let lineup = lineupRowIndices(rows)
@@ -655,12 +797,17 @@ public enum ClaudeCLI {
         let lineupRows = lineupIDs.filter(lineupValues.contains)
         let covered = lineupIDs.filter { !lineupRows.contains($0) && builtInNames.contains($0) }
         let missing = lineupIDs.filter { !lineupRows.contains($0) && !covered.contains($0) }
-        let disabled = rows.compactMap { row -> String? in
-            guard let flag = row["disabled"] else { return nil }
-            return verbatim(["value": row["value"] ?? NSNull(), "disabled": flag], limit: 2_048)
+        // Stage 8a H: the lineup rows' entries first (they are kept longest at the report's bound), the
+        // built-in rows' after; one value is at most 256 bytes as written (`unavailable` 512; they were
+        // 2,048 and 4,096 before escaping), so no single value fills the 1 KiB a report may add to
+        // status.json. Entries past the sixteenth count as left out.
+        let disabled = (lineup.sorted() + rows.indices.filter { !lineup.contains($0) }).compactMap { index -> String? in
+            guard let flag = rows[index]["disabled"] else { return nil }
+            return verbatim(["value": rows[index]["value"] ?? NSNull(), "disabled": flag], limit: 256)
         }
         return LineupReport(lineupRows: lineupRows, coveredByBuiltIn: covered, missing: missing,
-                            disabled: Array(disabled.prefix(16)), unavailable: body["unavailable"].flatMap { verbatim($0, limit: 4_096) })
+                            disabled: Array(disabled.prefix(16)), unavailable: body["unavailable"].flatMap { verbatim($0, limit: 512) },
+                            omitted: max(0, disabled.count - 16)).bounded()
     }
 
     /// Fix F13 (LEAD-DECISION-3B decision 23): the ids one binary's native
@@ -1033,8 +1180,11 @@ public final class ClaudeInventoryCache: @unchecked Sendable {
 /// writes the file again.
 public final class ClaudeStatusFile: @unchecked Sendable {
     public static let shared = ClaudeStatusFile()
-    /// The largest file read back (the 6a build reads at most 64 KiB; this
-    /// build's records stay well below it).
+    /// The largest file read back. The 6a build (8563580b) reads at most
+    /// 64 KiB; since stage 8a H this build writes at most
+    /// `ClaudeCLI.maximumStatusBytes` (60 KiB). The limit stays above that so
+    /// that a larger file an earlier 6b build wrote is read and fitted by
+    /// the next write instead of being discarded.
     public static let readLimit = 262_144
     private let lock = NSLock()
     public let waitLimit: TimeInterval
