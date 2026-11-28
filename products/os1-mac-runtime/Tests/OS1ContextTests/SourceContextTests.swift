@@ -24,6 +24,10 @@ final class SourceContextTests {
         // Build 446 (DESIGN-5 §B): fixtures run on the baseline local model on
         // every machine (the selection itself is tested in LocalClearanceFixture).
         LocalModelSelection.activate(LocalModelSelection.baseline)
+        // Release 8a (FIXES-8A-R.md D4): no fixture reads the owner's Response-language setting: the response language
+        // is pinned to auto (OS1Localization reads OS1_OUTPUT_LANGUAGE before settings.json) before any group runs, the
+        // -only groups included (they dispatch before the full run's interface pin, OS1_INTERFACE_LANGUAGE=ko, below).
+        setenv("OS1_OUTPUT_LANGUAGE", "auto", 1)
         if CommandLine.arguments.contains("--simulation-control-only") { try runSimulationSessionControlFixtures(); return }
         if CommandLine.arguments.contains("--appearance-only") { try runAppearanceFixtures(); return }
         if CommandLine.arguments.contains("--simulation-presentation-only") { try runSimulationPresentationFixtures(); return }

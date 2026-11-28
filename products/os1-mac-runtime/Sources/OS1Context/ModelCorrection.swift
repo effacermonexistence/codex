@@ -189,8 +189,11 @@ public enum ModelCorrection {
     /// counts (`effortWords`), so a correction that excludes the effort the
     /// task would run at (its own, an older segment's, or the model's native
     /// ceiling: "Actually, not max") is refused whenever it has a cue.
-    public static func readCorrection(_ segment: String, knownModelIDs: Set<String>) -> Reading {
-        let korean = RoutingIntent.hasHangul(segment)
+    public static func readCorrection(_ segment: String, knownModelIDs: Set<String>,
+                                      outputLanguage: String = OS1Localization.outputLanguage) -> Reading {
+        // Release 8a, at the rebase (FIXES-8A.md A-2, A-n3; FIXES-8A-R.md D4): the one request-language rule on the
+        // segment's words, under the given response language.
+        let korean = OS1ReplyLanguage.sentenceIsKorean(for: segment, outputLanguage: outputLanguage)
         let analysis = analyze(segment, knownModelIDs: knownModelIDs)
         guard !analysis.words.isEmpty else {
             if !analysis.efforts.isEmpty, let cue = analysis.cues.first { return .refused(effortSentence(analysis.efforts, cue: cue, korean: korean, route: false)) }
@@ -214,8 +217,9 @@ public enum ModelCorrection {
     /// task's, as the App set it (`task`: "auto", "codex", "claude",
     /// "claude-chat"). On Auto the App did not read the provider: the sentence
     /// names the word and says how to say it so that the App reads it.
-    public static func providerTemplateRefusal(_ provider: String, task: String, segment: String, knownModelIDs: Set<String>) -> String {
-        let korean = RoutingIntent.hasHangul(segment)
+    public static func providerTemplateRefusal(_ provider: String, task: String, segment: String, knownModelIDs: Set<String>,
+                                               outputLanguage: String = OS1Localization.outputLanguage) -> String {
+        let korean = OS1ReplyLanguage.sentenceIsKorean(for: segment, outputLanguage: outputLanguage)  // release 8a, at the rebase: the one rule (A-n3, D4)
         guard task == "auto" else { return providerMismatchSentence(provider, task: task, korean: korean) }
         return sentence(analyze(segment, knownModelIDs: knownModelIDs).words, cues: [], knownModelIDs: knownModelIDs, korean: korean, route: false)
     }

@@ -394,7 +394,13 @@ public enum OS1Localization {
         else if let replyLanguage { language = replyLanguage }
         else if settings.interfaceLanguage == "system" { language = systemInterfaceLanguage() }
         else { language = settings.interfaceLanguage == "ko" ? "ko" : "en" }
-        return Cache(language: language, output: settings.outputLanguage, checkedAt: Date())
+        // Release 8a (FIXES-8A-R.md D4): OS1_OUTPUT_LANGUAGE overrides the stored response language, as
+        // OS1_INTERFACE_LANGUAGE does the interface language (the test harness pins "auto", so no fixture reads the
+        // owner's setting). An empty or overlong value is ignored, as settings.json's is.
+        var output = settings.outputLanguage
+        if let forced = ProcessInfo.processInfo.environment["OS1_OUTPUT_LANGUAGE"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !forced.isEmpty, forced.count <= 40 { output = forced }
+        return Cache(language: language, output: output, checkedAt: Date())
     }
 
     /// What "Auto detect" resolves to: the first macOS preferred language the
@@ -442,7 +448,7 @@ public enum OS1ReplyLanguage {
     /// pasted English log.
     public static func detect(_ request: String) -> String? {
         var korean = 0, latin = 0, other = 0, endsKorean = false
-        for word in request.split(whereSeparator: { $0.isWhitespace }) {
+        for word in ownerWords(request).split(whereSeparator: { $0.isWhitespace }) {
             var hasKorean = false, hasLatin = false, hasOther = false
             for scalar in word.unicodeScalars {
                 if isHangul(scalar) { hasKorean = true }
@@ -457,11 +463,54 @@ public enum OS1ReplyLanguage {
         return latin > other ? "en" : nil
     }
 
+    /// Release 8a A, review A-n2: the first line of a recovery readback (a text is one only when it starts so).
+    private static let readbackFirstLine = String(BackendRecovery.readbackPrompt(objective: "").prefix(while: { $0 != "\n" }))
+
+    /// Release 8a A, review gap3-1 and A-1 (lead decisions 2026-11-26): the
+    /// part of a request whose words decide. OS-1's own text in it is left
+    /// out: the attachment block's marker line and the JSON-quoted absolute
+    /// paths `PromptAttachments.paths` accepts after it (a file name never
+    /// counts; every other line does, so a continuation's correction written
+    /// after the original's block counts), and the template of a recovery
+    /// readback (`BackendRecovery.isReadbackPrompt`), whose owner's words are
+    /// its quoted objective. The request's bytes never change. Review A-n2: a
+    /// continuation's owner words are its latest correction's, and a text is a
+    /// readback only when it starts as the template does.
+    public static func ownerWords(_ request: String) -> String {
+        // Review A-n2: a continuation first: its latest correction's owner words decide, whatever its original is (a
+        // readback, a request with files attached, an earlier continuation); 6d's A-OPT puts the same words here.
+        if let parts = ExecutionSteering.continuationParts(request) { return ownerWords(parts.correction) }
+        var text = Substring(request)
+        // A readback only when the text itself is one (it starts as the template does), never a request quoting one.
+        if request.hasPrefix(readbackFirstLine), BackendRecovery.isReadbackPrompt(request), let start = request.range(of: "--- 이전 작업 목표 ---"),
+           let end = request.range(of: "--- 이전 작업 목표 끝 ---", range: start.upperBound..<request.endIndex) {
+            text = request[start.upperBound..<end.lowerBound]
+        }
+        guard let marker = text.range(of: PromptAttachments.marker) else { return String(text) }
+        let after = text[marker.lowerBound...].split(separator: "\n", omittingEmptySubsequences: false).filter { raw in
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line == PromptAttachments.marker { return false }
+            guard line.hasPrefix("\""), line.hasSuffix("\""),
+                  let path = try? JSONDecoder().decode(String.self, from: Data(line.utf8)) else { return true }
+            return !(path.hasPrefix("/") && path.count <= 1_024)
+        }
+        return String(text[..<marker.lowerBound]) + after.joined(separator: "\n")
+    }
+
     /// The language OS-1's own words take in the reply to `request`: a response
     /// language pinned to Korean or English, otherwise the request's own
     /// (`detect`); nil leaves the interface language.
     public static func forRequest(_ request: String?, outputLanguage: String = OS1Localization.outputLanguage) -> String? {
         OS1Settings.ownLanguage(pinned: outputLanguage) ?? request.flatMap(detect)
+    }
+
+    /// Release 8a, at the rebase onto 72f871b2 (FIXES-8A.md cross-release-2, A-2 and A-n3): a correction's refusal
+    /// sentence (`ModelCorrection.readCorrection`, `providerTemplateRefusal`, the correction check's
+    /// `CorrectionCheck.refusal`) is in Korean when the one rule (`forRequest`: a pinned response language, else
+    /// `detect` on that correction segment's owner words) reads Korean; nil leaves the interface language. Before,
+    /// each went by Hangul alone, so one Korean word made an English correction's sentence Korean.
+    public static func sentenceIsKorean(for segment: String, outputLanguage: String = OS1Localization.outputLanguage) -> Bool {
+        pick("ko", "en", language: forRequest(segment, outputLanguage: outputLanguage)) == "ko"
     }
 
     /// The `language` variant of a reply text; the interface language when nil.

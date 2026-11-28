@@ -594,7 +594,9 @@ public enum RCCNativeCatalogBuilder {
         /// segment refused with this sentence (in the segment's language).
         case refused(String)
     }
-    public static func v1ExactReading(_ input: Input) -> V1ExactReading { v1Reading(input).exact }
+    public static func v1ExactReading(_ input: Input, outputLanguage: String = OS1Localization.outputLanguage) -> V1ExactReading {
+        v1Reading(input, outputLanguage: outputLanguage).exact
+    }
 
     /// The legacy (v1) reading of the owner's text: S6-L27's exact reading
     /// and the intent the builder applies.
@@ -658,7 +660,9 @@ public enum RCCNativeCatalogBuilder {
     /// A continuation in which no segment speaks about the model keeps the
     /// legacy reading of the whole text. A text that is no continuation keeps
     /// S6-L27 (an id in a setting; a mention alone does not engage it).
-    public static func v1Reading(_ input: Input) -> (exact: V1ExactReading, intent: RoutingIntent) {
+    /// Release 8a (FIXES-8A-R.md D4): `outputLanguage` is the response language its correction sentences take.
+    public static func v1Reading(_ input: Input, outputLanguage: String = OS1Localization.outputLanguage)
+        -> (exact: V1ExactReading, intent: RoutingIntent) {
         guard input.routingIntentPolicyVersion == nil, input.explicitRouteSurfaces == nil else { return (.none, RoutingIntent()) }
         let known = knownModelIDs(input)
         /// S6-L27's exact reading of one text alone, and the model words it names.
@@ -741,7 +745,7 @@ public enum RCCNativeCatalogBuilder {
             let newer = segments[segments.startIndex..<index].lazy.compactMap { RoutingIntent.parse($0).effort }.first
             // S6-L75/S6-L76 (fix round 3e): every effort word of a correction counts (`ModelCorrection.effortWords`),
             // so an effort the owner excluded (the task's, an older segment's, or the native ceiling) never runs.
-            switch ModelCorrection.readCorrection(segment, knownModelIDs: known) {
+            switch ModelCorrection.readCorrection(segment, knownModelIDs: known, outputLanguage: outputLanguage) {
             case .none: continue
             case .refused(let sentence): return (.refused(sentence), RoutingIntent(effort: newer))
             case .template(let target, let own):
@@ -757,7 +761,7 @@ public enum RCCNativeCatalogBuilder {
                     // moves a task to another provider.
                     let task = normalizedPreference(input.providerPreference)
                     if provider == task || (provider == "claude" && task == "claude-chat") { return (.none, RoutingIntent(effort: effort)) }
-                    return (.refused(ModelCorrection.providerTemplateRefusal(provider, task: task, segment: segment, knownModelIDs: known)),
+                    return (.refused(ModelCorrection.providerTemplateRefusal(provider, task: task, segment: segment, knownModelIDs: known, outputLanguage: outputLanguage)),
                             RoutingIntent(effort: effort))
                 }
             }
@@ -772,11 +776,13 @@ public enum RCCNativeCatalogBuilder {
         // older segments carry a constraint that would run again (their 6b reading, read once; the sentence's
         // example word follows that reading, S6-L90). No answer, "no", no constraint, an older reading 6b itself
         // refuses: 6b's reading of the whole continuation, below.
+        // Release 8a, at the rebase (FIXES-8A.md cross-release-2): "its own language" is the one request-language
+        // rule's on that latest segment (`OS1ReplyLanguage.sentenceIsKorean`), as every correction sentence's is.
         if segments.count > 1, let answer = input.correctionCheck?[segments[0]], answer != .no,
            CorrectionCheck.readsNothing(segments[0], knownModelIDs: known) {
             let older = segments[1...], olderReading = readSegments(older)
             if olderConstraint(older, olderReading) == true {
-                return (.refused(CorrectionCheck.refusal(korean: RoutingIntent.hasHangul(segments[0]),
+                return (.refused(CorrectionCheck.refusal(korean: OS1ReplyLanguage.sentenceIsKorean(for: segments[0], outputLanguage: outputLanguage),
                                                          codex: exampleNamesCodex(older, olderReading))),
                         RoutingIntent())
             }
@@ -1212,13 +1218,18 @@ public enum RCCNativeCatalogBuilder {
     /// reading is unresolved (`Failure.intentUnresolved`): the request's
     /// language, the unregistered id and the family's registered ids, never
     /// another version and never the error's default text.
-    public static func unresolvedIntentMessage(_ input: Input) -> String {
+    public static func unresolvedIntentMessage(_ input: Input, outputLanguage: String = OS1Localization.outputLanguage) -> String {
+        // Release 8a A, review A-2: the sentence's language is the one request-language rule's (`forRequest` on the
+        // request), as its receipt note's is, never a second rule on the text's letters.
+        let korean = OS1ReplyLanguage.pick("ko", "en", language: OS1ReplyLanguage.forRequest(input.request, outputLanguage: outputLanguage)) == "ko"
         // S6-L27: on the legacy reading, the text that decided (a correction's latest segment, else the original).
-        switch v1ExactReading(input) {
-        case .unresolved(let text): return RoutingIntent.unresolvedMessage(text, knownModelIDs: knownModelIDs(input))
+        // Release 8a (FIXES-8A-R.md D4): a correction's own sentence takes the response language given here.
+        switch v1ExactReading(input, outputLanguage: outputLanguage) {
+        case .unresolved(let text): return RoutingIntent.unresolvedMessage(text, knownModelIDs: knownModelIDs(input), korean: korean)
         // S6-L66, S6-L68: a correction segment's own sentence.
         case .refused(let sentence): return sentence
-        case .none, .exact, .outOfScope: return RoutingIntent.unresolvedMessage(input.request, knownModelIDs: knownModelIDs(input))
+        case .none, .exact, .outOfScope:
+            return RoutingIntent.unresolvedMessage(input.request, knownModelIDs: knownModelIDs(input), korean: korean)
         }
     }
 

@@ -1648,12 +1648,14 @@ public enum RCCRuntimeContract {
         /// K12b: what a partial answer covers, shown beside its output on every
         /// surface (CLI, task graph, App). Counts and node ids only, never a
         /// quality claim; at most `maximumIDs` unresolved ids are named.
-        public func label(maximumIDs: Int = 8) -> String {
+        /// Release 8a A: in `language` (the request's; nil: the interface language).
+        public func label(maximumIDs: Int = 8, language: String? = nil) -> String {
             let total = completedNodeIDs.count + unresolvedNodeIDs.count
             let named = unresolvedNodeIDs.prefix(maximumIDs).joined(separator: ", ")
                 + (unresolvedNodeIDs.count > maximumIDs ? " +\(unresolvedNodeIDs.count - maximumIDs)" : "")
-            return os1Tr("부분 결과 · 완료 \(completedNodeIDs.count)/\(total) · 미해결: " + named,
-                         "Partial result · completed \(completedNodeIDs.count)/\(total) · unresolved: " + named)
+            return OS1ReplyLanguage.pick("부분 결과 · 완료 \(completedNodeIDs.count)/\(total) · 미해결: " + named,
+                                         "Partial result · completed \(completedNodeIDs.count)/\(total) · unresolved: " + named,
+                                         language: language)
         }
         enum CodingKeys: String, CodingKey {
             case completedNodeIDs = "completed_node_ids", unresolvedNodeIDs = "unresolved_node_ids"
@@ -1817,10 +1819,51 @@ public enum RCCRuntimeContract {
     }
     /// The receipt line under a refusal: no model ran; an unresolved reading
     /// is final (never retried), a builder failure stays held.
-    public static func refusalReceiptNote(_ snapshot: Snapshot) -> String {
-        snapshot.refusal?.kind == "intent_unresolved"
-            ? os1Tr("모델 호출 없음 · 사용량 없음 · 다시 시도하지 않음", "No model was called · no usage · not retried")
-            : os1Tr("모델 호출 없음 · 작업 보류됨", "No model was called · task held")
+    /// Release 8a A: in `language` (the request's; nil: the interface language).
+    public static func refusalReceiptNote(_ snapshot: Snapshot, language: String? = nil) -> String {
+        if snapshot.refusal?.kind == "intent_unresolved" {
+            return OS1ReplyLanguage.pick("모델 호출 없음 · 사용량 없음 · 다시 시도하지 않음",
+                                         "No model was called · no usage · not retried", language: language)
+        }
+        return OS1ReplyLanguage.pick("모델 호출 없음 · 작업 보류됨", "No model was called · task held", language: language)
+    }
+    /// Release 8a A (S6-L44 item 6; owner rule 2026-11-10): the headline of a
+    /// Core task that did not complete, in `language` (the request's,
+    /// `OS1ReplyLanguage.forRequest`; nil: the interface language). The App
+    /// shows it; the texts are those of the App's former
+    /// rccCoreBoundaryHeadline, byte for byte. An explained catalog refusal is
+    /// shown in its own words (already in the request's language), never as
+    /// "held · catalog_failed". S6-L33: a hold that includes
+    /// claude_pins_unverified names the pin failure and its repair (never
+    /// "usage used up" or a sign-in). 2026-11-07: every provider pool excluded
+    /// with quota_zero is said in the owner's words instead of the raw code.
+    public static func holdHeadline(_ core: Snapshot, language: String? = nil) -> String? {
+        guard (try? validate(core)) != nil, ![.completed, .returnedUnverified].contains(core.state) else { return nil }
+        if let refusal = ownerRefusalText(core) { return refusal }
+        if core.state == .held, core.error == "explicit_route_surface_unavailable:chatgpt" {
+            return OS1ReplyLanguage.pick("일반 ChatGPT 경로 연결 불가 · 원래 요청과 작업 분기는 보존됨",
+                                         "Ordinary ChatGPT route unavailable · original request and task branches preserved",
+                                         language: language)
+        }
+        if core.state == .held, let pins = ClaudeCLI.pinsHoldText(core.error, language: language) { return pins }
+        if core.state == .held, let error = core.error, error.hasPrefix("no_routable_candidate:"),
+           error.dropFirst("no_routable_candidate:".count).split(separator: ",").contains("quota_zero") {
+            return OS1ReplyLanguage.pick(
+                "지금 보낼 수 있는 모델이 없어요 · Codex·Claude 사용량이 소진됨 · 사용량이 다시 생기면 같은 요청을 다시 보내 주세요",
+                "No model can take this now · Codex and Claude usage is used up · send the request again once usage resets",
+                language: language)
+        }
+        return OS1ReplyLanguage.pick("OpenClaw 작업 상태: ", "OpenClaw task state: ", language: language) +
+            core.state.rawValue + (core.error.map { " · " + $0 } ?? "")
+    }
+    /// Release 8a A (L15-A2-1): the sentence of a run that never reached Core
+    /// (`rcc_transport_preserved`), in `language`. `code` is the closed enum
+    /// code of the failure. The English text is 6ff1ab71's, byte for byte.
+    public static func transportFailureText(code: String?, language: String? = nil) -> String {
+        let code = code ?? "rcc_connection_or_policy_unavailable"
+        return OS1ReplyLanguage.pick("OpenClaw 작업 연결 불가 (\(code)) · 요청은 보존됨 · 다른 경로로 보내지 않음",
+                                     "OpenClaw task connection unavailable (\(code)); request preserved; no alternate route",
+                                     language: language)
     }
     /// Lead decision S6-L35 (release 6b fix round 2): the lines `os1 run`
     /// prints for a Core task (`printRunSummary`, text output): a partial
@@ -1829,15 +1872,18 @@ public enum RCCRuntimeContract {
     /// note, before "Preserved state:". S6-L33: a held no_routable_candidate
     /// that includes claude_pins_unverified names the pin failure and its
     /// repair (`ClaudeCLI.pinsHoldText`).
-    public static func runSummaryLines(_ core: Snapshot) -> [String] {
+    /// Release 8a A: OS-1's own words here (the partial label, the receipt
+    /// note, the pins text) take `language`, the request's; nil: the
+    /// interface language. The fixed status lines stay English.
+    public static func runSummaryLines(_ core: Snapshot, language: String? = nil) -> [String] {
         var lines: [String] = []
-        if let partial = core.result?.partial { lines.append("[" + partial.coverage.label() + "]") }
+        if let partial = core.result?.partial { lines.append("[" + partial.coverage.label(language: language) + "]") }
         if let result = core.result, !result.output.isEmpty { lines.append(result.output) }
         lines.append("\n[OpenClaw task \(core.state.rawValue) · execution/quality/reference parity recorded separately]")
         if let refusal = ownerRefusalText(core) {
             lines.append(refusal)
-            lines.append(refusalReceiptNote(core))
-        } else if core.state == .held, let pins = ClaudeCLI.pinsHoldText(core.error) {
+            lines.append(refusalReceiptNote(core, language: language))
+        } else if core.state == .held, let pins = ClaudeCLI.pinsHoldText(core.error, language: language) {
             lines.append(pins)
         }
         if let error = core.error { lines.append("Preserved state: " + error) }

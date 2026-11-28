@@ -818,21 +818,27 @@ public extension ClaudeCLI {
     /// the pinned CLI is still being verified and is checked again on the
     /// next build. It names no repair (nothing failed), and still states
     /// every other exclusion as it is.
-    static func pinsHoldText(_ error: String?) -> String? {
+    /// Release 8a A (S6-L44 item 6; owner rule 2026-11-10): in `language`, the
+    /// request's (`OS1ReplyLanguage.forRequest`); nil is the interface language.
+    static func pinsHoldText(_ error: String?, language: String? = nil) -> String? {
         guard let error, error.hasPrefix("no_routable_candidate:") else { return nil }
         let reasons = error.dropFirst("no_routable_candidate:".count).split(separator: ",").map(String.init)
         let pinReasons: Set<String> = ["claude_pins_unverified", "claude_pins_verifying"]
         guard reasons.contains(where: pinReasons.contains) else { return nil }
         let others = reasons.filter { !pinReasons.contains($0) }
         if !reasons.contains("claude_pins_unverified") {
-            return os1Tr("지금 보낼 수 있는 모델이 없어요 · Claude CLI 고정본(pin)을 아직 검증하는 중이라 Claude를 실행하지 않음 · 다음 빌드에서 다시 확인" +
-                            (others.isEmpty ? "" : " · 다른 제외 사유: " + others.joined(separator: ", ")),
-                         "No model can take this now · the pinned Claude CLI is still being verified, so Claude is not run · checked again on the next build" +
-                            (others.isEmpty ? "" : " · other exclusions: " + others.joined(separator: ", ")))
+            return OS1ReplyLanguage.pick(
+                "지금 보낼 수 있는 모델이 없어요 · Claude CLI 고정본(pin)을 아직 검증하는 중이라 Claude를 실행하지 않음 · 다음 빌드에서 다시 확인" +
+                    (others.isEmpty ? "" : " · 다른 제외 사유: " + others.joined(separator: ", ")),
+                "No model can take this now · the pinned Claude CLI is still being verified, so Claude is not run · checked again on the next build" +
+                    (others.isEmpty ? "" : " · other exclusions: " + others.joined(separator: ", ")),
+                language: language)
         }
-        return os1Tr("지금 보낼 수 있는 모델이 없어요 · Claude CLI 고정본(pin)이 검증될 때까지 Claude를 실행하지 않음 · 복구: " +
-                        pinRepairShortKorean + (others.isEmpty ? "" : " · 다른 제외 사유: " + others.joined(separator: ", ")),
-                     "No model can take this now · Claude is not run until its pinned CLI verifies · repair: " +
-                        pinRepairShort + (others.isEmpty ? "" : " · other exclusions: " + others.joined(separator: ", ")))
+        return OS1ReplyLanguage.pick(
+            "지금 보낼 수 있는 모델이 없어요 · Claude CLI 고정본(pin)이 검증될 때까지 Claude를 실행하지 않음 · 복구: " +
+                pinRepairShortKorean + (others.isEmpty ? "" : " · 다른 제외 사유: " + others.joined(separator: ", ")),
+            "No model can take this now · Claude is not run until its pinned CLI verifies · repair: " +
+                pinRepairShort + (others.isEmpty ? "" : " · other exclusions: " + others.joined(separator: ", ")),
+            language: language)
     }
 }

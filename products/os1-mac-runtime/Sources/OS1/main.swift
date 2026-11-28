@@ -15702,12 +15702,14 @@ func os1DeliveredCorrectionIDs(submissionID: String?, mailbox: ExecutionSteering
     return persisted.isEmpty ? nil : persisted
 }
 
-func printRunSummary(_ summary: RunSummary) {
+/// Release 8a A: `language` is the request's (`OS1ReplyLanguage.forRequest`), given by the Core path; nil (the
+/// legacy and child paths) is the interface language, as before.
+func printRunSummary(_ summary: RunSummary, language: String? = nil) {
     for notice in summary.routingNotices ?? [] { print("[routing] " + notice) }
     if let core = summary.rccRuntime {
         // K12b: a partial answer names what it covers before its output.
         // Lead decision S6-L35: a refusal's sentence and receipt note too.
-        for line in RCCRuntimeContract.runSummaryLines(core) { print(line) }
+        for line in RCCRuntimeContract.runSummaryLines(core, language: language) { print(line) }
         return
     }
     let adopted = summary.steps.filter {
@@ -21583,7 +21585,7 @@ struct OS1Main {
                         let code = (error as? RCCRuntimeGatewayClient.Failure)?.rawValue
                             ?? rccHostFailureCode(error) ?? "rcc_connection_or_policy_unavailable"
                         summary = RunSummary(status: "rcc_transport_preserved", steps: [],
-                            workflowBlocker: "OpenClaw task connection unavailable (" + code + "); request preserved; no alternate route",
+                            workflowBlocker: RCCRuntimeContract.transportFailureText(code: code, language: OS1ReplyLanguage.forRequest(prompt)),
                             rccTransportFailure: code)
                         // What the local model read is kept even when Core was not reached.
                         let notices = interpreterRecord.notices.isEmpty ? routingNotices : interpreterRecord.notices
@@ -21591,7 +21593,7 @@ struct OS1Main {
                         summary.routingInterpreter = interpreterRecord.receipt
                     }
                     if outputFormat == "json" { print(String(decoding: try JSONEncoder().encode(summary), as: UTF8.self)) }
-                    else { printRunSummary(summary) }
+                    else { printRunSummary(summary, language: OS1ReplyLanguage.forRequest(prompt)) }
                     return
                 }
                 if surface == .chatgpt {

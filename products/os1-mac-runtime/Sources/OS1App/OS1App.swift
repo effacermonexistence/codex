@@ -6995,30 +6995,11 @@ private func nativeRecordReceipt(_ step: AppRunStep) -> String {
 /// the whole request, not just the local summarizer that happened to run last.
 /// Visible non-completion status is a projection of the validated core's
 /// state/error, never a prose heuristic or permission to route somewhere else.
-private func rccCoreBoundaryHeadline(_ core: RCCRuntimeContract.Snapshot) -> String? {
-    guard (try? RCCRuntimeContract.validate(core)) != nil,
-          ![.completed, .returnedUnverified].contains(core.state) else { return nil }
-    // Release 3c (Part D): an explained catalog refusal is shown in its own
-    // words (the request's language), never as "held · catalog_failed".
-    if let refusal = RCCRuntimeContract.ownerRefusalText(core) { return refusal }
-    if core.state == .held, core.error == "explicit_route_surface_unavailable:chatgpt" {
-        return os1Tr("일반 ChatGPT 경로 연결 불가 · 원래 요청과 작업 분기는 보존됨",
-                     "Ordinary ChatGPT route unavailable · original request and task branches preserved")
-    }
-    // Lead decision S6-L33: a hold that includes claude_pins_unverified names
-    // the pin failure and its repair (never "usage used up" or a sign-in);
-    // every other exclusion is stated as it is.
-    if core.state == .held, let pins = ClaudeCLI.pinsHoldText(core.error) { return pins }
-    // 2026-11-07: every provider pool excluded with quota_zero (Claude's week
-    // and Codex's week both used up) is Core's explained empty-catalog hold.
-    // Say so in the owner's words instead of the raw code.
-    if core.state == .held, let error = core.error, error.hasPrefix("no_routable_candidate:"),
-       error.dropFirst("no_routable_candidate:".count).split(separator: ",").contains("quota_zero") {
-        return os1Tr("지금 보낼 수 있는 모델이 없어요 · Codex·Claude 사용량이 소진됨 · 사용량이 다시 생기면 같은 요청을 다시 보내 주세요",
-                     "No model can take this now · Codex and Claude usage is used up · send the request again once usage resets")
-    }
-    return os1Tr("OpenClaw 작업 상태: ", "OpenClaw task state: ") + core.state.rawValue +
-        (core.error.map { " · " + $0 } ?? "")
+/// Release 8a A (S6-L44 item 6; owner rule 2026-11-10): the texts live in
+/// `RCCRuntimeContract.holdHeadline`, and the live site passes the language
+/// of the request Core ran (nil: the interface language, for previews).
+private func rccCoreBoundaryHeadline(_ core: RCCRuntimeContract.Snapshot, language: String? = nil) -> String? {
+    RCCRuntimeContract.holdHeadline(core, language: language)
 }
 
 /// Display only: native record verification and task/reference verification
@@ -8162,15 +8143,23 @@ private func rccCoreBoundarySelfTest() async throws {
             submissionID: submission.id, objective: submission.request, observedAt: now, firstObservedAt: now, maxParallelism: 4)
         return AppRunSummary(status: "workflow_blocked", steps: [], agentTask: graph, rccRuntime: core)
     }, memoryPressureSampler: { .normal }, nativeSessionOpener: { _ in false })
-    store.sessions[0].workspace = root.path; store.composer = "Route four original arithmetic requests"; store.send()
+    // Release 8a A: the boundary's words follow the request (the self-tests pin the interface to Korean; an
+    // English request still reads English unless the owner pinned a response language).
+    let englishRequest = "Route four original arithmetic requests", koreanRequest = "원래 산수 요청 네 개를 경로별로 보내줘"
+    func boundary(_ request: String) -> String {
+        OS1ReplyLanguage.pick("일반 ChatGPT 경로 연결 불가 · 원래 요청과 작업 분기는 보존됨",
+                              "Ordinary ChatGPT route unavailable · original request and task branches preserved",
+                              language: OS1ReplyLanguage.forRequest(request))
+    }
+    store.sessions[0].workspace = root.path; store.composer = englishRequest; store.send()
     let deadline = Date().addingTimeInterval(3)
     while store.isRunning && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
     let result = store.sessions[0]
     try check(calls == 1 && !store.isRunning, "held return releases admission with no legacy replay")
     try check(result.agentTask?.nodes.filter { $0.role == .worker && $0.state == .blocked }.count == 4,
               "original four branches remain recorded")
-    try check(result.messages.contains { $0.role == .system && $0.text.contains("ChatGPT") && $0.text.contains("보존") },
-              "typed actual route boundary is visible without opening details")
+    try check(result.messages.contains { $0.role == .system && $0.text == boundary(englishRequest) },
+              "typed actual route boundary is visible without opening details, in the request's language")
     try check(result.messages.contains { $0.role == .receipt && $0.text.contains("explicit_route_surface_unavailable:chatgpt") },
               "raw core reason retained in receipt")
     try check(!result.messages.contains { $0.role == .assistant || $0.nativeRecordVerified == true || $0.deterministicExecution != nil },
@@ -8178,10 +8167,19 @@ private func rccCoreBoundarySelfTest() async throws {
     try check(result.lastFailure == nil && result.lastBackendFailure == nil && store.queuedSubmissions.isEmpty,
               "boundary does not arm another task, backend recovery, or fallback")
     let display = timelineAttributedDocument(messages: result.messages, queuedSubmissions: [], isRunning: false, workspace: root.path).string
-    try check(display.contains("일반 ChatGPT 경로 연결 불가") && display.contains("원래 요청과 작업 분기는 보존됨"),
+    try check(display.contains(boundary(englishRequest)),
               "collapsed transcript displays unavailable transport rather than only unverified")
     try await Task.sleep(for: .milliseconds(40))
     try check(calls == 1 && !store.maintenanceLoopRunning, "no model call or automatic queue created")
+    // Release 8a A: a Korean request in the same conversation gets the Korean words.
+    store.composer = koreanRequest; store.send()
+    let koreanDeadline = Date().addingTimeInterval(3)
+    while store.isRunning && Date() < koreanDeadline { try await Task.sleep(for: .milliseconds(10)) }
+    try check(calls == 2 && !store.isRunning &&
+              store.sessions[0].messages.contains { $0.role == .system && $0.text == boundary(koreanRequest) } &&
+              // Review A-3 (design-3 2.6 and 2.8): a pinned response language decides the words and never fails the build.
+              (OS1ReplyLanguage.forRequest(koreanRequest) != "ko" || boundary(koreanRequest).contains("경로 연결 불가")),
+              "a Korean request's boundary is in the request's language (Korean unless a response language is pinned)")
     print("RCC visible core boundary: \(checks) checks PASS; source-bound four held children; model/native calls 0")
 }
 
@@ -8221,7 +8219,9 @@ private func rccPartialResultSelfTest() async throws {
     let deadline = Date().addingTimeInterval(3)
     while store.isRunning && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
     let result = store.sessions[0]
-    let label = C.PartialCoverage(completedNodeIDs: ["n1"], unresolvedNodeIDs: ["n2"]).label()
+    // Release 8a A: the label is in the request's language.
+    let label = C.PartialCoverage(completedNodeIDs: ["n1"], unresolvedNodeIDs: ["n2"])
+        .label(language: OS1ReplyLanguage.forRequest("Return two dependent arithmetic answers"))
     try check(calls == 1 && !store.isRunning && requested == [RCCRunBudgetOptions.appResultContractVersion],
               "a new submission asked for result contract v2; the return releases admission with no replay")
     guard let answer = result.messages.firstIndex(where: { $0.role == .assistant && $0.text == "n1: 2" }) else {
@@ -12817,7 +12817,9 @@ private final class SessionStore: ObservableObject {
                             " · \(interpreter.latencyMS) ms" + (interpreter.routes.map { " · " + $0.joined(separator: ", ") } ?? ""))
                 }
                 if summary.rccTransportFailure != nil {
-                    let note = summary.workflowBlocker ?? "OpenClaw connection unavailable · request preserved"
+                    // Release 8a A (L15-A2-1): the CLI's sentence is in the request's language; so is this fallback.
+                    let note = summary.workflowBlocker ?? RCCRuntimeContract.transportFailureText(code: summary.rccTransportFailure,
+                        language: OS1ReplyLanguage.forRequest(submission.executionRequest))
                     sessions[target].messages.append(ChatMessage(role: .system, text: note))
                     sessions[target].lastBackendFailure = nil
                     sessions[target].lastFailure = nil
@@ -12875,6 +12877,10 @@ private final class SessionStore: ObservableObject {
                     let laneRecord = localReceipt == nil
                         ? RouteLanesRecord.build(core: core, submissionID: submission.id, messageText: resultText,
                             observations: observations, displayGraph: summary.agentTask) : nil
+                    // Owner rule 2026-11-10 (release 8a A): OS-1's own words about this task (a hold headline, its
+                    // receipt note, a partial label) take the language of the request Core ran, as the CLI's and
+                    // the host's own words do; never the interface language.
+                    let replyLanguage = OS1ReplyLanguage.forRequest(submission.executionRequest)
                     if let output = resultText {
                         // The owner already selected the returned result. Do
                         // not emit all intermediate children as separate final
@@ -12890,7 +12896,7 @@ private final class SessionStore: ObservableObject {
                         // K12b: a partial answer (result contract v2) never
                         // reads as a whole one: say what it covers beside it.
                         if let partial = core.result?.partial {
-                            sessions[target].messages.append(ChatMessage(role: .system, text: partial.coverage.label()))
+                            sessions[target].messages.append(ChatMessage(role: .system, text: partial.coverage.label(language: replyLanguage)))
                         }
                     }
                     let note = core.state == .completed
@@ -12900,8 +12906,9 @@ private final class SessionStore: ObservableObject {
                         : core.state == .awaitingInstall
                         ? os1Tr("소스·빌드 준비됨 · 원래 작업의 검증 설치 대기 · 아직 완료 아님", "Source/build staged · waiting for the original task's verified install · not complete")
                         : RCCRuntimeContract.ownerRefusalText(core) != nil
-                        ? RCCRuntimeContract.refusalReceiptNote(core)
-                        : os1Tr("OpenClaw 작업 보존: ", "OpenClaw task preserved: ") + (core.error ?? core.state.rawValue)
+                        ? RCCRuntimeContract.refusalReceiptNote(core, language: replyLanguage)
+                        : OS1ReplyLanguage.pick("OpenClaw 작업 보존: ", "OpenClaw task preserved: ", language: replyLanguage) +
+                            (core.error ?? core.state.rawValue)
                     if core.state == .awaitingInstall {
                         do {
                             let binding = try RCCRuntimeProjection.InstallationBinding(core, submissionID: submission.id,
@@ -12918,7 +12925,7 @@ private final class SessionStore: ObservableObject {
                         }
                     }
                     let refusal = RCCRuntimeContract.ownerRefusalText(core)
-                    if refusal == nil, let boundary = rccCoreBoundaryHeadline(core) {
+                    if refusal == nil, let boundary = rccCoreBoundaryHeadline(core, language: replyLanguage) {
                         sessions[target].messages.append(ChatMessage(role: .system, text: boundary))
                     }
                     var receipt = rccCoreReceipt(core, submission: submission, localReceipt: localReceipt, note: note)

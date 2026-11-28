@@ -28,6 +28,7 @@ func runStage8aFixtures() throws {
         ("G bounded interruptions", runStage8aInterruptions),
         ("C PR2-8 secondary-pin sentence", runStage8aSecondaryPinSentence),
         ("E PR2-10 pins before a single account's cooldown", runStage8aPinsBeforeCooldown),
+        ("A hold texts in the request's language", runStage8aHoldLanguage),
     ]
     var ran: [String] = []
     for (name, body) in groups where only == nil || name.hasPrefix(only! + " ") {
