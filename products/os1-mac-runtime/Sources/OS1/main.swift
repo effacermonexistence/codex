@@ -22075,6 +22075,12 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // the Codex probe, the zero-model decision and everything else start
     // without waiting for the pin measurement.
     let pinsResolution = probe.contains("claude") ? Task.detached { ClaudeCLIHost.resolution() } : nil
+    // Release 8a E (PR2-10): one account's cooldown keeps Claude from being probed (staticAdmission), and then
+    // nothing above reads the pins. They are read all the same (the cooled account is still not probed), so the pin
+    // exclusion and the pins refusal come before the cooldown, as they do with several accounts.
+    let cooledPinsResolution = pinsResolution == nil &&
+        RCCNativeCatalogBuilder.providersToProbe(input, claudeCooldown: false).contains("claude")
+        ? Task.detached { ClaudeCLIHost.resolution() } : nil
     // Owner order 2026-11-07: the Codex probe gets the catalog's own reading
     // window (the reader may take as long), never the probe's 12 s cap: a
     // slow app-server right after the App's launch would drop every Codex row.
@@ -22119,6 +22125,7 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // Mark completion even while readsFirst awaits the reader. Waiting to
     // mark it below that await would incorrectly spend the full 30 seconds.
     let discoveryMonitor = Task.detached {
+        _ = await cooledPinsResolution?.value   // 8a E: "discovery finished" still means nothing is left to wait for
         _ = await codexProbe?.value
         _ = await claudeProbe?.value
         _ = await quotaProbe?.value
@@ -22170,12 +22177,13 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // inventory is empty (Auto then routes to Codex); a request only Claude
     // could serve is refused with this reason, never a generic hold (S6-L23:
     // the reason says when the verification is only still running).
-    if !probesDeferred, let pinsResolution {
-        let pins = await pinsResolution.value
+    if !probesDeferred, let resolution = pinsResolution ?? cooledPinsResolution {
+        let pins = await resolution.value
         if pins.unavailable { input.claudePinsUnverified = ClaudeCLIHost.unavailableReason(pins) }
         // Lead decision S6-L33 (M-1): the primary verified, a configured
         // secondary did not (its version and diagnostic).
-        if pins.primary != nil, !pins.diagnostics.isEmpty {
+        // Release 8a E: M-1 reads a probed inventory. An unprobed, cooled account says nothing about a secondary's models.
+        if pinsResolution != nil, pins.primary != nil, !pins.diagnostics.isEmpty {
             input.claudeSecondaryPinsUnverified = pins.diagnostics.joined(separator: "; ")
             // Lead decision S6-L51 (fix round 3): every unused secondary's own
             // run was only aborted (nothing failed): the pending wording.

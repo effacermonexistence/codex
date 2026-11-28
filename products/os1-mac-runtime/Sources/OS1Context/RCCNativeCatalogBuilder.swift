@@ -51,7 +51,10 @@ import Foundation
 ///   execution rejection) excludes the cooled family, or every Claude profile
 ///   when it is account-wide, with `quota_backoff`; it is never probed. An
 ///   active Codex model cooldown (`CodexQuotaBackoff`) excludes that model
-///   the same way.
+///   the same way. Release 8a E (PR2-10): while the Claude CLI pins do not
+///   verify, the pin exclusion comes before that cooldown (one account as
+///   several): every such profile is `claude_pins_unverified` (or
+///   `claude_pins_verifying`), never `quota_backoff`.
 /// - Every row's model carries its provider-stated tier (`ModelTiers`) in the
 ///   catalog's `model_tiers` (build 378). A pool's REFERENCE is its
 ///   frontier-tier model at its highest known native-supported effort, never
@@ -959,9 +962,14 @@ public enum RCCNativeCatalogBuilder {
     /// its pool's reference model: the owner's effort word and a quota
     /// cooldown do not change WHICH model is the top one, only whether it can
     /// run now.
+    /// Release 8a E (PR2-10): `claudeCooldown` false leaves out one account's
+    /// Claude cooldown, the last Claude check (every other one comes before
+    /// it): for the profile loop while the pins do not verify (the pin
+    /// exclusion decides first), and for what a request admits before any
+    /// cooldown (`admitsOnlyClaude`, the host's pin resolution).
     static func staticAdmission(_ profile: Profile, _ input: Input, _ intent: RoutingIntent,
                                 reference: Bool = false, v2: RCCRuntimeContract.RoutingIntentV2? = nil,
-                                standIns: Set<String> = []) -> Admission {
+                                standIns: Set<String> = [], claudeCooldown: Bool = true, codexCooldown: Bool = true) -> Admission {
         guard ["codex", "claude"].contains(profile.provider) else { return .skip }
         // Lead decision D-C (2026-11-17): a model pending route-core
         // deployment is offered in no catalog, Auto or named, exactly as if it
@@ -1005,11 +1013,11 @@ public enum RCCNativeCatalogBuilder {
         }
         // The provider already rejected this family (or the account) for
         // quota; offering it again only repeats the rejection.
-        if !reference, profile.provider == "claude", input.claudeAccountQuotaBackoff ||
+        if claudeCooldown, !reference, profile.provider == "claude", input.claudeAccountQuotaBackoff ||
             input.claudeQuotaBackoffFamilies.contains(BackendRecovery.claudeModelFamily(profile.model)) {
             return .excluded("quota_backoff")
         }
-        if !reference, profile.provider == "codex", input.codexQuotaBackoffModels.contains(profile.model) {
+        if codexCooldown, !reference, profile.provider == "codex", input.codexQuotaBackoffModels.contains(profile.model) {
             return .excluded("quota_backoff")
         }
         return .admitted
@@ -1183,14 +1191,19 @@ public enum RCCNativeCatalogBuilder {
 
     /// Providers worth a native probe under the current preference, capacity,
     /// visibility, intent and chat gate.
-    public static func providersToProbe(_ input: Input) -> Set<String> {
+    /// Release 8a E (PR2-10): `claudeCooldown` false: the providers whose pins
+    /// the build must know, whatever one account's Claude cooldown. The
+    /// default is the probe set: a cooled account is still never probed.
+    public static func providersToProbe(_ input: Input, claudeCooldown: Bool = true) -> Set<String> {
         let intent = intent(input), v2 = intentV2(input)
-        var probe = Set(input.profiles.filter { staticAdmission($0, input, intent, v2: v2) == .admitted }.map(\.provider))
+        var probe = Set(input.profiles.filter {
+            staticAdmission($0, input, intent, v2: v2, claudeCooldown: claudeCooldown) == .admitted }.map(\.provider))
         // D-C: a constraint naming a model pending route core may fall back
         // to the Auto catalog (`build`), whose providers must be probed too.
         if !namedPending(input, intent, v2).isEmpty {
             let (relaxed, relaxedV2) = withoutModel(intent, v2)
-            probe.formUnion(input.profiles.filter { staticAdmission($0, input, relaxed, v2: relaxedV2) == .admitted }.map(\.provider))
+            probe.formUnion(input.profiles.filter {
+                staticAdmission($0, input, relaxed, v2: relaxedV2, claudeCooldown: claudeCooldown) == .admitted }.map(\.provider))
         }
         return probe
     }
@@ -1398,8 +1411,19 @@ public enum RCCNativeCatalogBuilder {
     /// on its own.
     static func admitsOnlyClaude(_ input: Input, _ intent: RoutingIntent, _ v2: RCCRuntimeContract.RoutingIntentV2?) -> Bool {
         guard input.explicitRouteSurfaces == nil else { return false }
-        let admitted = input.profiles.filter { staticAdmission($0, input, intent, v2: v2) == .admitted }.map(\.provider)
-        return admitted.contains("claude") && !admitted.contains("codex")
+        // Release 8a E (PR2-10): what the request admits before any Claude cooldown (asked only while the pins do
+        // not verify): a cooled account whose pins fail is refused with the pin sentence, as two cooled accounts are.
+        func admitted(claudeCooldown: Bool, codexCooldown: Bool) -> [String] {
+            input.profiles.filter { staticAdmission($0, input, intent, v2: v2, claudeCooldown: claudeCooldown,
+                                                    codexCooldown: codexCooldown) == .admitted }.map(\.provider)
+        }
+        let beforeClaudeCooldown = admitted(claudeCooldown: false, codexCooldown: true)
+        guard beforeClaudeCooldown.contains("claude"), !beforeClaudeCooldown.contains("codex") else { return false }
+        // Review E-1 (design-4 risk 3: outside PR2-10): the Claude cooldown is left out only when Codex is shut out
+        // for a reason other than its own cooldown. With Codex only cooling, a cooled account is not refused with the
+        // pin sentence: the request holds as at 6ff1ab71, its reasons naming the pins and Codex's cooldown.
+        return admitted(claudeCooldown: true, codexCooldown: true).contains("claude") ||
+            !admitted(claudeCooldown: false, codexCooldown: false).contains("codex")
     }
 
     /// Lead decision S6-L17: the owner-facing refusal while Claude is not run
@@ -1447,7 +1471,8 @@ public enum RCCNativeCatalogBuilder {
         // Stage 5: the dispatch pools, one per provider, or one Claude
         // instance (`anthropic_shared@<account>`) per dispatch account while
         // more than one is signed in, each with its own inventory, sign-in,
-        // quota and cooldowns. Single-account cooldowns stay in staticAdmission.
+        // quota and cooldowns. Single-account cooldowns stay in staticAdmission
+        // (release 8a E: except while the pins do not verify; the pin exclusion then comes first).
         struct Unit { var provider: String; var account: String; var pool: String; var claudeModels: [ClaudeModel]
                       var auth: Auth?; var quota: BackendHealth.QuotaSnapshot?; var backoff: Bool; var backoffFamilies: Set<String>; var instance: Bool }
         let multiClaude = input.claudeAccounts.count >= 2
@@ -1524,7 +1549,11 @@ public enum RCCNativeCatalogBuilder {
         }
         for profile in input.profiles.sorted(by: { $0.action < $1.action }) {
             decidingModel = profile.model
-            switch staticAdmission(profile, input, intent, v2: v2, standIns: standIns) {
+            // Release 8a E (PR2-10): while the Claude CLI pins do not verify, the pin exclusion comes before every
+            // cooldown, one account's included: the profile passes staticAdmission without that cooldown and the
+            // unit loop's first check excludes it with the pin reason, exactly as with several accounts.
+            let pinsFirst = profile.provider == "claude" && input.claudePinsUnverified != nil
+            switch staticAdmission(profile, input, intent, v2: v2, standIns: standIns, claudeCooldown: !pinsFirst) {
             case .skip: continue
             case .excluded(let reason): exclude(profile.provider, reason); continue
             case .intentFiltered: intentFiltered[profile.provider, default: 0] += 1; continue
@@ -1533,8 +1562,9 @@ public enum RCCNativeCatalogBuilder {
             for (unitIndex, unit) in units.enumerated() where unit.provider == profile.provider {
             // Lead decision S6-L33 (release 6b fix round 2): while the Claude CLI
             // pins do not verify, no Claude profile of any account can run. Its
-            // own reason, before any cooldown and before the sign-in (which the
-            // host cannot observe then): never signed_out or model_unavailable.
+            // own reason, before any cooldown (release 8a E: one account's too)
+            // and before the sign-in (which the host cannot observe then): never
+            // signed_out, model_unavailable or quota_backoff.
             // Lead decision S6-L52 (fix round 3): a verification with no result
             // yet (in progress, or its wait timed out) is its own reason,
             // never the failed-pin one.
