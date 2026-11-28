@@ -137,3 +137,75 @@ func stage8aBindRun(_ input: RCCNativeCatalogBuilder.Input, _ bytes: Data, sessi
         "v2": input.routingIntentPolicyVersion != nil, "local_model": RCCNativeCatalogBuilder.localWorkerModel] as [String: Any])
     return Stage8aRun(stage8aNode(stage8aBindScript, stdin: head + Data([10]) + bytes))
 }
+
+/// Refresh time (release 8a D): a plan of two nodes, `b` depending on `a`, on a host whose catalog request is
+/// answered with two Claude rows until it is refused with exactly the given bytes: once `afterExecuted` nodes
+/// ran (1: at node b's refresh), or, when nil, from the second catalog call on (nothing ran yet). The executor
+/// succeeds. The shapes are those of scripts/fixtures/openclaw-rcc-runtime.test.mjs.
+private let stage8aRefreshScript = """
+import {pathToFileURL} from 'node:url';
+import {readFileSync} from 'node:fs';
+import {createHash, randomUUID} from 'node:crypto';
+import {chmod, mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+const core=await import(pathToFileURL(process.argv[1]).href);
+// stdin: one header line {request, local_model, after_executed}, then the bytes the host printed for a refusal.
+const input=readFileSync(0,'utf8'), split=input.indexOf(String.fromCharCode(10));
+const head=JSON.parse(input.slice(0,split)), refusal=JSON.parse(input.slice(split+1));
+core.configureLocalModel(head.local_model);
+const sha=text=>createHash('sha256').update(text).digest('hex');
+const dir=await mkdtemp(join(tmpdir(),'os1-rcc-stage8a-refresh-')); await chmod(dir,0o700);
+const policyText='RCC release 8a refresh fixture policy: candidates do not grant authority.';
+const host={workspace:dir,context:null,provider_preference:'auto',codex_session_id:null,claude_session_id:null,
+  require_read_only:true,owner_policy:null};
+const task={schema:1,task_id:'task-'+randomUUID(),request:head.request,request_sha256:sha(head.request),
+  objective:head.request,policy_sha256:sha(policyText),source_fingerprint:core.hostContextFingerprint(host),mode:'auto',
+  material_refs:[],budget:{max_attempts:2,max_parallel:4,max_cost_units:null,max_duration_ms:60000},
+  host_context:host,policy:{source_sha256:sha('fixture source'),projection_sha256:sha(policyText),text:policyText}};
+const row=(id,effort)=>{const now=Date.now();return {id,surface:'claude',transport:'claude_cli',
+  account_id:'account-1',model:'claude-opus-5-5',effort,tools:[],scope:'read_only',permission_profile:'read_only',
+  quota_pool:'anthropic_shared',allowed_paths:[],configuration_sha256:sha('config:'+id),availability:'available',
+  availability_observed_at_ms:now-100,availability_valid_until_ms:now+30000,quota_remaining_fraction:0.7,
+  quota_observed_at_ms:now-100,quota_valid_until_ms:now+30000,quality_state:'policy_admitted',estimated_cost_units:1};};
+const rows=()=>({schema:1,task_id:task.task_id,request_sha256:task.request_sha256,
+  candidates:[row('claude-opus-medium','medium'),row('claude-opus-xhigh','xhigh')]});
+const node=(id,dependencies)=>({id,instruction:'Do one bounded task',dependencies,kind:'agent',
+  route_class:'standard',scope:'read_only',owned_paths:[],context_refs:[]});
+const executed=[]; let catalogs=0, result;
+try {
+  const runtime=await core.createRCCRuntime({stateDir:join(dir,'state'),
+    catalog:async()=>{catalogs++;
+      return (head.after_executed===null?catalogs>1:executed.length>=head.after_executed)?refusal:rows();},
+    plan:async()=>({schema:1,task_id:task.task_id,request_sha256:task.request_sha256,
+      nodes:[node('a',[]),node('b',['a'])],final_node_id:'b'}),
+    execute:async ticket=>{executed.push(ticket.node_id);
+      return {schema:1,task_id:ticket.task_id,node_id:ticket.node_id,attempt_id:ticket.attempt_id,
+        candidate_id:ticket.candidate_id,configuration_sha256:ticket.configuration_sha256,
+        selected_config:ticket.selected_config,acknowledged_config:ticket.selected_config,observed_config:null,
+        status:'succeeded',dispatch_stage:'dispatched',side_effects:'none',output:ticket.node_id+' returned',
+        execution_verified:true,task_verified:true,task_quality:'task_verified',parity_state:'unverified',
+        native_receipt:'/private/fixture/receipt-'+ticket.attempt_id,usage:{input_tokens:4,output_tokens:2},
+        native_summary:JSON.stringify({node:ticket.node_id})};},
+    verifyTask:({task,children})=>({schema:1,task_id:task.task_id,
+      task_verified:children.every(c=>c.state==='completed'),output:children.map(c=>c.output).join(String.fromCharCode(10)),
+      parity_state:'unverified',reason:'fixture_deterministic_coverage'})});
+  await runtime.submit(task);
+  const done=await runtime.wait({schema:1,task_id:task.task_id},{timeoutMs:10000});
+  result={state:done.state,error:done.error??null,output:done.result?.output??null,refusal_kind:done.refusal?.kind??null,
+    refusal_message:done.refusal?.message??null,refusal_keys:done.refusal?Object.keys(done.refusal).sort().join(','):null,
+    kinds:runtime.events({schema:1,task_id:task.task_id}).map(x=>x.kind),executes:executed.length,executed,catalogs,snapshot:done};
+  await runtime.close();
+} catch (error) { result={state:'error',error:String(error.code??error.message),output:null,refusal_kind:null,refusal_message:null,
+  kinds:[],executes:executed.length,executed,catalogs}; }
+await rm(dir,{recursive:true,force:true});
+process.stdout.write(JSON.stringify(result));
+"""
+/// The run, the node ids that executed (in order) and the refusal's own keys as Core published them.
+func stage8aRefreshRun(request: String, refusal: Data, afterExecuted: Int?) throws -> (run: Stage8aRun, executed: [String], refusalKeys: String?) {
+    let head = try JSONSerialization.data(withJSONObject: [
+        "request": request, "local_model": RCCNativeCatalogBuilder.localWorkerModel,
+        "after_executed": afterExecuted.map { $0 as Any } ?? NSNull()] as [String: Any])
+    let object = stage8aNode(stage8aRefreshScript, stdin: head + Data([10]) + refusal)
+    return (Stage8aRun(object), object["executed"] as? [String] ?? [], object["refusal_keys"] as? String)
+}

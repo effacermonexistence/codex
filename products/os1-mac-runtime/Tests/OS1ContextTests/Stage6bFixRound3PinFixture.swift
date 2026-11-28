@@ -1129,6 +1129,7 @@ private func runFix3PinHostSources(check: (Bool, String) throws -> Void) throws 
     // S6-L47: the host states the law facts with both pins refusals, and with no other.
     try check(count(main, "zeroModel: RCCCatalogRefusal.pinsZeroModel(input))") == 2 &&
               main.contains("guard let facts = try? RCCNativeCatalogBuilder.pinsRefusalZeroModel(input) else { return nil }") &&
-              main.contains("return try RCCNativeCatalogBuilder.catalogRefusalData(kind: kind, message: message, zeroModel: facts)"),
+              // Release 8a D (edited): the same call also passes the refresh-time sentence (its next line).
+              main.contains("return try RCCNativeCatalogBuilder.catalogRefusalData(kind: kind, message: message, zeroModel: facts,"),
               "S6-L47: `os1 rcc-catalog` prints a pins refusal with the builder's law facts")
 }

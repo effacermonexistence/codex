@@ -1825,6 +1825,12 @@ public enum RCCRuntimeContract {
             return OS1ReplyLanguage.pick("모델 호출 없음 · 사용량 없음 · 다시 시도하지 않음",
                                          "No model was called · no usage · not retried", language: language)
         }
+        // Release 8a D (PR2-9): a refusal met at a catalog refresh after an attempt of the task never says that no
+        // model was called. The public snapshot counts attempts (verified pre-dispatch failures included), so the
+        // claim is kept only for a task without any; a snapshot without resource usage (older stored tasks) keeps it.
+        if let usage = snapshot.resourceUsage, usage.nativeAttempts + usage.localWorkerAttempts > 0 {
+            return OS1ReplyLanguage.pick("남은 단계는 실행하지 않음 · 작업 보류됨", "Remaining steps not run · task held", language: language)
+        }
         return OS1ReplyLanguage.pick("모델 호출 없음 · 작업 보류됨", "No model was called · task held", language: language)
     }
     /// Release 8a A (S6-L44 item 6; owner rule 2026-11-10): the headline of a

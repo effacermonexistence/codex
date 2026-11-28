@@ -6816,18 +6816,44 @@ export const CATALOG_REFUSAL_KINDS = new Set(['intent_unresolved', 'exceeds_boun
  * verification still running) stays the transient `catalog_refresh_failed`,
  * retried up to MAX_TRANSIENT_REFRESH_FAILURES, and then holds with its
  * sentence. Every other kind keeps today's `catalog_refresh_failed`. */
-export function refreshRefusalError(refusal) {
+export function refreshRefusalError(refusal, afterDispatch = null) {
   const error = new RCCRuntimeError(refusal.kind === 'claude_pins_unverified' ? 'claude_pins_unverified' : 'catalog_refresh_failed');
-  if (refusal.kind === 'claude_pins_unverified' || refusal.kind === 'claude_pins_verifying') error.refusal = refusal;
+  if (refusal.kind === 'claude_pins_unverified' || refusal.kind === 'claude_pins_verifying') {
+    error.refusal = refusal;
+    // Release 8a (PR2-9): the host's refresh-time sentence, for a task of which an attempt reached a model.
+    if (afterDispatch !== null) error.refusalAfterDispatch = {kind: refusal.kind, message: afterDispatch};
+  }
   return error;
 }
 export function hostCatalogRefusal(value) {
   if (!plain(value) || !Object.hasOwn(value, 'catalog_refusal')) return null;
   const refusal = value.catalog_refusal;
-  assert(Object.keys(value).length === 1 && plain(refusal) && keysWithin(refusal, ['schema', 'kind', 'message'], ['zero_model']) &&
+  assert(Object.keys(value).length === 1 && plain(refusal) &&
+    keysWithin(refusal, ['schema', 'kind', 'message'], ['zero_model', 'message_after_dispatch']) &&
     refusal.schema === 1 && CATALOG_REFUSAL_KINDS.has(refusal.kind) && boundedText(refusal.message, 2_048) &&
-    !refusal.message.includes('\0') && validRefusalZeroModel(refusal), 'catalog_refusal_invalid');
+    !refusal.message.includes('\0') && validRefusalZeroModel(refusal) && validRefusalAfterDispatch(refusal),
+    'catalog_refusal_invalid');
   return {kind: refusal.kind, message: refusal.message};
+}
+/** Release 8a (PR2-9): a pins refusal may carry the sentence for a refusal met
+ * at a catalog refresh after an attempt of the task reached a model
+ * (`message_after_dispatch`): the same facts, without "no model was run". */
+function validRefusalAfterDispatch(refusal) {
+  if (!Object.hasOwn(refusal, 'message_after_dispatch')) return true;
+  return ['claude_pins_unverified', 'claude_pins_verifying'].includes(refusal.kind) &&
+    boundedText(refusal.message_after_dispatch, 2_048) && !refusal.message_after_dispatch.includes('\0');
+}
+/** The refresh-time sentence of a host refusal (checked by hostCatalogRefusal), or null. */
+export function hostRefusalAfterDispatch(value) {
+  const text = plain(value) && plain(value.catalog_refusal) ? value.catalog_refusal.message_after_dispatch : undefined;
+  return typeof text === 'string' ? text : null;
+}
+/** Release 8a (PR2-9): whether an attempt of this task may have reached a
+ * model: an attempt entry that did not verifiably stop before dispatch. A
+ * deterministic node and a local-core answer have no attempt. */
+function attemptReachedModel(snapshot) {
+  return (snapshot?.children ?? []).some(child =>
+    (child.attempt_history ?? []).some(entry => entry.state !== 'verified_not_dispatched'));
 }
 /** Lead decision S6-L47 (release 6b fix round 3): a pins refusal
  * (claude_pins_unverified, claude_pins_verifying) may carry the law facts its
@@ -8478,9 +8504,17 @@ class RCCRuntime {
   _holdRefreshFailure(taskID, error, code = error?.code ?? 'catalog_refresh_failed') {
     if (error instanceof RCCRuntimeError && error.refusal) {
       const row = this._load(taskID);
-      return this._refuseCatalog(taskID, error.refusal, row ? executionTask(row)?.mode === 'explicit_routing_test' : false);
+      return this._refuseCatalog(taskID, this._refreshRefusal(taskID, error),
+        row ? executionTask(row)?.mode === 'explicit_routing_test' : false);
     }
     return this._hold(taskID, code);
+  }
+  /** Release 8a (PR2-9): the refusal a refresh failure holds with: the host's
+   * refresh-time sentence once an attempt of the task may have reached a
+   * model, else its bind-time sentence (then "no model was run" is true). */
+  _refreshRefusal(taskID, error) {
+    const row = this._load(taskID);
+    return error.refusalAfterDispatch && row && attemptReachedModel(row) ? error.refusalAfterDispatch : error.refusal;
   }
   _refuseCatalog(taskID, refusal, explicit) {
     if (refusal.kind !== 'intent_unresolved') {
@@ -10519,7 +10553,7 @@ class RCCRuntime {
     try {
       const built = await this.catalog(immutable(executionTask(prior)));
       const refusal = hostCatalogRefusal(built);
-      if (refusal) throw refreshRefusalError(refusal);
+      if (refusal) throw refreshRefusalError(refusal, hostRefusalAfterDispatch(built));
       fresh = validateCatalog(built, executionTask(prior));
     } catch (error) {
       if (error instanceof RCCRuntimeError && error.refusal) throw error;
@@ -11691,6 +11725,14 @@ class RCCRuntime {
         const fresh = await this._refreshCatalog(taskID, [candidate.id]);
         current = this._candidate(executionTask(snapshot), fresh, node);
       } catch (error) {
+        // Release 8a (PR2-9): a pins refusal met here holds with its sentence,
+        // as the dispatch-loop refresh does (held, catalog_failed, refusal).
+        if (error instanceof RCCRuntimeError && error.refusal) {
+          const refusal = this._refreshRefusal(taskID, error);
+          this._holdContinuation(taskID, node.id, 'catalog_failed',
+            state => { if (!TERMINAL.has(state.state)) state.refusal = refusal; });
+          return;
+        }
         this._holdContinuation(taskID, node.id, error.code ?? 'continuation_candidate_unavailable'); return;
       }
       snapshot = this._load(taskID);

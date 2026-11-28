@@ -30,6 +30,7 @@ func runStage8aFixtures() throws {
         ("E PR2-10 pins before a single account's cooldown", runStage8aPinsBeforeCooldown),
         ("A hold texts in the request's language", runStage8aHoldLanguage),
         ("B P3-3 local-only catalog hold", runStage8aLocalOnlyHold),
+        ("D PR2-9 refusal text at refresh", runStage8aRefusalAtRefresh),
     ]
     var ran: [String] = []
     for (name, body) in groups where only == nil || name.hasPrefix(only! + " ") {

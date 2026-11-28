@@ -1380,10 +1380,31 @@ public enum RCCNativeCatalogBuilder {
     /// prints it: `{"catalog_refusal": {"schema": 1, "kind", "message"}}`
     /// (Core hostCatalogRefusal), with (S6-L47) a pins refusal's law facts as
     /// `zero_model` when the host states them.
-    public static func catalogRefusalData(kind: String, message: String, zeroModel: [String: Any]? = nil) throws -> Data {
+    /// Release 8a D (PR2-9): `afterDispatch` is the sentence for the same
+    /// refusal met at a catalog refresh after an attempt of the task reached a
+    /// model (`message_after_dispatch`; Core picks). The host cannot know
+    /// which applies: it is given the task only.
+    public static func catalogRefusalData(kind: String, message: String, zeroModel: [String: Any]? = nil,
+                                          afterDispatch: String? = nil) throws -> Data {
         var refusal: [String: Any] = ["schema": 1, "kind": kind, "message": message]
         if let zeroModel { refusal["zero_model"] = zeroModel }
+        if let afterDispatch { refusal["message_after_dispatch"] = afterDispatch }
         return try JSONSerialization.data(withJSONObject: ["catalog_refusal": refusal], options: [.sortedKeys])
+    }
+    /// Release 8a D (PR2-9): Core accepts a refusal sentence of at most 2,048
+    /// UTF-8 bytes (hostCatalogRefusal). The refresh-time variant is longer
+    /// than the bind-time one; it is cut on a character boundary with "…", so
+    /// it can never make a refusal invalid that was valid without it.
+    static func boundedRefusalText(_ text: String, limit: Int = 2_048) -> String {
+        guard text.utf8.count > limit else { return text }
+        var cut = "", bytes = 0
+        let room = limit - "…".utf8.count
+        for character in text {
+            let size = String(character).utf8.count
+            if bytes + size > room { break }
+            cut.append(character); bytes += size
+        }
+        return cut + "…"
     }
     /// S6-L33 (M-1): the exact Claude model the owner named (v2 or the v1
     /// reading), if any.
@@ -1395,8 +1416,33 @@ public enum RCCNativeCatalogBuilder {
     /// S6-L33 (M-1): the refusal sentence: the secondary pin (its version and
     /// diagnostic) did not verify, and the named model is not in the current
     /// catalog. Two facts, deliberately not linked.
-    public static func claudeSecondaryPinMessage(_ input: Input, model: String, outputLanguage: String = OS1Localization.outputLanguage) -> String {
+    /// Release 8a D (PR2-9): `afterDispatch` is the variant for the refusal
+    /// met at a catalog refresh after an attempt of the task reached a model:
+    /// the same two facts and the same ending, without "no model was run".
+    public static func claudeSecondaryPinMessage(_ input: Input, model: String, afterDispatch: Bool = false,
+                                                 outputLanguage: String = OS1Localization.outputLanguage) -> String {
         let diagnostic = input.claudeSecondaryPinsUnverified ?? ""
+        if afterDispatch {
+            let language = OS1ReplyLanguage.forRequest(input.request, outputLanguage: outputLanguage)
+            if input.claudeSecondaryPinsPending {
+                return boundedRefusalText(OS1ReplyLanguage.pick(
+                    "Claude CLI 보조 고정본(pin)을 아직 검증하는 중이야 (\(diagnostic)). 요청한 모델 \(model)은(는) 현재 카탈로그에 없어. " +
+                        "OS-1이 이 작업의 다음 단계와 그 뒤 단계를 실행하지 않았고, 이미 실행된 단계는 이 작업 기록에 남아 있어. " +
+                        "다음 요청에서 다시 확인해.",
+                    "A secondary pinned Claude CLI is still being verified (\(diagnostic)). The requested model \(model) is not in the current " +
+                        "catalog. OS-1 did not run this task's next step or the steps after it; the steps that already ran stay in this " +
+                        "task's record. The next request checks again.",
+                    language: language))
+            }
+            return boundedRefusalText(OS1ReplyLanguage.pick(
+                "Claude CLI 보조 고정본(pin)이 검증되지 않았어 (\(diagnostic)). 요청한 모델 \(model)은(는) 현재 카탈로그에 없어. " +
+                    "OS-1이 이 작업의 다음 단계와 그 뒤 단계를 실행하지 않았고, 이미 실행된 단계는 이 작업 기록에 남아 있어. " +
+                    "복구 방법은 os1 doctor에 있어.",
+                "A secondary pinned Claude CLI did not verify (\(diagnostic)). The requested model \(model) is not in the current catalog. " +
+                    "OS-1 did not run this task's next step or the steps after it; the steps that already ran stay in this task's record. " +
+                    "os1 doctor names the repair.",
+                language: language))
+        }
         // S6-L51: a secondary whose run was only aborted: still being verified, no repair.
         if input.claudeSecondaryPinsPending {
             return OS1ReplyLanguage.pick(
@@ -1441,8 +1487,32 @@ public enum RCCNativeCatalogBuilder {
     /// (`Failure.claudePinsUnverified`), in the request's language: the pin
     /// failure, that no model ran, and where the repair is named (os1 doctor,
     /// `ClaudeCLI.pinRepair`).
-    public static func claudePinsUnverifiedMessage(_ input: Input, outputLanguage: String = OS1Localization.outputLanguage) -> String {
+    /// Release 8a D (PR2-9): `afterDispatch` is the variant for the refusal
+    /// met at a catalog refresh after an attempt of the task reached a model:
+    /// the same pin facts and repair, and what did not run; it never says
+    /// that no model was run (earlier steps ran and stay in the task's record).
+    public static func claudePinsUnverifiedMessage(_ input: Input, afterDispatch: Bool = false,
+                                                   outputLanguage: String = OS1Localization.outputLanguage) -> String {
         let reason = input.claudePinsUnverified ?? "Claude CLI pins not verified; Claude is not run"
+        if afterDispatch {
+            let language = OS1ReplyLanguage.forRequest(input.request, outputLanguage: outputLanguage)
+            if reason == ClaudeCLI.verificationPendingReason {
+                return boundedRefusalText(OS1ReplyLanguage.pick(
+                    "이 작업의 다음 단계를 실행하려는데 Claude CLI 고정본(pin) 검증이 아직 진행 중이어서, OS-1이 그 단계와 그 뒤 단계를 " +
+                        "실행하지 않았어. 이미 실행된 단계는 이 작업 기록에 남아 있어. 다음 요청에서 다시 확인해.",
+                    "The pinned Claude CLI was still being verified when this task reached its next step, so OS-1 did not run that step " +
+                        "or the steps after it. The steps that already ran stay in this task's record. The next request checks again.",
+                    language: language))
+            }
+            return boundedRefusalText(OS1ReplyLanguage.pick(
+                "이 작업의 다음 단계를 실행하려는데 Claude CLI 고정본(pin)이 검증되지 않아서, OS-1이 그 단계와 그 뒤 단계를 실행하지 않았어. " +
+                    "이미 실행된 단계는 이 작업 기록에 남아 있어. OS-1이 잠시 뒤 다시 검증하고, 계속 실패하면 고정본을 다시 만들어야 해 " +
+                    "(os1 doctor에 방법이 있어). 사유: " + reason,
+                "The pinned Claude CLI did not verify when this task reached its next step, so OS-1 did not run that step or the steps " +
+                    "after it. The steps that already ran stay in this task's record. OS-1 checks the pins again shortly; if they keep " +
+                    "failing they must be re-pinned (os1 doctor names the repair). Reason: " + reason,
+                language: language))
+        }
         // Lead decision S6-L23: a verification that is only still running is
         // never worded as unverified pins.
         if reason == ClaudeCLI.verificationPendingReason {

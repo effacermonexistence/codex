@@ -21817,10 +21817,16 @@ struct RCCCatalogRefusal: Error, CustomStringConvertible {
     /// which Core takes its own zero-model decision before it applies the
     /// refusal; nil for every other refusal and for a request naming a model.
     var zeroModel: Data? = nil
+    /// Release 8a D (PR2-9): the sentence for this refusal met at a catalog
+    /// refresh after an attempt of the task reached a model
+    /// (`message_after_dispatch`; Core picks); nil for every kind but the pins.
+    var messageAfterDispatch: String? = nil
     var description: String { message }
+    func afterDispatch(_ message: String) -> RCCCatalogRefusal { var copy = self; copy.messageAfterDispatch = message; return copy }
     func data() throws -> Data {
         let facts = try zeroModel.flatMap { try JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-        return try RCCNativeCatalogBuilder.catalogRefusalData(kind: kind, message: message, zeroModel: facts)
+        return try RCCNativeCatalogBuilder.catalogRefusalData(kind: kind, message: message, zeroModel: facts,
+                                                              afterDispatch: messageAfterDispatch)
     }
     /// S6-L47: the facts for a pins refusal of `input`, or nil.
     static func pinsZeroModel(_ input: RCCNativeCatalogBuilder.Input) -> Data? {
@@ -22359,17 +22365,20 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         // S6-L47: with the law facts, so Core keeps what it answers without a model.
         throw RCCCatalogRefusal(kind: "claude_pins_unverified", message: RCCNativeCatalogBuilder.claudePinsUnverifiedMessage(input),
                                 zeroModel: RCCCatalogRefusal.pinsZeroModel(input))
+            .afterDispatch(RCCNativeCatalogBuilder.claudePinsUnverifiedMessage(input, afterDispatch: true))
     } catch RCCNativeCatalogBuilder.Failure.claudePinsVerifying {
         // Lead decisions S6-L23/S6-L34: the verification has no result yet;
         // Core retries this at refresh, then holds with this sentence.
         throw RCCCatalogRefusal(kind: "claude_pins_verifying", message: RCCNativeCatalogBuilder.claudePinsUnverifiedMessage(input),
                                 zeroModel: RCCCatalogRefusal.pinsZeroModel(input))
+            .afterDispatch(RCCNativeCatalogBuilder.claudePinsUnverifiedMessage(input, afterDispatch: true))
     } catch RCCNativeCatalogBuilder.Failure.claudeSecondaryPinUnverified(let model) {
         // Lead decision S6-L33 (M-1): a configured secondary pin did not verify
         // and the named model is not in the catalog: the two facts, unlinked.
         // S6-L51: a secondary whose verification was only aborted is pending, never a failed pin.
         throw RCCCatalogRefusal(kind: input.claudeSecondaryPinsPending ? "claude_pins_verifying" : "claude_pins_unverified",
                                 message: RCCNativeCatalogBuilder.claudeSecondaryPinMessage(input, model: model))
+            .afterDispatch(RCCNativeCatalogBuilder.claudeSecondaryPinMessage(input, model: model, afterDispatch: true))
     } catch RCCNativeCatalogBuilder.Failure.explicitConstraintUnavailable(let model) {
         // Lead decision S6-L27 (release 6b fix round 2): an exact model the
         // owner named outside the task's provider scope, held with a sentence
