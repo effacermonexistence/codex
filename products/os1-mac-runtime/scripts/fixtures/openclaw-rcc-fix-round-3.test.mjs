@@ -29,7 +29,7 @@ const CODEX = [['gpt-6-astra', [...FIVE, 'ultra']], ['gpt-6.1-sol', FIVE], ['gpt
 // The host's sentences (Swift RCCNativeCatalogBuilder.routeModelUnavailableMessage / RoutingIntent.unresolvedMessage).
 const NO_48 = 'claude-opus-4-8은(는) 지금 Claude Code 경로에서 제공되지 않아 이 경로는 실행하지 않았어. 다른 모델로 바꿔 실행하지 않아. 사유: model_unavailable';
 const NOT_CLAUDE = 'gpt-5.6-sol은(는) Claude Code 경로에서 실행할 수 없는 모델이라 이 경로는 실행하지 않았어. 다른 모델로 바꿔 실행하지 않아.';
-const UNREGISTERED = 'claude-opus-4-1는 OS-1에 등록된 모델이 아니야. 등록된 opus 모델: claude-opus-4-8, claude-opus-5-5. 버전까지 정확히 말해 줘.';
+const UNREGISTERED = 'claude-opus-4-1은 OS-1에 등록된 모델이 아니야. 등록된 opus 모델: claude-opus-4-8, claude-opus-5-5. 버전까지 정확히 말해 줘.';
 
 async function fixture(t) {
   const dir = await mkdtemp(join(tmpdir(), 'os1-rcc-fix3-'));

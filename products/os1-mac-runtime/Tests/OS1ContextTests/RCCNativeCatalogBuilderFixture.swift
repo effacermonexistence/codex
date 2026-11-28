@@ -2505,6 +2505,35 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     try check(v2("코덱스로 결과가 맞는지 확인해줘").allowedSurfaces == ["codex"] &&
               v2("코덱스로 가격을 설명해줘").allowedSurfaces == ["codex"],
               "an instrument whose request embeds a question (no question word) stays a directive")
+    // Release 8b round 2 (2026-11-28; stage8b/DESIGN-8B-R2-wf_9b1726f4.json result.final): a provider or model the owner
+    // names for what may be a task is never silently dropped on the v2 path. "클로드로 1+1은? 숫자만 답해줘" (task 9dd9c433 on
+    // 930223cc) was read as a question about routing and ran on Codex while Claude could not run. The v2 path's safety
+    // net reads every name inquiry() drops: a routing question stays dropped, and anything else is held with one
+    // sentence and a self-checked example (N1, the promotion of a nominal task question to the named provider, was
+    // deleted after the round-2 review, so that text is held too). The legacy readers keep the net off. The reading
+    // checks are Stage8bReadingFixture.swift's; with OS1_FIXTURE_COLLECT_FAILURES=1 every failing 8b check is listed.
+    var missed8b = 0
+    let collect8b = ProcessInfo.processInfo.environment["OS1_FIXTURE_COLLECT_FAILURES"] == "1"
+    func check8b(_ pass: Bool, _ label: String) throws {
+        if pass || !collect8b { return try check(pass, label) }
+        missed8b += 1; FileHandle.standardError.write(Data("FAILED CHECK [8b] \(label)\n".utf8))
+    }
+    try runStage8bReadingChecks(knownV2: knownV2, shipped: shippedModels, check8b)
+    // Matrix row 80: the unmarked (legacy) input of "gpt-6-astra로 1+1은? 숫자만 답해줘" keeps 930223cc's reading: no exact
+    // id engages (v1ExactReading .none) and the legacy reading's family is astra.
+    try check8b(B.v1ExactReading(input("gpt-6-astra로 1+1은? 숫자만 답해줘")) == .none &&
+                RoutingIntent.parse("gpt-6-astra로 1+1은? 숫자만 답해줘").modelFamily == "astra",
+                "8b LEGACY row 80: the unmarked input is read as on 930223cc")
+    // MIXED: the request's sentence is the deciding reader's. Unmarked, a held text has no v2 reading, so its sentence
+    // is the general one and never names the 8b example; v2-stamped, it is the 8b sentence.
+    let unmarked8b = input("클로드로 이 코드 뭐 하는지 설명해줘")
+    var stamped8b = unmarked8b
+    stamped8b.routingIntentPolicyVersion = C.RoutingIntentV2.version; stamped8b.enableRoutingIntentV2 = true
+    let stampedSentence8b = B.unresolvedIntentMessage(stamped8b, outputLanguage: "auto")
+    try check8b(B.unresolvedIntentMessage(unmarked8b, outputLanguage: "auto") == RoutingIntent.message(for: nil, knownModelIDs: knownV2, korean: true) &&
+                stampedSentence8b.contains("「Claude로 해줘:」"),
+                "8b MIXED: the request's sentence is the deciding reader's: \(stampedSentence8b)")
+    if missed8b > 0 { try check(false, "release 8b: \(missed8b) checks failed") }
     let literalV2 = v2("use gpt-6-sol reasoning:high")
     try check(literalV2.exactModel == "gpt-6-sol" && literalV2.effort == "high" && !literalV2.requireNativeCeiling,
               "v2 exact known model and effort remain hard pins")

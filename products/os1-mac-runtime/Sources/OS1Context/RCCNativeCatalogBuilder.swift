@@ -937,7 +937,9 @@ public enum RCCNativeCatalogBuilder {
     public static func routeUnresolvedMessage(_ input: Input, route index: Int) -> String {
         let text = input.explicitRouteInstructions.flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? ""
         if case .unavailable(let sentence) = routeReading(input, route: index) { return routeSentence(sentence) }
-        return routeSentence(RoutingIntent.unresolvedMessage(text, knownModelIDs: knownModelIDs(input), korean: routeReplyKorean(input)))
+        // Release 8b: a route is read by the net-off reader (`routeReading`), so its sentence is too.
+        return routeSentence(RoutingIntent.unresolvedMessage(text, knownModelIDs: knownModelIDs(input), korean: routeReplyKorean(input),
+                                                             safetyNet: false))
     }
 
     /// S6-L27: the owner-facing sentence for an exact model outside the
@@ -1225,11 +1227,15 @@ public enum RCCNativeCatalogBuilder {
         // S6-L27: on the legacy reading, the text that decided (a correction's latest segment, else the original).
         // Release 8a (FIXES-8A-R.md D4): a correction's own sentence takes the response language given here.
         switch v1ExactReading(input, outputLanguage: outputLanguage) {
-        case .unresolved(let text): return RoutingIntent.unresolvedMessage(text, knownModelIDs: knownModelIDs(input), korean: korean)
+        // Release 8b: the sentence of the reader that decided: v1's exact-id reading keeps the net off; the v2 path
+        // (`intentV2`, only when this input is v2-stamped) has it on.
+        case .unresolved(let text): return RoutingIntent.unresolvedMessage(text, knownModelIDs: knownModelIDs(input), korean: korean,
+                                                                           safetyNet: false)
         // S6-L66, S6-L68: a correction segment's own sentence.
         case .refused(let sentence): return sentence
         case .none, .exact, .outOfScope:
-            return RoutingIntent.unresolvedMessage(input.request, knownModelIDs: knownModelIDs(input), korean: korean)
+            return RoutingIntent.unresolvedMessage(input.request, knownModelIDs: knownModelIDs(input), korean: korean,
+                                                   safetyNet: intentV2(input) != nil)
         }
     }
 

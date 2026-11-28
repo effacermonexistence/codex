@@ -431,10 +431,11 @@ private func runFix3bData(check: (Bool, String) throws -> Void) throws {
     // Round 3c (S6-L66): an id-shaped token inside a path or a file name and a family word with a version that is a
     // title ("Fable 3", read as the id claude-fable-3 as v2 reads it) are routing words outside quotes: refused with the
     // sentence for an id this host does not have, which says to quote it (all three kept the original before).
-    for (correction, word) in [("그게 아니라 notes/claude-opus-4-7.md 파일도 읽어줘", "claude-opus-4-7.md"), ("그게 아니라 bench-gpt-5.5-results 폴더를 봐줘", "gpt-5.5-results"),
-                               ("그게 아니라 Fable 3 줄거리도 같이 요약해줘", "claude-fable-3")] {
+    // Release 8b round 3 (R6): the particle follows the id's final sound (claude-fable-3은, the others 는).
+    for (correction, word) in [("그게 아니라 notes/claude-opus-4-7.md 파일도 읽어줘", "claude-opus-4-7.md는"), ("그게 아니라 bench-gpt-5.5-results 폴더를 봐줘", "gpt-5.5-results는"),
+                               ("그게 아니라 Fable 3 줄거리도 같이 요약해줘", "claude-fable-3은")] {
         let outcome = try fix3bCorrection(original, correction)
-        try check(outcome.refusal.map { $0.hasPrefix("\(word)는 OS-1에 등록된 모델이 아니야.") && $0.contains("따옴표") } == true,
+        try check(outcome.refusal.map { $0.hasPrefix("\(word) OS-1에 등록된 모델이 아니야.") && $0.contains("따옴표") } == true,
                   "S6-L61: \"\(correction)\" is refused, naming \(word) (\(outcome))")
     }
 }

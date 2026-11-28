@@ -953,7 +953,7 @@ private func runFix3Continuations(check: (Bool, String) throws -> Void) throws {
     // Fix round 3c (S6-L66): then how to mark it as text.
     try check(B.v1ExactReading(unregistered) ==
               .refused(RoutingIntent.unresolvedMessage("그게 아니라 claude-opus-4-1로 해줘", knownModelIDs: known) + " 모델 이름이 아니라 글자일 뿐이라면 따옴표로 감싸 줘.") &&
-              B.unresolvedIntentMessage(unregistered).hasPrefix("claude-opus-4-1는 OS-1에 등록된 모델이 아니야."),
+              B.unresolvedIntentMessage(unregistered).hasPrefix("claude-opus-4-1은 OS-1에 등록된 모델이 아니야."),
               "an unregistered id in the correction is refused; the original's id does not decide (\(B.v1ExactReading(unregistered)))")
     let outside = legacy(follow("이 함수 리뷰해줘", "그게 아니라 gpt-5.6-sol로 해줘"), preference: "claude")
     try check(B.v1ExactReading(outside) == .outOfScope("gpt-5.6-sol"), "an id outside the task's provider in the correction holds, named")
