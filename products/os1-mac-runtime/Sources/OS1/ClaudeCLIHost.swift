@@ -393,6 +393,13 @@ enum ClaudeCLIHost {
 
     // MARK: B5 the last Claude attempt's identity in this process (one rcc-adapter process runs one attempt)
 
+    // MARK: 8a item I: a pin-guard refusal in this process (one rcc-adapter process runs one attempt)
+    nonisolated(unsafe) private static var dispatchRefused = false // guarded by lock
+    static func noteDispatchRefusal() { lock.lock(); dispatchRefused = true; lock.unlock() }
+    static func takeDispatchRefusal() -> Bool {
+        lock.lock(); defer { dispatchRefused = false; lock.unlock() }
+        return dispatchRefused
+    }
     nonisolated(unsafe) private static var attemptIdentity: RCCRuntimeContract.CLIIdentity? // guarded by lock
     static func noteAttempt(binary: ClaudeCLI.Binary?, requested: String, result: [String: Any]?) {
         // Fix F1: an identity Core could not record is not written at all.

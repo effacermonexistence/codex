@@ -841,4 +841,19 @@ public extension ClaudeCLI {
                 pinRepairShort + (others.isEmpty ? "" : " · other exclusions: " + others.joined(separator: ", ")),
             language: language)
     }
+    /// Release 8a item I (S6-L37, stage 8): what the App and the CLI show for a
+    /// task held with `native_claude_pin_refused`: the pin check refused the
+    /// Claude row at dispatch and no other candidate could run it. Nil for any
+    /// other error. It says "the refused dispatches ran no model", never "no
+    /// model was run": earlier nodes of the task may have run.
+    static func pinRefusalHoldText(_ error: String?, language: String? = nil) -> String? {
+        guard error == RCCRuntimeContract.nativeClaudePinRefused else { return nil }
+        return OS1ReplyLanguage.pick(
+            "지금 보낼 수 있는 모델이 없어요 · Claude CLI 고정본(pin) 확인에서 이 요청의 Claude 실행이 거부됐고, 대신 실행할 수 있는 " +
+                "다른 후보가 없었어요 · 거부된 실행은 모델을 실행하지 않음 · 같은 요청을 다시 보내면 다시 확인 · 고정본 상태와 복구 방법: os1 doctor",
+            "No model can take this now · the pinned Claude CLI check refused this request's Claude row at dispatch, and no other " +
+                "candidate could run it · the refused dispatches ran no model · send the request again to check again · " +
+                "pins and repair: os1 doctor",
+            language: language)
+    }
 }

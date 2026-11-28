@@ -106,6 +106,15 @@ const NATIVE_CONFIGURATION_UNAVAILABLE = 'native_configuration_unavailable';
 // or no longer one of the dispatched accounts). Nothing ran, in either scope:
 // uncharged, and the node re-resolves away from that pool instance.
 const NATIVE_ACCOUNT_UNAVAILABLE = 'native_account_unavailable';
+// Release 8a (LEAD-DECISIONS-6 S6-L37, stage 8): OS-1's own pin guard refused
+// the dispatched Claude CLI row before any launch (no pinned CLI may run, or
+// the row's binary is not in the current verification). Nothing ran, in
+// either scope, and the host writes no model receipt: uncharged, and the node
+// re-resolves once against the refreshed catalog, which the host builds under
+// the current verification. A second such refusal of the same node, or a node
+// that cannot be re-resolved, is held with this reason (the App's pin sentence).
+const NATIVE_CLAUDE_PIN_REFUSED = 'native_claude_pin_refused';
+const MAX_PIN_RE_RESOLUTIONS = 1;
 // Stage 6b (STAGE6-PLAN S6-10): the provider's own stream proved it refused
 // the dispatched Claude MODEL before any work (a Claude Code request-error
 // family). The same evidence rule as a quota refusal before execution (a
@@ -118,7 +127,8 @@ const NATIVE_MODEL_UNAVAILABLE = 'native_model_unavailable';
 // write attestation (Part W).
 const PROVIDER_REFUSED_BEFORE_WORK = new Set([PROVIDER_QUOTA_REJECTED_BEFORE_EXECUTION, NATIVE_MODEL_UNAVAILABLE]);
 const UNCHARGED_PRE_EXECUTION_ERRORS = new Set([PROVIDER_QUOTA_REJECTED_BEFORE_EXECUTION,
-  NATIVE_CONFIGURATION_UNAVAILABLE, NATIVE_ACCOUNT_UNAVAILABLE, NATIVE_MODEL_UNAVAILABLE]);
+  NATIVE_CONFIGURATION_UNAVAILABLE, NATIVE_ACCOUNT_UNAVAILABLE, NATIVE_MODEL_UNAVAILABLE,
+  NATIVE_CLAUDE_PIN_REFUSED]);
 /** Part W (owner's ranked fallback for writes, stage 5 fix round 1): the
  * host's workspace attestation a workspace_write record must carry to claim
  * provider_quota_rejected_before_execution. `workspace_unchanged`: the
@@ -477,6 +487,13 @@ const MAX_RE_RESOLUTIONS = 3;
 // legacy spelling stays fail-closed for an already persisted native record.
 const HELD_PRE_DISPATCH_ERRORS = new Set(['native_pre_dispatch_failed', 'pre_dispatch_failed',
   'native_configuration_or_authorization_unavailable', NATIVE_AUTHORIZATION_REFUSED]);
+/** Release 8a (S6-L37), review gap2-1: a child held for a reason that stops new admissions (a held opaque pre-dispatch
+ * failure, or the pin reason). One rule for the scheduler's admission check and for a best-effort route test's
+ * `continuing`, which then settles the task with its partial instead of waiting for an admission that never comes. */
+function heldStopsAdmissions(state) {
+  return state.children.some(c => c.state === 'held' &&
+    (HELD_PRE_DISPATCH_ERRORS.has(c.hold_reason) || c.hold_reason === NATIVE_CLAUDE_PIN_REFUSED));
+}
 const RE_RESOLVABLE_FAILURES = new Set(['candidate_unavailable', 'candidate_quota_unknown_or_exhausted',
   'candidate_missing', 'selected_candidate_disappeared', 'quota_evidence_expired']);
 // A native catalog probe that failed (not a binding/configuration change) is
@@ -10898,6 +10915,21 @@ class RCCRuntime {
     }
   }
 
+  /** Release 8a (S6-L37), review gap2-2: after a pin-guard refusal the node could not be re-resolved (its refreshed
+   * catalog was refused, no other row takes it, or the planner's repair failed). When another node of the task has
+   * completed, the node is held with the pin reason and the scheduler delivers the completed answers
+   * (returned_unverified, the reason as its error), as 6ff1ab71 did for the same event; only when nothing completed
+   * is the whole task held. Returns whether the node was held. */
+  _holdPinNodeBesideCompleted(taskID, childID) {
+    const current = this._load(taskID);
+    if (!current || TERMINAL.has(current.state) || current.cancel_requested ||
+        !current.children.some(c => c.id !== childID && c.state === 'completed' && typeof c.output === 'string')) return false;
+    this._update(taskID, 'child_pre_dispatch_held', state => {
+      const target = state.children.find(c => c.id === childID);
+      target.state = 'held'; target.hold_reason = NATIVE_CLAUDE_PIN_REFUSED; target.repair_needed = false;
+    });
+    return true;
+  }
   async _replanSubset(taskID, childID) {
     if (!this._allowModelGeneration(taskID)) return;
 
@@ -10966,7 +10998,10 @@ class RCCRuntime {
     }
     let fresh;
     try { fresh = await this._refreshCatalog(taskID); }
-    catch (error) { this._holdRefreshFailure(taskID, error); return; }
+    catch (error) {
+      if (priorError === NATIVE_CLAUDE_PIN_REFUSED && this._holdPinNodeBesideCompleted(taskID, childID)) return;
+      this._holdRefreshFailure(taskID, error); return;
+    }
     if (resolverNode) {
       // The planner never chose this row, so it is not asked to choose again:
       // the host re-resolves the same node against the refreshed catalog,
@@ -10976,7 +11011,11 @@ class RCCRuntime {
         this._reResolve(taskID, childID, fresh,
           typeof error === 'string' && /^[a-z0-9_]{1,64}$/.test(error) ? error : 'verified_not_dispatched');
       } catch (error) {
-        this._hold(taskID, error instanceof RCCRuntimeError ? error.code : 'subset_re_resolution_unavailable');
+        if (priorError === NATIVE_CLAUDE_PIN_REFUSED && this._holdPinNodeBesideCompleted(taskID, childID)) return;
+        // Release 8a (S6-L37): a node that cannot be re-resolved after a
+        // pin-guard refusal is held with that reason (the App's pin sentence).
+        this._hold(taskID, priorError === NATIVE_CLAUDE_PIN_REFUSED ? NATIVE_CLAUDE_PIN_REFUSED :
+          error instanceof RCCRuntimeError ? error.code : 'subset_re_resolution_unavailable');
       }
       return;
     }
@@ -11020,7 +11059,9 @@ class RCCRuntime {
       assert(!avoidIDs.includes(alternate.id), 'repair_candidate_avoided');
       this._candidate(executionTask(snapshot), fresh, proposed.nodes.find(n => n.id === childID));
     } catch (error) {
-      this._hold(taskID, error instanceof RCCRuntimeError ? error.code : 'subset_replan_unavailable');
+      if (priorError === NATIVE_CLAUDE_PIN_REFUSED && this._holdPinNodeBesideCompleted(taskID, childID)) return;
+      this._hold(taskID, priorError === NATIVE_CLAUDE_PIN_REFUSED ? NATIVE_CLAUDE_PIN_REFUSED :
+        error instanceof RCCRuntimeError ? error.code : 'subset_replan_unavailable');
       return;
     }
     this._update(taskID, 'safe_subset_replanned', state => {
@@ -11071,9 +11112,10 @@ class RCCRuntime {
       // A best-effort route test (route-all) runs every route it can: a route
       // held without effects (the local model gave no answer) does not stop
       // the routes still queued behind a shared pool. Anything else settles.
+      // Review gap2-1: a child held for a reason that stops admissions ends the run of a best-effort test too.
       const continuing = executionTask(snapshot).host_context?.explicit_routes_best_effort === true &&
         !snapshot.children.some(c => ['failed', 'effects_uncertain'].includes(c.state)) &&
-        snapshot.children.some(c => c.state === 'queued');
+        snapshot.children.some(c => c.state === 'queued') && !heldStopsAdmissions(snapshot);
       if (!continuing && snapshot.children.some(c => ['failed', 'held', 'effects_uncertain'].includes(c.state))) {
         if (active.size) { await this._waitForActiveOrTerminal(active, taskID); continue; }
         const uncertain = snapshot.children.some(c => c.state === 'effects_uncertain');
@@ -11129,6 +11171,8 @@ class RCCRuntime {
         return child?.state === 'queued' && node.dependencies.every(finished.has.bind(finished));
       });
       let reResolved = false;
+      // Review gap2-1: whether this pass awaited (a spread or a refresh) before an admission miss.
+      let awaited = false;
       // Only siblings already ready together can share the first successful
       // pre-dispatch refresh. A later loop/wave always starts without it.
       let readyWave = null;
@@ -11137,7 +11181,8 @@ class RCCRuntime {
       const readyIDs = new Set(ready.map(node => node.id));
       const admissionCurrent = state => state && !state.cancel_requested && !TERMINAL.has(state.state) &&
         !state.children.some(c => ['failed', 'effects_uncertain'].includes(c.state)) &&
-        !state.children.some(c => c.state === 'held' && HELD_PRE_DISPATCH_ERRORS.has(c.hold_reason));
+        // Release 8a (S6-L37): a child held for the pin stops new admissions like the held errors.
+        !heldStopsAdmissions(state);
       // Other held-verifier/best-effort behavior remains the existing DAG's
       // responsibility. It invalidates wave reuse, not fresh legacy admission.
       for (const node of ready) {
@@ -11166,6 +11211,7 @@ class RCCRuntime {
         if (planned && !this._leasePossible(planned, executionTask(current), node.id)) {
           // Independent resolved work waits for the busy pool only when the
           // other admitted pool cannot take it now either.
+          awaited = true;
           if (await this._spreadAcrossPools(taskID, current, node, planned)) { reResolved = true; break; }
           current = this._load(taskID);
           if (!admissionCurrent(current)) { reResolved = true; break; }
@@ -11185,6 +11231,7 @@ class RCCRuntime {
             this._bindCatalogReusable(current, node) &&
             dispatchable(planned, executionTask(current), Date.now());
           bindWave = null; // one first dispatch, never a sibling or a retry
+          if (!reusable && !bound) awaited = true;
           fresh = reusable || bound ? current.catalog :
             await this._refreshCatalog(taskID, resolverNode ? [] : [node.candidate_id]);
           current = this._load(taskID);
@@ -11253,7 +11300,15 @@ class RCCRuntime {
         active.set(node.id, work);
         idleDelay = 50;
       }
-      if (reResolved) { idleDelay = 50; continue; }
+      if (reResolved) {
+        // Review gap2-1: a pass that missed an admission without awaiting and without any change to the task waits
+        // before the next pass, so the scheduler never loops without yielding.
+        if (!awaited && this._load(taskID)?.revision === snapshot.revision) {
+          await new Promise(resolve => setTimeout(resolve, idleDelay));
+          idleDelay = Math.min(1_000, idleDelay * 2);
+        } else idleDelay = 50;
+        continue;
+      }
       if (active.size) {
         await Promise.race([...active.values(), new Promise(resolve => setTimeout(resolve, 100))]);
         continue;
@@ -11433,6 +11488,13 @@ class RCCRuntime {
       assert(result.status === 'failed' && result.dispatch_stage === 'not_dispatched' &&
         result.side_effects === 'none' && !result.execution_verified && result.native_receipt != null &&
         result.staged_writer == null, 'execution_receipt_invalid');
+    // Release 8a (S6-L37): a pin-guard refusal: a Claude CLI row, either
+    // scope, no dispatch or effects, nothing staged, an exact native receipt.
+    if (result.error === NATIVE_CLAUDE_PIN_REFUSED)
+      assert(ticket.selected_config.transport === 'claude_cli' && result.status === 'failed' &&
+        result.dispatch_stage === 'not_dispatched' && result.side_effects === 'none' &&
+        !result.execution_verified && result.native_receipt != null && result.staged_writer == null,
+        'execution_receipt_invalid');
     // Only an actual native catalog negative permits configuration repair in
     // either scope, with no dispatch/effects and an exact native receipt.
     if (result.error === NATIVE_CONFIGURATION_UNAVAILABLE)
@@ -13030,7 +13092,13 @@ class RCCRuntime {
             });
             return;
           }
-          if (HELD_PRE_DISPATCH_ERRORS.has(typedError)) {
+          // Release 8a (S6-L37): one pin re-resolution per node. A second
+          // pin-guard refusal of the same node is not bounced to a third row:
+          // the child is held with the reason (the App's pin sentence).
+          const pinRefusedAgain = typedError === NATIVE_CLAUDE_PIN_REFUSED &&
+            (current.children.find(c => c.id === node.id)?.attempt_history.slice(0, -1) ?? [])
+              .filter(entry => entry.error === NATIVE_CLAUDE_PIN_REFUSED).length >= MAX_PIN_RE_RESOLUTIONS;
+          if (HELD_PRE_DISPATCH_ERRORS.has(typedError) || pinRefusedAgain) {
             this._update(taskID, 'child_pre_dispatch_held', snapshot => {
               const child = snapshot.children.find(c => c.id === node.id);
               child.state = 'held'; child.hold_reason = typedError;

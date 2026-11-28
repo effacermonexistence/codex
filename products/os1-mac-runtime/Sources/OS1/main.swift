@@ -10383,8 +10383,9 @@ private func execute(
         // dispatched row. Lead decision S6-L14: with unverified pins nothing
         // runs, and the base lookup runs only without a pins file.
         // Lead decision S6-L48 (fix round 3; PR2-2): the pins are resolved
-        // once here, and this refusal says why on stderr too (Core holds it as
-        // native_pre_dispatch_failed): no row is read yet, so the line names
+        // once here, and this refusal says why on stderr too (release 8a I:
+        // the adapter reports it as native_claude_pin_refused and Core
+        // re-resolves the node once): no row is read yet, so the line names
         // the current verification and the pins' reason.
         let entryPins = ClaudeCLIHost.resolution()
         guard ClaudeCLIHost.executable(for: entryPins) != nil else {
@@ -10527,8 +10528,9 @@ private func execute(
         guard let claude = ClaudeCLI.dispatchExecutable(rowBinary: nativeModel.binary, current: currentPins,
                                                         baseLookup: { try? ClaudeCLIHost.baseLookupExecutable() }) else {
             // Lead decision S6-L37: every dispatch-guard refusal says why on
-            // stderr (Core holds it as native_pre_dispatch_failed; re-resolving
-            // it is stage 8): the row's binary and the current verified pins.
+            // stderr: the row's binary and the current verified pins. Release
+            // 8a I (stage 8): the adapter reports a read-only attempt's refusal
+            // as native_claude_pin_refused, and Core re-resolves the node once.
             throw claudeDispatchRefusal(ClaudeCLI.dispatchRefusalReason(rowBinary: nativeModel.binary, current: currentPins))
         }
         // Fix F7: a base-lookup session records the lookup's CLI version.
@@ -15803,12 +15805,17 @@ struct DoctorHost {
 /// Lead decisions S6-L37 and S6-L48 (release 6b fix rounds 2 and 3): every
 /// pin-guard refusal of the Claude dispatch branch in `execute()` goes
 /// through here: exactly one reason line on stderr ("os1 claude-cli:
-/// dispatch refused: …"), then the refusal itself, which Core holds as
-/// native_pre_dispatch_failed (re-resolving it is stage 8). A guard cannot
-/// refuse without the line.
+/// dispatch refused: …"), then the refusal itself. A guard cannot refuse
+/// without the line.
+/// Release 8a item I (S6-L37, stage 8): the refusal is also noted for the
+/// adapter of this process (`ClaudeCLIHost.takeDispatchRefusal`), which
+/// reports a read-only attempt's refusal as `native_claude_pin_refused`; Core
+/// then re-resolves the node once instead of holding it as
+/// native_pre_dispatch_failed. Every other caller ignores the note.
 func claudeDispatchRefusal(_ reason: String,
                            write: (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }) -> OS1Error {
     write("os1 claude-cli: " + reason + "\n")
+    ClaudeCLIHost.noteDispatchRefusal()
     return OS1Error.backendBlocked(.capabilityUnavailable)
 }
 
@@ -16055,6 +16062,9 @@ func claudePinsHostSelfTest() throws {
               written[1] == "os1 claude-cli: dispatch refused: the session was made by binary 2.1.290 (primary) and the dispatched row is " +
                   "binary 2.1.239 (secondary); a session is never resumed across binaries (verified primary 2.1.290, secondaries none)\n",
               "S6-L48: the unverified-primary and the cross-binary resume refusals each write one reason line: \(written)")
+    // Release 8a item I (S6-L37): every such refusal is noted for the adapter of its process, and read once.
+    try check(ClaudeCLIHost.takeDispatchRefusal() && !ClaudeCLIHost.takeDispatchRefusal(),
+              "8a item I: a pin-guard refusal is noted once for the adapter")
     // S6-L59 (P3-2): the inventory guard's refusal writes its one reason line too: the dispatched model, that the
     // current inventory has no row for it, the verified primary and secondaries, and the pins' own diagnostics.
     var guardLine: [String] = []
@@ -16313,7 +16323,7 @@ func claudePinsHostSelfTest() throws {
     let elapsed = Date().timeIntervalSince(started)
     try check(!ready && elapsed < 4.5, "S6-L39: the local probe against a silent server ends within about 4 s (\(elapsed) s)")
     // S6-L54: the release build compares this count (scripts/build-release.sh), so no check can go missing unseen.
-    let expectedChecks = 40
+    let expectedChecks = 41
     guard checks == expectedChecks else {
         throw OS1Error.message("Claude pins host self-test: \(checks) checks ran, \(expectedChecks) expected")
     }
@@ -22887,6 +22897,22 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         record.nativeTurnTerminated = RCCNativeAttemptOutcome.turnTerminated(dispatched: false, transportAttested: false)
         return try rccPersistNativeRecord(record, to: receipt)
     }
+    // Release 8a item I (LEAD-DECISIONS-6 S6-L37, stage 8): the Claude pins at the adapter's start, before the
+    // inventory read, the authorization, the source lease and any stage. While a pins file exists and its primary
+    // does not verify (failed, or still being verified) no Claude row runs: a typed record before any launch,
+    // never a thrown error (which is held as native_pre_dispatch_failed), in either scope, with the guard's one
+    // reason line on stderr. Core re-resolves the node; no model receipt and no cooldown is written. A
+    // continuation's and a quality correction's attempt keep today's record and hold.
+    if provider == "claude", t.continuation == nil, t.qualityContinuation == nil {
+        let pins = ClaudeCLIHost.resolution()
+        if pins.unavailable {
+            _ = claudeDispatchRefusal(ClaudeCLI.dispatchRefusalReason(rowBinary: nil, current: pins, rowRead: false))
+            _ = ClaudeCLIHost.takeDispatchRefusal() // this record is the refusal
+            record.error = RCCRuntimeContract.nativeClaudePinRefused
+            record.nativeTurnTerminated = RCCNativeAttemptOutcome.turnTerminated(dispatched: false, transportAttested: false)
+            return try rccPersistNativeRecord(record, to: receipt)
+        }
+    }
     let timing = try RCCNativePreparationTiming(taskID: t.taskID, nodeID: t.nodeID, attemptID: t.attemptID,
         configurationSHA256: t.configurationSHA256, sourceFingerprint: t.sourceFingerprint, provider: provider)
     var stagedTransaction: RCCStagedWriterTransaction.Transaction?
@@ -23581,6 +23607,13 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         record.dispatchStage = report.dispatchStage
         record.sideEffects = report.sideEffects
         record.error = report.error
+        // Release 8a item I: a pin guard of execute() refused before any launch (claudeDispatchRefusal): typed, so
+        // Core re-resolves instead of holding. A read-only attempt only (RCCNativeAttemptOutcome.pinGuardRefusal).
+        if RCCNativeAttemptOutcome.pinGuardRefusal(report, pinGuardRefused: ClaudeCLIHost.takeDispatchRefusal(),
+                provider: provider, dispatched: dispatched, knownFinishedCandidate: knownFinishedCandidate,
+                scope: t.selectedConfig.scope, ordinaryAttempt: t.continuation == nil && t.qualityContinuation == nil) {
+            record.error = RCCNativeAttemptOutcome.claudePinRefused
+        }
         if report.error == RCCNativeAttemptOutcome.providerQuotaRejectedBeforeExecution ||
             report.error == RCCNativeAttemptOutcome.nativeModelUnavailable,
            t.selectedConfig.scope == .workspaceWrite { record.writeRefusal = writeRefusal }
@@ -24448,6 +24481,11 @@ func runOpenClawRCCTask(prompt: String, workspace: String, context: String?, sur
     if let standIn = RCCRuntimeContract.referenceSuccessionNotice(result) {
         RuntimeActivity.emit(.routing, publicText: standIn)
         routingNotices.append(standIn)
+    }
+    // Release 8a item I (S6-L37): an answer that ran on the candidate re-resolved after a pin-guard refusal says so.
+    if let pin = RCCRuntimeContract.claudePinReResolvedNotice(result, language: OS1ReplyLanguage.forRequest(prompt)) {
+        RuntimeActivity.emit(.routing, publicText: pin)
+        routingNotices.append(pin)
     }
     // Stage 5: with several Claude accounts, the account a Claude answer ran on.
     if let account = RCCRuntimeContract.claudeAccountNotice(result, labels: Dictionary(BackendAccounts.load().accounts

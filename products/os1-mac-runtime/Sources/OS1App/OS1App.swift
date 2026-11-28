@@ -25909,6 +25909,14 @@ private func routeLanesSelfTest() throws {
         verifyingHeadline.contains(os1Tr("아직 검증하는 중", "still being verified")) &&
         verifyingHeadline.contains(os1Tr("다음 빌드에서 다시 확인", "checked again on the next build")),
         "S6-L52: a hold while the pins are still being verified says so, names no repair and keeps Codex's own reason: \(verifyingHeadline)")
+    // Release 8a item I (S6-L37): a task held because the pin check refused its Claude row and nothing else could
+    // run it shows the pin sentence, never the raw state line.
+    var pinRefused = held; pinRefused.error = RCCRuntimeContract.nativeClaudePinRefused
+    let pinRefusedHeadline = rccCoreBoundaryHeadline(pinRefused) ?? ""
+    try check(!pinRefusedHeadline.isEmpty && pinRefusedHeadline == ClaudeCLI.pinRefusalHoldText(pinRefused.error) &&
+        !pinRefusedHeadline.contains(os1Tr("OpenClaw 작업 상태: ", "OpenClaw task state: ")) &&
+        !pinRefusedHeadline.contains("native_claude_pin_refused") && pinRefusedHeadline.contains("os1 doctor"),
+        "8a I: a hold after a pin-guard refusal shows the pin sentence, never the raw code: \(pinRefusedHeadline)")
 
     // Live: the run's mark and disclosure fold into the lanes' first line.
     let run = LiveRunPresentation(activity: activity, started: liveBase, now: now)

@@ -41,6 +41,9 @@ public enum RCCNativeAttemptOutcome {
     /// reported a tool call of the model's own that broke down and was never
     /// recovered (`ExecutionStream.mainToolBreakdownsUnrecovered`).
     public static let nativeToolFailed = "native_tool_failed"
+    /// Release 8a item I (S6-L37, stage 8): OS-1's own pin guard refused the
+    /// dispatched Claude CLI row before any launch (`pinGuardRefusal`).
+    public static let claudePinRefused = RCCRuntimeContract.nativeClaudePinRefused
     public static let readOnlyWorkspaceChanged = "read_only_workspace_changed_preserved"
 
     /// Existing bounded fingerprints can positively observe a delta, but
@@ -118,6 +121,22 @@ public enum RCCNativeAttemptOutcome {
                      dispatchStage: dispatched ? .dispatched : .notDispatched,
                      sideEffects: uncertainWrite ? .possible : .none,
                      error: dispatched ? outcomeUncertain : configurationUnavailable)
+    }
+
+    /// Release 8a item I: whether a failed attempt's report is the pin guard's
+    /// refusal inside `execute()`: the guard refused (`pinGuardRefused`),
+    /// nothing was dispatched, no finished candidate exists, and the report
+    /// would otherwise be the opaque `native_pre_dispatch_failed`. Read-only
+    /// attempts only: a writer refused there has already been prepared (source
+    /// lease, stage) and keeps today's hold. Ordinary attempts only
+    /// (`ordinaryAttempt`: no continuation, no quality correction): those keep
+    /// today's record and hold.
+    public static func pinGuardRefusal(_ report: Report, pinGuardRefused: Bool, provider: String, dispatched: Bool,
+                                       knownFinishedCandidate: Bool, scope: RCCRuntimeContract.Scope,
+                                       ordinaryAttempt: Bool) -> Bool {
+        pinGuardRefused && ordinaryAttempt && provider == "claude" && !dispatched && !knownFinishedCandidate &&
+            scope == .readOnly && report.error == preDispatchFailed && report.status == .failed &&
+            report.dispatchStage == .notDispatched && report.sideEffects == .none
     }
 
     /// Whether the adapter may attest that the native turn ENDED

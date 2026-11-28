@@ -209,3 +209,78 @@ func stage8aRefreshRun(request: String, refusal: Data, afterExecuted: Int?) thro
     let object = stage8aNode(stage8aRefreshScript, stdin: head + Data([10]) + refusal)
     return (Stage8aRun(object), object["executed"] as? [String] ?? [], object["refusal_keys"] as? String)
 }
+
+/// Dispatch time (release 8a I): one host-planned node on two Claude accounts and Codex. The executor answers
+/// the tickets named in `refuse` (1-based; "all": every ticket) with the adapter's pin-guard refusal record
+/// (`native_claude_pin_refused`: failed, not dispatched, no effects, a receipt) and runs the others. `fresh`:
+/// what the host lists once a ticket was refused ("same": the three rows; "only_refused": the refused row alone).
+/// The shapes are those of scripts/fixtures/openclaw-rcc-model-unavailable.test.mjs.
+private let stage8aPinScript = """
+import {pathToFileURL} from 'node:url';
+import {readFileSync} from 'node:fs';
+import {createHash, randomUUID} from 'node:crypto';
+import {chmod, mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+const core=await import(pathToFileURL(process.argv[1]).href);
+const head=JSON.parse(readFileSync(0,'utf8'));
+core.configureLocalModel(head.local_model);
+const sha=text=>createHash('sha256').update(text).digest('hex');
+const dir=await mkdtemp(join(tmpdir(),'os1-rcc-stage8a-pin-')); await chmod(dir,0o700);
+const A='a1b2c3d4-0001-4a4d-8b24-000000000001', B='b5c6d7e8-0002-4e0e-9ff5-000000000002', CODEX='c0dexacc-0003-4c4c-8c8c-000000000003';
+function row(account,codex){const now=Date.now(), family=codex?'openai_codex':'anthropic_shared', model=codex?'gpt-6-astra':'claude-fable-5-1';
+  const id='cfg-'+sha([codex?'codex':'claude',account,model,'max','read_only',codex?'':family+'@'+account].join('|')).slice(0,32);
+  return {id,surface:codex?'codex':'claude',transport:codex?'codex_app_server':'claude_cli',account_id:account,model,effort:'max',
+    tools:['read','execute'],scope:'read_only',permission_profile:'read_only',quota_pool:codex?family:family+'@'+account,
+    ...(codex?{}:{pool_family:family}),allowed_paths:[],configuration_sha256:sha('config:'+id),availability:'available',
+    availability_observed_at_ms:now-100,availability_valid_until_ms:now+30000,quota_remaining_fraction:0.7,
+    quota_observed_at_ms:now-100,quota_valid_until_ms:now+30000,quality_state:'policy_admitted',estimated_cost_units:1};}
+const tiers={'claude-fable-5-1':'frontier','gpt-6-astra':'frontier'};
+const policyText='RCC release 8a pin fixture policy: candidates do not grant authority.';
+const host={workspace:dir,context:null,provider_preference:'auto',codex_session_id:null,claude_session_id:null,
+  require_read_only:true,owner_policy:null};
+const task={schema:1,task_id:'task-'+randomUUID(),request:head.request,request_sha256:sha(head.request),objective:head.request,
+  policy_sha256:sha(policyText),source_fingerprint:core.hostContextFingerprint(host),mode:'auto',material_refs:[],
+  budget:{max_attempts:2,max_parallel:4,max_cost_units:null,max_duration_ms:60000},host_context:host,
+  policy:{source_sha256:sha('fixture source'),projection_sha256:sha(policyText),text:policyText}};
+const tickets=[]; let catalogs=0, refusedID=null, result;
+const base=ticket=>({schema:1,task_id:ticket.task_id,node_id:ticket.node_id,attempt_id:ticket.attempt_id,
+  candidate_id:ticket.candidate_id,configuration_sha256:ticket.configuration_sha256,selected_config:ticket.selected_config,
+  acknowledged_config:null,observed_config:null,native_receipt:'/private/fixture/receipt-'+ticket.attempt_id,
+  usage:{input_tokens:0,output_tokens:0}});
+try {
+  const runtime=await core.createRCCRuntime({stateDir:join(dir,'state'),maximumWorkers:4,maximumReadWorkersPerPool:2,hostAutoPlan:true,
+    catalog:async()=>{catalogs++;
+      const all=[row(A,false),row(B,false),row(CODEX,true)];
+      const candidates=refusedID!==null&&head.fresh==='only_refused'?all.filter(r=>r.id===refusedID):all;
+      return {schema:1,task_id:task.task_id,request_sha256:task.request_sha256,candidates,
+        model_tiers:Object.fromEntries(Object.entries(tiers).filter(([model])=>candidates.some(r=>r.model===model))),
+        owner_scope:'read_only',chat_lane_eligible:false,request_class:'readonly_lookup'};},
+    execute:async ticket=>{tickets.push(ticket.selected_config.model+' · '+ticket.selected_config.effort);
+      if(head.refuse==='all'||head.refuse.includes(tickets.length)){refusedID=refusedID??ticket.candidate_id;
+        return {...base(ticket),status:'failed',dispatch_stage:'not_dispatched',side_effects:'none',output:null,
+          execution_verified:false,task_verified:false,task_quality:'unverified',parity_state:'unverified',
+          error:'native_claude_pin_refused',native_summary:null};}
+      return {...base(ticket),acknowledged_config:ticket.selected_config,status:'succeeded',dispatch_stage:'dispatched',
+        side_effects:'none',output:'done',execution_verified:true,task_verified:false,task_quality:'execution_only',
+        parity_state:'unverified',native_summary:JSON.stringify({node:ticket.node_id})};},
+    verifyTask:({task})=>({schema:1,task_id:task.task_id,task_verified:false,output:null,parity_state:'unverified',
+      reason:'fixture_no_parent_checker'})});
+  await runtime.submit(task);
+  const done=await runtime.wait({schema:1,task_id:task.task_id},{timeoutMs:20000});
+  result={state:done.state,error:done.error??null,output:done.result?.output??null,refusal_kind:done.refusal?.kind??null,
+    refusal_message:done.refusal?.message??null,kinds:runtime.events({schema:1,task_id:task.task_id}).map(x=>x.kind),
+    executes:tickets.length,executed:tickets,catalogs,snapshot:done};
+  await runtime.close();
+} catch (error) { result={state:'error',error:String(error.code??error.message),output:null,refusal_kind:null,refusal_message:null,
+  kinds:[],executes:tickets.length,executed:tickets,catalogs}; }
+await rm(dir,{recursive:true,force:true});
+process.stdout.write(JSON.stringify(result));
+"""
+/// The run and each ticket's "model · effort", in order.
+func stage8aPinRun(request: String, refuse: Any, fresh: String = "same") throws -> (run: Stage8aRun, tickets: [String]) {
+    let head = try JSONSerialization.data(withJSONObject: [
+        "request": request, "local_model": RCCNativeCatalogBuilder.localWorkerModel, "refuse": refuse, "fresh": fresh] as [String: Any])
+    let object = stage8aNode(stage8aPinScript, stdin: head)
+    return (Stage8aRun(object), object["executed"] as? [String] ?? [])
+}

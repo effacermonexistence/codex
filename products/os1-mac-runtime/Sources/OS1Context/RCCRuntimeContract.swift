@@ -20,6 +20,14 @@ public enum RCCRuntimeContract {
     /// not among the dispatched accounts). Nothing ran, in either scope. Valid
     /// only on a not-dispatched, no-effect report with a receipt.
     public static let nativeAccountUnavailable = "native_account_unavailable"
+    /// Release 8a item I (LEAD-DECISIONS-6 S6-L37, stage 8): OS-1's own pin
+    /// guard refused the dispatched Claude CLI row before any launch: no pinned
+    /// CLI may run, or the row's binary is not in the current verification
+    /// (`claudeDispatchRefusal`; the adapter's own check at its start). Nothing
+    /// ran. Valid only on a not-dispatched, no-effect report with a receipt,
+    /// nothing staged, on a Claude CLI row. No model receipt and no cooldown is
+    /// written for it; Core re-resolves the node once against a refreshed catalog.
+    public static let nativeClaudePinRefused = "native_claude_pin_refused"
     /// Stage 6b (STAGE6-PLAN S6-10): the provider refused the dispatched
     /// Claude MODEL before any model or tool work, in its own words (one of
     /// the Claude Code error reference's "Request errors",
@@ -1852,6 +1860,8 @@ public enum RCCRuntimeContract {
                                          language: language)
         }
         if core.state == .held, let pins = ClaudeCLI.pinsHoldText(core.error, language: language) { return pins }
+        // Release 8a item I (S6-L37): a task held because the pin check refused its Claude row and nothing else could run it.
+        if core.state == .held, let pin = ClaudeCLI.pinRefusalHoldText(core.error, language: language) { return pin }
         // Release 8a B, review B-C-D-1: the usage-used-up text only when every reason that explains the hold is used-up
         // usage; a named constraint beside it, or a signed-out account beside it, is said as it is; any other mix keeps
         // the state line. Review B-C-n2/n3 (round 2): neutral words, since the reasons say no more (the constraint may be
@@ -1909,7 +1919,8 @@ public enum RCCRuntimeContract {
         if let refusal = ownerRefusalText(core) {
             lines.append(refusal)
             lines.append(refusalReceiptNote(core, language: language))
-        } else if core.state == .held, let pins = ClaudeCLI.pinsHoldText(core.error, language: language) {
+        } else if core.state == .held, let pins = ClaudeCLI.pinsHoldText(core.error, language: language) ??
+                    ClaudeCLI.pinRefusalHoldText(core.error, language: language) {
             lines.append(pins)
         }
         if let error = core.error { lines.append("Preserved state: " + error) }
@@ -2585,6 +2596,12 @@ public enum RCCRuntimeContract {
             guard value.status == .failed, value.dispatchStage == .notDispatched, value.sideEffects == .none,
                   !value.executionVerified, value.nativeReceipt != nil, value.stagedWriter == nil else { throw Rejection.invalidExecutionRecord }
         }
+        // Release 8a item I (S6-L37): a pin-guard refusal ran nothing and staged nothing, on a Claude CLI row only.
+        if value.error == nativeClaudePinRefused {
+            guard value.status == .failed, value.dispatchStage == .notDispatched, value.sideEffects == .none,
+                  !value.executionVerified, value.nativeReceipt != nil, value.stagedWriter == nil,
+                  value.selectedConfig.transport == .claudeCLI else { throw Rejection.invalidExecutionRecord }
+        }
         if value.error == nativeAuthorizationRefused {
             guard value.status == .failed, value.dispatchStage == .notDispatched, value.sideEffects == .none,
                   !value.executionVerified, value.nativeReceipt != nil else { throw Rejection.invalidExecutionRecord }
@@ -2790,6 +2807,36 @@ public enum RCCRuntimeContract {
             }
         }
         return nil
+    }
+    /// Release 8a item I (S6-L37, stage 8): one routing notice when a delivered
+    /// answer ran on the candidate Core re-resolved after a pin-guard refusal
+    /// (its routing reason carries `re_resolved_after:native_claude_pin_refused`):
+    /// the pin check refused the first row, what ran instead, and that the
+    /// refused dispatch ran no model. In `language` (the request's; nil: the
+    /// interface language). It never says "no model was run": other nodes ran.
+    public static let claudePinReResolvedToken = "re_resolved_after:" + nativeClaudePinRefused
+    public static func claudePinReResolvedNotice(_ snapshot: Snapshot, language: String? = nil) -> String? {
+        let delivered: (ChildSnapshot) -> Bool
+        if let partial = snapshot.result?.partial {
+            let carried = Set(partial.nodes.map(\.nodeID))
+            delivered = { carried.contains($0.id) }
+        } else if [.completed, .returnedUnverified, .awaitingInstall].contains(snapshot.state) {
+            delivered = { $0.state == .completed || $0.state == .succeeded }
+        } else { return nil }
+        let ran = snapshot.children.compactMap { child -> String? in
+            guard delivered(child), let config = child.selectedConfig,
+                  child.routingDecision?.reason.split(separator: ";").contains(Substring(claudePinReResolvedToken)) == true
+            else { return nil }
+            return config.transport == .local ? "local" : "\(config.model) · \(config.effort.rawValue)"
+        }
+        guard !ran.isEmpty else { return nil }
+        let names = Array(NSOrderedSet(array: ran)).compactMap { $0 as? String }.joined(separator: ", ")
+        return OS1ReplyLanguage.pick(
+            "Claude CLI 고정본(pin) 확인에서 처음 고른 Claude 실행이 거부돼서 다시 고른 후보(\(names))로 실행했어. " +
+                "거부된 실행은 모델을 실행하지 않았어. 고정본 상태는 os1 doctor에서 볼 수 있어.",
+            "The pinned Claude CLI check refused the first-choice Claude row at dispatch, so this ran on the re-resolved " +
+                "candidate (\(names)). The refused dispatch ran no model. os1 doctor shows the pins.",
+            language: language)
     }
     /// R9: one routing notice per delivered answer whose model ran as a
     /// stand-in for its delisted pool reference: it names the model that ran,
