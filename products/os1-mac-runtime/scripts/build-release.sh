@@ -150,6 +150,9 @@ node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-fix-round-3
 # own zero-model predicate (the exact greeting, exact arithmetic, the law ask-back and check-in) or refused with
 # the pin sentence; a pending verification is its own exclusion reason.
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-fix-round-3-pins.test.mjs"
+# Release 8a: Core's part of the fixes left over from the stage 6 reviews (items B, D and I of BRIEF-8A), each
+# against the real durable runtime.
+node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-stage8a.test.mjs"
 # Part W (stage 5 fix round 1): a pre-execution write refusal over a discarded stage re-resolves.
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-staged-writer.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-capacity-receipts.test.mjs"

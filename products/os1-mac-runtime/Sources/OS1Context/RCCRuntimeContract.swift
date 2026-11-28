@@ -1846,12 +1846,32 @@ public enum RCCRuntimeContract {
                                          language: language)
         }
         if core.state == .held, let pins = ClaudeCLI.pinsHoldText(core.error, language: language) { return pins }
-        if core.state == .held, let error = core.error, error.hasPrefix("no_routable_candidate:"),
-           error.dropFirst("no_routable_candidate:".count).split(separator: ",").contains("quota_zero") {
-            return OS1ReplyLanguage.pick(
-                "지금 보낼 수 있는 모델이 없어요 · Codex·Claude 사용량이 소진됨 · 사용량이 다시 생기면 같은 요청을 다시 보내 주세요",
-                "No model can take this now · Codex and Claude usage is used up · send the request again once usage resets",
-                language: language)
+        // Release 8a B, review B-C-D-1: the usage-used-up text only when every reason that explains the hold is used-up
+        // usage; a named constraint beside it, or a signed-out account beside it, is said as it is; any other mix keeps
+        // the state line. Review B-C-n2/n3 (round 2): neutral words, since the reasons say no more (the constraint may be
+        // an effort word alone; the used-up usage and the sign-out may be two Claude accounts of one provider).
+        if core.state == .held, let error = core.error, error.hasPrefix("no_routable_candidate:") {
+            let reasons = Set(error.dropFirst("no_routable_candidate:".count).split(separator: ",").map(String.init))
+                .subtracting(Exclusion.informational)
+            let others = reasons.subtracting(["quota_zero", "quota_evidence_expired"])
+            if reasons.contains("quota_zero"), others.isEmpty {
+                return OS1ReplyLanguage.pick(
+                    "지금 보낼 수 있는 모델이 없어요 · Codex·Claude 사용량이 소진됨 · 사용량이 다시 생기면 같은 요청을 다시 보내 주세요",
+                    "No model can take this now · Codex and Claude usage is used up · send the request again once usage resets",
+                    language: language)
+            }
+            if reasons.contains("quota_zero"), others == ["explicit_constraint_unavailable"] {
+                return OS1ReplyLanguage.pick(
+                    "지금 지정한 조건으로는 보낼 수 없어요 · 해당 모델의 사용량이 소진됨 · 사용량이 리셋되면 다시 보내거나 조건을 바꿔 주세요",
+                    "Nothing that matches what you named can take this now · its usage is used up · send it again once usage resets, or change what you named",
+                    language: language)
+            }
+            if reasons.contains("quota_zero"), others == ["signed_out"] {
+                return OS1ReplyLanguage.pick(
+                    "지금 보낼 수 있는 모델이 없어요 · 사용량이 소진되었거나 로그인이 풀린 계정이 있음 · OS-1의 계정 화면을 확인해 주세요",
+                    "No model can take this now · an account is out of usage or signed out · check OS-1's accounts",
+                    language: language)
+            }
         }
         return OS1ReplyLanguage.pick("OpenClaw 작업 상태: ", "OpenClaw task state: ", language: language) +
             core.state.rawValue + (core.error.map { " · " + $0 } ?? "")

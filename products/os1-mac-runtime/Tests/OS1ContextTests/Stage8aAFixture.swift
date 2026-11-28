@@ -68,7 +68,7 @@ func runStage8aHoldLanguage(_ check: (Bool, String) throws -> Void) throws {
                   ClaudeCLI.pinsHoldText("no_routable_candidate:quota_zero", language: "ko") == nil,
                   "A-1 (\(tag)): without a language it is the interface language, as before; other holds keep their own text")
         // A-3: the hold headline of every branch.
-        let quota = try aSnapshot("held", "no_routable_candidate:model_unavailable,quota_zero")
+        let quota = try aSnapshot("held", "no_routable_candidate:quota_zero")
         let chatGPT = try aSnapshot("held", "explicit_route_surface_unavailable:chatgpt")
         let signedOut = try aSnapshot("held", "no_routable_candidate:signed_out")
         let pins = try aSnapshot("held", failedPins)
@@ -89,10 +89,16 @@ func runStage8aHoldLanguage(_ check: (Bool, String) throws -> Void) throws {
         try check(AC.holdHeadline(quota) == AC.holdHeadline(quota, language: interface) &&
                   AC.holdHeadline(signedOut) == AC.holdHeadline(signedOut, language: interface),
                   "A-3 (\(tag)): without a language it is the interface language, as before")
-        // Item C's own hold (C-8; checked here because the shared headline exists from this item on): the usage text.
+        // Item C's own hold (C-8; checked here because the shared headline exists from this item on). Review B-C-D-1:
+        // the named constraint's own text (neutral words, review B-C-n2), never "Codex and Claude usage is used up" (Codex
+        // was left out by the owner's choice).
         let named = try aSnapshot("held", "no_routable_candidate:explicit_constraint_unavailable,quota_zero")
-        try check(AC.holdHeadline(named, language: OS1ReplyLanguage.forRequest("claude-opus-5-5로 이 문단 다듬어 줘", outputLanguage: "auto")) == usedUpKorean,
-                  "A-3 / C-8 (\(tag)): a named model whose quota is used up shows the usage-used-up headline in Korean")
+        try check(AC.holdHeadline(named, language: OS1ReplyLanguage.forRequest("claude-opus-5-5로 이 문단 다듬어 줘", outputLanguage: "auto")) ==
+                  "지금 지정한 조건으로는 보낼 수 없어요 · 해당 모델의 사용량이 소진됨 · 사용량이 리셋되면 다시 보내거나 조건을 바꿔 주세요" &&
+                  AC.holdHeadline(named, language: "en") ==
+                  "Nothing that matches what you named can take this now · its usage is used up · send it again once usage resets, or change what you named",
+                  "A-3 / C-8 (\(tag)): a named model whose quota is used up gets the named constraint's own headline (review B-C-D-1, B-C-n2): " +
+                  "\(AC.holdHeadline(named, language: "ko") ?? "nil")")
         // A-4: the receipt note under a refusal.
         let unresolved = try aSnapshot("failed", "intent_unresolved", refusal: ("intent_unresolved", "fixture sentence"))
         try check(AC.refusalReceiptNote(unresolved, language: "ko") == "모델 호출 없음 · 사용량 없음 · 다시 시도하지 않음" &&

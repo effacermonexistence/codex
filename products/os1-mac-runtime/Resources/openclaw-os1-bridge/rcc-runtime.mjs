@@ -5462,6 +5462,8 @@ function lawLocalDetStartRunnable(task, catalog, now, learned = null) {
  * reference ever counts. */
 function noDispatchableReason(task, catalog, now, learned = null) {
   // Reads no exclusion: an informational one (K14) is never reference absence.
+  // Release 8a (P3-3): one branch below reads the non-informational ones, for
+  // a catalog that offers no provider row at all.
   const scopes = scopesAllowed(task);
   // Only a host-computed exact row means "something can run": the local model
   // row is an explicit route's surface, never a reason to plan Auto work.
@@ -5491,8 +5493,23 @@ function noDispatchableReason(task, catalog, now, learned = null) {
       for (const c of entry.rows) note(entry.pool, dispatchFailure(c, task, now).replace(/^candidate_/, ''));
     }
   }
-  return 'no_dispatchable_candidate:' + (byPool.size === 0 ? 'no_candidate_in_scope' :
-    [...byPool.keys()].sort().map(pool => `${pool}=${[...byPool.get(pool)].sort().join('+')}`).join(','));
+  if (byPool.size === 0) {
+    // Release 8a (P3-3): a catalog that offers no provider row at all (only
+    // the local worker row, which the law did not let answer alone: checked
+    // above) is held as an empty catalog is (validateCatalog): with the
+    // host's recorded exclusion reasons, so the App and the CLI name the pin
+    // failure or the used-up usage (S6-L33, S6-L52, 2026-11-07) instead of a
+    // bare no_candidate_in_scope. A catalog with any host-routable provider
+    // row, in any scope, or without a non-informational exclusion keeps its
+    // reason.
+    const reasons = [...new Set((catalog.exclusions ?? []).filter(item => !INFORMATIONAL_EXCLUSIONS.has(item.reason))
+      .map(item => item.reason))].sort();
+    if (reasons.length > 0 && !catalog.candidates.some(c => hostRoutable(c) && c.surface !== 'local'))
+      return 'no_routable_candidate:' + reasons.join(',');
+    return 'no_dispatchable_candidate:no_candidate_in_scope';
+  }
+  return 'no_dispatchable_candidate:' +
+    [...byPool.keys()].sort().map(pool => `${pool}=${[...byPool.get(pool)].sort().join('+')}`).join(',');
 }
 
 /** Review of 447 (lead correction 2: the derived rate in every receipt): a

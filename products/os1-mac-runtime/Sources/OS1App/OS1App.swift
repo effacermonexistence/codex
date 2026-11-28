@@ -25881,11 +25881,14 @@ private func routeLanesSelfTest() throws {
         ChatMessage(role: .system, text: rccCoreBoundaryHeadline(held)!)], queuedSubmissions: [], isRunning: false, workspace: "/tmp")
     try check(plainDocument.string.contains(os1Tr("OpenClaw 작업 상태: ", "OpenClaw task state: ")),
         "a turn without lanes lost Core's state line")
-    // 2026-11-07: an all-pools quota_zero hold names the used-up usage, not the raw code.
-    var quotaHeld = held; quotaHeld.error = "no_routable_candidate:model_unavailable,quota_zero"
+    // 2026-11-07: an all-pools quota_zero hold names the used-up usage, not the raw code. Release 8a B (review
+    // B-C-D-1, edited): only when every reason that explains the hold is used-up usage; a mix keeps Core's code.
+    var quotaHeld = held; quotaHeld.error = "no_routable_candidate:quota_zero"
     var otherHeld = held; otherHeld.error = "no_routable_candidate:signed_out"
+    var mixedHeld = held; mixedHeld.error = "no_routable_candidate:model_unavailable,quota_zero"
     try check(rccCoreBoundaryHeadline(quotaHeld).map { $0.contains("Codex") && !$0.contains("no_routable_candidate") } == true &&
-        rccCoreBoundaryHeadline(otherHeld).map { $0.contains("no_routable_candidate:signed_out") } == true,
+        rccCoreBoundaryHeadline(otherHeld).map { $0.contains("no_routable_candidate:signed_out") } == true &&
+        rccCoreBoundaryHeadline(mixedHeld).map { $0.contains("no_routable_candidate:model_unavailable,quota_zero") } == true,
         "a quota_zero hold names the used-up usage; another hold keeps Core's code")
     // Release 6b fix round 3, lead decision S6-L54 (PR2-5): the pins hold, with quota_zero beside it: the pin
     // failure and its repair, Codex's own reason stated as it is, never "usage used up" (the quota_zero branch
