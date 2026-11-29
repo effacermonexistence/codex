@@ -8,6 +8,7 @@ import OS1Context
 /// - Item 4 (S6D-L5): a provider word or a family of the other provider under a tile is refused naming that provider.
 /// - Item 2 (S6D-L2, S6D-L3, S6D-L4): an effort refusal is superseded by a newer effort; an older refusal is prefixed.
 /// - Item 3 (S6D-L7): a latest correction 6b reads only an effort from is asked the effort question (not a bare effort form).
+/// - T5 (at the rebase onto 8a; S6D-L8, S6D-L14): every sentence of a correction thread takes the thread's one language.
 /// No provider, model or network call.
 func runStage6dCorrectionFixtures() throws {
     var checks = 0, failed = 0, group = ""
@@ -26,6 +27,7 @@ func runStage6dCorrectionFixtures() throws {
         ("S6D-L5 item 4: the other provider under a tile", runFix6dOtherProvider),
         ("S6D-L2/L3/L4 item 2: a refused correction and what supersedes it", runFix6dSuperseded),
         ("S6D-L7 item 3: an effort plus model talk the lists miss", runFix6dEffortQuestion),
+        ("T5 (S6D-L8, S6D-L14): one language per correction thread", runFix6dThreadLanguage),
     ]
     for (name, body) in groups {
         group = name
@@ -496,6 +498,151 @@ private func runFix6dEffortQuestion(_ check: (Bool, String) throws -> Void) thro
                 let read = try d6Thread(next, provider: tile == "auto" ? d6AppProvider(next) : tile, answers: [example: .yes])
                 try check(read.outcome == expected && read.effort == "high",
                           "on \(tile): the example \(example) binds as it says (\(read.outcome), \(read.effort ?? "none"))")
+            }
+        }
+    }
+}
+
+// MARK: T5, one language per correction thread (fix design T5-D1, D2, D4; S6D-L8, S6D-L14)
+
+/// The script most words of `text` are in: "ko" when words with a Hangul letter (syllables or jamo) outnumber the words
+/// with Latin letters and no Hangul, else "en". It does not use OS1ReplyLanguage (fix design T5).
+private func d6Lang(_ text: String) -> String {
+    var korean = 0, latin = 0
+    for word in text.split(whereSeparator: { $0.isWhitespace }) {
+        let values = word.unicodeScalars.map(\.value)
+        if values.contains(where: { (0x1100...0x11FF).contains($0) || (0x3130...0x318F).contains($0) || (0xA960...0xA97F).contains($0) ||
+                                    (0xAC00...0xD7A3).contains($0) || (0xD7B0...0xD7FF).contains($0) }) { korean += 1 }
+        else if values.contains(where: { (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0) }) { latin += 1 }
+    }
+    return korean > latin ? "ko" : "en"
+}
+/// Runs `body` with the interface language ko, then en (OS1_INTERFACE_LANGUAGE), and restores the previous value.
+private func d6UnderBothInterfaces(_ body: (String) throws -> Void) throws {
+    let previous = ProcessInfo.processInfo.environment["OS1_INTERFACE_LANGUAGE"]
+    defer {
+        if let previous { setenv("OS1_INTERFACE_LANGUAGE", previous, 1) } else { unsetenv("OS1_INTERFACE_LANGUAGE") }
+        OS1Localization.invalidate()
+    }
+    for interface in ["ko", "en"] {
+        setenv("OS1_INTERFACE_LANGUAGE", interface, 1); OS1Localization.invalidate()
+        try body(interface)
+    }
+}
+/// Runs `body` with OS1_OUTPUT_LANGUAGE set to `language` (the production default path of the response language), and
+/// restores the previous value afterwards.
+private func d6WithOutputLanguage<T>(_ language: String, _ body: () throws -> T) rethrows -> T {
+    let previous = ProcessInfo.processInfo.environment["OS1_OUTPUT_LANGUAGE"]
+    setenv("OS1_OUTPUT_LANGUAGE", language, 1); OS1Localization.invalidate()
+    defer {
+        if let previous { setenv("OS1_OUTPUT_LANGUAGE", previous, 1) } else { unsetenv("OS1_OUTPUT_LANGUAGE") }
+        OS1Localization.invalidate()
+    }
+    return try body()
+}
+/// The sentence OS-1 shows for a refused thread under the response language `output` (nil: the default path).
+private func d6Message(_ segments: [String], provider: String = "auto", answers: [String: CorrectionCheck.Answer]? = nil,
+                       output: String? = "auto") throws -> String {
+    let input = try d6Input(segments, provider: provider, answers: answers)
+    guard let output else { return D6BB.unresolvedIntentMessage(input) }
+    return D6BB.unresolvedIntentMessage(input, outputLanguage: output)
+}
+/// The thread's own language under the response language `output`: the language its receipt note and the CLI reply take.
+private func d6ThreadLanguage(_ segments: [String], output: String = "auto") -> String {
+    OS1ReplyLanguage.pick("ko", "en", language: OS1ReplyLanguage.forRequest(fix6dFollow(segments[0], Array(segments.dropFirst())),
+                                                                            outputLanguage: output))
+}
+/// T5: a prefixed refusal in one language: the prefix in it, the rest's words in it, and exactly one outcome clause, in
+/// that language, none in the other.
+private func d6PrefixedIn(_ text: String, korean: Bool) -> Bool {
+    let prefix = ModelCorrection.earlierPrefix(korean: korean)
+    guard text.hasPrefix(prefix) else { return false }
+    let ko = d6Count(text, "아무것도 실행하지 않았어"), en = d6Count(text, "nothing was run")
+    return d6Lang(String(text.dropFirst(prefix.count))) == (korean ? "ko" : "en") && (korean ? ko == 1 && en == 0 : en == 1 && ko == 0)
+}
+private func d6Sentence(_ reading: ModelCorrection.Reading) -> String? { if case .refused(let sentence) = reading { return sentence }; return nil }
+
+private func runFix6dThreadLanguage(_ check: (Bool, String) throws -> Void) throws {
+    let known = try D6S3.knownModelIDs()
+    let opus = "claude-opus-4-8로 이 함수 리뷰해줘", opusEN = "Review this function with claude-opus-4-8"
+    let mixed = "Actually, use another model for the 보고서 summary"
+    var refused: [(thread: [String], provider: String, answers: [String: CorrectionCheck.Answer]?)] = []
+    try d6UnderBothInterfaces { interface in
+        refused = []
+        // K1: the latest correction's own refusal follows the one rule on a mixed-script correction, not its Hangul.
+        for (thread, provider) in [([opus, mixed], "auto"), (["Review this function", "Actually, have 코덱스 do it"], "claude"),
+                                   ([opus, "Actually, not max for 함수 A"], "auto")] {
+            let sentence = try d6Message(thread, provider: provider)
+            let own = d6Sentence(ModelCorrection.readCorrection(thread[1], knownModelIDs: known, outputLanguage: "auto"))
+            try check(try d6Thread(thread, provider: provider).outcome.isRefused && d6Lang(sentence) == "en" && (provider != "auto" || own == sentence),
+                      "K1 (\(interface)): '\(thread[1])' is refused in English, the one rule's language: \(sentence)")
+            refused.append((thread, provider, nil))
+        }
+        // K2: an older correction's refusal takes the thread's language, prefix and inner sentence; its example binds.
+        let k2: [([String], Bool, String?)] = [
+            ([opus, "Actually, not max", "Actually, keep the 테스트 as they are"], false,
+             "An earlier correction is still unanswered, so nothing was run. The correction mentions 'max' together with 'not', which reads as excluding a reasoning level or setting a condition. That cannot be applied yet. To change the reasoning, send only the level to use, for example 'reasoning: high' (low, medium, high, xhigh, max or ultra)."),
+            ([opus, mixed, "Actually, also check the 테스트 file"], false, nil),
+            ([opus, mixed, "그게 아니라 표로 정리해 줘"], true,
+             "앞서 고쳐 말한 문장에 아직 답이 없어서 아무것도 실행하지 않았어. 고쳐 말한 문장의 'another model'은(는) 어떤 모델인지 정하지 않았어. 쓸 모델을 '모델 이름으로 해줘'처럼 말해 줘."),
+            ([opusEN, "그게 아니라 다른 모델로 해줘", "Actually, make it shorter"], false, nil),
+        ]
+        for (thread, korean, exact) in k2 {
+            let sentence = try d6Message(thread)
+            try check(d6PrefixedIn(sentence, korean: korean) && (exact == nil || sentence == exact),
+                      "K2 (\(interface)): an older correction's refusal is in the thread's language (\(korean ? "Korean" : "English")): \(sentence)")
+            refused.append((thread, "auto", nil))
+        }
+        let k2a = try d6Thread(k2[0].0 + ["Actually, reasoning: high"]), k2b = try d6Thread(k2[1].0 + ["Actually, use opus"])
+        try check(k2a.outcome == .exact("claude-opus-4-8") && k2a.effort == "high" && k2b.outcome == .family("opus"),
+                  "K2 (\(interface)): the examples bind as they say (\(k2a.outcome), \(k2a.effort ?? "none"); \(k2b.outcome))")
+        // K3: a latest correction with no Korean or Latin words leaves the older parts' language.
+        for (thread, korean) in [([opus, "그게 아니라 max 말고 high로 해줘", "123"], true), ([opusEN, "Actually, not max", "123"], false)] {
+            let sentence = try d6Message(thread)
+            try check(d6PrefixedIn(sentence, korean: korean) && d6ThreadLanguage(thread) == (korean ? "ko" : "en"),
+                      "K3 (\(interface)): a correction without words leaves the older parts' language: \(sentence)")
+            refused.append((thread, "auto", nil))
+        }
+        let k3 = try d6Thread([opus, "그게 아니라 max 말고 high로 해줘", "123", "그게 아니라 리즈닝 high로 해줘"])
+        try check(k3.outcome == .exact("claude-opus-4-8") && k3.effort == "high", "K3 (\(interface)): its example binds (\(k3.outcome), \(k3.effort ?? "none"))")
+        // K4: the 6c and item 3 refusals take the thread's language (8a's cross-release-2, in CorrectionReading).
+        let k4: [([String], String, Bool)] = [([opus, "??"], CorrectionCheck.refusal(korean: true, codex: false), true),
+            ([opusEN, "??"], CorrectionCheck.refusal(korean: false, codex: false), true),
+            ([opus, "Actually, use something stronger for the 보고서 summary"], CorrectionCheck.refusal(korean: false, codex: false), true),
+            ([opus, "Actually, use a different LLM for the 보고서 at high reasoning"], CorrectionCheck.effortRefusal(korean: false, codex: false), false)]
+        for (thread, sentence, sixC) in k4 {
+            let latest = thread[1], answers: [String: CorrectionCheck.Answer] = [thread[1]: .yes]
+            let premise = sixC ? CorrectionCheck.readsNothing(latest, knownModelIDs: known) : CorrectionCheck.effortReading(latest, knownModelIDs: known)
+            let read = try d6Thread(thread, answers: answers)
+            try check(premise && read.outcome == .refused(sentence), "K4 (\(interface)): '\(latest)' gets the \(sixC ? "6c" : "item 3") sentence in the thread's language (\(read.outcome))")
+            refused.append((thread, "auto", answers))
+        }
+        // K5: a pinned response language reaches every correction sentence, explicitly and on the default path.
+        let k5: [([String], String, String, String?)] = [(["이 함수 리뷰해줘", "그게 아니라 sol로 해줘"], "claude", "en-US", "sol"),
+            (["Review this function", "Actually, use luna"], "claude", "ko-KR", "luna"), ([opus, "그게 아니라 다른 모델로 해줘"], "auto", "en-US", nil),
+            ([opusEN, "Actually, use another model", "Actually, make it shorter"], "auto", "ko-KR", nil)]
+        for (thread, provider, output, word) in k5 {
+            let sentence = try d6Message(thread, provider: provider, output: output), language = d6ThreadLanguage(thread, output: output)
+            let shape = thread.count > 2 ? d6PrefixedIn(sentence, korean: language == "ko") : d6Lang(sentence) == language
+            try check(try d6Thread(thread, provider: provider).outcome.isRefused && language == (output == "ko-KR" ? "ko" : "en") && shape &&
+                      (word.map { sentence.contains($0) } ?? true),
+                      "K5 (\(interface)): under \(output) the sentence is in \(language)\(word.map { " and names \($0)" } ?? ""): \(sentence)")
+        }
+        let k5e = try d6WithOutputLanguage("en-US") { try d6Message([opus, "그게 아니라 다른 모델로 해줘"], output: nil) }
+        try check(d6Lang(k5e) == "en" && OS1Localization.outputLanguage == "auto",
+                  "K5 (\(interface)): the default path honours a pinned response language, and the pin is restored (\(OS1Localization.outputLanguage)): \(k5e)")
+        // K6: an NFD-encoded Korean correction reads Korean.
+        let nfd = "그게 아니라 다른 모델로 해줘".decomposedStringWithCanonicalMapping, nfdShort = "그게 아니라 더 짧게 해줘".decomposedStringWithCanonicalMapping
+        let k6a = try d6Message([opus, nfd]), k6b = try d6Message([opus, "그게 아니라 다른 모델로 해줘", nfdShort])
+        try check(try d6Thread([opus, nfd]).outcome.isRefused && d6Lang(k6a) == "ko" && d6PrefixedIn(k6b, korean: true),
+                  "K6 (\(interface)): NFD Korean reads Korean: \(k6a) | \(k6b)")
+        refused.append(([opus, nfd], "auto", nil)); refused.append(([opus, "그게 아니라 다른 모델로 해줘", nfdShort], "auto", nil))
+        // K7: the sentence and its receipt note are in one language, under every response language.
+        for (thread, provider, answers) in refused {
+            for output in ["auto", "ko-KR", "en-US"] {
+                let sentence = try d6Message(thread, provider: provider, answers: answers, output: output)
+                try check(d6Lang(sentence) == d6ThreadLanguage(thread, output: output),
+                          "K7 (\(interface), \(output)): the sentence is in its receipt note's language (\(d6ThreadLanguage(thread, output: output))): \(sentence)")
             }
         }
     }
