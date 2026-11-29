@@ -213,6 +213,133 @@ func runOwnerActionScopeFixtures() throws {
         ("only_unsupported_implement", "Implement only archive.json. Do not modify protected.json.", .readOnly),
         ("only_unsupported_delete", "Delete only archive.json. Do not modify protected.json.", .readOnly),
         ("only_unsupported_remove", "Remove only archive.json. Do not modify protected.json.", .readOnly),
+        // Natural failure (fleet job f0b9ee10, 2026-10-26 census): "<work noun>
+        // 시작/진행해" is an implement request. It ran read-only on the full
+        // reference (0.83M tokens) and could not implement anything.
+        ("start_impl_f0b9ee10", "그럼 그 구조로 아키텍처 동결하고 구현 시작해", .workspaceWrite),
+        ("start_impl_benefactive", "구현 시작해줘", .workspaceWrite),
+        ("start_impl_hortative", "이제 구현 시작하자", .workspaceWrite),
+        ("start_dev_proceed", "그 설계대로 개발 진행해", .workspaceWrite),
+        ("start_impl_formal_object", "구현을 바로 시작하세요", .workspaceWrite),
+        ("start_edit", "수정 시작해", .workspaceWrite),
+        ("start_impl_english", "Start implementing the frozen architecture.", .workspaceWrite),
+        ("start_impl_english_ok", "OK, begin the implementation now.", .workspaceWrite),
+        // Questions, subordinate clauses, prohibitions and contradictory
+        // fences around the same words stay read-only.
+        ("start_impl_permission_question", "구현 시작해도 돼?", .readOnly),
+        ("start_impl_past_question", "구현 시작했어?", .readOnly),
+        ("start_impl_question", "구현 시작해?", .readOnly),
+        ("start_impl_prohibited", "구현은 아직 시작하지 마. 설계만 검토해", .readOnly),
+        ("start_impl_before_clause", "구현 시작하기 전에 아키텍처 리뷰해줘", .readOnly),
+        ("start_impl_when_question", "구현을 언제 시작해야 할지 알려줘", .readOnly),
+        ("start_impl_connective", "구현 시작해서 막히면 알려줘", .readOnly),
+        ("start_impl_english_before", "Before you start implementing, review the architecture.", .readOnly),
+        ("start_impl_english_when", "When should we start implementing?", .readOnly),
+        ("start_impl_contradictory_fence", "구현 시작해. 단 파일은 수정하지 마", .readOnly),
+        ("start_impl_comma_continuation", "구현 시작해, 테스트도 같이 돌려", .workspaceWrite),
+        ("start_impl_polite_benefactive", "구현 시작해줘요", .workspaceWrite),
+        // The polite "-해요" imperative is the same request as the bare "-해".
+        // Build 438 accepted it; the clause-final rewrite dropped the ending
+        // and routed the whole family read-only, including f0b9ee10's wording.
+        ("start_impl_polite", "구현 시작해요", .workspaceWrite),
+        ("start_impl_proceed_polite", "구현 진행해요", .workspaceWrite),
+        ("start_edit_polite", "수정 시작해요", .workspaceWrite),
+        ("start_dev_proceed_polite", "개발 진행해요", .workspaceWrite),
+        ("start_write_polite", "작성 시작해요", .workspaceWrite),
+        ("start_impl_commence_polite", "구현 착수해요", .workspaceWrite),
+        ("start_impl_f0b9ee10_polite", "아키텍처 동결하고 구현 시작해요", .workspaceWrite),
+        // A coordinating connective ends the imperative's clause exactly as
+        // the comma above does; an auxiliary ending still does not.
+        ("start_impl_connective_and", "구현 시작해 그리고 테스트도 돌려", .workspaceWrite),
+        ("start_impl_polite_connective_and", "구현 시작해요 그리고 테스트도 돌려", .workspaceWrite),
+        ("start_impl_connective_next", "구현 시작해 그 다음 배포 준비해", .workspaceWrite),
+        ("start_impl_polite_aux_branch", "구현 시작해 놓은 브랜치 보여줘요", .readOnly),
+        ("start_impl_polite_qmark", "구현 시작해요?", .readOnly),
+        ("start_impl_past_polite", "구현 시작했어요", .readOnly),
+        // Work already started, described by an auxiliary or adnominal ending,
+        // and English compound nouns are review/explain/summary requests: they
+        // must never gain workspace_write (bypassPermissions) from these words.
+        ("start_impl_aux_branch_review", "내가 구현 시작해 놓은 브랜치 리뷰해줘", .readOnly),
+        ("start_impl_aux_code_explain", "구현 시작해 둔 코드 설명해줘", .readOnly),
+        ("edit_proceed_aux_cause", "수정 진행해 버린 부분 원인 분석해줘", .readOnly),
+        ("refactor_proceed_aux_history", "리팩토링 진행해 온 히스토리 요약해줘", .readOnly),
+        ("start_impl_aux_pr_status", "구현 시작해 놓은 PR 상태 알려줘", .readOnly),
+        ("begin_impl_review_noun", "Begin the implementation review and list the risks.", .readOnly),
+        ("start_refactoring_discussion_noun", "Start the refactoring discussion by summarizing the tradeoffs.", .readOnly),
+        ("start_impl_planning_noun", "Start implementation planning: outline the steps only.", .readOnly),
+        // A question after the imperative keeps it read-only, including one
+        // the authority view strips as a feasibility question.
+        ("start_impl_benefactive_question", "구현 시작해 줄래?", .readOnly),
+        ("start_impl_tag_question", "구현 시작해, 괜찮지?", .readOnly),
+        ("start_impl_english_question", "Start implementing now?", .readOnly),
+        ("begin_impl_or_wait_question", "Begin the implementation, or should we wait?", .readOnly),
+        ("start_impl_or_wait_question", "Start implementing, or should we wait?", .readOnly),
+        // Union of both candidates' work nouns, pinned so neither side's
+        // coverage is lost: 변경/편집/추가/작성/개시 came from build 438,
+        // 코딩/마이그레이션/재개 and the adverb slot from the cache branch.
+        ("start_change_proceed", "변경 진행해", .workspaceWrite),
+        ("start_edit_noun", "편집 시작해", .workspaceWrite),
+        ("start_add_proceed", "테스트 추가 진행해", .workspaceWrite),
+        ("start_write_doc", "문서 작성 시작해", .workspaceWrite),
+        ("start_write_proceed", "작성 진행해", .workspaceWrite),
+        ("rewrite_commence", "재작성 착수하자", .workspaceWrite),
+        ("add_impl_start", "추가 구현 시작해", .workspaceWrite),
+        ("start_impl_gaesi", "구현 개시해", .workspaceWrite),
+        ("start_refactor_short", "리팩터 진행해", .workspaceWrite),
+        ("start_refactor_commence", "리팩터링 착수하자", .workspaceWrite),
+        ("start_dev_formal", "개발 시작하세요", .workspaceWrite),
+        ("edit_proceed", "수정 진행해", .workspaceWrite),
+        ("start_impl_object_benefactive", "구현을 시작해줘", .workspaceWrite),
+        ("start_migration_proceed", "마이그레이션 진행해", .workspaceWrite),
+        ("start_coding", "코딩 시작해", .workspaceWrite),
+        ("start_impl_resume", "구현 재개해", .workspaceWrite),
+        ("start_impl_proceed_formal", "구현 진행해 주세요", .workspaceWrite),
+        ("start_refactoring_long", "리팩터링 시작해", .workspaceWrite),
+        // An adverb between the noun and the verb, a spaced benefactive, a
+        // tilde and the formal -하십시오 are the same imperative.
+        ("start_impl_adverb_now", "구현 지금 시작해", .workspaceWrite),
+        ("start_impl_adverb_ije", "구현 이제 진행해", .workspaceWrite),
+        ("start_impl_adverb_spaced", "구현 바로 진행해 줘", .workspaceWrite),
+        ("start_impl_tilde", "구현 시작해~", .workspaceWrite),
+        ("start_impl_hasipsio", "구현 진행하십시오", .workspaceWrite),
+        // A question in a LATER sentence does not revoke a closed imperative.
+        ("start_impl_then_question", "그럼 그 구조로 아키텍처 동결하고 구현 시작해. 혹시 더 좋은 방법 있어?", .workspaceWrite),
+        ("start_impl_newline_note", "아키텍처 동결하고 구현 시작해\n막히면 알려줘", .workspaceWrite),
+        // English imperatives: build 438 had no English branch at all, so
+        // every one of these wasted a whole read-only reference run.
+        ("start_impl_english_object", "Start implementing the fix.", .workspaceWrite),
+        ("start_impl_english_bare", "Start implementing.", .workspaceWrite),
+        ("start_impl_english_please", "Please start implementing the fix.", .workspaceWrite),
+        ("proceed_with_impl_english", "Proceed with the implementation.", .workspaceWrite),
+        ("go_ahead_refactor_english", "Go ahead with the refactoring.", .workspaceWrite),
+        ("now_start_coding_english", "Now start coding.", .workspaceWrite),
+        // The widened noun list must not create write authority on review,
+        // progress, already-done or question forms of the SAME words.
+        ("add_review_proceed", "추가 리뷰 진행해", .readOnly),
+        ("add_progress_report", "기능 추가 진행 상황 알려줘", .readOnly),
+        ("add_work_permission_question", "추가 작업 진행해도 될까?", .readOnly),
+        ("write_aux_doc", "작성 시작해 놓은 문서 보여줘", .readOnly),
+        ("change_aux_history", "변경 진행해 온 내역 설명해줘", .readOnly),
+        ("change_summary", "변경 사항 정리해줘", .readOnly),
+        ("edit_start_question", "편집 시작해 줄래?", .readOnly),
+        ("edit_start_aux_test", "수정 시작해 둔 테스트 결과 보여줘", .readOnly),
+        ("impl_proceed_aux_state", "구현 진행해 놓은 상태 점검해줘", .readOnly),
+        ("adnominal_way", "지금까지 진행해 온 방식 설명해줘", .readOnly),
+        ("start_impl_polite_question", "구현 시작해 주시겠어요?", .readOnly),
+        ("edit_progress_report", "수정 진행 상황 알려줘", .readOnly),
+        ("dev_before_design_only", "개발 시작하기 전에 설계만 설명해", .readOnly),
+        ("do_not_start_impl", "구현 시작하지 마", .readOnly),
+        // A read-only work object is not a write, whatever the verb.
+        ("review_start_noun", "검토 시작해", .readOnly),
+        ("review_noun_start", "리뷰 시작해", .readOnly),
+        ("analysis_start", "분석 시작해", .readOnly),
+        ("translate_start", "번역 시작해", .readOnly),
+        ("en_start_reviewing_plan", "start reviewing the plan", .readOnly),
+        ("en_design_discussion", "Start the design discussion.", .readOnly),
+        ("en_impl_phase_planning", "Start the implementation phase planning only.", .readOnly),
+        ("en_when_to_begin", "Tell me when to begin the implementation.", .readOnly),
+        ("en_start_impl_dash_question", "Start implementing — or is the design still open?", .readOnly),
+        ("en_start_impl_no_write_fence", "Start implementing the fix, but do not modify any files.", .readOnly),
     ]
     for (id, original, expected) in cases {
         let bytes = Data(original.utf8)
