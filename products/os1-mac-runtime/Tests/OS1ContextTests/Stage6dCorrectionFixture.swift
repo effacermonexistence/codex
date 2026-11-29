@@ -218,6 +218,47 @@ private func runFix6dProvider(_ check: (Bool, String) throws -> Void) throws {
                       "the latest message's own provider decides: \(latest) after \(original.prefix(12)) (\(d6AppProvider([original, latest])))")
         }
     }
+    // Fix design T1a (C1-C7): the per-part rule, terra readings and NFC older segments in the walk.
+    let perPart = ["1+1 코덱스한테 시켜. 2+2 클로드한테 시켜.", "GPT랑 코덱스랑 클로드랑 클로드 코드한테 1+2 이런거 해봐."]
+    let routeAll = "너 라우팅 할 수 있는 쪽으로 최대한 다 라우팅 해봐. 원플러스원 투플러스투"
+    var walked: [[String]] = []
+    for original in perPart {
+        let thread = [original, "그게 아니라 더 짧게 해줘"]; walked.append(thread)
+        try check(d6AppProvider(thread) == "auto" && (try d6Thread(thread, provider: "auto")).outcome.runs,
+                  "T1a-C1: an amendment of a per-part original keeps Auto and runs (\(d6AppProvider(thread)))")
+    }
+    walked += [[codex, routeAll], [codex, perPart[0]]]
+    try check(d6AppProvider([codex, routeAll]) == "auto" && d6AppProvider([codex, perPart[0]]) == "auto" &&
+              ProviderRequest.threadDirected(perPart[0], knownModelIDs: []) == nil,
+              "T1a-C2: a per-part latest message reads Auto in OS1Context (\(d6AppProvider([codex, routeAll])), \(d6AppProvider([codex, perPart[0]])))")
+    let c3 = [perPart[0], "그게 아니라 코덱스한테 시켜줘", "그게 아니라 더 짧게 해줘"]; walked.append(c3)
+    try check(d6AppProvider(c3) == "codex" && (try d6Thread(c3, provider: "codex")).outcome == .noConstraint && (try d6Thread(c3, provider: "auto")).outcome.isRefused,
+              "T1a-C3: a newer direction after a per-part original still carries (\(d6AppProvider(c3)))")
+    for thread in [["클로드한테 이 함수 리뷰 시켜줘", "그게 아니라 6.1 테라로 해줘"], ["Ask claude to review this function", "Actually, use 6.1 terra"],
+                   ["클로드한테 이 함수 리뷰 시켜줘", "그게 아니라 6.1 테라로 해줘", "그게 아니라 더 짧게 해줘"]] {
+        walked.append(thread)
+        let provider = d6AppProvider(thread)
+        try check(provider == "auto" && (try d6Thread(thread, provider: provider)).outcome == .exact("gpt-6.1-terra"),
+                  "T1a-C4: a version before terra stops the walk (\(provider), \((try? d6Thread(thread, provider: provider))?.outcome.description ?? "throws"))")
+    }
+    for (middle, latest, effort) in [("그게 아니라 코덱스한테 시켜줘", "그게 아니라 더 짧게 해줘", nil as String?), ("그게 아니라 코덱스로 해줘", "그게 아니라 리즈닝 high로 해줘", "high")] {
+        let thread = ["이 함수 리뷰해줘", middle.decomposedStringWithCanonicalMapping, latest]; walked.append(thread)
+        let onCodex = try d6Thread(thread, provider: "codex")
+        try check(d6AppProvider(thread) == "codex" && onCodex.outcome == .noConstraint && onCodex.effort == effort && (try d6Thread(thread, provider: "auto")).outcome.isRefused,
+                  "T1a-C6: an NFD older provider template carries (\(d6AppProvider(thread)), \(onCodex.outcome))")
+    }
+    let nfdLatest = "그게 아니라 코덱스로 해줘".decomposedStringWithCanonicalMapping; walked.append(["이 함수 리뷰해줘", nfdLatest])
+    // At the 8a head `directed` reads an NFD segment as its NFC form, so the App's own reading of this latest message is
+    // codex (T1a's design assumed nil); the property is that the walk keeps that reading (S6-L70).
+    try check(d6AppProvider(["이 함수 리뷰해줘", nfdLatest]) == (ProviderRequest.directed(nfdLatest) ?? "auto"),
+              "T1a-C7: the latest message keeps the App's own reading (NFD): \(d6AppProvider(["이 함수 리뷰해줘", nfdLatest]))")
+    walked += [[codex, "그게 아니라 더 짧게 해줘"], ["이 함수 리뷰해줘", "그게 아니라 코덱스한테 시켜줘", "그게 아니라 더 짧게 해줘"], [codex, "그게 아니라 opus로 해줘"]]
+    let hostIDs = try D6S3.knownModelIDs()
+    for thread in walked {
+        let text = fix6dFollow(thread[0], Array(thread.dropFirst()))
+        try check(ProviderRequest.threadDirected(text, knownModelIDs: []) == ProviderRequest.threadDirected(text, knownModelIDs: hostIDs),
+                  "T1a-C5: the App's walk does not depend on the host's ids: \(thread.last!)")
+    }
     // Not a continuation: `threadDirected` is `directed` of the text.
     for text in [codex, "이 함수 리뷰해줘", "Use codex to review this function"] {
         try check(ProviderRequest.threadDirected(text, knownModelIDs: []) == ProviderRequest.directed(text), "no continuation: threadDirected == directed: \(text)")

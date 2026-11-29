@@ -143,12 +143,18 @@ extension ProviderRequest {
     ///   decides the provider); any other segment, an effort-only one included, passes the decision to the next
     ///   older one. "Speaks about the model": a correction segment's routing words; the original's model words or
     ///   family (the S6-L45 test the builder uses).
-    /// Nil when no segment decides. A text that is no continuation: `directed` of it.
+    /// - fix design T1a: a segment that routes per part (`routesPerPart`), the latest message or an older one, returns
+    ///   nil (Auto) before `directed` is read; a newer segment that directs a provider still decides first;
+    /// - an older segment is read in NFC, as the builder reads it; the latest message as written (S6-L70);
+    /// - a number before "terra" counts as the id it names (`terraReadings`), whatever ids the caller knows.
+    /// Nil when no segment decides. A text that is no continuation: nil when it routes per part, else `directed` of it.
     public static func threadDirected(_ request: String, knownModelIDs: Set<String>) -> String? {
         let segments = RCCNativeCatalogBuilder.continuationSegments(request)
-        for (index, segment) in segments.enumerated() {
+        for (index, raw) in segments.enumerated() {
+            if routesPerPart(raw) { return nil }  // T1a-D1
+            let segment = index == 0 ? raw : raw.precomposedStringWithCanonicalMapping  // T1a-D3
             let original = index == segments.count - 1
-            let words = ModelCorrection.routingWords(segment, knownModelIDs: knownModelIDs)
+            let words = ModelCorrection.routingWords(segment, knownModelIDs: knownModelIDs.union(terraReadings(segment)))  // T1a-D2
             if let provider = directed(segment),
                index == 0 || words.contains(where: { $0.kind == .provider && $0.value == provider && !$0.quoted }) { return provider }
             let speaks = original
@@ -157,5 +163,22 @@ extension ProviderRequest {
             if speaks { return nil }
         }
         return nil
+    }
+
+    /// The request runs as explicit routes: named parts (`RouteFanout`, or with the local model
+    /// `RouteAllIntent.namedParts`) or a supported route-all order. Fix design T1a: moved from the App, so that the App,
+    /// `threadDirected` and the gate read one predicate.
+    public static func routesPerPart(_ request: String) -> Bool {
+        RouteFanout.plan(request) != nil || RouteAllIntent.namedParts(request) != nil ||
+            RouteAllIntent.plan(request, available: RouteAllIntent.surfaceOrder) != nil
+    }
+
+    /// Fix design T1a-D2: `RoutingIntent.versionQualifiedModelIDs` reads a version before "terra" as a quantity unless
+    /// the id is registered; counted as registered here, such a mention is a routing word whatever ids the caller knows.
+    static func terraReadings(_ segment: String) -> Set<String> {
+        let text = segment.precomposedStringWithCanonicalMapping.lowercased() as NSString
+        guard let regex = try? NSRegularExpression(pattern: #"[0-9]+(?:\.[0-9]+)?"#) else { return [] }
+        return Set(regex.matches(in: text as String, range: NSRange(location: 0, length: text.length))
+            .map { "gpt-" + text.substring(with: $0.range) + "-terra" })
     }
 }

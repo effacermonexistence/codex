@@ -1340,9 +1340,14 @@ check("assertLocalModelCompletion(response, 'intent_local_model_receipt_invalid'
 check("try await routingOrderInterpreterHostSelfTest()" in MAIN and "try RoutingOrderInterpreter.selfTest()" in MAIN,
       "the interpreter's gate and host wiring run in os1 self-test with canned answers")
 app_route_selection = section(APP, "private func requestedProvider(", "/// The owner's explicit retry")
-check("RouteAllIntent.plan(request, available: RouteAllIntent.surfaceOrder) != nil" in app_route_selection and
+# Release 6d fix round (fix design T1a-D1): the App's predicate moved to ProviderRequest.routesPerPart, which the App,
+# threadDirected and the gate read; the App's routesPerPart delegates to it.
+PROVIDER_REQUEST = (ROOT / "Sources/OS1Context/ProviderRequest.swift").read_text()
+check("ProviderRequest.routesPerPart(request)" in app_route_selection and
+      "RouteAllIntent.plan(request, available: RouteAllIntent.surfaceOrder) != nil" in
+      section(PROVIDER_REQUEST, "public static func routesPerPart(", "static func terraReadings(") and
       "RouteAllIntent.recognizes(request)" not in app_route_selection,
-      "the app runs a supported route-all order on Auto; a held one keeps its tile")
+      "the app runs a supported route-all order on Auto; a held one keeps its tile (T1a: one predicate, ProviderRequest.routesPerPart)")
 check("if (signals.some(value => value.aborted)) record.error = 'local_model_completion_aborted';" in PLUGIN and
       "'local_model_completion_failed'" in PLUGIN and "'native_outcome_uncertain_preserved'" not in
       section(PLUGIN, "export function localModelExecutor(", "async function readExactNativeReceipt("),

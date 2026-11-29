@@ -6894,13 +6894,12 @@ private func requestedProvider(for request: String, configured: ProviderChoice) 
 /// Release 6d (lead decisions S6D-L1 and S6D-L12): an amendment (a submission whose `amendedRequest` is set) of a
 /// task on the Auto tile without a v2 marker takes the provider its whole thread directs
 /// (`ProviderRequest.threadDirected` over `executionRequest`: the latest segment that directs a provider, unless a
-/// newer one speaks about the model), and its surface follows that provider (`surface`). The latest message's
-/// per-part routes still mean Auto. A tile, a v2-stamped submission and a submission that is no amendment are
+/// newer one speaks about the model), and its surface follows that provider (`surface`). A segment with per-part
+/// routes, the latest message or an older one, means Auto (`ProviderRequest.threadDirected`, fix design T1a). A tile, a v2-stamped submission and a submission that is no amendment are
 /// unchanged. Called after `amendedRequest` is set: the send path, `sendCorrectionToCurrentRun`, `updateQueued`.
 private func applyThreadProvider(_ submission: inout PendingSubmission, configured: ProviderChoice,
                                  surface: (ProviderSurface.Backend) -> String) {
-    guard submission.amendedRequest != nil, configured == .auto, submission.routingIntentPolicyVersion == nil,
-          !routesPerPart(submission.request) else { return }
+    guard submission.amendedRequest != nil, configured == .auto, submission.routingIntentPolicyVersion == nil else { return }
     let provider: ProviderChoice
     switch ProviderRequest.threadDirected(submission.executionRequest, knownModelIDs: []) {
     case "codex": provider = .codex
@@ -6921,8 +6920,7 @@ private func applyThreadProvider(_ submission: inout PendingSubmission, configur
 /// presents before the tile-backend check, as for every route test. So this
 /// predicate picks the provider label and the retry's re-resolution only.
 private func routesPerPart(_ request: String) -> Bool {
-    RouteFanout.plan(request) != nil || RouteAllIntent.namedParts(request) != nil ||
-        RouteAllIntent.plan(request, available: RouteAllIntent.surfaceOrder) != nil
+    ProviderRequest.routesPerPart(request)  // fix design T1a: one predicate, in OS1Context
 }
 
 /// The owner's explicit retry may predate the exact fan-out parser. Re-resolve
@@ -9763,6 +9761,24 @@ private func threadProviderAppSelfTest() throws {
     try check(v2.provider == .auto && v2.surfaceRaw == nil, "a v2-stamped submission is unchanged (\(v2.provider))")
     let fresh = amendment(codexTask, "더 짧게 해줘", amended: false)
     try check(fresh.provider == .auto && fresh.surfaceRaw == nil, "a submission that is no amendment is unchanged (\(fresh.provider))")
+    // Fix design T1a (A1-A5): per-part threads keep Auto; a newer direction after a per-part original carries; a version
+    // before "terra" keeps Auto; an NFD middle provider template carries.
+    for original in ["1+1 코덱스한테 시켜. 2+2 클로드한테 시켜.", "GPT랑 코덱스랑 클로드랑 클로드 코드한테 1+2 이런거 해봐."] {
+        let a1 = amendment(original, "그게 아니라 더 짧게 해줘")
+        try check(a1.provider == .auto && a1.surfaceRaw == nil, "T1a A1: an amendment of a per-part original keeps Auto (\(a1.provider))")
+    }
+    let a2 = amendment(codexTask, "너 라우팅 할 수 있는 쪽으로 최대한 다 라우팅 해봐. 원플러스원 투플러스투")
+    try check(a2.provider == .auto && a2.surfaceRaw == nil, "T1a A2: a per-part latest message keeps Auto (\(a2.provider))")
+    let a3 = amendment(ExecutionSteering.continuation(original: "1+1 코덱스한테 시켜. 2+2 클로드한테 시켜.", correction: "그게 아니라 코덱스한테 시켜줘"),
+                       "그게 아니라 더 짧게 해줘")
+    try check(a3.provider == .codex && a3.surfaceRaw == "surface-codex", "T1a A3: a newer direction after a per-part original carries (\(a3.provider))")
+    for (original, correction) in [("클로드한테 이 함수 리뷰 시켜줘", "그게 아니라 6.1 테라로 해줘"), ("Ask claude to review this function", "Actually, use 6.1 terra")] {
+        let a4 = amendment(original, correction)
+        try check(a4.provider == .auto && a4.surfaceRaw == nil, "T1a A4: a version before terra keeps Auto (\(a4.provider))")
+    }
+    let a5 = amendment(ExecutionSteering.continuation(original: "이 함수 리뷰해줘", correction: "그게 아니라 코덱스한테 시켜줘".decomposedStringWithCanonicalMapping),
+                       "그게 아니라 더 짧게 해줘")
+    try check(a5.provider == .codex && a5.surfaceRaw == "surface-codex", "T1a A5: an NFD middle provider template carries (\(a5.provider))")
 }
 
 /// App persistence and argument forwarding with a fake run only. The fixture
