@@ -27,9 +27,12 @@ public struct SessionHandoff: Codable, Sendable {
     /// Host-observed turns BEFORE the current request. Missing on historical
     /// handoffs: an empty working transcript alone never proves empty history.
     public let priorMessageCount: Int?
+    /// Release 6d (fix design T1b-4): the App carried this submission's provider from its thread (S6D-L1); the host
+    /// reads the request as an Auto request for its profile and local consult, never for its pool. Absent otherwise.
+    public let providerCarried: Bool?
 
     public init(transcript: String, source: SourceReference?, taskContext: TaskContext? = nil, memoryPaging: MemoryPagingReference? = nil,
-                priorMessageCount: Int? = nil) {
+                priorMessageCount: Int? = nil, providerCarried: Bool = false) {
         format = Self.currentFormat
         // Budget bytes, not Swift characters: Korean can consume 3+ bytes each.
         var bytes = Data(transcript.utf8).suffix(150_000)
@@ -39,6 +42,7 @@ public struct SessionHandoff: Codable, Sendable {
         self.taskContext = taskContext
         self.memoryPaging = memoryPaging
         self.priorMessageCount = priorMessageCount
+        self.providerCarried = providerCarried ? true : nil
     }
 
     public func encoded() throws -> String {
@@ -55,8 +59,18 @@ public struct SessionHandoff: Codable, Sendable {
             guard !bounded.transcript.isEmpty else { throw SourceContextError.invalid }
             bounded = SessionHandoff(transcript: String(bounded.transcript.suffix(bounded.transcript.count / 2)),
                                      source: source, taskContext: taskContext, memoryPaging: memoryPaging,
-                                     priorMessageCount: priorMessageCount)
+                                     priorMessageCount: priorMessageCount, providerCarried: providerCarried == true)
         }
+    }
+
+    /// Fix design T1b-4: whether a handoff says the App carried its submission's provider.
+    public static func providerCarried(_ context: String?) -> Bool { (try? decode(context))?.providerCarried == true }
+
+    /// Fix design T1b-4: the host's one reading of "an Auto request": the preference is auto, or it is codex or claude
+    /// and the handoff says the App carried it from the thread.
+    public static func readsAsAuto(preference: String, context: String?) -> Bool {
+        let p = RCCNativeCatalogBuilder.normalizedPreference(preference)
+        return p == "auto" || (["codex", "claude"].contains(p) && providerCarried(context))
     }
 
     public static func decode(_ value: String?) throws -> SessionHandoff {

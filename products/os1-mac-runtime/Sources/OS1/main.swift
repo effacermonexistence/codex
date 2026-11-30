@@ -21893,8 +21893,8 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // chat lane) still adopts the reading exactly when build 446 would
     // (`profileConsults`), so no permission changes with the switch.
     let lawSelection = RoutingLaw.policy()
-    let autoRequest = request.mode == .auto &&
-        RCCNativeCatalogBuilder.normalizedPreference(host.providerPreference) == "auto"
+    // Release 6d (fix design T1b-4): a carried amendment is the Auto request it is (its handoff says so).
+    let autoRequest = request.mode == .auto && SessionHandoff.readsAsAuto(preference: host.providerPreference, context: host.context)
     let profileConsults = autoRequest && !RequestProfile.railsDecide(keywordProfile, request: request.request)
     // Round 4 of the 448 review (lead decision 4, DESIGN-6 D3): a provider
     // tile is a pool filter under the law, never a pin, so the law reads an
@@ -24370,7 +24370,7 @@ private func rccFreshR2Binding(prompt: String, context: String?, selectionContex
     let source = try persistSource(evidence)
     let handoff = try SessionHandoff.decode(context)
     let bound = try SessionHandoff(transcript: handoff.transcript, source: source, taskContext: handoff.taskContext,
-        memoryPaging: handoff.memoryPaging, priorMessageCount: handoff.priorMessageCount).encoded()
+        memoryPaging: handoff.memoryPaging, priorMessageCount: handoff.priorMessageCount, providerCarried: handoff.providerCarried == true).encoded()
     return (bound, source)
 }
 

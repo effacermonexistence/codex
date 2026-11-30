@@ -2478,6 +2478,13 @@ check("RoutingIntent.hasHangul(" not in READER and "RoutingIntent.hasHangul(" no
       (ROOT / "Sources/OS1Context/Localization.swift").read_text(),
       "6d T5 (K9, S6D-L14): no second language detector; CorrectionReading computes one thread language from the whole "
       "request under the given response language; A-OPT lives in OS1ReplyLanguage.detect")
+# Release 6d fix round (fix design T1b-4): the host reads a carried amendment as the Auto request it is, with one function;
+# the fresh R2 binding keeps the mark.
+check("let autoRequest = request.mode == .auto && SessionHandoff.readsAsAuto(preference: host.providerPreference, context: host.context)" in catalog_profile and
+      catalog_profile.index("let autoRequest = ") < catalog_profile.index("let profileConsults = ") and MAIN.count("SessionHandoff.readsAsAuto(") == 1,
+      "6d T1b-4: the host reads a carried amendment as Auto for its profile and local consult")
+check("providerCarried: handoff.providerCarried == true" in section(MAIN, "private func rccFreshR2Binding(", "\n}\n"),
+      "6d T1b-4: the fresh R2 binding keeps the handoff's carried mark")
 check("return words.effort != nil || words.modelFamily != nil || ProviderRequest.directed(segment) != nil" in READER and
       "$0.kind == .provider" not in section(READER, "static func olderConstraint(", "static func exampleNamesCodex("),
       "6c (S6-L84): an older segment's provider is a constraint only when the segment directs a provider")

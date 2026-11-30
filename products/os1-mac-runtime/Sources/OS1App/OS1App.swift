@@ -6360,7 +6360,7 @@ private func migratedSourceReference(_ session: ConversationSession, store: Sour
 }
 
 private func pagingSessionHandoff(_ session: ConversationSession, sessions: [ConversationSession], root: URL,
-                                  before userMessageID: UUID? = nil) throws -> String {
+                                  before userMessageID: UUID? = nil, providerCarried: Bool = false) throws -> String {
     let peers = sessions.filter { $0.workspace == session.workspace }
     var captures: [MemoryPaging.Capture] = []
     for peer in peers {
@@ -6395,10 +6395,10 @@ private func pagingSessionHandoff(_ session: ConversationSession, sessions: [Con
         // A large most-recent turn is a paged item, not a partial fake quote.
         return try SessionHandoff(transcript: "Recent transcript is stored exactly in episodic memory; use memory_query when required.",
             source: handed.source, taskContext: context, memoryPaging: reference,
-            priorMessageCount: priorMessageCount).encoded()
+            priorMessageCount: priorMessageCount, providerCarried: providerCarried).encoded()
     }
     return try SessionHandoff(transcript: handed.transcript, source: handed.source, taskContext: context, memoryPaging: reference,
-                              priorMessageCount: priorMessageCount).encoded()
+                              priorMessageCount: priorMessageCount, providerCarried: providerCarried).encoded()
 }
 
 private func memoryPagingHandoffSelfTest() throws {
@@ -6891,15 +6891,27 @@ private func requestedProvider(for request: String, configured: ProviderChoice) 
     return configured == .auto ? (explicitlyRequestedProvider(in: request) ?? .auto) : configured
 }
 
-/// Release 6d (lead decisions S6D-L1 and S6D-L12): an amendment (a submission whose `amendedRequest` is set) of a
-/// task on the Auto tile without a v2 marker takes the provider its whole thread directs
-/// (`ProviderRequest.threadDirected` over `executionRequest`: the latest segment that directs a provider, unless a
-/// newer one speaks about the model), and its surface follows that provider (`surface`). A segment with per-part
-/// routes, the latest message or an older one, means Auto (`ProviderRequest.threadDirected`, fix design T1a). A tile, a v2-stamped submission and a submission that is no amendment are
-/// unchanged. Called after `amendedRequest` is set: the send path, `sendCorrectionToCurrentRun`, `updateQueued`.
-private func applyThreadProvider(_ submission: inout PendingSubmission, configured: ProviderChoice,
-                                 surface: (ProviderSurface.Backend) -> String) {
-    guard submission.amendedRequest != nil, configured == .auto, submission.routingIntentPolicyVersion == nil else { return }
+/// Fix design T1b-2: the surface a submission dispatches on. A tile keeps its saved surface (the tile's own choice); on
+/// the Auto tile a provider read from the owner's words (carried from the thread, or named by the text) runs on that
+/// provider's executing surface, and the router picks its lanes (the chat lane only where its gate holds); Auto has no
+/// surface.
+private func dispatchSurface(_ provider: ProviderChoice, configured: ProviderChoice, saved: (ProviderSurface.Backend) -> String) -> String? {
+    guard let backend = ProviderSurface.Backend(rawValue: provider.rawValue) else { return nil }
+    return configured == .auto ? backend.defaultSurface.rawValue : saved(backend)
+}
+
+/// Release 6d (lead decisions S6D-L1 and S6D-L12; fix designs T1a and T1b-1 to T1b-4): an amendment (a submission
+/// whose `amendedRequest` is set) of a task on the Auto tile without a v2 marker, whose own text is no task replacement,
+/// takes the provider its whole thread directs (`ProviderRequest.threadDirected` over `executionRequest`: the latest
+/// segment that directs a provider, unless a newer one speaks about the model; a segment with per-part routes means
+/// Auto) and runs on that provider's executing surface (`dispatchSurface`). A tile, a v2-stamped submission, a task
+/// replacement and a submission that is no amendment keep their own provider. Called after `amendedRequest` is set (the
+/// send path, `sendCorrectionToCurrentRun`) and after `updateQueued` changes the text; `advanceQueued`'s fresh edit ends
+/// the amendment and restores the item's own provider. The handoff marks a carried provider (`carriesThreadProvider`),
+/// and a 0% capacity of a provider read from the words is stated (`namedCapacityOverrideNotice`).
+private func applyThreadProvider(_ submission: inout PendingSubmission, configured: ProviderChoice) {
+    guard submission.amendedRequest != nil, configured == .auto, submission.routingIntentPolicyVersion == nil,
+          !ExecutionSteering.isTaskReplacement(submission.request) else { return }
     let provider: ProviderChoice
     switch ProviderRequest.threadDirected(submission.executionRequest, knownModelIDs: []) {
     case "codex": provider = .codex
@@ -6907,7 +6919,28 @@ private func applyThreadProvider(_ submission: inout PendingSubmission, configur
     default: provider = .auto
     }
     submission.provider = provider
-    submission.surfaceRaw = ProviderSurface.Backend(rawValue: provider.rawValue).map(surface)
+    submission.surfaceRaw = dispatchSurface(provider, configured: .auto, saved: { $0.defaultSurface.rawValue })
+}
+
+/// Fix design T1b-4: the App carried this submission's provider from its thread (the handoff says so to the host).
+private func carriesThreadProvider(_ s: PendingSubmission) -> Bool {
+    s.configuredProvider == .auto && s.routingIntentPolicyVersion == nil && (s.provider == .codex || s.provider == .claude) &&
+        explicitlyRequestedProvider(in: s.request) == nil
+}
+
+/// Fix design T1b-3 (an interim until the owner answers open question 1): a provider read from the owner's words on the
+/// Auto tile whose capacity is 0 runs anyway, as a named provider; never silently.
+private func namedCapacityOverrideNotice(_ s: PendingSubmission) -> String? {
+    guard s.configuredProvider == .auto, s.routingIntentPolicyVersion == nil else { return nil }
+    let name: String
+    switch s.provider {
+    case .codex where s.codexCapacity == 0: name = "Codex"
+    case .claude where s.claudeCapacity == 0: name = "Claude"
+    default: return nil
+    }
+    return OS1ReplyLanguage.pick("이 대화의 \(name) 용량은 0%지만 이 작업이 \(name)를 지정해서 \(name)로 보냈어.",
+                                 "This conversation's \(name) capacity is 0%, but this task names \(name), so it was sent to \(name).",
+                                 language: OS1ReplyLanguage.forRequest(s.executionRequest))
 }
 
 /// The request runs as explicit routes: named parts (`RouteFanout`, or with the
@@ -9727,22 +9760,22 @@ private func threadProviderAppSelfTest() throws {
     }
     let surface: (ProviderSurface.Backend) -> String = { "surface-" + $0.rawValue }
     func amendment(_ original: String, _ correction: String, configured: ProviderChoice = .auto, live: [String]? = nil,
-                   version: String? = nil, amended: Bool = true) -> PendingSubmission {
+                   version: String? = nil, amended: Bool = true, codexCapacity: Int = 100, claudeCapacity: Int = 100) -> PendingSubmission {
         var item = PendingSubmission(sessionID: UUID(), userMessageID: UUID(), request: correction,
-            provider: requestedProvider(for: correction, configured: configured), workspace: "/tmp", codexCapacity: 100, claudeCapacity: 100)
+            provider: requestedProvider(for: correction, configured: configured), workspace: "/tmp", codexCapacity: codexCapacity, claudeCapacity: claudeCapacity)
         item.configuredProvider = configured
         item.routingIntentPolicyVersion = version
-        item.surfaceRaw = ProviderSurface.Backend(rawValue: item.provider.rawValue).map(surface)
+        item.surfaceRaw = dispatchSurface(item.provider, configured: configured, saved: surface)
         if amended { item.amendedRequest = original }
         item.liveCorrections = live
-        applyThreadProvider(&item, configured: configured, surface: surface)
+        applyThreadProvider(&item, configured: configured)
         return item
     }
     let codexTask = "코덱스로 이 함수 리뷰해줘"
     let p1 = amendment(codexTask, "그게 아니라 더 짧게 해줘")
-    try check(p1.provider == .codex && p1.surfaceRaw == "surface-codex", "P1: a codex-directed task's amendment submits codex and the codex surface (\(p1.provider), \(p1.surfaceRaw ?? "nil"))")
+    try check(p1.provider == .codex && p1.surfaceRaw == "codex", "P1: a codex-directed task's amendment submits codex on its executing surface (T1b-2) (\(p1.provider), \(p1.surfaceRaw ?? "nil"))")
     let p3 = amendment("클로드한테 이 함수 리뷰 시켜줘", "Actually, make it shorter")
-    try check(p3.provider == .claude && p3.surfaceRaw == "surface-claude", "P3: claude carries (\(p3.provider))")
+    try check(p3.provider == .claude && p3.surfaceRaw == "claude", "P3: claude carries on its executing surface (\(p3.provider))")
     let p5 = amendment(codexTask, "그게 아니라 리즈닝 high로 해줘")
     try check(p5.provider == .codex, "P5: an effort-only correction keeps the provider (\(p5.provider))")
     let p9 = amendment(ExecutionSteering.continuation(original: "이 함수 리뷰해줘", correction: "그게 아니라 코덱스한테 시켜줘"), "그게 아니라 더 짧게 해줘")
@@ -9752,7 +9785,7 @@ private func threadProviderAppSelfTest() throws {
     let p4 = amendment(codexTask, "그게 아니라 opus로 해줘")
     try check(p4.provider == .auto && p4.surfaceRaw == nil, "P4: a newer model word stops the walk: Auto (\(p4.provider))")
     let p6 = amendment(codexTask, "그게 아니라 클로드로 해줘")
-    try check(p6.provider == .claude && p6.surfaceRaw == "surface-claude", "P6: the latest provider decides (\(p6.provider))")
+    try check(p6.provider == .claude && p6.surfaceRaw == "claude", "P6: the latest provider decides, on its executing surface (\(p6.provider))")
     let quoted = amendment("'코덱스'로 이 함수 리뷰해줘", "그게 아니라 더 짧게 해줘")
     try check(quoted.provider == .auto, "a quoted provider never carries (\(quoted.provider))")
     let tile = amendment(codexTask, "그게 아니라 더 짧게 해줘", configured: .claude)
@@ -9761,6 +9794,17 @@ private func threadProviderAppSelfTest() throws {
     try check(v2.provider == .auto && v2.surfaceRaw == nil, "a v2-stamped submission is unchanged (\(v2.provider))")
     let fresh = amendment(codexTask, "더 짧게 해줘", amended: false)
     try check(fresh.provider == .auto && fresh.surfaceRaw == nil, "a submission that is no amendment is unchanged (\(fresh.provider))")
+    // Fix design T1b-2 (C6): on Auto a provider the submission's own text names runs on its executing surface, never on
+    // the saved one (the fake saved closure returns "surface-claude").
+    let named = amendment(codexTask, "클로드한테 이 함수 리뷰 시켜줘", amended: false)
+    try check(named.provider == .claude && named.surfaceRaw == "claude",
+              "T1b C6: on Auto a provider the text names runs on its executing surface, not the saved one (\(named.provider), \(named.surfaceRaw ?? "nil"))")
+    // Fix design T1b (C6): a task replacement carries nothing; a carried provider at 0% capacity still runs, as named.
+    let replacement = amendment(codexTask, "그거 하지 말고 이 파일 정리해줘")
+    try check(replacement.provider == .auto && replacement.surfaceRaw == nil, "T1b C6: a task replacement keeps its own provider (\(replacement.provider))")
+    let zero = amendment(codexTask, "그게 아니라 더 짧게 해줘", codexCapacity: 0)
+    try check(zero.provider == .codex && zero.surfaceRaw == "codex" && namedCapacityOverrideNotice(zero) == "이 대화의 Codex 용량은 0%지만 이 작업이 Codex를 지정해서 Codex로 보냈어." &&
+              namedCapacityOverrideNotice(p1) == nil, "T1b C6: a carried Codex at 0% runs as named and is stated (\(zero.provider))")
     // Fix design T1a (A1-A5): per-part threads keep Auto; a newer direction after a per-part original carries; a version
     // before "terra" keeps Auto; an NFD middle provider template carries.
     for original in ["1+1 코덱스한테 시켜. 2+2 클로드한테 시켜.", "GPT랑 코덱스랑 클로드랑 클로드 코드한테 1+2 이런거 해봐."] {
@@ -9771,14 +9815,14 @@ private func threadProviderAppSelfTest() throws {
     try check(a2.provider == .auto && a2.surfaceRaw == nil, "T1a A2: a per-part latest message keeps Auto (\(a2.provider))")
     let a3 = amendment(ExecutionSteering.continuation(original: "1+1 코덱스한테 시켜. 2+2 클로드한테 시켜.", correction: "그게 아니라 코덱스한테 시켜줘"),
                        "그게 아니라 더 짧게 해줘")
-    try check(a3.provider == .codex && a3.surfaceRaw == "surface-codex", "T1a A3: a newer direction after a per-part original carries (\(a3.provider))")
+    try check(a3.provider == .codex && a3.surfaceRaw == "codex", "T1a A3: a newer direction after a per-part original carries (\(a3.provider))")
     for (original, correction) in [("클로드한테 이 함수 리뷰 시켜줘", "그게 아니라 6.1 테라로 해줘"), ("Ask claude to review this function", "Actually, use 6.1 terra")] {
         let a4 = amendment(original, correction)
         try check(a4.provider == .auto && a4.surfaceRaw == nil, "T1a A4: a version before terra keeps Auto (\(a4.provider))")
     }
     let a5 = amendment(ExecutionSteering.continuation(original: "이 함수 리뷰해줘", correction: "그게 아니라 코덱스한테 시켜줘".decomposedStringWithCanonicalMapping),
                        "그게 아니라 더 짧게 해줘")
-    try check(a5.provider == .codex && a5.surfaceRaw == "surface-codex", "T1a A5: an NFD middle provider template carries (\(a5.provider))")
+    try check(a5.provider == .codex && a5.surfaceRaw == "codex", "T1a A5: an NFD middle provider template carries (\(a5.provider))")
 }
 
 /// App persistence and argument forwarding with a fake run only. The fixture
@@ -12059,10 +12103,9 @@ private final class SessionStore: ObservableObject {
         submission.submittedAt = submitTimestamp
         submission.configuredProvider = configuredProvider
         submission.routingIntentPolicyVersion = intentVersion
-        // The tile is the account; the saved surface says which of its two ways
-        // to spend it runs. `auto` has no tile, so the router decides.
-        submission.surfaceRaw = ProviderSurface.Backend(rawValue: provider.rawValue)
-            .map { appSettings.surface(for: $0).rawValue }
+        // The saved surface belongs to a tile (which of its two ways to spend it runs); on Auto a provider the words name
+        // runs on its executing surface (fix design T1b-2); `auto` has no surface, so the router decides.
+        submission.surfaceRaw = dispatchSurface(provider, configured: configuredProvider, saved: { appSettings.surface(for: $0).rawValue })
         if !isSessionRunning(submission.sessionID),
            isNewEditAfterReadOnlyTask(submission, session: sessions[index]) {
             queuedSubmissions.append(submission)
@@ -12083,7 +12126,7 @@ private final class SessionStore: ObservableObject {
             submission.amendedRequest = objective
         }
         // S6D-L1: an amendment on Auto runs on the provider its thread directs.
-        applyThreadProvider(&submission, configured: configuredProvider, surface: { appSettings.surface(for: $0).rawValue })
+        applyThreadProvider(&submission, configured: configuredProvider)
         if isSessionRunning(submission.sessionID) || !canStartAdditionalRun ||
             sessions[index].lastFailure != nil || sessions[index].lastBackendFailure != nil ||
             sessions[index].queuePaused == true || selfUpdateHold != nil ||
@@ -12153,13 +12196,12 @@ private final class SessionStore: ObservableObject {
         item.configuredProvider = session.provider
         // A steer runs on the same surface the tile is set to, otherwise
         // steering a ChatGPT-selected tile would quietly spend Codex instead.
-        item.surfaceRaw = ProviderSurface.Backend(rawValue: item.provider.rawValue)
-            .map { appSettings.surface(for: $0).rawValue }
+        item.surfaceRaw = dispatchSurface(item.provider, configured: session.provider, saved: { appSettings.surface(for: $0).rawValue })
         if !ExecutionSteering.isTaskReplacement(text), let active = inFlightSubmissions[session.id], active.recoveryParentID == nil {
             item.amendedRequest = active.executionRequest
         }
         // S6D-L1: an amendment on Auto runs on the provider its thread directs.
-        applyThreadProvider(&item, configured: session.provider, surface: { appSettings.surface(for: $0).rawValue })
+        applyThreadProvider(&item, configured: session.provider)
         queuedSubmissions.append(item)
         // The owner took the explicit steer action, so this input is accepted
         // even though the live turn could not take it yet. Show it now instead
@@ -12335,7 +12377,17 @@ private final class SessionStore: ObservableObject {
         queuedSubmissions[index].startNextRequested = true
         queuedSubmissions[index].replacesSubmissionID = sessions[sessionIndex].lastFailure?.id ?? activeRuns[item.sessionID]?.submissionID
         queuedSubmissions[index].replacesObjective = ExecutionSteering.isTaskReplacement(item.request) || freshEdit
-        if freshEdit { queuedSubmissions[index].amendedRequest = nil }
+        if freshEdit {
+            // Fix design T1b-1: a fresh edit ends the amendment; on Auto the item takes its own provider and surface again,
+            // as it is created at the send or steer site.
+            queuedSubmissions[index].amendedRequest = nil
+            if queuedSubmissions[index].configuredProvider == .auto {
+                let own = queuedSubmissions[index].routingIntentPolicyVersion == nil
+                    ? requestedProvider(for: queuedSubmissions[index].request, configured: .auto) : .auto
+                queuedSubmissions[index].provider = own
+                queuedSubmissions[index].surfaceRaw = dispatchSurface(own, configured: .auto, saved: { appSettings.surface(for: $0).rawValue })
+            }
+        }
         if queuedSubmissions[index].replacesObjective == true {
             // Pending follow-ups belonged to the abandoned objective. Preserve
             // them for explicit review instead of running them under new context.
@@ -12706,7 +12758,7 @@ private final class SessionStore: ObservableObject {
                 }
                 guard let refreshed = sessions.firstIndex(where: { $0.id == submission.sessionID }) else { return }
                 prepLatency.mark("refresh_capture_started")
-                let refreshedContext = try pagingSessionHandoff(sessions[refreshed], sessions: sessions, root: storageURL.deletingLastPathComponent(), before: submission.recoveryParentID == nil ? submission.userMessageID : nil)
+                let refreshedContext = try pagingSessionHandoff(sessions[refreshed], sessions: sessions, root: storageURL.deletingLastPathComponent(), before: submission.recoveryParentID == nil ? submission.userMessageID : nil, providerCarried: carriesThreadProvider(submission))
                 prepLatency.mark("refresh_capture_done")
                 if customStorageRoot == nil { prepLatency.write(submission: submission.id) }
                 activeRuns[submission.sessionID]?.handedRevision = sessions[refreshed].taskContext?.contextRevision
@@ -12916,6 +12968,8 @@ private final class SessionStore: ObservableObject {
                     await releaseCoreProjectionRun(submission)
                     return
                 }
+                // Fix design T1b-3: a 0% capacity of a provider read from the words is overridden, never silently.
+                if let line = namedCapacityOverrideNotice(submission) { sessions[target].messages.append(ChatMessage(role: .system, text: line)) }
                 if let core = summary.rccRuntime {
                     if (try? RCCRuntimeContract.validate(core)) != nil,
                        core.taskID == submission.id.uuidString.lowercased(),
@@ -14976,8 +15030,12 @@ private final class SessionStore: ObservableObject {
         if let preference = queuedSubmissions[index].configuredProvider {
             queuedSubmissions[index].provider = queuedSubmissions[index].routingIntentPolicyVersion == nil
                 ? requestedProvider(for: request, configured: preference) : .auto
+            if preference == .auto {  // fix design T1b-1/T1b-2: no stale surface stays behind
+                queuedSubmissions[index].surfaceRaw = dispatchSurface(queuedSubmissions[index].provider, configured: .auto,
+                                                                      saved: { appSettings.surface(for: $0).rawValue })
+            }
             // S6D-L1: a queued amendment on Auto runs on the provider its thread directs.
-            applyThreadProvider(&queuedSubmissions[index], configured: preference, surface: { appSettings.surface(for: $0).rawValue })
+            applyThreadProvider(&queuedSubmissions[index], configured: preference)
         }
         // An already visible, still undelivered request shows what the queue
         // now actually holds, keeping its identity and place in the transcript.

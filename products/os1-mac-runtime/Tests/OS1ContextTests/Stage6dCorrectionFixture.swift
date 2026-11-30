@@ -28,6 +28,7 @@ func runStage6dCorrectionFixtures() throws {
         ("S6D-L2/L3/L4 item 2: a refused correction and what supersedes it", runFix6dSuperseded),
         ("S6D-L7 item 3: an effort plus model talk the lists miss", runFix6dEffortQuestion),
         ("T5 (S6D-L8, S6D-L14): one language per correction thread", runFix6dThreadLanguage),
+        ("T1b (S6D-L1, S6D-L12): a carried provider's mark and the task replacement", runFix6dCarriedMark),
     ]
     for (name, body) in groups {
         group = name
@@ -172,7 +173,9 @@ private func runFix6dEffortOnly(_ check: (Bool, String) throws -> Void) throws {
 
 /// The App's provider for a thread on the Auto tile (S6D-L1: `ProviderRequest.threadDirected`, the App's known ids: none).
 private func d6AppProvider(_ segments: [String]) -> String {
-    ProviderRequest.threadDirected(fix6dFollow(segments[0], Array(segments.dropFirst())), knownModelIDs: []) ?? "auto"
+    // Fix design T1b-1 (C10): a task replacement carries nothing; the App submits its own provider.
+    if segments.count > 1, let latest = segments.last, ExecutionSteering.isTaskReplacement(latest) { return ProviderRequest.directed(latest) ?? "auto" }
+    return ProviderRequest.threadDirected(fix6dFollow(segments[0], Array(segments.dropFirst())), knownModelIDs: []) ?? "auto"
 }
 private func runFix6dProvider(_ check: (Bool, String) throws -> Void) throws {
     let codex = "코덱스로 이 함수 리뷰해줘"
@@ -688,3 +691,31 @@ private func runFix6dThreadLanguage(_ check: (Bool, String) throws -> Void) thro
         }
     }
 }
+
+// MARK: T1b, a carried provider's mark (fix design T1b-4) and the task replacement (T1b-1)
+
+private func runFix6dCarriedMark(_ check: (Bool, String) throws -> Void) throws {
+    // C10: a task replacement carries nothing.
+    for thread in [["코덱스로 이 함수 리뷰해줘", "그거 하지 말고 이 파일 정리해줘"], ["이 함수 리뷰해줘", "그게 아니라 코덱스한테 시켜줘", "그거 하지 말고 이 파일 정리해줘"]] {
+        try check(d6AppProvider(thread) == "auto", "T1b C10: a task replacement keeps its own provider (\(d6AppProvider(thread)))")
+    }
+    // C9: the mark survives the encoding, the shrink loop included, and the host reads it.
+    let carried = try SessionHandoff(transcript: "USER:\nreview this", source: nil, providerCarried: true).encoded()
+    // The init keeps the last 150,000 bytes; quotes and newlines escape to two bytes each, so this transcript goes
+    // through encoded()'s shrink loop (premise: the decoded transcript shrank).
+    let big = try SessionHandoff(transcript: String(repeating: "\"\n", count: 75_000), source: nil, providerCarried: true).encoded()
+    try check(((try? SessionHandoff.decode(big))?.transcript.utf8.count ?? 150_000) < 150_000,
+              "T1b C9: premise: the escaped transcript goes through the shrink loop")
+    let plain = try SessionHandoff(transcript: "USER:\nreview this", source: nil).encoded()
+    try check(SessionHandoff.providerCarried(carried) && SessionHandoff.providerCarried(big) && big.utf8.count <= 190_000 &&
+              !SessionHandoff.providerCarried(plain) && !plain.contains("providerCarried"),
+              "T1b C9: the carried mark survives the encoding and the shrink loop; other handoffs omit the key")
+    let table: [(String, String?, Bool)] = [("auto", nil, true), ("codex", nil, false), ("codex", carried, true), ("claude", carried, true),
+                                            ("codex", plain, false), ("codex", "USER:\nlegacy plain text", false), ("claude", big, true),
+                                            ("claude-chat", carried, false), ("auto", carried, true)]
+    for (preference, context, expected) in table {
+        try check(SessionHandoff.readsAsAuto(preference: preference, context: context) == expected,
+                  "T1b C9: readsAsAuto(\(preference), \(context == nil ? "nil" : context == carried || context == big ? "carried" : "unmarked")) == \(expected)")
+    }
+}
+
