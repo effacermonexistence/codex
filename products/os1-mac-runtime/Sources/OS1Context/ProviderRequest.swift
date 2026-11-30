@@ -165,6 +165,15 @@ extension ProviderRequest {
         return nil
     }
 
+    /// Fix round (critic conflict 19; fix designs T1a, T1b-1): the App's provider on the Auto tile, in one place. A
+    /// submission whose own text `latest` is a task replacement keeps its own reading (Auto when it routes per part,
+    /// else `directed`); any other reads its whole execution request (`threadDirected`, the App's known ids: none).
+    /// The App (`applyThreadProvider`), the 6d fixture and the gate's new side read this one function. Nil = Auto.
+    public static func autoProvider(forExecutionRequest request: String, latest: String) -> String? {
+        if ExecutionSteering.isTaskReplacement(latest) { return routesPerPart(latest) ? nil : directed(latest) }
+        return threadDirected(request, knownModelIDs: [])
+    }
+
     /// The request runs as explicit routes: named parts (`RouteFanout`, or with the local model
     /// `RouteAllIntent.namedParts`) or a supported route-all order. Fix design T1a: moved from the App, so that the App,
     /// `threadDirected` and the gate read one predicate.

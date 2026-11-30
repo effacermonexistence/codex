@@ -29,6 +29,7 @@ func runStage6dCorrectionFixtures() throws {
         ("S6D-L7 item 3: an effort plus model talk the lists miss", runFix6dEffortQuestion),
         ("T5 (S6D-L8, S6D-L14): one language per correction thread", runFix6dThreadLanguage),
         ("T1b (S6D-L1, S6D-L12): a carried provider's mark and the task replacement", runFix6dCarriedMark),
+        ("T1b C7, C12 (S6D-L1, S6D-L15): a named provider at 0% and the pin guard's re-plan", runFix6dNamedCapacity),
     ]
     for (name, body) in groups {
         group = name
@@ -174,8 +175,8 @@ private func runFix6dEffortOnly(_ check: (Bool, String) throws -> Void) throws {
 /// The App's provider for a thread on the Auto tile (S6D-L1: `ProviderRequest.threadDirected`, the App's known ids: none).
 private func d6AppProvider(_ segments: [String]) -> String {
     // Fix design T1b-1 (C10): a task replacement carries nothing; the App submits its own provider.
-    if segments.count > 1, let latest = segments.last, ExecutionSteering.isTaskReplacement(latest) { return ProviderRequest.directed(latest) ?? "auto" }
-    return ProviderRequest.threadDirected(fix6dFollow(segments[0], Array(segments.dropFirst())), knownModelIDs: []) ?? "auto"
+    // Critic conflict 19: the App's one Auto rule (`ProviderRequest.autoProvider`).
+    ProviderRequest.autoProvider(forExecutionRequest: fix6dFollow(segments[0], Array(segments.dropFirst())), latest: segments.last!) ?? "auto"
 }
 private func runFix6dProvider(_ check: (Bool, String) throws -> Void) throws {
     let codex = "코덱스로 이 함수 리뷰해줘"
@@ -203,21 +204,43 @@ private func runFix6dProvider(_ check: (Bool, String) throws -> Void) throws {
     try check(d6AppProvider([codex, "그게 아니라 클로드로 해줘"]) == "claude", "P6: the latest provider decides")
     try check(d6AppProvider(["claude-opus-4-8로 이 함수 리뷰해줘", "그게 아니라 더 짧게 해줘"]) == "auto", "an original with a model id and no provider: Auto")
     try check(d6AppProvider([codex, "그게 아니라 다른 모델로 해줘"]) == "auto", "a newer refused model word stops the walk: Auto")
-    // A quoted provider never carries.
-    for thread in [["'코덱스'로 이 함수 리뷰해줘", "그게 아니라 더 짧게 해줘"], ["이 함수 리뷰해줘", "그게 아니라 '코덱스'가 쓴 코드 말이야", "그게 아니라 더 짧게 해줘"],
-                   ["Review what \"codex\" wrote", "Actually, make it shorter"]] {
+    // Fix design T2-D2/D3 (X1, X2): a provider word that `directed` reads as no direction never carries (S6-L84); each
+    // row's premise is a check of its own.
+    func unquotedProvider(_ segment: String, _ value: String? = nil) -> Bool {
+        ModelCorrection.routingWords(segment, knownModelIDs: []).contains { $0.kind == .provider && !$0.quoted && (value == nil || $0.value == value) }
+    }
+    for segment in ["코덱스 설정 파일을 정리해줘", "그게 아니라 코덱스가 쓴 코드 말이야", "Review what codex wrote"] {
+        try check(ProviderRequest.directed(segment) == nil && unquotedProvider(segment, "codex"),
+                  "T2 X1: premise: \(segment) directs nothing and holds an unquoted codex provider word")
+    }
+    for thread in [["코덱스 설정 파일을 정리해줘", "그게 아니라 더 짧게 해줘"], ["이 함수 리뷰해줘", "그게 아니라 코덱스가 쓴 코드 말이야", "그게 아니라 더 짧게 해줘"],
+                   ["Review what codex wrote", "Actually, make it shorter"]] {
+        try check(d6AppProvider(thread) == "auto", "T2 X2: an undirected provider word never carries: \(thread) (\(d6AppProvider(thread)))")
+    }
+    // X3: a mention `directed` reads as a direction carries (the decided reading, until owner question 2, A-55).
+    let mention = ["코덱스 로그를 요약해줘", "그게 아니라 더 짧게 해줘"]
+    try check(ProviderRequest.directed(mention[0]) == "codex" && d6AppProvider(mention) == "codex",
+              "T2 X3: a mention that directed reads as a direction carries codex (\(d6AppProvider(mention)))")
+    // X4: a quoted provider never carries: on rows where only the quote rule keeps Auto (premise: `directed` reads the
+    // quoted provider; no provider word outside quotes), and on the two quoted rows that direct nothing.
+    for (thread, quoted) in [(["'코덱스'로 이 함수 리뷰해줘", "그게 아니라 더 짧게 해줘"], "'코덱스'로 이 함수 리뷰해줘"),
+                             (["이 함수 리뷰해줘", "그게 아니라 '코덱스'한테 시켜줘", "그게 아니라 더 짧게 해줘"], "그게 아니라 '코덱스'한테 시켜줘"),
+                             (["Use 'codex' to review this function", "Actually, make it shorter"], "Use 'codex' to review this function")] {
+        try check(ProviderRequest.directed(quoted) == "codex" && !unquotedProvider(quoted),
+                  "T2 X4: premise: \(quoted) directs codex only through its quote")
         try check(d6AppProvider(thread) == "auto", "a quoted provider never carries: \(thread)")
     }
-    // A provider word in the work that directs nothing does not carry (S6-L84's reading of `directed`).
-    try check(d6AppProvider(["코덱스 로그를 요약해줘", "그게 아니라 더 짧게 해줘"]) == ProviderRequest.directed("코덱스 로그를 요약해줘") ?? "auto",
-              "the original's provider is the App's own reading of it")
-    // The latest message directs as the App reads it on its own (lead decision S6-L70, unchanged by 6d), a quoted
-    // provider in it included; only an older segment's provider is filtered (it carries only outside quotes).
+    for thread in [["이 함수 리뷰해줘", "그게 아니라 '코덱스'가 쓴 코드 말이야", "그게 아니라 더 짧게 해줘"], ["Review what \"codex\" wrote", "Actually, make it shorter"]] {
+        try check(d6AppProvider(thread) == "auto", "a quoted provider never carries: \(thread)")
+    }
+    // X5: the latest message directs as the App reads it on its own (lead decision S6-L70, unchanged by 6d), a quoted
+    // provider in it included; only an older segment's provider is filtered. Every listed text directs (a premise).
     for latest in ["그게 아니라 '클로드'로 해줘", "그게 아니라 클로드로 해줘", "Actually, use 'codex'", "그게 아니라 코덱스한테 시켜줘",
-                   "Actually, use claude", "그게 아니라 '코덱스'로 해줘", "그게 아니라 더 짧게 해줘", "그게 아니라 opus로 해줘"] {
+                   "Actually, use claude", "그게 아니라 '코덱스'로 해줘"] {
+        let direct = ProviderRequest.directed(latest)
+        try check(direct != nil, "T2 X5: premise: \(latest) directs a provider")
         for original in [codex, "클로드한테 이 함수 리뷰 시켜줘", "이 함수 리뷰해줘"] {
-            guard let direct = ProviderRequest.directed(latest) else { continue }
-            try check(d6AppProvider([original, latest]) == direct,
+            try check(d6AppProvider([original, latest]) == (direct ?? "none"),
                       "the latest message's own provider decides: \(latest) after \(original.prefix(12)) (\(d6AppProvider([original, latest])))")
         }
     }
@@ -716,6 +739,51 @@ private func runFix6dCarriedMark(_ check: (Bool, String) throws -> Void) throws 
     for (preference, context, expected) in table {
         try check(SessionHandoff.readsAsAuto(preference: preference, context: context) == expected,
                   "T1b C9: readsAsAuto(\(preference), \(context == nil ? "nil" : context == carried || context == big ? "carried" : "unmarked")) == \(expected)")
+    }
+}
+
+// MARK: T1b C7 (the builder's pins for a named provider at 0%, T1b-3's interim until owner question 1) and C12 (S6D-L15)
+
+private func runFix6dNamedCapacity(_ check: (Bool, String) throws -> Void) throws {
+    let p1 = ["코덱스로 이 함수 리뷰해줘", "그게 아니라 더 짧게 해줘"], p3 = ["클로드한테 이 함수 리뷰 시켜줘", "Actually, make it shorter"]
+    func input(_ thread: [String], _ preference: String, codex: Int, claude: Int) throws -> D6BB.Input {
+        var value = try D6S3.legacy(fix6dFollow(thread[0], Array(thread.dropFirst())), preference: preference)
+        value.capacityPlan = .init(codex: codex, claude: claude)
+        return value
+    }
+    func probe(_ value: D6BB.Input) -> [String] { D6BB.providersToProbe(value).sorted() }
+    // C7: a provider the thread names (carried) at 0% is probed and authorized at 100; Auto probes the other one.
+    for (thread, named, other, codex, claude) in [(p1, "codex", "claude", 0, 100), (p3, "claude", "codex", 100, 0)] {
+        let carried = try input(thread, named, codex: codex, claude: claude), auto = try input(thread, "auto", codex: codex, claude: claude)
+        let plan = D6BB.authorizationCapacity(carried.capacityPlan, provider: named, preference: named, explicitSurfaces: nil)
+        try check(probe(carried) == [named] && (named == "codex" ? plan?.codex : plan?.claude) == 100 && probe(auto) == [other],
+                  "T1b C7: \(named) at 0%: the named preference probes [\(named)] at 100, Auto probes [\(other)] (\(probe(carried)), \(probe(auto)))")
+    }
+    // C7: with Claude unavailable at Codex 0%, Auto holds (quota: nothing to probe; pins: the build refuses); a named
+    // Codex runs in both cases.
+    var quota = try input(p1, "auto", codex: 0, claude: 100); quota.claudeAccountQuotaBackoff = true
+    var quotaCodex = try input(p1, "codex", codex: 0, claude: 100); quotaCodex.claudeAccountQuotaBackoff = true
+    try check(probe(quota).isEmpty && probe(quotaCodex) == ["codex"],
+              "T1b C7: Claude's quota at Codex 0%: Auto probes nothing, the named Codex runs (\(probe(quota)), \(probe(quotaCodex)))")
+    var pins = try input(p1, "auto", codex: 0, claude: 100); pins.claudePinsUnverified = "Claude CLI pins not verified; Claude is not run"
+    var pinsCodex = try input(p1, "codex", codex: 0, claude: 100); pinsCodex.claudePinsUnverified = pins.claudePinsUnverified
+    var pinsRefused = false
+    do { _ = try D6BB.build(pins) } catch D6BB.Failure.claudePinsUnverified { pinsRefused = true } catch {}
+    try check(pinsRefused && probe(pinsCodex) == ["codex"],
+              "T1b C7: Claude's pins unverified at Codex 0%: Auto's build refuses, the named Codex runs (\(pinsRefused), \(probe(pinsCodex)))")
+    // C7: a named provider never lifts "Codex hidden".
+    var hidden = try input(p1, "codex", codex: 100, claude: 100); hidden.showCodex = false
+    try check(probe(hidden).isEmpty, "T1b C7: a named Codex never lifts Codex hidden (\(probe(hidden)))")
+    // C12 (S6D-L15, extended): on the Auto tile an original that directs Claude and a correction that names no provider
+    // submit preference claude (on its executing surface, also with Claude chat saved: T1b-2, the App's C6, C4, C5), so
+    // the catalog a pin-guard refusal re-resolves against (8a item I) offers only Claude rows, or the build holds; never
+    // Codex. Also at Claude 0%.
+    try check(d6AppProvider(p3) == "claude", "T1b C12: the thread submits claude (\(d6AppProvider(p3)))")
+    for (codex, claude) in [(100, 100), (100, 0)] {
+        let value = try input(p3, d6AppProvider(p3), codex: codex, claude: claude)
+        let surfaces = ((try? D6BB.build(value))?.candidates ?? []).map { $0["surface"] as? String ?? "" }
+        try check(probe(value) == ["claude"] && surfaces.allSatisfy { ["claude", "claude-chat"].contains($0) },
+                  "T1b C12: at Claude \(claude)%: every row a pin-guard refusal can re-resolve to is Claude, or the build holds (\(surfaces))")
     }
 }
 

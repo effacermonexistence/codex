@@ -6530,6 +6530,9 @@ private struct PendingSubmission: Identifiable, Codable, Equatable, Sendable {
     var correctionIDs: [UUID]? = nil
     var liveCorrections: [String]? = nil
     var amendedRequest: String? = nil
+    /// Lead decision (release 6d fix round, T1b): the original of a queued amendment the owner edited into a task
+    /// replacement; an edit back into a correction amends it again. Absent otherwise.
+    var heldAmendedRequest: String? = nil
     var startNextRequested: Bool? = nil
     /// A caller already requested this exact start, but admission held it for
     /// memory/slots. Optional for old stores. Bypasses only its matching failure
@@ -6913,7 +6916,7 @@ private func applyThreadProvider(_ submission: inout PendingSubmission, configur
     guard submission.amendedRequest != nil, configured == .auto, submission.routingIntentPolicyVersion == nil,
           !ExecutionSteering.isTaskReplacement(submission.request) else { return }
     let provider: ProviderChoice
-    switch ProviderRequest.threadDirected(submission.executionRequest, knownModelIDs: []) {
+    switch ProviderRequest.autoProvider(forExecutionRequest: submission.executionRequest, latest: submission.request) {
     case "codex": provider = .codex
     case "claude": provider = .claude
     default: provider = .auto
@@ -9825,6 +9828,371 @@ private func threadProviderAppSelfTest() throws {
     try check(a5.provider == .codex && a5.surfaceRaw == "codex", "T1a A5: an NFD middle provider template carries (\(a5.provider))")
 }
 
+/// Release 6d fix round (critic conflicts 22 and 23; fix designs T2-D1, T1b-6, T1a-D5): the merged S6D-L12 at store
+/// level. Each case drives the App's item 1 sites (the send path, `sendCorrectionToCurrentRun`, `updateQueued` and
+/// `advanceQueued`'s fresh edit) through a fixture SessionStore whose fake run is held in flight; a hand-built submission
+/// or a direct helper call counts for no site. Auto tile, routing-intent host on, capacities codex 30 / claude 100, the
+/// default surfaces unless a case sets them.
+@MainActor
+private func threadProviderStoreSelfTest() async throws {
+    func check(_ condition: Bool, _ label: String) throws {
+        guard condition else { throw RunnerError.message("S6D-L12 App sites: " + label) }
+    }
+    final class Runs {
+        var starts: [PendingSubmission] = []
+        var contexts: [UUID: String] = [:]
+        var gates: [UUID: CheckedContinuation<Void, Never>] = [:]
+    }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("os1-6d-sites-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    func fixture(tile: ProviderChoice = .auto, codex: Int = 30, claude: Int = 100, claudeSurface: String? = nil) -> (SessionStore, Runs, UUID) {
+        let runs = Runs()
+        let store = SessionStore(storageRoot: root.appendingPathComponent(UUID().uuidString), runOperation: { submission, context, _, _, _ in
+            runs.starts.append(submission); runs.contexts[submission.id] = context
+            await withCheckedContinuation { runs.gates[submission.id] = $0 }
+            return AppRunSummary(status: "complete", steps: [AppRunStep(sequence: 1, provider: submission.provider == .claude ? "claude" : "codex",
+                action: "fixture", model: "fixture", effort: "none", revasDisposition: "adopted", sessionID: UUID().uuidString,
+                permissionProfile: "read_only", exitCode: 0, output: "fixture 답변", stderr: "", durationMS: 1, nativeRecord: nil)])
+        }, routingIntentHostEnabled: true)
+        let id = store.selectedSessionID!
+        if let index = store.sessions.firstIndex(where: { $0.id == id }) {
+            store.sessions[index].provider = tile
+            store.sessions[index].codexCapacity = codex; store.sessions[index].claudeCapacity = claude
+        }
+        if let claudeSurface { store.updateSettings { $0.anthropicSurface = claudeSurface } }
+        return (store, runs, id)
+    }
+    func session(_ s: SessionStore, _ id: UUID) -> ConversationSession? { s.sessions.first { $0.id == id } }
+    func say(_ s: SessionStore, _ text: String) { s.composer = text; s.send() }
+    func steer(_ s: SessionStore, _ text: String) { s.composer = text; s.sendCorrectionToCurrentRun() }
+    func queued(_ s: SessionStore, _ text: String) throws -> PendingSubmission {
+        guard let item = s.queuedSubmissions.last(where: { $0.request == text }) else {
+            throw RunnerError.message("S6D-L12 App sites: \(text) was not queued")
+        }
+        return item
+    }
+    func item(_ s: SessionStore, _ id: UUID) -> PendingSubmission? { s.queuedSubmissions.first { $0.id == id } }
+    func started(_ runs: Runs, _ count: Int, _ label: String) async throws -> PendingSubmission {
+        let end = Date().addingTimeInterval(30)
+        while runs.starts.count < count, Date() < end { try await Task.sleep(for: .milliseconds(10)) }
+        try check(runs.starts.count >= count, label + ": run \(count) did not start (scheduler deadline)")
+        return runs.starts[count - 1]
+    }
+    func release(_ runs: Runs, _ item: PendingSubmission) { runs.gates.removeValue(forKey: item.id)?.resume() }
+    func idle(_ s: SessionStore, _ id: UUID, _ label: String) async throws {
+        let end = Date().addingTimeInterval(30)
+        while s.isSessionRunning(id), Date() < end { try await Task.sleep(for: .milliseconds(10)) }
+        try check(!s.isSessionRunning(id), label + ": the run did not finish (scheduler deadline)")
+    }
+    func drain(_ s: SessionStore, _ runs: Runs, _ id: UUID) async throws {
+        s.pauseQueue(id)
+        let end = Date().addingTimeInterval(30)
+        while s.isSessionRunning(id) || !runs.gates.isEmpty, Date() < end {
+            for gate in runs.gates.values { gate.resume() }
+            runs.gates.removeAll()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+    func carried(_ runs: Runs, _ item: PendingSubmission) -> Bool { SessionHandoff.providerCarried(runs.contexts[item.id]) }
+    func unmarked(_ runs: Runs, _ item: PendingSubmission) -> Bool {
+        !SessionHandoff.providerCarried(runs.contexts[item.id]) && !(runs.contexts[item.id] ?? "").contains("providerCarried")
+    }
+    func surface(_ item: PendingSubmission?) -> String { "\(item?.provider.rawValue ?? "none") on \(item?.surfaceRaw ?? "nil")" }
+    let v2 = RCCRuntimeContract.RoutingIntentV2.version
+    let codexTask = "코덱스로 이 함수 리뷰해줘", claudeTask = "클로드한테 이 함수 리뷰 시켜줘"
+    let shorter = "그게 아니라 더 짧게 해줘", effort = "그게 아니라 리즈닝 high로 해줘", toClaude = "그게 아니라 클로드로 해줘"
+
+    // A: the send path with the run in flight (T2 A0-A2; T1b C9's App part: the carried mark).
+    do {
+        let (s, runs, id) = fixture()
+        say(s, codexTask)
+        let a0 = try await started(runs, 1, "A0")
+        try check(a0.provider == .auto && a0.routingIntentPolicyVersion == v2 && a0.runtimeSurface == "auto" && a0.amendedRequest == nil,
+                  "A0: the v2-stamped original runs on Auto (\(surface(a0)))")
+        say(s, shorter)
+        let a1 = try queued(s, shorter)
+        try check(a1.amendedRequest == codexTask && a1.routingIntentPolicyVersion == nil && a1.provider == .codex &&
+                  a1.surfaceRaw == "codex" && a1.runtimeSurface == "codex",
+                  "A1: the send path queues P1's amendment on codex, its executing surface (\(surface(a1)))")
+        release(runs, a0)
+        let a2 = try await started(runs, 2, "A2")
+        try check(a2.id == a1.id && a2.provider == .codex && a2.runtimeSurface == "codex" &&
+                  a2.executionRequest == ExecutionSteering.continuation(original: codexTask, correction: shorter) && carried(runs, a2),
+                  "A2: the send path dispatches what it queued, with the carried mark (T1b C9) (\(surface(a2)))")
+        try await drain(s, runs, id)
+    }
+    // B: the send path on the idle conversation, from the recorded objective (T2 B0-B2).
+    do {
+        let (s, runs, id) = fixture()
+        say(s, claudeTask)
+        let b0 = try await started(runs, 1, "B0")
+        release(runs, b0)
+        try await idle(s, id, "B0")
+        try check(session(s, id)?.taskContext?.objective.requestText == claudeTask, "B0: premise: the conversation's objective is the original")
+        s.pauseQueue(id)
+        say(s, "Actually, make it shorter")
+        let b1 = try queued(s, "Actually, make it shorter")
+        try check(b1.amendedRequest == claudeTask && b1.provider == .claude && b1.surfaceRaw == "claude" && b1.runtimeSurface == "claude",
+                  "B1: the objective branch queues P3's amendment on claude, its executing surface (\(surface(b1)))")
+        s.resumeQueue(id)
+        let b2 = try await started(runs, 2, "B2")
+        try check(b2.id == b1.id && b2.provider == .claude && b2.runtimeSurface == "claude", "B2: the objective-branch amendment dispatches claude (\(surface(b2)))")
+        try await drain(s, runs, id)
+    }
+    // C: the steer site when the live turn cannot take the text (T2 C1, C2).
+    do {
+        let (s, runs, id) = fixture()
+        say(s, codexTask)
+        let c0 = try await started(runs, 1, "C0")
+        steer(s, shorter)
+        let c1 = try queued(s, shorter)
+        try check(c1.amendedRequest == codexTask && c1.startNextRequested == true && c1.provider == .codex && c1.surfaceRaw == "codex" &&
+                  c1.runtimeSurface == "codex", "C1: the steer site queues the amendment on codex (\(surface(c1)))")
+        release(runs, c0)
+        let c2 = try await started(runs, 2, "C2")
+        try check(c2.id == c1.id && c2.provider == .codex && c2.runtimeSurface == "codex", "C2: the steered amendment dispatches codex (\(surface(c2)))")
+        try await drain(s, runs, id)
+    }
+    // D: a steered latest message with per-part routes keeps Auto (T2 D0, D1).
+    do {
+        let perPart = "1+1 코덱스한테 시켜. 2+2 클로드한테 시켜."
+        try check(ProviderRequest.directed(perPart) == "claude", "D0: premise: directed reads claude in the per-part text")
+        let (s, runs, id) = fixture()
+        say(s, codexTask)
+        _ = try await started(runs, 1, "D0")
+        steer(s, perPart)
+        let d1 = try queued(s, perPart)
+        try check(d1.amendedRequest == codexTask && d1.provider == .auto && d1.surfaceRaw == nil && d1.runtimeSurface == "auto",
+                  "D1: a steered latest message with per-part routes keeps Auto (\(surface(d1)))")
+        try await drain(s, runs, id)
+    }
+    // E: queued edits of P1's amendment (T2 E0-E4).
+    do {
+        let (s, runs, id) = fixture()
+        say(s, codexTask)
+        let e = try await started(runs, 1, "E0")
+        say(s, shorter)
+        let q = try queued(s, shorter)
+        try check(s.beginQueueEdit(q.id), "E0: the edit lease")
+        try check(s.updateQueued(q.id, request: effort) && item(s, q.id)?.request == effort && item(s, q.id)?.amendedRequest == codexTask &&
+                  item(s, q.id)?.provider == .codex && item(s, q.id)?.surfaceRaw == "codex",
+                  "E1: a queued edit to an effort keeps codex on its surface (P5) (\(surface(item(s, q.id))))")
+        try check(s.updateQueued(q.id, request: toClaude) && item(s, q.id)?.provider == .claude && item(s, q.id)?.surfaceRaw == "claude" &&
+                  item(s, q.id)?.runtimeSurface == "claude", "E2: a queued edit naming Claude runs on claude (P6) (\(surface(item(s, q.id))))")
+        try check(s.updateQueued(q.id, request: "그게 아니라 opus로 해줘") && item(s, q.id)?.provider == .auto && item(s, q.id)?.surfaceRaw == nil &&
+                  item(s, q.id)?.runtimeSurface == "auto", "E3: a queued edit naming a model keeps Auto, no surface (P4) (\(surface(item(s, q.id))))")
+        try check(s.updateQueued(q.id, request: effort) && item(s, q.id)?.provider == .codex && item(s, q.id)?.surfaceRaw == "codex",
+                  "E4: an edit back to the effort carries codex again (\(surface(item(s, q.id))))")
+        s.endQueueEdit(q.id)
+        release(runs, e)
+        let e4 = try await started(runs, 2, "E4")
+        try check(e4.id == q.id && e4.request == effort && e4.provider == .codex && e4.runtimeSurface == "codex",
+                  "E4: the edited amendment dispatches codex (\(surface(e4)))")
+        try await drain(s, runs, id)
+    }
+    // F: the Claude tile keeps its tile at the three sites (T2 F0-F3).
+    do {
+        let (s, runs, id) = fixture(tile: .claude)
+        say(s, codexTask)
+        let f0 = try await started(runs, 1, "F0")
+        try check(f0.provider == .claude && f0.routingIntentPolicyVersion == nil, "F0: premise: on the Claude tile the original runs on claude, unstamped (\(surface(f0)))")
+        say(s, shorter)
+        let f1 = try queued(s, shorter)
+        try check(f1.amendedRequest == codexTask && f1.provider == .claude && f1.surfaceRaw == "claude", "F1: the send path keeps the Claude tile (\(surface(f1)))")
+        try check(s.beginQueueEdit(f1.id) && s.updateQueued(f1.id, request: effort) && item(s, f1.id)?.provider == .claude &&
+                  item(s, f1.id)?.surfaceRaw == "claude", "F2: a queued edit keeps the Claude tile (\(surface(item(s, f1.id))))")
+        s.endQueueEdit(f1.id)
+        steer(s, "Actually, make it shorter")
+        let f3 = try queued(s, "Actually, make it shorter")
+        try check(f3.amendedRequest == codexTask && f3.provider == .claude && f3.surfaceRaw == "claude", "F3: the steer site keeps the Claude tile (\(surface(f3)))")
+        try await drain(s, runs, id)
+    }
+    // N1: a steered task replacement is no amendment.
+    do {
+        let (s, runs, id) = fixture()
+        say(s, codexTask)
+        _ = try await started(runs, 1, "N0")
+        let replacement = "그거 하지 말고 이 파일 정리해줘"
+        steer(s, replacement)
+        let n1 = try queued(s, replacement)
+        try check(n1.amendedRequest == nil && n1.provider == .auto && n1.surfaceRaw == nil, "N1: a steered task replacement is no amendment: Auto (\(surface(n1)))")
+        try await drain(s, runs, id)
+    }
+    // T1a (A1-A5) through the sites: per-part threads keep Auto; a newer direction after a per-part original carries; a
+    // version before "terra" keeps Auto; an NFD older provider template carries.
+    func amendment(_ original: String, _ middle: String?, _ latest: String, steered: Bool = false) async throws -> PendingSubmission {
+        let (s, runs, id) = fixture()
+        say(s, original)
+        var running = try await started(runs, 1, "T1a original")
+        if let middle {
+            say(s, middle)
+            release(runs, running)
+            running = try await started(runs, 2, "T1a middle")
+            try check(running.request.unicodeScalars.elementsEqual(middle.unicodeScalars) && running.amendedRequest != nil,
+                      "T1a premise: the middle correction runs as an amendment, as written")
+        }
+        if steered { steer(s, latest) } else { say(s, latest) }
+        let result = try queued(s, latest)
+        try await drain(s, runs, id)
+        return result
+    }
+    for original in ["1+1 코덱스한테 시켜. 2+2 클로드한테 시켜.", "GPT랑 코덱스랑 클로드랑 클로드 코드한테 1+2 이런거 해봐."] {
+        let a1 = try await amendment(original, nil, shorter)
+        try check(a1.amendedRequest == original && a1.provider == .auto && a1.surfaceRaw == nil,
+                  "T1a A1: an amendment of a per-part original keeps Auto (\(surface(a1)))")
+    }
+    let a2 = try await amendment(codexTask, nil, "너 라우팅 할 수 있는 쪽으로 최대한 다 라우팅 해봐. 원플러스원 투플러스투", steered: true)
+    try check(a2.amendedRequest == codexTask && a2.provider == .auto && a2.surfaceRaw == nil, "T1a A2: a steered per-part latest message keeps Auto (\(surface(a2)))")
+    let a3 = try await amendment("1+1 코덱스한테 시켜. 2+2 클로드한테 시켜.", "그게 아니라 코덱스한테 시켜줘", shorter)
+    try check(a3.provider == .codex && a3.surfaceRaw == "codex", "T1a A3: a newer direction after a per-part original carries (\(surface(a3)))")
+    for (original, correction) in [(claudeTask, "그게 아니라 6.1 테라로 해줘"), ("Ask claude to review this function", "Actually, use 6.1 terra")] {
+        let a4 = try await amendment(original, nil, correction)
+        try check(a4.provider == .auto && a4.surfaceRaw == nil, "T1a A4: a version before terra keeps Auto (\(surface(a4)))")
+    }
+    let a5 = try await amendment("이 함수 리뷰해줘", "그게 아니라 코덱스한테 시켜줘".decomposedStringWithCanonicalMapping, shorter)
+    try check(a5.provider == .codex && a5.surfaceRaw == "codex", "T1a A5: an NFD older provider template carries (\(surface(a5)))")
+
+    // T1b C1: a fresh edit after a read-only Codex task, steered, and its typed twin: its own provider, no carried mark.
+    let readOnly = "코덱스로 README를 읽고 핵심만 정리해. 파일은 수정하지 마.", edit = "README도 고쳐줘"
+    do {
+        let (s, runs, id) = fixture()
+        say(s, readOnly)
+        let original = try await started(runs, 1, "T1b C1")
+        try check(session(s, id)?.taskContext?.objective.scope == .readOnly && !s.canSteerSelectedRun,
+                  "T1b C1: premise: a read-only task in flight that cannot take input")
+        steer(s, edit)
+        release(runs, original)
+        let steered = try await started(runs, 2, "T1b C1")
+        let (t, twinRuns, twinID) = fixture()
+        say(t, readOnly)
+        let twin0 = try await started(twinRuns, 1, "T1b C1 twin")
+        release(twinRuns, twin0)
+        try await idle(t, twinID, "T1b C1 twin")
+        say(t, edit)
+        let twin = try await started(twinRuns, 2, "T1b C1 twin")
+        try check(steered.request == edit && steered.amendedRequest == nil && steered.provider == .auto && steered.surfaceRaw == nil &&
+                  steered.runtimeSurface == "auto" && steered.routingIntentPolicyVersion == nil && unmarked(runs, steered) &&
+                  twin.provider == steered.provider && twin.runtimeSurface == steered.runtimeSurface && twin.routingIntentPolicyVersion == v2,
+                  "T1b C1: a steered fresh edit after a read-only task runs on its own provider as its typed twin does (\(surface(steered)); twin \(surface(twin)))")
+        try await drain(s, runs, id); try await drain(t, twinRuns, twinID)
+    }
+    // T1b C2 and C2b: a queued direct correction of a read-only task that the owner starts, on Auto and on the Codex tile.
+    for tile in [ProviderChoice.auto, .codex] {
+        let label = tile == .auto ? "T1b C2" : "T1b C2b", fix = "그게 아니라 이 함수 고쳐줘"
+        let (s, runs, id) = fixture(tile: tile)
+        say(s, "코덱스로 이 코드 설명해줘")
+        let original = try await started(runs, 1, label)
+        try check(session(s, id)?.taskContext?.objective.scope == .readOnly && !s.canSteerSelectedRun, "\(label): premise: a read-only task in flight")
+        say(s, fix)
+        let q = try queued(s, fix)
+        try check(q.provider == .codex && q.surfaceRaw == "codex", "\(label): while queued, codex on its surface (\(surface(q)))")
+        s.advanceQueued(q.id, ownerRequested: true)
+        release(runs, original)
+        let st = try await started(runs, 2, label)
+        if tile == .auto {
+            try check(st.id == q.id && st.amendedRequest == nil && st.provider == .auto && st.surfaceRaw == nil && unmarked(runs, st),
+                      "T1b C2: started by the owner after a read-only task, it is a fresh edit on its own provider (\(surface(st)))")
+        } else {
+            try check(st.id == q.id && st.provider == .codex && st.surfaceRaw == "codex", "T1b C2b: the Codex tile keeps its tile and surface (\(surface(st)))")
+        }
+        try await drain(s, runs, id)
+    }
+    // T1b C3: Claude chat saved; a queued amendment edited into a task replacement and back (lead decision: the edit
+    // into a replacement clears amendedRequest; the original is kept for an edit back into a correction).
+    do {
+        let (s, runs, id) = fixture(claudeSurface: "claude-chat")
+        say(s, codexTask)
+        _ = try await started(runs, 1, "T1b C3")
+        say(s, shorter)
+        let q = try queued(s, shorter)
+        try check(s.beginQueueEdit(q.id), "T1b C3: the edit lease")
+        try check(s.updateQueued(q.id, request: "그거 하지 말고 이 파일 정리해줘") && item(s, q.id)?.provider == .auto &&
+                  item(s, q.id)?.surfaceRaw == nil && item(s, q.id)?.amendedRequest == nil,
+                  "T1b C3 (1): edited into a task replacement: no amendment, Auto, no stale surface (\(surface(item(s, q.id))))")
+        try check(s.updateQueued(q.id, request: effort) && item(s, q.id)?.amendedRequest == codexTask && item(s, q.id)?.provider == .codex &&
+                  item(s, q.id)?.surfaceRaw == "codex", "T1b C3 (2): edited back into a correction, it amends the kept original: codex (\(surface(item(s, q.id))))")
+        try check(s.updateQueued(q.id, request: toClaude) && item(s, q.id)?.provider == .claude && item(s, q.id)?.surfaceRaw == "claude",
+                  "T1b C3 (3): a correction naming Claude runs on claude, never the saved Claude chat (\(surface(item(s, q.id))))")
+        s.endQueueEdit(q.id)
+        try await drain(s, runs, id)
+    }
+    // T1b C4: a carried Claude with Claude chat saved: queued, edited, steered; the started amendment has the mark.
+    do {
+        let (s, runs, id) = fixture(claudeSurface: "claude-chat")
+        say(s, claudeTask)
+        let original = try await started(runs, 1, "T1b C4")
+        say(s, "Actually, make it shorter")
+        let a = try queued(s, "Actually, make it shorter")
+        try check(a.provider == .claude && a.surfaceRaw == "claude", "T1b C4 (a): a carried Claude with Claude chat saved queues on claude (\(surface(a)))")
+        try check(s.beginQueueEdit(a.id) && s.updateQueued(a.id, request: "Actually, reasoning: high") && item(s, a.id)?.surfaceRaw == "claude",
+                  "T1b C4 (c): its queued edit stays on claude (\(surface(item(s, a.id))))")
+        s.endQueueEdit(a.id)
+        steer(s, "Actually, make it even shorter")
+        release(runs, original)
+        let b = try await started(runs, 2, "T1b C4 (b)")
+        try check(b.provider == .claude && b.runtimeSurface == "claude" && carried(runs, b),
+                  "T1b C4 (b): the started amendment runs with --provider claude and the carried mark (\(surface(b)))")
+        try await drain(s, runs, id)
+    }
+    // T1b C5: a correction that names Claude on Auto, in flight and on the idle conversation; the tile control.
+    do {
+        let (s, runs, id) = fixture(claudeSurface: "claude-chat")
+        say(s, codexTask)
+        let original = try await started(runs, 1, "T1b C5")
+        say(s, toClaude)
+        release(runs, original)
+        let named = try await started(runs, 2, "T1b C5")
+        try check(named.request == toClaude && named.provider == .claude && named.surfaceRaw == "claude" && named.runtimeSurface == "claude" &&
+                  unmarked(runs, named), "T1b C5: a correction naming Claude on Auto runs on claude, with no carried mark (\(surface(named)))")
+        release(runs, named)
+        try await idle(s, id, "T1b C5 idle")
+        say(s, toClaude)
+        let idleNamed = try await started(runs, 3, "T1b C5 idle")
+        try check(idleNamed.amendedRequest != nil && idleNamed.provider == .claude && idleNamed.runtimeSurface == "claude" && unmarked(runs, idleNamed),
+                  "T1b C5: the same as the idle conversation's amendment of its objective (\(surface(idleNamed)))")
+        try await drain(s, runs, id)
+    }
+    do {
+        let (s, runs, id) = fixture(tile: .claude, claudeSurface: "claude-chat")
+        say(s, codexTask)
+        let original = try await started(runs, 1, "T1b C5-tile")
+        say(s, "Actually, make it shorter")
+        let tileItem = try queued(s, "Actually, make it shorter")
+        try check(tileItem.provider == .claude && tileItem.surfaceRaw == "claude-chat", "T1b C5-tile: the Claude tile keeps its saved surface (\(surface(tileItem)))")
+        release(runs, original)
+        let tileRun = try await started(runs, 2, "T1b C5-tile")
+        try check(tileRun.id == tileItem.id && unmarked(runs, tileRun), "T1b C5-tile: no carried mark on a tile")
+        try await drain(s, runs, id)
+    }
+    // T1b C8: a provider read from the words at a 0% capacity runs and is stated once, after its run (interim, owner
+    // question 1); none after the v2 original's run, none in the negatives.
+    let codexLine = "이 대화의 Codex 용량은 0%지만 이 작업이 Codex를 지정해서 Codex로 보냈어."
+    let claudeLine = "This conversation's Claude capacity is 0%, but this task names Claude, so it was sent to Claude."
+    func lines(_ s: SessionStore, _ id: UUID, _ text: String) -> Int {
+        session(s, id)?.messages.filter { $0.role == .system && $0.text == text }.count ?? -1
+    }
+    for (codex, claude, original, correction, line, expected, label) in [
+        (0, 100, codexTask, shorter, codexLine, 1, "a carried Codex at 0%"),
+        (100, 0, claudeTask, "Actually, make it shorter", claudeLine, 1, "a carried Claude at 0% (the mirror)"),
+        (0, 100, claudeTask, "Actually, make it shorter", codexLine, 0, "Codex 0% with a carried Claude"),
+        (100, 100, codexTask, shorter, codexLine, 0, "Codex 100% with a carried Codex"),
+        (0, 100, "이 함수 리뷰해줘", "그게 아니라 코덱스로 해줘", codexLine, 1, "a typed Codex at 0%")] {
+        let (s, runs, id) = fixture(codex: codex, claude: claude)
+        say(s, original)
+        let first = try await started(runs, 1, "T1b C8")
+        say(s, correction)
+        release(runs, first)
+        let second = try await started(runs, 2, "T1b C8")
+        try check(lines(s, id, line) == 0, "T1b C8: \(label): no line after the v2 original's run")
+        release(runs, second)
+        try await idle(s, id, "T1b C8")
+        try check(lines(s, id, line) == expected && lines(s, id, codexLine) + lines(s, id, claudeLine) == expected,
+                  "T1b C8: \(label): \(expected) line(s) after the amendment's run (\(lines(s, id, line)))")
+        try await drain(s, runs, id)
+    }
+}
+
 /// App persistence and argument forwarding with a fake run only. The fixture
 /// switch cannot affect the live store or the compiled production gate.
 @MainActor
@@ -9833,6 +10201,7 @@ private func rccIntentIngressAppSelfTest() async throws {
         guard condition else { throw RunnerError.message("R10 App ingress: " + label) }
     }
     try threadProviderAppSelfTest()
+    try await threadProviderStoreSelfTest()
     let version = RCCRuntimeContract.RoutingIntentV2.version
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("os1-r10-app-ingress-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -15027,6 +15396,14 @@ private final class SessionStore: ObservableObject {
             return false
         }
         queuedSubmissions[index].request = request
+        // Lead decision (release 6d fix round, T1b): an amendment edited into a task replacement is no amendment: its
+        // original leaves the dispatched text and is kept, so an edit back into a correction amends it again.
+        if ExecutionSteering.isTaskReplacement(request) {
+            queuedSubmissions[index].heldAmendedRequest = queuedSubmissions[index].amendedRequest ?? queuedSubmissions[index].heldAmendedRequest
+            queuedSubmissions[index].amendedRequest = nil
+        } else if queuedSubmissions[index].amendedRequest == nil, let held = queuedSubmissions[index].heldAmendedRequest {
+            (queuedSubmissions[index].amendedRequest, queuedSubmissions[index].heldAmendedRequest) = (held, nil)
+        }
         if let preference = queuedSubmissions[index].configuredProvider {
             queuedSubmissions[index].provider = queuedSubmissions[index].routingIntentPolicyVersion == nil
                 ? requestedProvider(for: request, configured: preference) : .auto
