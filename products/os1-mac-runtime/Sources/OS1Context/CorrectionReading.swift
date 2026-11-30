@@ -21,35 +21,41 @@ public enum CorrectionReading {
         return (scoped == true ? .exact(model) : .outOfScope(model), reading.words)
     }
 
-    /// The reading of a continuation's `segments` (latest first, the last one the original): the latest
-    /// correction's answer gate, then 6b's reading of every segment; `legacy` (the whole text's legacy reading)
-    /// when no segment speaks about the model.
+    /// The reading of a continuation's `segments` (latest first, the last one the original): 6b's reading of every
+    /// segment, read once, then the latest correction's answer gate on it (S6D-L16); `legacy` (the whole text's legacy
+    /// reading) when no segment speaks about the model.
     static func read(_ input: B.Input, segments: [String], known: Set<String>, legacy: RoutingIntent, outputLanguage: String) -> Reading {
         // Fix design T5-D1 (with S6D-L14, FIXES-8A A-2/A-n3, cross-release-2 and D6): one language per correction thread,
         // the one request-language rule's on the whole request (`OS1ReplyLanguage.sentenceIsKorean`); every sentence this
         // reading writes takes it, so it is the language of the receipt note, the CLI reply and explicitConstraintMessage.
         let korean = OS1ReplyLanguage.sentenceIsKorean(for: input.request, outputLanguage: outputLanguage)
-        // Lead decisions S6-L78 and S6-L79 (release 6c): the local reader's answer counts for the newest segment of
-        // the whole continuation only, and only when 6b reads nothing from it (`CorrectionCheck.readsNothing`).
-        // Read as asking (yes) or perhaps asking (unsure) to change, choose, avoid or exclude a model, a provider
-        // or the effort, it is refused with the sentence that says how to say it, in its own language, when the
-        // older segments carry a constraint that would run again (their 6b reading, read once; the sentence's
-        // example word follows that reading, S6-L90). No answer, "no", no constraint, an older reading 6b itself
-        // refuses: 6b's reading of the whole continuation, below.
-        // Lead decision S6D-L7 (release 6d, item 3): the same for a latest correction 6b reads only an effort from
-        // (`CorrectionCheck.effortReading`; the host asked it the effort question): read as asking (yes) or perhaps
-        // asking (unsure) to change the model or the provider as well, it is refused with `effortRefusal`.
-        if segments.count > 1, let answer = input.correctionCheck?[segments[0]], answer != .no,
-           CorrectionCheck.readsNothing(segments[0], knownModelIDs: known) || CorrectionCheck.effortReading(segments[0], knownModelIDs: known) {
-            let older = segments[1...], olderReading = readSegments(older, input: input, known: known, korean: korean)
-            if olderConstraint(older, olderReading) == true {
-                let codex = exampleNamesCodex(older, olderReading, input: input)  // the thread's `korean` (T5-D1)
-                return (.refused(CorrectionCheck.readsNothing(segments[0], knownModelIDs: known)
-                                    ? CorrectionCheck.refusal(korean: korean, codex: codex)
-                                    : CorrectionCheck.effortRefusal(korean: korean, codex: codex)), RoutingIntent())
+        // Fix design T4-D1 (proposed S6D-L16, amends S6-L78, S6-L79 and S6D-L7): 6b's reading of the whole continuation,
+        // read once, first; it reads no answer, and the latest correction reads as none in it.
+        let reading = readSegments(segments[...], input: input, known: known, korean: korean)
+        // Lead decisions S6-L78 and S6-L79 (release 6c) and S6D-L7 (release 6d, item 3), as S6D-L16 amends them: the local
+        // reader's answer counts for the newest segment of the whole continuation only, when 6b reads nothing from it
+        // (`CorrectionCheck.readsNothing`) or only an effort (`CorrectionCheck.effortReading`; the host asked it the effort
+        // question). Read as asking (yes) or perhaps asking (unsure) to change, choose, avoid or exclude a model, a provider
+        // or the effort (an effort correction: the model or the provider as well), it is refused with the sentence that
+        // says how to say it (`refusal`, `effortRefusal`), in the thread's language (T5-D1), when the older segments carry
+        // a constraint on the reading that would run (`olderConstraint`): it binds an exact id (in or out of scope) or a
+        // family, or, for a correction 6b reads nothing from, an effort (an effort correction's reading carries that
+        // correction's own effort, never an older constraint); or an older segment names an effort or a family or directs a
+        // provider. The sentence's example word follows that reading (S6-L90). No answer, "no", no constraint: that reading.
+        // A reading 6b itself refuses stands with 6b's own sentence (refused either way).
+        if segments.count > 1, let answer = input.correctionCheck?[segments[0]], answer != .no {
+            let nothing = CorrectionCheck.readsNothing(segments[0], knownModelIDs: known)
+            if nothing || CorrectionCheck.effortReading(segments[0], knownModelIDs: known) {
+                let older = segments[1...]
+                let basis: Reading? = nothing ? reading : reading.map { (exact: $0.exact, intent: RoutingIntent(modelFamily: $0.intent.modelFamily, exactModel: $0.intent.exactModel)) }
+                if olderConstraint(older, basis) == true {
+                    let codex = exampleNamesCodex(older, basis, input: input)  // the thread's `korean` (T5-D1)
+                    return (.refused(nothing ? CorrectionCheck.refusal(korean: korean, codex: codex)
+                                             : CorrectionCheck.effortRefusal(korean: korean, codex: codex)), RoutingIntent())
+                }
             }
         }
-        if let reading = readSegments(segments[...], input: input, known: known, korean: korean) { return reading }
+        if let reading { return reading }
         // Lead decision S6D-L13 (release 6d): no segment speaks about the model, so the whole text's legacy reading
         // stands, except the effort: the newest segment that names any effort decides it, with its one effort, or
         // none when it names two or more (fix design T4-D2); an older segment's effort is superseded, never merged
@@ -71,11 +77,12 @@ public enum CorrectionReading {
         return (false, nil)
     }
 
-    /// Lead decision S6-L78 (release 6c): whether the older segments (`older`, read by `readSegments`: `reading`)
-    /// carry a constraint a correction could run again: their reading binds an exact id (in or out of scope), a
+    /// Lead decision S6-L78 (release 6c), as S6D-L16 amends it: whether the older segments (`older`) carry a constraint
+    /// on the reading that would run (`reading`: 6b's reading of the whole continuation, in which the latest correction
+    /// reads as none; for an effort correction without that correction's effort): their reading binds an exact id (in or out of scope), a
     /// family or an effort, or one of them names a family or an effort, or directs a provider (lead decision
     /// S6-L84: `ProviderRequest.directed` is not nil; a provider word alone, such as a transcript or a product
-    /// the work mentions, is no constraint). Nil when their reading is refused or unresolved (the correction is
+    /// the work mentions, is no constraint). Nil when that reading is refused or unresolved (the correction is
     /// refused either way, with 6b's own sentence).
     static func olderConstraint(_ older: ArraySlice<String>, _ reading: Reading?) -> Bool? {
         if let reading {
@@ -96,7 +103,7 @@ public enum CorrectionReading {
     /// example, sent as the next correction, binds and the thread stays on its provider: "sol" (true) or
     /// "opus". On a Codex or a Claude tile the tile is the thread's provider (a model of the other provider is
     /// held there, never bound, and a provider the words direct does not move the task), so the tile decides.
-    /// On the Auto tile the thread decides: the provider of the model the older segments' 6b reading binds
+    /// On the Auto tile the thread decides: the provider of the model the reading that would run binds (S6D-L16)
     /// (an exact id's, a family word's), else the provider the newest older segment that directs one names;
     /// with neither, "opus".
     static func exampleNamesCodex(_ older: ArraySlice<String>, _ reading: Reading?, input: B.Input) -> Bool {
@@ -113,7 +120,7 @@ public enum CorrectionReading {
 
     /// The segments, latest first (the last one the original), as S6-L45 reads them (6b's reading: no answer of
     /// the local reader is read here); nil when no segment speaks about the model (the whole text's legacy
-    /// reading then stands). Lead decision S6-L78 reads the older segments of the latest correction the same way.
+    /// reading then stands). The answer gate (S6D-L16) judges this reading of the whole continuation.
     static func readSegments(_ segments: ArraySlice<String>, input: B.Input, known: Set<String>, korean: Bool) -> Reading? {
         let task = B.normalizedPreference(input.providerPreference)
         // Lead decision S6D-L5 (release 6d, item 4): the provider of a tile task ("codex", "claude"; nil on Auto).

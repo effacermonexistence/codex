@@ -2451,18 +2451,18 @@ reading_body = section(READER, "static func readSegments(_ segments: ArraySlice<
 check(BUILDER.count("input.correctionCheck") == 0 and READER.count("input.correctionCheck") == 1 and
       "return CorrectionReading.read(input, segments: continuationSegments(input.request), known: known, legacy: legacy,\n"
       "                                      outputLanguage: outputLanguage)" in BUILDER and
-      "if segments.count > 1, let answer = input.correctionCheck?[segments[0]], answer != .no,\n"
-      "           CorrectionCheck.readsNothing(segments[0], knownModelIDs: known) || CorrectionCheck.effortReading(segments[0], knownModelIDs: known) {\n"
-      "            let older = segments[1...], olderReading = readSegments(older, input: input, known: known, korean: korean)\n"
-      "            if olderConstraint(older, olderReading) == true {" in READER and
-      READER.count("readSegments(older, input: input, known: known, korean: korean)") == 1 and "correctionCheck" not in reading_body and
-      "readSegments(" not in reading_body and
-      "if let reading = readSegments(segments[...], input: input, known: known, korean: korean) { return reading }" in READER and
-      READER.count("readSegments(segments[...]") == 1 and
-      "codex = exampleNamesCodex(older, olderReading, input: input)" in READER and READER.count("exampleNamesCodex(") == 2 and
+      "let reading = readSegments(segments[...], input: input, known: known, korean: korean)\n" in READER and
+      "if segments.count > 1, let answer = input.correctionCheck?[segments[0]], answer != .no {\n" in READER and
+      "if nothing || CorrectionCheck.effortReading(segments[0], knownModelIDs: known) {\n" in READER and
+      "if olderConstraint(older, basis) == true {" in READER and
+      READER.count("readSegments(segments[...], input: input, known: known, korean: korean)") == 1 and "readSegments(older" not in READER and
+      "correctionCheck" not in reading_body and "readSegments(" not in reading_body and
+      "        if let reading { return reading }\n" in READER and
+      "codex = exampleNamesCodex(older, basis, input: input)" in READER and READER.count("exampleNamesCodex(") == 2 and
       'guard task == "auto" else { return task == "codex" }' in section(READER, "static func exampleNamesCodex(", "static func readSegments("),
       "6c (S6-L79): the builder reads the reader's answer for the newest segment only, under that segment's text; the "
-      "older segments are read once, by 6b's reading, which consults no answer (6d S6D-L6: in CorrectionReading)")
+      "whole continuation is read once, by 6b's reading, which consults no answer, and the gate judges that reading (6d "
+      "S6D-L6: in CorrectionReading; S6D-L16, fix design T4-D1)")
 # Release 6d, at the rebase onto 8a (fix design T5, K9; S6D-L14): one request-language rule and one thread language. No
 # second detector: the correction reading and ModelCorrection choose no language from a segment's letters, and the
 # reading computes the thread's language once from the whole request under the response language it is given.

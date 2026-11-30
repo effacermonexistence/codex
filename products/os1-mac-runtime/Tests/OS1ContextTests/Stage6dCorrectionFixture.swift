@@ -31,6 +31,7 @@ func runStage6dCorrectionFixtures() throws {
         ("T1b (S6D-L1, S6D-L12): a carried provider's mark and the task replacement", runFix6dCarriedMark),
         ("T1b C7, C12 (S6D-L1, S6D-L15): a named provider at 0% and the pin guard's re-plan", runFix6dNamedCapacity),
         ("T4-D2 (S6D-L13 as amended): the newest segment that names any effort decides", runFix6dNewestEffort),
+        ("T4-D1 (S6D-L16): the answer gate judges the reading that would run", runFix6dAnswerGate),
     ]
     for (name, body) in groups {
         group = name
@@ -815,3 +816,162 @@ private func runFix6dNewestEffort(_ check: (Bool, String) throws -> Void) throws
     }
 }
 
+// MARK: Fix design T4-D1 (proposed S6D-L16): the answer gate judges the reading that would run
+
+private func runFix6dAnswerGate(_ check: (Bool, String) throws -> Void) throws {
+    let opus = "claude-opus-4-8로 이 함수 리뷰해줘", sol = "gpt-6.1-sol로 이 함수 리뷰해줘"
+    let l1 = "Actually, use a different LLM at high reasoning", l2 = "그게 아니라 다른 엔진으로 리즈닝 high로 해줘",
+        l4 = "Actually, at high reasoning and keep it short", e9 = "그게 아니라 리즈닝은 high로 하고 더 짧게 해줘"
+    let asked = [l1, l2, l4, e9]
+    let notMax = "Actually, not max", r1 = "그게 아니라 max 말고 high로 해줘"
+    func korean(_ thread: [String]) -> Bool { d6ThreadLanguage(thread) == "ko" }
+    func provider(_ thread: [String], _ tile: String) -> String { tile == "auto" ? d6AppProvider(thread) : tile }
+    func read(_ thread: [String], _ tile: String, _ answers: [String: CorrectionCheck.Answer]?) throws -> (outcome: D6Outcome, effort: String?) {
+        try d6Thread(thread, provider: provider(thread, tile), answers: answers)
+    }
+    func effortRefused(_ thread: [String], codex: Bool) -> D6Outcome { .refused(CorrectionCheck.effortRefusal(korean: korean(thread), codex: codex)) }
+    func latest(_ thread: [String], _ answer: CorrectionCheck.Answer) -> [String: CorrectionCheck.Answer] { [thread.last!: answer] }
+    let yesUnsure: [CorrectionCheck.Answer] = [.yes, .unsure]
+    var refusedThreads: [([String], String, Bool)] = []  // C10: every refused thread, its tile, its example word (sol: true)
+    // C1, C2: item 3 over a superseded effort refusal: yes, unsure (and every correction yes) refuse with effortRefusal.
+    for (thread, example) in [([opus, notMax, l1], "'Actually, use opus at high'"), ([opus, r1, l2], "'그게 아니라 opus high로 해줘'")] {
+        for tile in ["auto", "claude"] {
+            var answerSets = yesUnsure.map { latest(thread, $0) }
+            answerSets.append(Dictionary(thread.dropFirst().map { ($0, CorrectionCheck.Answer.yes) }, uniquingKeysWith: { a, _ in a }))
+            for answers in answerSets {
+                let got = try read(thread, tile, answers)
+                guard case .refused(let sentence) = got.outcome else {
+                    try check(false, "T4 C1/C2 on \(tile): \(thread.last!) is refused (\(got.outcome))"); continue
+                }
+                try check(got.outcome == effortRefused(thread, codex: false) && sentence.contains(example),
+                          "T4 C1/C2 on \(tile): the effort sentence with the example \(example) (\(sentence.prefix(80)))")
+            }
+            refusedThreads.append((thread, tile, false))
+        }
+    }
+    // C3, C4: the grid. yes and unsure refuse with effortRefusal and the thread's example word; no and no answer read
+    // exactly as [original, asked] (S6D-L2).
+    // Premise (c16): at the 8b head "opus로 리뷰해줘" binds no family (its reading and its legacy words carry none), so it
+    // carries no older constraint and is no C3 row: answered yes it reads as with no answer, as [original, asked] does.
+    for correction in asked {
+        for thread in [["opus로 리뷰해줘", notMax, correction], ["opus로 리뷰해줘", r1, correction], ["opus로 리뷰해줘", correction]] {
+            let yes = try read(thread, "auto", latest(thread, .yes)), plain = try read(thread, "auto", nil)
+            try check(yes.outcome == plain.outcome && !yes.outcome.isRefused, "T4 C3 premise: opus로 리뷰해줘 carries no constraint (\(yes.outcome))")
+        }
+    }
+    let originals: [(String, String, Bool)] = [(opus, "auto", false), (sol, "auto", true),
+                                               ("코덱스로 이 함수 리뷰해줘", "auto", true), (opus, "claude", false), (sol, "codex", true)]
+    let refusals = [r1, notMax, "그게 아니라 리즈닝 max는 빼줘", "Actually, anything but max reasoning"]
+    for (original, tile, codex) in originals {
+        for refusal in refusals {
+            for correction in asked {
+                let thread = [original, refusal, correction]
+                for answer in yesUnsure {
+                    let got = try read(thread, tile, latest(thread, answer))
+                    try check(got.outcome == effortRefused(thread, codex: codex),
+                              "T4 C3 on \(tile) (\(original.prefix(12)), \(refusal), \(answer)): refused with the effort sentence, example \(codex ? "sol" : "opus") (\(got.outcome))")
+                }
+                if original == opus && tile == "auto" || original == sol && tile == "codex" { refusedThreads.append((thread, tile, codex)) }
+                for answers in [latest(thread, .no), nil] as [[String: CorrectionCheck.Answer]?] {
+                    let got = try read(thread, tile, answers), plain = try read([original, correction], tile, answers.map { _ in [correction: .no] })
+                    try check(got.outcome == plain.outcome && got.effort == plain.effort && got.effort == "high",
+                              "T4 C4 on \(tile) (\(original.prefix(12)), \(refusal), \(answers == nil ? "no answer" : "no")): as [original, asked] at high (\(got.outcome), \(got.effort ?? "none"); \(plain.outcome))")
+                }
+            }
+        }
+    }
+    // C5: an S6D-L4 hold the asked correction answers: yes, unsure refuse; no, no answer run the family at high.
+    for (thread, tiles, codex, family) in [([opus, notMax, "Actually, use opus", l1], ["auto", "claude"], false, "opus"),
+                                           ([opus, r1, "그게 아니라 opus로 해줘", l2], ["auto", "claude"], false, "opus"),
+                                           ([sol, notMax, "Actually, use sol", l1], ["codex", "auto"], true, "sol")] {
+        for tile in tiles {
+            for answer in yesUnsure {
+                let got = try read(thread, tile, latest(thread, answer))
+                try check(got.outcome == effortRefused(thread, codex: codex), "T4 C5 on \(tile) (\(thread[2]), \(answer)): refused, example \(family) (\(got.outcome))")
+            }
+            for answers in [latest(thread, .no), nil] as [[String: CorrectionCheck.Answer]?] {
+                let got = try read(thread, tile, answers)
+                try check(got.outcome == .family(family) && got.effort == "high", "T4 C5 on \(tile) (\(thread[2])): family \(family) at high (\(got.outcome), \(got.effort ?? "none"))")
+            }
+            refusedThreads.append((thread, tile, codex))
+        }
+    }
+    // C6: an effort-only original: yes, unsure refuse (the example word sol only on the Codex tile), as [original, asked];
+    // no and no answer: no constraint at high.
+    for thread in [["리즈닝 max로 이 함수 리뷰해줘", notMax, l1], ["리즈닝 max로 이 함수 리뷰해줘", r1, l2]] {
+        for tile in ["auto", "claude", "codex"] {
+            for answer in yesUnsure {
+                let got = try read(thread, tile, latest(thread, answer)), plain = try read([thread[0], thread[2]], tile, [thread[2]: answer])
+                try check(got.outcome == effortRefused(thread, codex: tile == "codex") && got.outcome == plain.outcome,
+                          "T4 C6 on \(tile) (\(thread[1]), \(answer)): refused as [original, asked] (\(got.outcome))")
+            }
+            for answers in [latest(thread, .no), nil] as [[String: CorrectionCheck.Answer]?] {
+                let got = try read(thread, tile, answers)
+                try check(got.outcome == .noConstraint && got.effort == "high", "T4 C6 on \(tile) (\(thread[1])): no constraint at high (\(got.outcome), \(got.effort ?? "none"))")
+            }
+            refusedThreads.append((thread, tile, tile == "codex"))
+        }
+    }
+    // C7: no older constraint: an answer changes nothing, and the host does not ask.
+    let known = try D6S3.knownModelIDs()
+    for thread in [["이 함수 리뷰해줘", notMax, l1], ["Review this function", r1, l2]] {
+        try check(CorrectionCheck.scope(request: fix6dFollow(thread[0], Array(thread.dropFirst())), knownModelIDs: known) == .skip(.noOlderConstraint),
+                  "T4 C7: no older constraint, not asked (\(thread[1]))")
+        for tile in ["auto", "claude", "codex"] {
+            let plain = try read(thread, tile, nil)
+            for answer in yesUnsure {
+                let got = try read(thread, tile, latest(thread, answer))
+                try check(got.outcome == plain.outcome && got.effort == plain.effort && got.outcome == .noConstraint && got.effort == "high",
+                          "T4 C7 on \(tile) (\(thread[1]), \(answer)): as with no answer (\(got.outcome))")
+            }
+        }
+    }
+    // C8: the correction's own effort is no older constraint: provider-word originals and an id mention 6b reads no model
+    // from read as with no answer, with and without an effort refusal between.
+    for original in ["Summarize this ChatGPT transcript", "GPT가 쓴 이 글을 요약해줘", "Claude가 짠 이 코드 리뷰해줘", "코덱스 설정 파일을 정리해줘",
+                     "Compare the Claude and Codex changelogs", "Summarize the gpt-5.5 release notes"] {
+        for correction in asked {
+            for thread in [[original, correction], [original, notMax, correction]] {
+                for tile in ["auto", "claude", "codex"] {
+                    let plain = try read(thread, tile, nil)
+                    try check(!plain.outcome.isRefused && plain.effort == "high", "T4 C8 premise on \(tile): \(original) reads no model, at high (\(plain.outcome))")
+                    for answer in yesUnsure {
+                        let got = try read(thread, tile, latest(thread, answer))
+                        try check(got.outcome == plain.outcome && got.effort == plain.effort,
+                                  "T4 C8 on \(tile) (\(original), \(thread.count == 3 ? "not max, " : "")\(answer)): as with no answer (\(got.outcome))")
+                    }
+                }
+            }
+        }
+    }
+    // C9: refused either way: an older model refusal stands with 6b's own prefixed sentence, never effortRefusal.
+    for thread in [[opus, "그게 아니라 다른 모델로 해줘", l1], [opus, "Actually, use the best model", l4]] {
+        let plain = try read(thread, "auto", nil), got = try read(thread, "auto", latest(thread, .yes))
+        guard case .refused(let sentence) = got.outcome else { try check(false, "T4 C9: \(thread[1]) is refused (\(got.outcome))"); continue }
+        try check(got.outcome == plain.outcome && got.outcome != effortRefused(thread, codex: false) && d6PrefixedIn(sentence, korean: korean(thread)),
+                  "T4 C9 (\(thread[1])): 6b's prefixed model refusal, as with no answer (\(sentence.prefix(80)))")
+    }
+    // C10 (S6D-L10): the sentence's examples bind when sent next: the effort example keeps the thread's binding at high,
+    // the model example binds the family at high.
+    for (thread, tile, codex) in refusedThreads {
+        let kept = try read(thread, tile, nil), word = codex ? "sol" : "opus", ko = korean(thread)
+        for (example, expected) in [(ko ? "그게 아니라 리즈닝 high로 해줘" : "Actually, reasoning: high", kept.outcome),
+                                    (ko ? "그게 아니라 \(word) high로 해줘" : "Actually, use \(word) at high", D6Outcome.family(word))] {
+            let next = thread + [example]
+            let got = try read(next, tile, [example: .yes])
+            try check(got.outcome == expected && got.effort == "high",
+                      "T4 C10 on \(tile) (\(thread[0].prefix(12)), \(thread[1])): \(example) binds as it says (\(got.outcome), \(got.effort ?? "none"))")
+        }
+    }
+    // C12: the A-08 threads under yes and unsure: the older effort is a constraint, so the 6c refusal (sol on Codex).
+    for thread in [["리즈닝 low로 이 함수 리뷰해줘", "그게 아니라 리즈닝 high나 xhigh로 해줘"], ["Review this function at low reasoning", "Actually, high reasoning or xhigh"],
+                   ["리즈닝 max로 이 함수 리뷰해줘", "그게 아니라 리즈닝 low로 해줘", "그게 아니라 리즈닝 high나 xhigh로 해줘"]] {
+        for tile in ["auto", "claude", "codex"] {
+            for answer in yesUnsure {
+                let got = try read(thread, tile, latest(thread, answer))
+                try check(got.outcome == .refused(CorrectionCheck.refusal(korean: korean(thread), codex: tile == "codex")),
+                          "T4 C12 on \(tile) (\(thread.last!), \(answer)): the 6c refusal (\(got.outcome))")
+            }
+        }
+    }
+}
