@@ -155,7 +155,13 @@ public struct RoutingIntent: Equatable, Sendable {
 
     // MARK: Parsing
 
-    public static func parse(_ text: String) -> RoutingIntent {
+    public static func parse(_ text: String) -> RoutingIntent { parseDetailed(text).intent }
+
+    /// Fix design T4-D2 (S6D-L13 as amended): the efforts a text asks for, before two different ones cancel (`parse`
+    /// keeps an effort only when exactly one is asked for). CorrectionReading.newestEffort and the 6d gate read it.
+    public static func effortIntents(_ text: String) -> Set<String> { parseDetailed(text).efforts }
+
+    private static func parseDetailed(_ text: String) -> (intent: RoutingIntent, efforts: Set<String>) {
         let value = text.precomposedStringWithCanonicalMapping.lowercased()
         let ns = value as NSString
         func ranges(_ pattern: String) -> [NSRange] {
@@ -272,8 +278,8 @@ public struct RoutingIntent: Equatable, Sendable {
             if about && !runsOn { continue }
             familyIntents.insert(family)
         }
-        return RoutingIntent(effort: effortIntents.count == 1 ? effortIntents.first : nil,
-                             modelFamily: familyIntents.count == 1 ? familyIntents.first : nil)
+        return (RoutingIntent(effort: effortIntents.count == 1 ? effortIntents.first : nil,
+                              modelFamily: familyIntents.count == 1 ? familyIntents.first : nil), effortIntents)
     }
 }
 

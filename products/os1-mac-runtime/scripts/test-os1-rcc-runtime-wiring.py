@@ -2536,4 +2536,10 @@ check("RCCNativeCatalogBuilder.lawReadingKeys(taskID: taskID, request: request,"
       "hasMaterial: !ownerAllowedSources.isEmpty, coreRouting: t.coreRouting," in MAIN and
       "profileModelIDs: Set((config.executionProfiles ?? [:]).values.map(\\.model))))" in MAIN,
       "9b (R6b): the status card looks the task's receipt up under the candidate keys of the catalog that stored it")
+# Fix design T4-D2 (S6D-L13 as amended; the fallback pin of review finding A-50, T8 C14): read()'s fallback takes the
+# newest segment that names any effort; two or more cancel.
+check("let newest = newestEffort(segments)" in READER and "if newest.named { intent.effort = newest.effort }" in READER and
+      READER.count("return (.none, intent)") == 1 and "compactMap({ RoutingIntent.parse($0).effort }).first" not in READER and
+      "public static func effortIntents(_ text: String) -> Set<String>" in (ROOT / "Sources/OS1Context/RoutingIntent.swift").read_text(),
+      "6d (S6D-L13, fix design T4-D2): the effort-only fallback reads the newest segment that names any effort; two or more cancel")
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

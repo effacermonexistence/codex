@@ -51,12 +51,24 @@ public enum CorrectionReading {
         }
         if let reading = readSegments(segments[...], input: input, known: known, korean: korean) { return reading }
         // Lead decision S6D-L13 (release 6d): no segment speaks about the model, so the whole text's legacy reading
-        // stands, except the effort: the newest segment that names exactly one effort decides it (an older
-        // segment's effort is superseded, never merged with it; two different effort words across segments no
-        // longer read as none).
+        // stands, except the effort: the newest segment that names any effort decides it, with its one effort, or
+        // none when it names two or more (fix design T4-D2); an older segment's effort is superseded, never merged
+        // with it and never taken past that segment.
         var intent = legacy
-        if let effort = segments.lazy.compactMap({ RoutingIntent.parse($0).effort }).first { intent.effort = effort }
+        let newest = newestEffort(segments)
+        if newest.named { intent.effort = newest.effort }
         return (.none, intent)
+    }
+
+    /// Fix design T4-D2 (S6D-L13 as amended, with S6D-L2): the effort of the newest segment (latest first) that names any
+    /// effort: exactly one decides; two or more different ones cancel (no effort, as 72f871b2 read the thread); an older
+    /// effort is never taken past that segment. `named`: some segment names an effort.
+    static func newestEffort<S: Sequence>(_ segments: S) -> (named: Bool, effort: String?) where S.Element == String {
+        for segment in segments {
+            let efforts = RoutingIntent.effortIntents(segment)
+            if !efforts.isEmpty { return (true, efforts.count == 1 ? efforts.first : nil) }
+        }
+        return (false, nil)
     }
 
     /// Lead decision S6-L78 (release 6c): whether the older segments (`older`, read by `readSegments`: `reading`)

@@ -30,6 +30,7 @@ func runStage6dCorrectionFixtures() throws {
         ("T5 (S6D-L8, S6D-L14): one language per correction thread", runFix6dThreadLanguage),
         ("T1b (S6D-L1, S6D-L12): a carried provider's mark and the task replacement", runFix6dCarriedMark),
         ("T1b C7, C12 (S6D-L1, S6D-L15): a named provider at 0% and the pin guard's re-plan", runFix6dNamedCapacity),
+        ("T4-D2 (S6D-L13 as amended): the newest segment that names any effort decides", runFix6dNewestEffort),
     ]
     for (name, body) in groups {
         group = name
@@ -784,6 +785,33 @@ private func runFix6dNamedCapacity(_ check: (Bool, String) throws -> Void) throw
         let surfaces = ((try? D6BB.build(value))?.candidates ?? []).map { $0["surface"] as? String ?? "" }
         try check(probe(value) == ["claude"] && surfaces.allSatisfy { ["claude", "claude-chat"].contains($0) },
                   "T1b C12: at Claude \(claude)%: every row a pin-guard refusal can re-resolve to is Claude, or the build holds (\(surfaces))")
+    }
+}
+
+// MARK: Fix design T4-D2 (S6D-L13 as amended): the newest segment that names any effort decides; two or more cancel
+
+private func runFix6dNewestEffort(_ check: (Bool, String) throws -> Void) throws {
+    // C15: effortIntents is the set before two efforts cancel; parse keeps an effort only when the set has exactly one.
+    for (text, expected) in [("그게 아니라 리즈닝 high나 xhigh로 해줘", ["high", "xhigh"]), ("Actually, high reasoning or xhigh", ["high", "xhigh"]),
+                             ("Actually, reasoning: low", ["low"]), ("이 함수 리뷰해줘", [])] {
+        try check(RoutingIntent.effortIntents(text) == Set(expected), "T4 C15: effortIntents(\(text)) == \(expected) (\(RoutingIntent.effortIntents(text).sorted()))")
+    }
+    for text in ["리즈닝 max로 이 함수 리뷰해줘", "그게 아니라 리즈닝 high로 해줘", "Actually, reasoning: high", "그게 아니라 리즈닝 low로 해줘",
+                 "Actually, use high reasoning", "그게 아니라 리즈닝 낮춰줘", "그게 아니라 더 짧게 해줘", "Review this function at max reasoning",
+                 "그게 아니라 리즈닝 high나 xhigh로 해줘", "Actually, high reasoning or xhigh", "리즈닝 low로 이 함수 리뷰해줘", "opus max로 해줘"] {
+        let set = RoutingIntent.effortIntents(text)
+        try check(RoutingIntent.parse(text).effort == (set.count == 1 ? set.first : nil), "T4 C15: parse keeps the one effort of effortIntents: \(text)")
+    }
+    // C11 (A-08): two efforts in the newest effort correction cancel; no older effort is taken past them (never low).
+    for thread in [["리즈닝 low로 이 함수 리뷰해줘", "그게 아니라 리즈닝 high나 xhigh로 해줘"], ["Review this function at low reasoning", "Actually, high reasoning or xhigh"],
+                   ["리즈닝 max로 이 함수 리뷰해줘", "그게 아니라 리즈닝 low로 해줘", "그게 아니라 리즈닝 high나 xhigh로 해줘"]] {
+        for provider in ["auto", "claude", "codex"] {
+            for answers in [nil, [thread.last!: CorrectionCheck.Answer.no]] as [[String: CorrectionCheck.Answer]?] {
+                let read = try d6Thread(thread, provider: provider, answers: answers)
+                try check(read.outcome == .noConstraint && read.effort == nil,
+                          "T4 C11: two efforts in the newest correction cancel, never an older one (\(provider), \(answers == nil ? "no answer" : "no")): \(thread.last!) (\(read.outcome), \(read.effort ?? "none"))")
+            }
+        }
     }
 }
 
