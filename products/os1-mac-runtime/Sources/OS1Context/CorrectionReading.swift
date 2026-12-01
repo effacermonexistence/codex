@@ -50,8 +50,10 @@ public enum CorrectionReading {
                 let basis: Reading? = nothing ? reading : reading.map { (exact: $0.exact, intent: RoutingIntent(modelFamily: $0.intent.modelFamily, exactModel: $0.intent.exactModel)) }
                 if olderConstraint(older, basis) == true {
                     let codex = exampleNamesCodex(older, basis, input: input)  // the thread's `korean` (T5-D1)
-                    return (.refused(nothing ? CorrectionCheck.refusal(korean: korean, codex: codex)
-                                             : CorrectionCheck.effortRefusal(korean: korean, codex: codex)), RoutingIntent())
+                    // Fix design T6-2: on Claude chat with no chat row, the sentence names the full lane.
+                    let chatClosed = B.normalizedPreference(input.providerPreference) == "claude-chat" && !B.chatRowsAllowed(input)
+                    return (.refused(nothing ? CorrectionCheck.refusal(korean: korean, codex: codex, chatLaneClosed: chatClosed)
+                                             : CorrectionCheck.effortRefusal(korean: korean, codex: codex, chatLaneClosed: chatClosed)), RoutingIntent())
                 }
             }
         }

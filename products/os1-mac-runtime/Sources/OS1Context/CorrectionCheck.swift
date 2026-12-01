@@ -92,6 +92,18 @@ public enum CorrectionCheck {
     /// by the rule fixed before the runs, then measured once on the held-out test halves (stage6d/impl/measure).
     /// `check` asks it for every segment the legacy reading takes an effort from.
     public static let effortPromptVersion = "local_corr_v2_e1"
+
+    /// Fix design T6-3: the one rule that picks the question a segment is asked, and its version: the effort question
+    /// (`effortPromptVersion`, `effortSystemPrompt`) when the legacy reading takes an effort from the segment, else 6c's
+    /// (`promptVersion`, `systemPrompt`). Every receipt, stored file and line carries that version; a later change of either
+    /// prompt bumps its own version.
+    public static func question(for segment: String) -> (version: String, system: String) {
+        RoutingIntent.parse(segment).effort != nil ? (effortPromptVersion, effortSystemPrompt) : (promptVersion, systemPrompt)
+    }
+    /// T6-3: the version of a check of `segments`: the effort question's when any segment is asked it (run passes one).
+    static func questionVersion(for segments: [String]) -> String {
+        segments.contains(where: { question(for: $0).version == effortPromptVersion }) ? effortPromptVersion : promptVersion
+    }
     public static let effortSystemPrompt = #"""
     You check one correction that a user sent to an AI assistant about the task it is doing, for the assistant's router. Reply with JSON only.
     The router runs each task on one AI model: Claude models (Opus, Sonnet, Haiku, Fable; 오퍼스, 오푸스, 소네트, 소넷, 하이쿠, 페이블) or GPT models through Codex (Sol, Luna, Terra, Astra, Daybreak; 솔, 루나, 테라, 아스트라, 데이브레이크), from a provider (Codex, Claude, ChatGPT, OpenAI, Anthropic; 코덱스, 클로드, 챗지피티, 지피티, 오픈AI, 앤트로픽), at a reasoning effort (how much or how long the model thinks: low, medium, high, xhigh, max, ultra; 리즈닝, 추론, thinking).
@@ -260,11 +272,13 @@ public enum CorrectionCheck {
     /// thread stays on its provider: "sol" when the builder finds the thread
     /// on Codex (`codex`: a Codex tile; or, on the Auto tile, a Codex model
     /// the older segments bind or a Codex provider they direct), else "opus".
-    public static func refusal(korean: Bool, codex: Bool) -> String {
+    /// Fix design T6-2: on Claude chat, when the builder can offer no chat row (`chatLaneClosed`), it ends with
+    /// `chatLaneAdvice`; T6-1: its examples bind on the lane the sentence sends them to.
+    public static func refusal(korean: Bool, codex: Bool, chatLaneClosed: Bool = false) -> String {
         let model = codex ? "sol" : "opus"
         return korean
-            ? "고쳐 말한 문장이 모델이나 제공자, 리즈닝을 바꾸라는 말인지 확실하지 않아서 아무것도 실행하지 않았어. 바꾸려면 '그게 아니라 \(model)로 해줘'나 '그게 아니라 리즈닝 high로 해줘'처럼 보내 주고, 그런 뜻이 아니었다면 다른 말로 다시 보내 줘."
-            : "The correction may ask to change the model, the provider or the reasoning effort, so nothing was run. To change it, send 'Actually, use \(model)' or 'Actually, reasoning: high'; if you meant something else, send it again in other words."
+            ? "고쳐 말한 문장이 모델이나 제공자, 리즈닝을 바꾸라는 말인지 확실하지 않아서 아무것도 실행하지 않았어. 바꾸려면 '그게 아니라 \(model)로 해줘'나 '그게 아니라 리즈닝 high로 해줘'처럼 보내 주고, 그런 뜻이 아니었다면 다른 말로 다시 보내 줘." + chatLaneAdvice(korean: true, closed: chatLaneClosed)
+            : "The correction may ask to change the model, the provider or the reasoning effort, so nothing was run. To change it, send 'Actually, use \(model)' or 'Actually, reasoning: high'; if you meant something else, send it again in other words." + chatLaneAdvice(korean: false, closed: chatLaneClosed)
     }
 
     /// Release 6d (lead decision S6D-L7): the refusal for a correction 6b reads only an effort from that the reader
@@ -272,11 +286,21 @@ public enum CorrectionCheck {
     /// correction's language. Its examples bind when sent as the next correction (S6-L83, S6D-L10): the bare effort
     /// form keeps 6b's reading unasked (`effortOnlyForm`), and the model template with an effort names a family word
     /// of the thread's provider (S6-L90: "sol" on Codex, else "opus").
-    public static func effortRefusal(korean: Bool, codex: Bool) -> String {
+    /// Fix designs T6-1 and T6-2: on Claude chat with no chat row it ends with `chatLaneAdvice`.
+    public static func effortRefusal(korean: Bool, codex: Bool, chatLaneClosed: Bool = false) -> String {
         let model = codex ? "sol" : "opus"
         return korean
-            ? "고쳐 말한 문장이 리즈닝뿐 아니라 모델이나 제공자도 바꾸라는 말인지 확실하지 않아서 아무것도 실행하지 않았어. 리즈닝만 바꾸려면 '그게 아니라 리즈닝 high로 해줘'처럼, 모델도 바꾸려면 '그게 아니라 \(model) high로 해줘'처럼 보내 주고, 그런 뜻이 아니었다면 다른 말로 다시 보내 줘."
-            : "The correction may ask to change the model or the provider as well as the reasoning effort, so nothing was run. To change only the reasoning, send 'Actually, reasoning: high'; to change the model too, send 'Actually, use \(model) at high'; if you meant something else, send it again in other words."
+            ? "고쳐 말한 문장이 리즈닝뿐 아니라 모델이나 제공자도 바꾸라는 말인지 확실하지 않아서 아무것도 실행하지 않았어. 리즈닝만 바꾸려면 '그게 아니라 리즈닝 high로 해줘'처럼, 모델도 바꾸려면 '그게 아니라 \(model) high로 해줘'처럼 보내 주고, 그런 뜻이 아니었다면 다른 말로 다시 보내 줘." + chatLaneAdvice(korean: true, closed: chatLaneClosed)
+            : "The correction may ask to change the model or the provider as well as the reasoning effort, so nothing was run. To change only the reasoning, send 'Actually, reasoning: high'; to change the model too, send 'Actually, use \(model) at high'; if you meant something else, send it again in other words." + chatLaneAdvice(korean: false, closed: chatLaneClosed)
+    }
+
+    /// Fix design T6-2 (lead: T6 OQ4, critic conflict 16): a task on Claude chat, where the builder can offer no chat row
+    /// (`RCCNativeCatalogBuilder.chatRowsAllowed` false: today every correction), cannot run the examples there; the
+    /// sentence ends with the full lane's label as the App shows it ("Claude Code"). "" when the lane is open.
+    public static func chatLaneAdvice(korean: Bool, closed: Bool) -> String {
+        guard closed else { return "" }
+        return korean ? " Claude 채팅에서는 이 요청을 실행할 수 없으니, 보내기 전에 Claude 타일을 Claude Code로 바꿔 줘."
+            : " Claude chat cannot run this request, so switch the Claude tile to Claude Code before you send it."
     }
 
     // MARK: The call's receipt
@@ -305,13 +329,13 @@ public enum CorrectionCheck {
         public var latencyMS: Int
         public var queueMS: Int?
         public var source: Source
-        /// The question asked (release 6d: `effortPromptVersion` when a segment with an effort was asked); the store
-        /// keeps `CorrectionCheck.promptVersion` as its own version.
+        /// Fix design T6-3: the version of the question asked (`question(for:)`), which the stored file keeps and every
+        /// line names.
         public var promptVersion: String = CorrectionCheck.promptVersion
         public init(model: String?, answers: [String: Answer], outcomes: [String], latencyMS: Int, queueMS: Int? = nil,
-                    source: Source = .asked) {
+                    source: Source = .asked, promptVersion: String = CorrectionCheck.promptVersion) {
             self.model = model; self.answers = answers; self.outcomes = outcomes; self.latencyMS = latencyMS
-            self.queueMS = queueMS; self.source = source
+            self.queueMS = queueMS; self.source = source; self.promptVersion = promptVersion
         }
         /// The private stderr receipt line: counts and outcomes only.
         public var publicLine: String {
@@ -321,9 +345,9 @@ public enum CorrectionCheck {
                 return "correction check (" + promptVersion + "): " + "\(outcomes.count) segment(s): " + listed +
                     " in \(latencyMS) ms" + (queueMS.map { " (queued \($0) ms)" } ?? "") + (model.map { " on " + $0 } ?? "")
             case .stored:
-                return "correction check (" + CorrectionCheck.promptVersion + "): the task's stored receipt: " + listed + " (no call)"
+                return "correction check (" + promptVersion + "): the task's stored receipt: " + listed + " (no call)"
             case .recorded:
-                return "correction check (" + CorrectionCheck.promptVersion + "): not asked: " + listed + " (no call; kept for the task)"
+                return "correction check (" + promptVersion + "): not asked: " + listed + " (no call; kept for the task)"
             }
         }
     }
@@ -342,9 +366,10 @@ public enum CorrectionCheck {
                              active: LocalModelSelection.Candidate = LocalModelSelection.active,
                              queue: LocalReadingQueue? = nil) async -> Receipt {
         let started = Date()
+        let version = questionVersion(for: segments)  // T6-3
         func elapsed() -> Int { max(0, Int(Date().timeIntervalSince(started) * 1000)) }
         func none(_ outcome: String, model: String? = nil, queueMS: Int? = nil) -> Receipt {
-            Receipt(model: model, answers: [:], outcomes: segments.map { _ in outcome }, latencyMS: elapsed(), queueMS: queueMS)
+            Receipt(model: model, answers: [:], outcomes: segments.map { _ in outcome }, latencyMS: elapsed(), queueMS: queueMS, promptVersion: version)
         }
         func failure(_ error: Error) -> String {
             if error is CancellationError { return "cancelled" }
@@ -377,8 +402,8 @@ public enum CorrectionCheck {
             if Task.isCancelled { outcomes.append("cancelled"); continue }
             guard left > 0 else { outcomes.append("model_timeout"); continue }
             do {
-                // Release 6d (S6D-L7): a segment the legacy reading takes an effort from is asked the effort question.
-                let system = RoutingIntent.parse(segment).effort != nil ? effortSystemPrompt : systemPrompt
+                // Release 6d (S6D-L7, T6-3): the segment's question (`question(for:)`).
+                let system = question(for: segment).system
                 let raw = try await RoutingOrderInterpreter.bounded(left) {
                     try await ask(model)(system, LocalRequestClassifier.userMessage(text))
                 }
@@ -386,9 +411,7 @@ public enum CorrectionCheck {
                 else { outcomes.append("schema_mismatch") }
             } catch { outcomes.append(failure(error)) }
         }
-        var receipt = Receipt(model: model, answers: answers, outcomes: outcomes, latencyMS: elapsed(), queueMS: waitedMS)
-        if segments.contains(where: { RoutingIntent.parse($0).effort != nil }) { receipt.promptVersion = effortPromptVersion }
-        return receipt
+        return Receipt(model: model, answers: answers, outcomes: outcomes, latencyMS: elapsed(), queueMS: waitedMS, promptVersion: version)
     }
 
     // MARK: One check per task: the private store (S6-L80)
@@ -429,15 +452,15 @@ public enum CorrectionCheck {
             for (index, segment) in asked.enumerated() where index < receipt.outcomes.count {
                 entries[CorrectionCheck.segmentKey(segment)] = Entry(outcome: receipt.outcomes[index], answer: receipt.answers[segment])
             }
-            self.init(model: receipt.model, segments: entries, latencyMS: receipt.latencyMS, queueMS: receipt.queueMS)
+            self.init(promptVersion: receipt.promptVersion, model: receipt.model, segments: entries, latencyMS: receipt.latencyMS, queueMS: receipt.queueMS)
         }
         enum CodingKeys: String, CodingKey {
             case promptVersion = "prompt_version", model, segments, latencyMS = "latency_ms", queueMS = "queue_ms"
         }
-        /// A receipt this version wrote: its prompt version, a valid model name, at most 8 segments, each keyed by
+        /// A receipt this version wrote: one of its two question versions (T6-3; any other is ignored, S6-L80), a valid model name, at most 8 segments, each keyed by
         /// a SHA-256 with a bounded enum-shaped outcome that agrees with its answer.
         var valid: Bool {
-            promptVersion == CorrectionCheck.promptVersion && (model.map(LocalRequestClassifier.validModelName) ?? true) &&
+            [CorrectionCheck.promptVersion, CorrectionCheck.effortPromptVersion].contains(promptVersion) && (model.map(LocalRequestClassifier.validModelName) ?? true) &&
                 latencyMS >= 0 && (queueMS ?? 0) >= 0 && segments.count <= 8 && segments.allSatisfy { key, entry in
                     RCCRuntimeContract.isHash(key) &&
                         entry.outcome.range(of: #"^[a-z0-9_:]{1,64}$"#, options: .regularExpression) != nil &&
@@ -449,7 +472,9 @@ public enum CorrectionCheck {
     /// The key a segment is stored under: the SHA-256 of its text.
     public static func segmentKey(_ segment: String) -> String { RCCRuntimeContract.digest(Data(segment.utf8)) }
     /// The task's receipt file: SHA-256 of the task id, the request hash and the prompt version (as the reading
-    /// store keys a task's reading, `LocalRequestClassifier.cacheKey`).
+    /// store keys a task's reading, `LocalRequestClassifier.cacheKey`). Fix design T6-3: the key stays 6c's (S6-L80): a
+    /// task and request is always asked exactly one question (it depends only on the latest segment, and the key binds the
+    /// request), and the file holds the version of the question asked.
     public static func storeKey(taskID: String, requestSHA256: String) -> String {
         RCCRuntimeContract.digest(Data((taskID + "\n" + requestSHA256 + "\n" + promptVersion).utf8))
     }
@@ -589,9 +614,9 @@ public enum CorrectionCheck {
         case .reuse(let segment, let stored):
             let entry = stored.segments[segmentKey(segment)]
             return Receipt(model: stored.model, answers: entry?.answer.map { [segment: $0] } ?? [:],
-                           outcomes: [entry?.outcome ?? "not_recorded"], latencyMS: 0, source: .stored)
+                           outcomes: [entry?.outcome ?? "not_recorded"], latencyMS: 0, source: .stored, promptVersion: stored.promptVersion)
         case .unavailable(let segment):
-            let receipt = Receipt(model: nil, answers: [:], outcomes: ["reader_unavailable"], latencyMS: 0, source: .recorded)
+            let receipt = Receipt(model: nil, answers: [:], outcomes: ["reader_unavailable"], latencyMS: 0, source: .recorded, promptVersion: question(for: segment).version)
             if !Task.isCancelled { store(Stored(receipt, asked: [segment]), key: key, directory: directory) }
             return receipt
         case .ask(let segment):
@@ -606,7 +631,7 @@ public enum CorrectionCheck {
     /// The private stderr receipt line of a build: the receipt's, or why nothing was asked about a correction
     /// (its scope, a later build without a stored receipt, or a build without a local reading). Nil when the
     /// request has no correction this check could read at all (an explicit route test, the hard zero, the v2
-    /// path, no continuation).
+    /// path, no continuation). T6-3: the "not asked" line names 6c's check (no question was asked).
     public static func receiptLine(_ plan: Plan, _ receipt: Receipt?) -> String? {
         if let receipt { return receipt.publicLine }
         guard case .nothing(let why) = plan,

@@ -33,6 +33,8 @@ func runStage6dCorrectionFixtures() throws {
         ("T4-D2 (S6D-L13 as amended): the newest segment that names any effort decides", runFix6dNewestEffort),
         ("T4-D1 (S6D-L16): the answer gate judges the reading that would run", runFix6dAnswerGate),
         ("T3 (S6D-L4a-e) with T4-D3: the hold, its carry, its order and its sentence", runFix6dHold),
+        ("T6 (S6D-L10, T6-1, T6-2): the reader's sentences, their spans and Claude chat", runFix6dSentences),
+        ("T6-3 (S6-L80): the effort question's receipts", runFix6dReceipts),
     ]
     for (name, body) in groups {
         group = name
@@ -523,7 +525,7 @@ private func runFix6dEffortQuestion(_ check: (Bool, String) throws -> Void) thro
         let korean = correction.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) }
         for answer in [CorrectionCheck.Answer.yes, .unsure] {
             let read = try d6Thread([opus, correction], answers: [correction: answer])
-            try check(read.outcome == .refused(CorrectionCheck.effortRefusal(korean: korean, codex: false)), "\(answer): refused with the effort sentence (\(read.outcome))")
+            try check(read.outcome == .refused(stage6dEffortSentence(korean: korean, word: "opus", chatClosed: false)), "\(answer): refused with the effort sentence (\(read.outcome))")
         }
         for answers in [[correction: CorrectionCheck.Answer.no], nil] as [[String: CorrectionCheck.Answer]?] {
             let read = try d6Thread([opus, correction], answers: answers)
@@ -559,7 +561,7 @@ private func runFix6dEffortQuestion(_ check: (Bool, String) throws -> Void) thro
             let thread = [original, correction]
             let provider = tile == "auto" ? d6AppProvider(thread) : tile
             let refused = try d6Thread(thread, provider: provider, answers: [correction: .yes])
-            try check(refused.outcome == .refused(CorrectionCheck.effortRefusal(korean: korean, codex: codex)),
+            try check(refused.outcome == .refused(stage6dEffortSentence(korean: korean, word: codex ? "sol" : "opus", chatClosed: false)),
                       "on \(tile) (\(original.prefix(10))): refused, the example word \(codex ? "sol" : "opus") (\(refused.outcome))")
             let word = codex ? "sol" : "opus"
             let effortOnly = korean ? "그게 아니라 리즈닝 high로 해줘" : "Actually, reasoning: high"
@@ -832,7 +834,7 @@ private func runFix6dAnswerGate(_ check: (Bool, String) throws -> Void) throws {
     func read(_ thread: [String], _ tile: String, _ answers: [String: CorrectionCheck.Answer]?) throws -> (outcome: D6Outcome, effort: String?) {
         try d6Thread(thread, provider: provider(thread, tile), answers: answers)
     }
-    func effortRefused(_ thread: [String], codex: Bool) -> D6Outcome { .refused(CorrectionCheck.effortRefusal(korean: korean(thread), codex: codex)) }
+    func effortRefused(_ thread: [String], codex: Bool) -> D6Outcome { .refused(stage6dEffortSentence(korean: korean(thread), word: codex ? "sol" : "opus", chatClosed: false)) }
     func latest(_ thread: [String], _ answer: CorrectionCheck.Answer) -> [String: CorrectionCheck.Answer] { [thread.last!: answer] }
     let yesUnsure: [CorrectionCheck.Answer] = [.yes, .unsure]
     var refusedThreads: [([String], String, Bool)] = []  // C10: every refused thread, its tile, its example word (sol: true)
@@ -972,7 +974,7 @@ private func runFix6dAnswerGate(_ check: (Bool, String) throws -> Void) throws {
         for tile in ["auto", "claude", "codex"] {
             for answer in yesUnsure {
                 let got = try read(thread, tile, latest(thread, answer))
-                try check(got.outcome == .refused(CorrectionCheck.refusal(korean: korean(thread), codex: tile == "codex")),
+                try check(got.outcome == .refused(stage6dRefusalSentence(korean: korean(thread), word: tile == "codex" ? "sol" : "opus", chatClosed: false)),
                           "T4 C12 on \(tile) (\(thread.last!), \(answer)): the 6c refusal (\(got.outcome))")
             }
         }
@@ -1085,7 +1087,7 @@ private func runFix6dHold(_ check: (Bool, String) throws -> Void) throws {
     for tile in ["codex", "auto"] {
         for answer in [CorrectionCheck.Answer.yes, .unsure] {
             let got = try read(c20, tile, [c20.last!: answer])
-            try check(got.outcome == .refused(CorrectionCheck.effortRefusal(korean: true, codex: true)), "T3 check 20 on \(tile) (\(answer)): effortRefusal, sol (\(got.outcome))")
+            try check(got.outcome == .refused(stage6dEffortSentence(korean: true, word: "sol", chatClosed: false)), "T3 check 20 on \(tile) (\(answer)): effortRefusal, sol (\(got.outcome))")
         }
         for answers in [[c20.last!: CorrectionCheck.Answer.no], nil] as [[String: CorrectionCheck.Answer]?] {
             let got = try read(c20, tile, answers)
@@ -1133,5 +1135,235 @@ private func runFix6dHold(_ check: (Bool, String) throws -> Void) throws {
                 }
             }
         }
+    }
+}
+
+// MARK: Fix design T6: item 3's sentence, its tests and its receipts (T6-1 to T6-4)
+
+/// The lead's texts (DESIGN-6D item 3 and S6-L83), opus forms, and the T6-2 clauses: literals, never the function under test.
+let d6EffortKO = "고쳐 말한 문장이 리즈닝뿐 아니라 모델이나 제공자도 바꾸라는 말인지 확실하지 않아서 아무것도 실행하지 않았어. 리즈닝만 바꾸려면 '그게 아니라 리즈닝 high로 해줘'처럼, 모델도 바꾸려면 '그게 아니라 opus high로 해줘'처럼 보내 주고, 그런 뜻이 아니었다면 다른 말로 다시 보내 줘."
+let d6EffortEN = "The correction may ask to change the model or the provider as well as the reasoning effort, so nothing was run. To change only the reasoning, send 'Actually, reasoning: high'; to change the model too, send 'Actually, use opus at high'; if you meant something else, send it again in other words."
+let d6RefusalKO = "고쳐 말한 문장이 모델이나 제공자, 리즈닝을 바꾸라는 말인지 확실하지 않아서 아무것도 실행하지 않았어. 바꾸려면 '그게 아니라 opus로 해줘'나 '그게 아니라 리즈닝 high로 해줘'처럼 보내 주고, 그런 뜻이 아니었다면 다른 말로 다시 보내 줘."
+let d6RefusalEN = "The correction may ask to change the model, the provider or the reasoning effort, so nothing was run. To change it, send 'Actually, use opus' or 'Actually, reasoning: high'; if you meant something else, send it again in other words."
+let d6ChatKO = " Claude 채팅에서는 이 요청을 실행할 수 없으니, 보내기 전에 Claude 타일을 Claude Code로 바꿔 줘."
+let d6ChatEN = " Claude chat cannot run this request, so switch the Claude tile to Claude Code before you send it."
+func stage6dEffortSentence(korean: Bool, word: String, chatClosed: Bool) -> String {
+    (korean ? d6EffortKO : d6EffortEN).replacingOccurrences(of: "opus", with: word) + (chatClosed ? (korean ? d6ChatKO : d6ChatEN) : "")
+}
+func stage6dRefusalSentence(korean: Bool, word: String, chatClosed: Bool) -> String {
+    (korean ? d6RefusalKO : d6RefusalEN).replacingOccurrences(of: "opus", with: word) + (chatClosed ? (korean ? d6ChatKO : d6ChatEN) : "")
+}
+/// The quoted spans of a sentence.
+private func d6Examples(_ sentence: String) -> [String] {
+    let ns = sentence as NSString
+    return (try? NSRegularExpression(pattern: "'([^']+)'"))?.matches(in: sentence, range: NSRange(location: 0, length: ns.length))
+        .map { ns.substring(with: $0.range(at: 1)) } ?? []
+}
+private enum D6Offer: Equatable {
+    case offered([D6Row]), held(String), refused, failed(String)
+}
+private struct D6Row: Equatable { var surface: String, model: String, effort: String }
+/// T6-1: what the build offers (provider rows only; the local row ignored).
+private func d6Offer(_ input: D6BB.Input) -> D6Offer {
+    do {
+        let output = try D6BB.build(input)
+        return .offered(output.candidates.compactMap { c in
+            guard let surface = c["surface"] as? String, surface != "local" else { return nil }
+            return D6Row(surface: surface, model: c["model"] as? String ?? "", effort: c["effort"] as? String ?? "")
+        })
+    } catch D6BB.Failure.explicitConstraintUnavailable(let id) { return .held(id) }
+    catch D6BB.Failure.intentUnresolved { return .refused }
+    catch { return .failed("\(error)") }
+}
+/// T6-1 (b): at least one provider row, and every one of the family (or the id), at the effort, on the provider.
+private func d6Binds(_ offer: D6Offer, family: String? = nil, id: String? = nil, effort: String, provider: String) -> Bool {
+    guard case .offered(let rows) = offer, !rows.isEmpty else { return false }
+    return rows.allSatisfy { row in
+        (row.surface == "codex" ? "codex" : ["claude", "claude-chat"].contains(row.surface) ? "claude" : "?") == provider && row.effort == effort &&
+            (family.map { row.model.lowercased().contains($0) } ?? true) && (id.map { row.model == $0 } ?? true)
+    }
+}
+private func d6Korean(_ text: String) -> Bool { text.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) } }
+
+private func runFix6dSentences(_ check: (Bool, String) throws -> Void) throws {
+    let known = try D6S3.knownModelIDs()
+    let opusID = "claude-opus-4-8로 이 함수 리뷰해줘", solID = "gpt-6.1-sol로 이 함수 리뷰해줘"
+    let asked1 = "그게 아니라 다른 엔진으로 리즈닝 high로 해줘", asked2 = "Actually, at high reasoning and keep it short"
+    // T6-K1: effortRefusal is the lead's text with the thread's word; two direct spans; the bare one is read, unasked.
+    for korean in [true, false] {
+        for codex in [false, true] {
+            let text = CorrectionCheck.effortRefusal(korean: korean, codex: codex), word = codex ? "sol" : "opus"
+            let spans = d6Examples(text)
+            try check(text == stage6dEffortSentence(korean: korean, word: word, chatClosed: false) && !text.contains(codex ? "opus" : "sol") &&
+                      !text.contains("\n") && text.utf8.count <= 2048 && d6Korean(text) == korean,
+                      "T6-K1 (\(korean ? "ko" : "en"), \(word)): the lead's text, one line")
+            try check(spans.count == 2 && spans.allSatisfy(ExecutionSteering.isDirectCorrection), "T6-K1: two direct spans \(spans)")
+            if let bare = spans.first(where: { !$0.contains(word) }) {
+                try check(CorrectionCheck.effortOnlyForm(bare) && RoutingIntent.parse(bare).effort == "high" &&
+                          CorrectionCheck.scope(request: fix6dFollow(opusID, [asked1, bare]), knownModelIDs: known) == .skip(.latestEffort),
+                          "T6-K1: the reasoning span \(bare) is a bare form read as high, never asked")
+            } else { try check(false, "T6-K1: a span without the model word") }
+        }
+    }
+    // T6-K2, T6-K3: per thread and lane, the word written by hand; the returned sentence's spans bind at build level.
+    // (original, tile, word, the thread's provider, the reasoning span's binding id or nil)
+    let rows: [(String, String, String, String, String?)] = [
+        (opusID, "auto", "opus", "claude", "claude-opus-4-8"), (opusID, "claude", "opus", "claude", "claude-opus-4-8"),
+        (solID, "codex", "sol", "codex", "gpt-6.1-sol"), (solID, "auto", "sol", "codex", "gpt-6.1-sol"),
+        ("코덱스로 이 함수 리뷰해줘", "auto", "sol", "codex", nil), ("클로드한테 이 함수 리뷰 시켜줘", "auto", "opus", "claude", nil)]
+    for (original, tile, word, provider, id) in rows {
+        for latest in [asked1, asked2] {
+            let thread = [original, latest], korean = d6Korean(latest)
+            let pref = tile == "auto" ? d6AppProvider(thread) : tile
+            for answer in [CorrectionCheck.Answer.yes, .unsure] {
+                let input = try d6Input(thread, provider: pref, answers: [latest: answer])
+                let message = D6BB.unresolvedIntentMessage(input, outputLanguage: "auto")
+                try check(d6Offer(input) == .refused && message == stage6dEffortSentence(korean: korean, word: word, chatClosed: false),
+                          "T6-K2 (\(original.prefix(12)), \(tile), \(answer)): the effort sentence with \(word): \(message.prefix(60))")
+                guard answer == .yes else { continue }
+                for span in d6Examples(message) {
+                    for spanAnswers in [[span: CorrectionCheck.Answer.yes], nil] as [[String: CorrectionCheck.Answer]?] {
+                        let next = thread + [span], nextPref = tile == "auto" ? d6AppProvider(next) : tile
+                        let nextInput = try d6Input(next, provider: nextPref, answers: spanAnswers), offer = d6Offer(nextInput)
+                        if span.contains(word) {
+                            let read = try d6Outcome(nextInput)
+                            try check(read.outcome == .family(word) && read.effort == "high" &&
+                                      d6Binds(offer, family: word, effort: "high", provider: word == "sol" ? "codex" : "claude"),
+                                      "T6-K3 (\(original.prefix(12)), \(tile)): \(span) binds family \(word) at high (\(read.outcome), \(offer))")
+                        } else {
+                            try check(d6Binds(offer, id: id, effort: "high", provider: provider),
+                                      "T6-K3 (\(original.prefix(12)), \(tile)): \(span) binds the thread at high on \(provider) (\(offer))")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // T6-K3b, recorded limit (S6-L95, open question 2): a tile thread whose id the tile cannot run holds that id for the
+    // reasoning span; the model span binds on the tile; the reasoning span runs the id on Auto and on its own lane.
+    for (original, tile, id, word, own) in [(opusID, "codex", "claude-opus-4-8", "sol", "claude"), (solID, "claude", "gpt-6.1-sol", "opus", "codex")] {
+        let thread = [original, asked2]
+        let message = D6BB.unresolvedIntentMessage(try d6Input(thread, provider: tile, answers: [asked2: .yes]), outputLanguage: "auto")
+        try check(message == stage6dEffortSentence(korean: false, word: word, chatClosed: false), "T6-K3b (\(tile)): the effort sentence with \(word)")
+        for span in d6Examples(message) {
+            let next = thread + [span]
+            if span.contains(word) {
+                try check(d6Binds(d6Offer(try d6Input(next, provider: tile)), family: word, effort: "high", provider: tile), "T6-K3b (\(tile)): \(span) binds on the tile")
+            } else {
+                let read = try d6Thread(next, provider: tile)
+                try check(read.outcome == .outOfScope(id) && read.effort == "high" && d6Offer(try d6Input(next, provider: tile)) == .held(id),
+                          "T6-K3b (\(tile)): limit, \(span) holds \(id) at high (\(read.outcome))")
+                for lane in [d6AppProvider(next), own] {
+                    try check(d6Binds(d6Offer(try d6Input(next, provider: lane)), id: id, effort: "high", provider: own),
+                              "T6-K3b (\(tile)): \(span) runs \(id) at high on \(lane)")
+                }
+            }
+        }
+    }
+    // T6-K4, T6-K5: on Claude chat with no chat row, both sentences end with the clause naming Claude Code; that label is the
+    // full lane as the App resolves it, every span binds there, and the chat lane itself offers no binding row.
+    let label = "Claude Code"
+    let surfaces = ProviderSurface.allCases.filter { $0.displayName == label }
+    let lane = surfaces.first?.backend?.resolve(surfaces.first?.rawValue).rawValue
+    try check(surfaces.count == 1 && lane == "claude" && ProviderSurface.Backend.anthropic.resolve("claude-chat").rawValue != lane,
+              "T6-K5: 'Claude Code' is one surface and resolves to claude, not the chat lane (\(surfaces), \(lane ?? "nil"))")
+    for original in [opusID, "클로드한테 이 함수 리뷰 시켜줘", solID] {
+        for (latest, effort) in [(asked1, true), (asked2, true), ("그게 아니라 더 똑똑한 애한테 시켜줘", false), ("Actually, use something stronger", false)] {
+            let thread = [original, latest], korean = d6Korean(latest)
+            for answer in [CorrectionCheck.Answer.yes, .unsure] {
+                let input = try d6Input(thread, provider: "claude-chat", answers: [latest: answer])
+                let message = D6BB.unresolvedIntentMessage(input, outputLanguage: "auto")
+                let expected = effort ? stage6dEffortSentence(korean: korean, word: "opus", chatClosed: true) : stage6dRefusalSentence(korean: korean, word: "opus", chatClosed: true)
+                try check(d6Offer(input) == .refused && message == expected && d6Examples(message).count == 2 && !message.contains("\n"),
+                          "T6-K4 (\(original.prefix(12)), \(latest.prefix(14)), \(answer)): the sentence and the clause: \(message.suffix(70))")
+                guard answer == .yes, original != solID else { continue }  // the sol thread's reasoning span: T6-K3b's limit
+                let named = message.range(of: korean ? "Claude 타일을 (.+?)로 바꿔 줘" : "switch the Claude tile to (.+?) before", options: .regularExpression)
+                    .map { String(message[$0]) } ?? ""
+                try check(named.contains(label), "T6-K5: the clause names \(label): \(named)")
+                for span in d6Examples(message) {
+                    let next = thread + [span]
+                    // c18 premise fix: a family template with no level of its own runs at the rows' own default effort, so
+                    // the effort is compared only when the span names one.
+                    let familyOffer = d6Offer(try d6Input(next, provider: "claude", answers: [span: .yes]))
+                    let familyRuns: Bool = { if case .offered(let rows) = familyOffer { return !rows.isEmpty && rows.allSatisfy { ["claude", "claude-chat"].contains($0.surface) && $0.model.lowercased().contains("opus") } }; return false }()
+                    let binds = span.contains("opus") ? (effort ? d6Binds(familyOffer, family: "opus", effort: "high", provider: "claude") : familyRuns)
+                        : d6Binds(d6Offer(try d6Input(next, provider: "claude", answers: [span: .yes])), id: original == opusID ? "claude-opus-4-8" : nil, effort: "high", provider: "claude")
+                    let onChat = d6Binds(d6Offer(try d6Input(next, provider: "claude-chat", answers: [span: .yes])), effort: "high", provider: "claude")
+                    try check(binds && !onChat, "T6-K5 (\(original.prefix(12))): \(span) binds on claude, not on the chat lane")
+                }
+            }
+        }
+    }
+    // T6-K6: with chat rows allowed (reachable only in fixtures), the plain sentences, and the spans bind on Claude chat.
+    for original in [opusID, "클로드한테 이 함수 리뷰 시켜줘"] {
+        let thread = [original, asked2]
+        var input = try d6Input(thread, provider: "claude-chat", answers: [asked2: .yes]); input.chatLaneEligible = true
+        let message = D6BB.unresolvedIntentMessage(input, outputLanguage: "auto")
+        try check(message == stage6dEffortSentence(korean: false, word: "opus", chatClosed: false), "T6-K6 (\(original.prefix(12))): the plain sentence: \(message.suffix(60))")
+        for span in d6Examples(message) {
+            var next = try d6Input(thread + [span], provider: "claude-chat", answers: [span: .yes]); next.chatLaneEligible = true
+            let offer = d6Offer(next)
+            let rowsOnChat: Bool = { if case .offered(let rows) = offer { return rows.contains { $0.surface == "claude-chat" } }; return false }()
+            try check(d6Binds(offer, family: span.contains("opus") ? "opus" : nil, id: !span.contains("opus") && original == opusID ? "claude-opus-4-8" : nil,
+                              effort: "high", provider: "claude") && rowsOnChat, "T6-K6 (\(original.prefix(12))): \(span) binds on claude-chat (\(offer))")
+        }
+    }
+}
+
+private func runFix6dReceipts(_ check: (Bool, String) throws -> Void) throws {
+    let known = try D6S3.knownModelIDs()
+    let opus = "claude-opus-4-8로 이 함수 리뷰해줘", l1 = "Actually, use a different LLM at high reasoning", neutral = "그게 아니라 더 짧게 해줘"
+    let e1 = CorrectionCheck.effortPromptVersion, c3 = CorrectionCheck.promptVersion
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("os1-6d-t6-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    let directory = CorrectionCheck.storeDirectory(home: home)
+    func sha(_ text: String) -> String { RCCRuntimeContract.digest(Data(text.utf8)) }
+    for (latest, version) in [(l1, e1), (neutral, c3)] {
+        let request = fix6dFollow(opus, [latest]), task = "task-\(version)"
+        let key = CorrectionCheck.storeKey(taskID: task, requestSHA256: sha(request))
+        // T6-K7: the first build asks the segment's question and keeps its version under 6c's key.
+        try check(key == sha(task + "\n" + sha(request) + "\n" + c3), "T6-K7: the key stays 6c's (\(version))")
+        let plan = CorrectionCheck.plan(explicitRouteTest: false, hardZero: false, v2Intent: false, request: request, knownModelIDs: known,
+                                        lawReading: .taken(outcome: "adopted"), stored: CorrectionCheck.stored(key: key, directory: directory))
+        try check(plan == .ask(segment: latest), "T6-K7: asked (\(plan))")
+        let capture = D6Capture()
+        let ask = d6Stub(.yes, capture: capture)
+        let receipt = d6Await { await CorrectionCheck.run(plan, key: key, directory: directory, stage: 5, inventory: d6Installed, ask: ask, active: d6Active) }
+        let file = (try? String(contentsOf: directory.appendingPathComponent(key + ".json"), encoding: .utf8)) ?? ""
+        try check(capture.systems == [version == e1 ? CorrectionCheck.effortSystemPrompt : CorrectionCheck.systemPrompt] &&
+                  receipt?.publicLine.hasPrefix("correction check (\(version)): 1 segment(s): yes") == true &&
+                  CorrectionCheck.stored(key: key, directory: directory)?.promptVersion == version && file.contains(version) && !file.contains(latest),
+                  "T6-K7 (\(version)): one call with its question; the line and the kept file name \(version) (\(receipt?.publicLine ?? "nil"))")
+        // T6-K8: a later build reuses it without a call and names the same version; the builder refuses with the literal.
+        let stored = CorrectionCheck.stored(key: key, directory: directory)
+        let later = CorrectionCheck.plan(explicitRouteTest: false, hardZero: false, v2Intent: false, request: request, knownModelIDs: known,
+                                         lawReading: .storedBefore, stored: stored)
+        let counter = D6Capture()
+        let counted = d6Stub(.yes, capture: counter)
+        let reused = d6Await { await CorrectionCheck.run(later, key: key, directory: directory, stage: 5, inventory: d6Installed, ask: counted, active: d6Active) }
+        try check(stored.map { later == .reuse(segment: latest, $0) } == true && counter.systems.isEmpty &&
+                  reused?.publicLine == "correction check (\(version)): the task's stored receipt: yes (no call)", "T6-K8 (\(version)): \(reused?.publicLine ?? "nil")")
+        if version == e1 {
+            let read = try d6Thread([opus, latest], answers: reused?.answers)
+            try check(read.outcome == .refused(stage6dEffortSentence(korean: false, word: "opus", chatClosed: false)), "T6-K8: the builder refuses with the literal")
+        }
+        // T6-K9: no answer is named by the question it was about.
+        let absent = d6Await { await CorrectionCheck.check([latest], timeout: 5, inventory: { nil }) }
+        let other = d6Await { await CorrectionCheck.check([latest], timeout: 5, inventory: { ["unrelated-model"] }) }
+        try check(absent.outcomes == ["ollama_unavailable"] && other.outcomes == ["model_absent"] &&
+                  absent.publicLine.hasPrefix("correction check (\(version)): 1 segment(s): ") && other.publicLine.hasPrefix("correction check (\(version)): 1 segment(s): "),
+                  "T6-K9 (\(version)): \(absent.publicLine) / \(other.publicLine)")
+        let key2 = CorrectionCheck.storeKey(taskID: task + "-2", requestSHA256: sha(request))
+        let recorded = d6Await { await CorrectionCheck.run(.unavailable(segment: latest), key: key2, directory: directory, inventory: d6Installed) }
+        try check(recorded?.publicLine == "correction check (\(version)): not asked: reader_unavailable (no call; kept for the task)" &&
+                  CorrectionCheck.stored(key: key2, directory: directory)?.promptVersion == version, "T6-K9 (\(version)): \(recorded?.publicLine ?? "nil")")
+    }
+    try check(CorrectionCheck.receiptLine(.nothing(.notFirstBuild), nil) == "correction check (\(c3)): not asked: not_first_build", "T6-K9: the not-asked line names 6c's check")
+    // T6-K10: exactly the two current versions are kept and read back.
+    for (version, valid) in [(c3, true), (e1, true), ("local_corr_v2_e0", false)] {
+        let key = CorrectionCheck.storeKey(taskID: "task-k10-\(version)", requestSHA256: sha(version))
+        CorrectionCheck.store(CorrectionCheck.Stored(promptVersion: version, model: nil, segments: [:], latencyMS: 0), key: key, directory: directory)
+        let exists = FileManager.default.fileExists(atPath: directory.appendingPathComponent(key + ".json").path)
+        try check((CorrectionCheck.stored(key: key, directory: directory) != nil) == valid && exists == valid, "T6-K10: \(version) kept \(valid)")
     }
 }

@@ -874,7 +874,8 @@ private func runFix6cLatest(check: (Bool, String) throws -> Void) throws {
     // with the effort question when it is no bare effort form, and read as asking it is refused with the effort sentence.
     for correction in ["Actually, use a different LLM at high reasoning", "그게 아니라 더 똑똑한 애한테 리즈닝 high로 시켜줘"] {
         let read = try fix6cThread([fix6cOpusTask, correction], .latest(.yes))
-        try check(read.outcome == .refused(C6CC.effortRefusal(korean: correction.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) }, codex: false)) &&
+        // Fix design T6-K11: the lead's literal, never the function under test.
+        try check(read.outcome == .refused(stage6dEffortSentence(korean: correction.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) }, word: "opus", chatClosed: false)) &&
                   C6CC.scope(request: fix6cFollow(fix6cOpusTask, [correction]), knownModelIDs: try fix6cHostIDs()) == .segment(correction),
                   "S6D-L7: an effort correction that also speaks of the model is checked and refused (\(read.outcome)): \(correction)")
     }

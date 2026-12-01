@@ -991,6 +991,12 @@ public enum RCCNativeCatalogBuilder {
     /// and a narrower bound contract still win. With no host envelope, retain
     /// the conservative legacy fallback. This changes scope consistency, not
     /// task-quality coverage, model capability or publication authorization.
+    /// Fix design T6-2: whether the build can offer a Claude chat row for the request (read-only or an explicit route
+    /// test, the host's chat-lane fact, no material attached); CorrectionReading's sentences name the full lane when not.
+    static func chatRowsAllowed(_ input: Input) -> Bool {
+        (catalogReadOnly(input) || input.explicitRouteSurfaces != nil) && input.chatLaneEligible && !input.hasMaterialRefs
+    }
+
     private static func catalogReadOnly(_ input: Input) -> Bool {
         if input.requireReadOnly { return true }
         let lexical = ScopeResolution.resolve(input.request)
@@ -1492,7 +1498,7 @@ public enum RCCNativeCatalogBuilder {
         }
         let readOnly = catalogReadOnly(input)
         let scopes = readOnly ? ["read_only"] : ["read_only", "workspace_write"]
-        let chatAllowed = (readOnly || input.explicitRouteSurfaces != nil) && input.chatLaneEligible && !input.hasMaterialRefs
+        let chatAllowed = chatRowsAllowed(input)
         let nowMS = Int64(input.now.timeIntervalSince1970 * 1000)
         struct Row { var fields: [String: Any]; var provider: String; var model: String; var surface: String; var effort: String; var scope: String; var id: String; var remaining: Double?; var action: String; var pool: String; var unit: Int }
         // Stage 5: the dispatch pools, one per provider, or one Claude
