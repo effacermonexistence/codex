@@ -82,15 +82,15 @@ public struct RoutingIntent: Equatable, Sendable {
     /// Words that make an effort word a reasoning constraint.
     static let reasoningContext = #"(?:리즈닝|추론|reasoning|effort|thinking)"#
     static let familyWords: [(family: String, pattern: String)] = [
-        ("fable", #"(?<![a-z0-9])fable(?![a-z])|(?<![가-힣])페이블"#),
-        ("opus", #"(?<![a-z0-9])opus(?![a-z])|(?<![가-힣])오[퍼푸]스"#),
-        ("sonnet", #"(?<![a-z0-9])sonnet(?![a-z])|(?<![가-힣])소네트|(?<![가-힣])소넷"#),
-        ("haiku", #"(?<![a-z0-9])haiku(?![a-z])|(?<![가-힣])하이쿠"#),
-        ("sol", #"(?<![a-z0-9])sol(?![a-z])|(?<![가-힣])솔(?![가-힣])"#),
-        ("luna", #"(?<![a-z0-9])luna(?![a-z])|(?<![가-힣])루나"#),
-        ("terra", #"(?<![a-z0-9])terra(?![a-z])|(?<![가-힣])테라(?![가-힣]{2})"#),
-        ("astra", #"(?<![a-z0-9])astra(?![a-z])|(?<![가-힣])아스트라"#),
-        ("daybreak", #"(?<![a-z0-9])daybreak(?![a-z])|(?<![가-힣])데이브레이크"#),
+        ("fable", #"fable(?<![a-z0-9]fable)(?![a-z])|페이블(?<![가-힣]페이블)"#),
+        ("opus", #"opus(?<![a-z0-9]opus)(?![a-z])|오[퍼푸]스(?<![가-힣]오[퍼푸]스)"#),
+        ("sonnet", #"sonnet(?<![a-z0-9]sonnet)(?![a-z])|소네트(?<![가-힣]소네트)|소넷(?<![가-힣]소넷)"#),
+        ("haiku", #"haiku(?<![a-z0-9]haiku)(?![a-z])|하이쿠(?<![가-힣]하이쿠)"#),
+        ("sol", #"sol(?<![a-z0-9]sol)(?![a-z])|솔(?<![가-힣]솔)(?![가-힣])"#),
+        ("luna", #"luna(?<![a-z0-9]luna)(?![a-z])|루나(?<![가-힣]루나)"#),
+        ("terra", #"terra(?<![a-z0-9]terra)(?![a-z])|테라(?<![가-힣]테라)(?![가-힣]{2})"#),
+        ("astra", #"astra(?<![a-z0-9]astra)(?![a-z])|아스트라(?<![가-힣]아스트라)"#),
+        ("daybreak", #"daybreak(?<![a-z0-9]daybreak)(?![a-z])|데이브레이크(?<![가-힣]데이브레이크)"#),
     ]
     /// A product or model word immediately before a family ("gpt-6-sol",
     /// "claude opus", "model fable"). A generic verb ("use", "run … on") is
@@ -691,30 +691,50 @@ extension RoutingIntent {
             /// read again by the net (`netClass`). Round 3 (E1a): on the v2 path the segment comes from the clause's
             /// comma positions and each span's reading is computed once.
             let commas = safetyNet ? netCommaLocations(ns) : []
+            // 8d (P-L): the legacy path's comma positions and one reading of each comma part (the same strings and the same
+            // String.range evaluations as components(separatedBy:), computed once per part instead of once per span).
+            let legacyCommas = safetyNet ? [] : netCommaLocations(ns)
+            var legacyPartMemo: [Int: (byWord: Bool, ending: Bool, observation: Bool)] = [:]
             var inquiryMemo: [NetSpanKey: Bool] = [:], baseMemo: [NetSpanKey: Bool] = [:], armMemo: [NetSpanKey: Bool] = [:]
             func inquiry(_ span: SettingSpan) -> Bool {
                 let key = NetSpanKey(span.range, span.kind)
                 if let known = inquiryMemo[key] { return known }
                 let own = ns.substring(with: span.range)
                 guard span.kind == "target", matches(own, safetyNet ? rParticleEndV2 : rParticleEnd) else { inquiryMemo[key] = false; return false }
-                let before: String, after: String, partCount: Int
+                let before: String, after: String, partCount: Int, asksByWord: Bool, asks: Bool
                 if safetyNet {
                     before = netCommaBefore(ns, commas, span.range.location)
                     // Release 8b (v2 path only): a list comma in the name's own words does not end its segment.
                     (after, partCount) = netJoinedFirst(ns, commas, from: NSMaxRange(span.range))
+                    let segment = (before + own + after).trimmingCharacters(in: .whitespaces)
+                    asksByWord = matches(segment, inquiryAsksByWord)
+                    // An observation is no order either ("계속 astra로 가네", "opus로
+                    // 답했어"): an exclamative or past-tense report ending.
+                    asks = asksByWord || matches(segment, inquiryQuestionEnding) ||
+                        (partCount == 1 && asked) ||
+                        matches(segment, inquiryObservation)
                 } else {
-                    let commaSet = CharacterSet(charactersIn: ",，")
-                    before = ns.substring(to: span.range.location).components(separatedBy: commaSet).last ?? ""
-                    let afterParts = ns.substring(from: NSMaxRange(span.range)).components(separatedBy: commaSet)
-                    (after, partCount) = (afterParts.first ?? "", afterParts.count)
+                    // 8d (P-L): before + own + after is the comma part from the last comma before the span to the first comma
+                    // at or after its end; its three readings depend on that part alone.
+                    let location = span.range.location, end = NSMaxRange(span.range)
+                    let firstAfter = netFirstIndex(legacyCommas, atLeast: end)
+                    let lastBefore = netFirstIndex(legacyCommas, atLeast: location) - 1
+                    let partStart = lastBefore >= 0 ? legacyCommas[lastBefore] + 1 : 0
+                    let partEnd = firstAfter < legacyCommas.count ? legacyCommas[firstAfter] : ns.length
+                    partCount = legacyCommas.count - firstAfter + 1
+                    let part: (byWord: Bool, ending: Bool, observation: Bool)
+                    if let known = legacyPartMemo[partStart &* 1_000_003 &+ partEnd] { part = known } else {
+                        let segment = ns.substring(with: NSRange(location: partStart, length: partEnd - partStart)).trimmingCharacters(in: .whitespaces)
+                        part = (matches(segment, inquiryAsksByWord), matches(segment, inquiryQuestionEnding), matches(segment, inquiryObservation))
+                        legacyPartMemo[partStart &* 1_000_003 &+ partEnd] = part
+                    }
+                    asksByWord = part.byWord
+                    asks = part.byWord || part.ending || (partCount == 1 && asked) || part.observation
+                    // The request words are read only for a span that asks (value = asks && !requests).
+                    guard asks else { inquiryMemo[key] = false; return false }
+                    before = ""
+                    after = ns.substring(with: NSRange(location: end, length: partEnd - end))
                 }
-                let segment = (before + own + after).trimmingCharacters(in: .whitespaces)
-                let asksByWord = matches(segment, inquiryAsksByWord)
-                // An observation is no order either ("계속 astra로 가네", "opus로
-                // 답했어"): an exclamative or past-tense report ending.
-                let asks = asksByWord || matches(segment, inquiryQuestionEnding) ||
-                    (partCount == 1 && asked) ||
-                    matches(segment, inquiryObservation)
                 // "왜 astra로 가는지 알려줘": the name's own predicate ends in an
                 // embedded question (가는지); the request (알려줘) is to explain it.
                 var head = after
@@ -1207,7 +1227,7 @@ extension RoutingIntent {
     /// a segment) and "gpt-6.2-astra-preview" is never "gpt-6.2-astra".
     /// Lead decision S6-L46 (release 6b fix round 3): the product words
     /// "claude-code" and "gpt-chat" are provider surface words, never ids.
-    static let modelIDToken = #"(?!(?:claude-code|gpt-chat)(?![a-z0-9]|[.\-][a-z0-9]))(?:gpt|claude)-[a-z0-9]+(?:[.\-][a-z0-9]+)*(?![a-z0-9]|[.\-][a-z0-9])"#
+    static let modelIDToken = #"(?:gpt(?!-chat(?![a-z0-9]|[.\-][a-z0-9]))|claude(?!-code(?![a-z0-9]|[.\-][a-z0-9])))-[a-z0-9]+(?:[.\-][a-z0-9]+)*(?![a-z0-9]|[.\-][a-z0-9])"#
 
     /// The family an exact id names ("gpt-6.2-astra" -> astra,
     /// "claude-sonnet-5" -> sonnet), or nil.
@@ -1231,9 +1251,9 @@ extension RoutingIntent {
     static let rModelID = RIPattern(modelIDToken)
     static let rModelIDStart = RIPattern("^" + modelIDToken)
     static let rSentenceDot = RIPattern(#"\.(?=\s|$)"#)
-    static let rvProviderToken = "(?:codex|코덱스|" + claudeProviderWords + "|" + gptChatProviderWords + ")"
-    static let rvFamilyToken = "(?:" + familyWords.map { "(?:" + $0.pattern + ")" }.joined(separator: "|") + ")"
-    static let rvTargetToken = "(?:(?:" + modelIDToken + "|" + familyWords.map { "(?:" + $0.pattern + ")" }.joined(separator: "|") +
+    static let rvProviderToken = "(?=[cg코클챗채])(?:codex|코덱스|" + claudeProviderWords + "|" + gptChatProviderWords + ")"
+    static let rvFamilyToken = "(?=[foshltad페오소하솔루테아데])(?:" + familyWords.map { "(?:" + $0.pattern + ")" }.joined(separator: "|") + ")"
+    static let rvTargetToken = "(?=[gcfoshltad페오소하솔루테아데코클챗채])(?:(?:" + modelIDToken + "|" + familyWords.map { "(?:" + $0.pattern + ")" }.joined(separator: "|") +
         ")|" + rvProviderToken + ")"
     static let rvEffortValue = #"(?:max(?:imum)?|highest|high|x[\s-]?high|extra[\s-]?high|medium|low|minimal|minimum|ultra|최대|맥스|높은|높게|중간|낮은|낮게|최소|울트라)"#
     /// Round 3 (E7d): the v2 path's effort value never starts inside a Latin word ("index high" is no "x high").
@@ -1520,7 +1540,7 @@ extension RoutingIntent {
     static let netTargetPattern = RIPattern(netTargetToken)
     /// A provider name or an exact model id, never a bare family word (review fix, round 2: "Haiku, 5-7-5 형식
     /// 설명해줘" names a poem form).
-    static let netNameToken: String = "(?:" + modelIDToken + "|codex|코덱스|" + claudeProviderWords + "|" + gptChatProviderWords + ")"
+    static let netNameToken: String = "(?=[gc코클챗채])(?:" + modelIDToken + "|codex|코덱스|" + claudeProviderWords + "|" + gptChatProviderWords + ")"
     /// Review fix (round 2): another AI product (round 3: also 제미니).
     static let netOtherProduct: String = #"(?:gemini|제미나이|제미니|copilot|코파일럿|cursor|커서|llama|라마|mistral|미스트랄|grok|그록|deepseek|딥시크|qwen|큐웬|perplexity|퍼플렉시티|bard|바드|ollama|올라마)(?:\s+(?:cli|code|app|model|chat|pro|flash|[0-9][0-9.]*))?"#
     static let netCompare: String = #"(?<![a-z])(?:vs\.?|versus|compare[ds]?|comparison|difference)(?![a-z])|(?<![가-힣])(?:비교|차이)|(?<![가-힣])(?:둘\s*)?중(?:에서|에)?\s*(?:뭐|뭘|어느|누가|무엇|제일|가장|최고|더)|뭐가\s*(?:더|제일|가장)?\s*(?:나아|낫|좋)"#
@@ -1536,7 +1556,7 @@ extension RoutingIntent {
     static let netTwoWordName: String = {
         let claude = familyWords.filter { !openAIFamilies.contains($0.family) }.map { "(?:" + $0.pattern + ")" }.joined(separator: "|")
         let openAI = familyWords.filter { openAIFamilies.contains($0.family) }.map { "(?:" + $0.pattern + ")" }.joined(separator: "|")
-        return "(?:(?:" + claudeProviderWords + #")\s+(?:"# + claude + #")|(?:codex|코덱스|gpt|지피티)\s+(?:"# + openAI + "))"
+        return "(?=[cg클코지])(?:(?:" + claudeProviderWords + #")\s+(?:"# + claude + #")|(?:codex|코덱스|gpt|지피티)\s+(?:"# + openAI + "))"
     }()
     static let netTwoWordWhole = RIPattern("^(?:" + netTwoWordName + ")$")
     static let netFamilyWhole = RIPattern("^(?:" + netFamilyToken + ")$")
@@ -2374,6 +2394,12 @@ extension RoutingIntent {
     /// Round 3 (E1a): a clause's comma positions, and the comma segments they give (as components(separatedBy:) does).
     static func netCommaLocations(_ ns: NSString) -> [Int] {
         (0..<ns.length).filter { let unit = ns.character(at: $0); return unit == 0x2C || unit == 0xFF0C }
+    }
+    /// 8d (P-L): the index of the first element >= `value` in the ascending `sorted` (sorted.count when none), by bisection.
+    static func netFirstIndex(_ sorted: [Int], atLeast value: Int) -> Int {
+        var low = 0, high = sorted.count
+        while low < high { let mid = (low + high) / 2; if sorted[mid] < value { low = mid + 1 } else { high = mid } }
+        return low
     }
     static func netCommaBefore(_ ns: NSString, _ commas: [Int], _ location: Int) -> String {
         let start = (commas.last(where: { $0 < location }).map { $0 + 1 }) ?? 0
