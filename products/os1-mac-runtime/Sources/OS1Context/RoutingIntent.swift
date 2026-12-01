@@ -397,10 +397,72 @@ extension RoutingIntent {
     /// evaluated with NSRegularExpression over one NSString per clause; with the net off (the legacy readers) its source
     /// is evaluated with String.range, as at 930223cc. The net reads only the owner's words (`NetScope`), and its
     /// re-readings keep the outer read's scope. `options` are a conflicting reading's resend options (E11d), else empty.
+    typealias V2Reading = (intent: RCCRuntimeContract.RoutingIntentV2, reason: UnresolvedReason?, namedExactID: Bool, words: ModelWords,
+                           options: [String])
+    /// Release 8c (P1): the last 8 top-level readings (text, known ids, net on or off), least recently used out, under a lock.
+    /// The key is the full text and the full sorted id list, never a hash alone, so two texts never share a reading. The
+    /// builder's four `intentV2` sites and `unresolvedMessage` read one request once.
+    final class ReadingMemo: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [(key: String, value: V2Reading)] = []
+        private(set) var computed = 0
+        static let capacity = 8
+        func value(_ key: String, v2: Bool, _ compute: () -> V2Reading) -> V2Reading {
+            lock.lock()
+            if let index = entries.firstIndex(where: { $0.key == key }) {
+                let entry = entries.remove(at: index)
+                entries.insert(entry, at: 0)
+                lock.unlock()
+                return entry.value
+            }
+            lock.unlock()
+            let value = compute()
+            lock.lock()
+            if v2 { computed += 1 }
+            if !entries.contains(where: { $0.key == key }) {
+                entries.insert((key, value), at: 0)
+                if entries.count > Self.capacity { entries.removeLast(entries.count - Self.capacity) }
+            }
+            lock.unlock()
+            return value
+        }
+        func count() -> Int { lock.lock(); defer { lock.unlock() }; return computed }
+        func clear() { lock.lock(); entries.removeAll(); lock.unlock() }
+    }
+    static let readingMemo = ReadingMemo()
+    /// Release 8c (G7 d, a test hook): how many top-level v2 (net-on) readings were computed (not served by the memo), and a
+    /// reset of the memo.
+    public static func stage8cComputedReadings() -> Int { readingMemo.count() }
+    public static func stage8cClearReadingMemo() { readingMemo.clear() }
+    static func readingKey(_ text: String, _ knownModelIDs: Set<String>, safetyNet: Bool) -> String {
+        (safetyNet ? "1" : "0") + "\u{1}" + knownModelIDs.sorted().joined(separator: "\u{2}") + "\u{1}" + text
+    }
+    /// Release 8c (P2): the span lists, no-span matches and comma positions of each clause (by its text, whether it is on an
+    /// owner line, and whether it is the first clause), shared by one reading and its self-check re-reads.
+    final class ClauseMemo {
+        struct Spans {
+            var routes: [NetSettingSpan], tuples: [NetSettingSpan], assignments: [NetSettingSpan], efforts: [NetSettingSpan],
+                ceilings: [NetSettingSpan], mentions: [NetSettingSpan]
+            var noSpan: [(rule: NetRule, matches: [NSTextCheckingResult])]?
+        }
+        var clauses: [String: Spans] = [:]
+    }
+    typealias NetSettingSpan = (range: NSRange, valueRange: NSRange, value: String, kind: String)
     private static func readV2(_ text: String, knownModelIDs: Set<String>, safetyNet: Bool = false, verifyExample: Bool = true,
-                               scope inherited: NetScope? = nil)
-        -> (intent: RCCRuntimeContract.RoutingIntentV2, reason: UnresolvedReason?, namedExactID: Bool, words: ModelWords,
-            options: [String]) {
+                               scope inherited: NetScope? = nil, memo shared: ClauseMemo? = nil) -> V2Reading {
+        // 8c review round 1 (LEAD-RULINGS-R1 C4): an over-limit or NUL text is refused before any memo key is built, and never
+        // enters the memo (readV2Uncached refuses it at once, as at 14169c7e).
+        guard inherited == nil && verifyExample && shared == nil && text.utf8.count <= 64_000 && !text.contains("\0") else {
+            return readV2Uncached(text, knownModelIDs: knownModelIDs, safetyNet: safetyNet, verifyExample: verifyExample,
+                                  scope: inherited, memo: shared)
+        }
+        return readingMemo.value(readingKey(text, knownModelIDs, safetyNet: safetyNet), v2: safetyNet) {
+            readV2Uncached(text, knownModelIDs: knownModelIDs, safetyNet: safetyNet, verifyExample: verifyExample, scope: nil, memo: nil)
+        }
+    }
+    private static func readV2Uncached(_ text: String, knownModelIDs: Set<String>, safetyNet: Bool, verifyExample: Bool,
+                                       scope inherited: NetScope?, memo shared: ClauseMemo?) -> V2Reading {
+        let clauseMemo = safetyNet ? (shared ?? ClauseMemo()) : nil
         var result = RCCRuntimeContract.RoutingIntentV2()
         var reason: UnresolvedReason?
         var namedExactID = false
@@ -481,7 +543,7 @@ extension RoutingIntent {
         // version ("6.2 아스트라로", "astra 6.2", "gpt 6.2 sol", "fable 5.2",
         // "하이쿠 5.5") names that exact model, never another version of the
         // family. Rewritten to the exact id, it takes the exact-id path below.
-        body = versionQualifiedModelIDs(body, knownModelIDs: knownModelIDs)
+        body = versionQualifiedModelIDs(body, knownModelIDs: knownModelIDs, prefilter: safetyNet)
         // Only control-shaped spans own settings. Provider/model/effort words
         // inside the task argument are data, even when another span says use/run.
         typealias SettingSpan = (range: NSRange, valueRange: NSRange, value: String, kind: String)
@@ -491,7 +553,8 @@ extension RoutingIntent {
         let clauses = sentences.components(separatedBy: delimiters)
         // The delimiter after each clause, in order (components(separatedBy:)
         // yields one clause more than delimiters): whether that clause asked.
-        let enders = sentences.unicodeScalars.filter { delimiters.contains($0) }.map { $0 == "?" }
+        let enderMarks = Array(sentences.unicodeScalars.filter { delimiters.contains($0) })
+        let enders = enderMarks.map { $0 == "?" }
         func clauseAsked(_ index: Int) -> Bool { index < enders.count && enders[index] }
         // Round 3 (E2): the owner's words, and each clause's line of the body (the "."-to-newline rewrite is 1:1).
         let scope = safetyNet ? (inherited ?? NetScope(body: body)) : NetScope(short: true, ownerLines: [])
@@ -531,13 +594,24 @@ extension RoutingIntent {
         var noSpanMemo: [String: [(rule: NetRule, matches: [NSTextCheckingResult])]] = [:]
         var surfaces = Set<String>(), models = Set<String>(), families = Set<String>(), efforts = Set<String>()
         var ceiling = false
+        var excludedTargets: [NetTarget] = []
+        // 8c review round 1 (C2): the line of the last non-empty clause, read once (a bracket tag with content on a later line
+        // is no address); computed on first use.
+        var lastContentLine: Int?
+        func contentAfterLine(_ index: Int) -> Bool {
+            if lastContentLine == nil {
+                lastContentLine = clauses.indices.last { !clauses[$0].trimmingCharacters(in: .whitespaces).isEmpty }.map(lineOf) ?? 0
+            }
+            return lastContentLine! > lineOf(index)
+        }
         for (index, clause) in clauses.enumerated() where !clause.trimmingCharacters(in: .whitespaces).isEmpty {
             let asked = clauseAsked(index)
             let ns: NSString = safetyNet ? netUTF16(clause) : clause as NSString
             let subject = ns as String
             let ownerLine = owner(index)
             let first = !sawClause
-            sawClause = true
+            // 8c (D4): an opener clause ("안녕!", "좋은 아침.", "음...") leaves the address slot to the next clause.
+            if !(safetyNet && first && netOpenerClause(subject)) { sawClause = true }
             func spans(_ pattern: RIPattern, kind: String) -> [SettingSpan] {
                 pattern.regex.matches(in: subject, range: NSRange(location: 0, length: ns.length)).map {
                     ($0.range, $0.range(at: 1), ns.substring(with: $0.range(at: 1)), kind)
@@ -547,26 +621,39 @@ extension RoutingIntent {
             // logs fail the terminal gate, while "Codex CLI to ..." passes.
             // Release 8b review fix (v2 path only): a model word before the particle ("terra 모델로 설명해줘", "fable 5.1
             // 모델로") is the same span as the bare particle; round 3 (E7b): only in the owner's words naming one target.
-            let rawRoutes = (ownerLine && !multiTarget ? rRouteModelWord : rRoutePlain).flatMap { spans($0, kind: "target") }
-            let tupleSpans = (safetyNet ? rTupleV2 : rTupleLegacy).flatMap { spans($0, kind: "tuple") }
+            // Release 8c (P2): on the v2 path a clause's span lists come from the memo it shares with its self-check re-reads.
+            let memoKey = (ownerLine ? "1" : "0") + (first ? "1" : "0") + subject
+            let memoSpans = clauseMemo?.clauses[memoKey]
+            let rawRoutes = memoSpans?.routes ??
+                (ownerLine ? rRouteV2.filter { $0.cue.map { ns.range(of: $0).location != NSNotFound } ?? true }.map(\.pattern) : rRoutePlain)
+                .flatMap { spans($0, kind: "target") }
+            let tupleSpans = memoSpans?.tuples ?? (safetyNet ? rTupleV2 : rTupleLegacy).flatMap { spans($0, kind: "tuple") }
             // Assignments have their own syntax, but an assignment mentioned
             // after "to fix/explain ..." is part of that task, not another knob.
-            let assignments = spans(rAssignModel, kind: "model") + spans(rAssignEffort, kind: "effort")
-            let effortRaw = (safetyNet ? rEffortFormsV2 : rEffortFormsLegacy).flatMap { spans($0, kind: "effort_phrase") }
-            let ceilingRaw = spans(rCeiling, kind: "ceiling") + spans(rSuperlative, kind: "superlative")
+            let assignments = memoSpans?.assignments ?? (spans(rAssignModel, kind: "model") + spans(rAssignEffort, kind: "effort"))
+            let effortRaw = memoSpans?.efforts ??
+                (safetyNet ? (ownerLine ? rEffortFormsV2 + rEffortAdjacentV2 : rEffortFormsV2) : rEffortFormsLegacy)
+                .flatMap { spans($0, kind: "effort_phrase") }
+            let ceilingRaw = memoSpans?.ceilings ?? (spans(rCeiling, kind: "ceiling") + spans(rSuperlative, kind: "superlative"))
             // Bare exclusions/conditionals are not silently erased: the v2
             // wire has no exclusion/conditional routing representation.
-            let mentions = spans(rMentionTarget, kind: "target") +
-                spans(safetyNet ? rMentionEffortV2 : rMentionEffortLegacy, kind: "effort_phrase")
+            let mentions = memoSpans?.mentions ?? (spans(rMentionTarget, kind: "target") +
+                spans(safetyNet ? rMentionEffortV2 : rMentionEffortLegacy, kind: "effort_phrase"))
+            if let clauseMemo, memoSpans == nil {
+                clauseMemo.clauses[memoKey] = ClauseMemo.Spans(routes: rawRoutes, tuples: tupleSpans, assignments: assignments,
+                                                               efforts: effortRaw, ceilings: ceilingRaw, mentions: mentions, noSpan: nil)
+            }
             // Round 3 (E3): more than 64 spans or no-span matches in one clause is pasted material: no setting, mention,
             // refusal or net item comes from it, and it is no kept-route clause.
             var noSpan: [(rule: NetRule, matches: [NSTextCheckingResult])] = []
             if safetyNet {
                 var count = rawRoutes.count + tupleSpans.count + assignments.count + effortRaw.count + ceilingRaw.count + mentions.count
                 if ownerLine && count <= 64 {
-                    if first { noSpan = netNoSpanMatches(subject, first: true) }
+                    if let known = clauseMemo?.clauses[memoKey]?.noSpan { noSpan = known }
+                    else if first { noSpan = netNoSpanMatches(subject, first: true) }
                     else if let known = noSpanMemo[subject] { noSpan = known }
                     else { noSpan = netNoSpanMatches(subject, first: false); noSpanMemo[subject] = noSpan }
+                    clauseMemo?.clauses[memoKey]?.noSpan = noSpan
                     count += noSpan.reduce(0) { $0 + $1.matches.count }
                 }
                 if count > 64 { continue }
@@ -581,6 +668,7 @@ extension RoutingIntent {
                 // model or provider target is also negated when a verb in the "-지 마 / -지 말" form follows it
                 // in its own clause, or stop, quit or "no longer" with use, using or run precedes it.
                 guard ["target", "tuple", "model"].contains(span.kind) else { return false }
+                if ownerLine && span.kind == "target" && !asked && matchesAfter(ns, NSMaxRange(span.range), rProhibitedAfter) { return true }
                 return matchesAfter(ns, NSMaxRange(span.range), rNegatedVerbAfter) || matchesBefore(ns, span.valueRange.location, rStopUsingBefore)
             }
             func conditional(_ span: SettingSpan) -> Bool {
@@ -608,7 +696,7 @@ extension RoutingIntent {
                 let key = NetSpanKey(span.range, span.kind)
                 if let known = inquiryMemo[key] { return known }
                 let own = ns.substring(with: span.range)
-                guard span.kind == "target", matches(own, rParticleEnd) else { inquiryMemo[key] = false; return false }
+                guard span.kind == "target", matches(own, safetyNet ? rParticleEndV2 : rParticleEnd) else { inquiryMemo[key] = false; return false }
                 let before: String, after: String, partCount: Int
                 if safetyNet {
                     before = netCommaBefore(ns, commas, span.range.location)
@@ -649,7 +737,7 @@ extension RoutingIntent {
                 // 돌릴래). A bare propositive question (해볼까?) stays the lead's
                 // inquiry.
                 let requests = matches(head, inquiryRequestWords) ||
-                    volitionalEnding(head)
+                    volitionalEnding(head) || (safetyNet && matches(head, rPermissionRequestV2))
                 let value = asks && !requests
                 inquiryMemo[key] = value
                 return value
@@ -682,8 +770,21 @@ extension RoutingIntent {
                 // ("코덱스로 테스트한 다음 클로드로 리뷰해줘"), and without the model word a present or future adnominal names
                 // this request's object ("클로드로 요약할 글: 코덱스 릴리스 노트"); a lone model-word span reads as before.
                 let modelWord = matches(own, rModelWordInSpan)
-                let value = matches(own, rParticleEnd) && (multiTarget || modelWord) &&
-                    netNotThisRequest(ns.substring(from: NSMaxRange(span.range)), stepAware: multiTarget, currentAdnominalIsRequest: !modelWord)
+                // 8c: a chain the plain particle does not end ("코덱스로만 하면 느려") is read through E7c in any text.
+                let chain = matches(own, rParticleEndV2) && !matches(own, rParticleEnd)
+                // 8c (R9): a hypothetical question about the route that asks for nothing is no route and no drop, also when a
+                // comma makes it a postposed control ("Claude, codex로 바꾸면 비용이 얼마나 들어?").
+                let rest = ns.substring(from: NSMaxRange(span.range))
+                let part = netJoined(rest.components(separatedBy: netCommas)).first ?? ""
+                if matches(own, rParticleEndV2), asked || matches(part, inquiryAsksByWord), !matches(part, inquiryRequestWords),
+                   !volitionalEnding(part), netHypothetical(netWords(netNormalizeRouting(part)), multiTarget: multiTarget) {
+                    armMemo[key] = true
+                    return true
+                }
+                let value = matches(own, rParticleEndV2) && (multiTarget || modelWord || chain) &&
+                    netNotThisRequest(ns.substring(from: NSMaxRange(span.range)), stepAware: multiTarget, currentAdnominalIsRequest: true,
+                                      taskAdnominalOnly: modelWord, complaint: true) ||
+                    modelWord && matches(own, rParticleEndV2) && netModelWordMaterial(before: ns.substring(to: span.range.location), after: rest)
                 armMemo[key] = value
                 return value
             }
@@ -698,6 +799,27 @@ extension RoutingIntent {
             // Round 3 (E6d): a clause whose next clause reports it as typed ("클로드로 1+1은? 이라고 보냈는데 …") gives no
             // net drop or item.
             let reported = ownerLine && index + 1 < clauses.count && netHas(clauses[index + 1], netReportedSpeech)
+            // 8c (T): names joined before a kept route that asks for a task: two targets, conflicting.
+            if ownerLine && multiTarget {
+                for span in routes where netHas(ns.substring(with: span.range), rParticleEndV2) {
+                    let before = ns.substring(to: span.range.location), beforeNS = before as NSString
+                    guard let list = netListedBefore.regex.firstMatch(in: before, range: NSRange(location: 0, length: beforeNS.length)),
+                          let other = NetTarget(token: beforeNS.substring(with: list.range(at: 1))),
+                          let named = NetTarget(token: span.value), !other.compatible(named) else { continue }
+                    let comma = netHas(beforeNS.substring(with: list.range(at: 2)), netListComma)
+                    if (!comma || netHas(subject, netBothQuantifier)) &&
+                        netOwnRequest(ns.substring(from: NSMaxRange(span.range)), asked: asked, .use) { unresolve(.conflicting) }
+                }
+            }
+            // 8c (W2b): "클로드랑 코덱스 둘 다 써서 비교해줘" asks for both targets: conflicting.
+            if ownerLine && multiTarget {
+                for match in netBothUse.matches(subject) {
+                    guard let one = NetTarget(token: ns.substring(with: match.range(at: 1))),
+                          let two = NetTarget(token: ns.substring(with: match.range(at: 2))), !one.compatible(two),
+                          netOwnRequest(ns.substring(from: NSMaxRange(match.range)), asked: asked, .use) else { continue }
+                    unresolve(.conflicting)
+                }
+            }
             // Release 8b (v2 path only): the net's inputs, collected before the negated/conditional check below.
             if ownerLine {
                 // keptRouteClauses keeps 15e618be's definition: the routes before the E7c arm.
@@ -707,7 +829,15 @@ extension RoutingIntent {
                     netDrops += candidates.filter { droppedByInquiry($0) }
                         .map { (clause: index, text: clause, span: $0, asked: asked) }
                     let next = index + 1 < clauses.count ? (text: clauses[index + 1], asked: clauseAsked(index + 1)) : nil
-                    netItems += netNoSpanKeep(noSpan, clause: subject, index: index, asked: asked, next: next,
+                    // 8c (D4): the clause's own ender (! or ;) and the next non-empty clause, for the address alone.
+                    let bang = index < enderMarks.count && (enderMarks[index] == "!" || enderMarks[index] == ";")
+                    let following = clauses.indices.dropFirst(index + 1)
+                        .first { !clauses[$0].trimmingCharacters(in: .whitespaces).isEmpty }
+                        .map { (text: clauses[$0], asked: clauseAsked($0)) }
+                    // 8c review round 1 (C2): a non-empty clause on a later line of the body (a bracket tag is no address then).
+                    let laterLine = noSpan.contains { $0.rule == .addressMark && !$0.matches.isEmpty } && contentAfterLine(index)
+                    netItems += netNoSpanKeep(noSpan, clause: subject, index: index, asked: asked, next: next, bang: bang, following: following,
+                                              laterLine: laterLine,
                                               candidates: candidates.map(\.range), taskArgument: { taskArgument($0) })
                 }
                 // Round 3 (F12): a two-word name after a negated or conditional use verb is refused as the one-word name
@@ -725,16 +855,33 @@ extension RoutingIntent {
             settings += ceilingForms
             // Round 3 (E7e): a name right before a kept effort phrase or ceiling ("클로드 최대 리즈닝으로 해줘") is held, in a
             // clause that does not only ask.
-            if ownerLine && !reported && !(asked && !matches(clause, inquiryRequestWords) && !volitionalEnding(clause)) {
+            // 8c (D6): per span; a question skips a span only when the span is no directive effort form ("클로드 최대 리즈닝으로
+            // 1+1은?" holds), and a name in the span's lead or right after it ("opus max effort", "max effort with opus") is held too.
+            if ownerLine && !reported {
+                var clauseRequest: Bool?
                 for span in effortForms + ceilingForms.filter({ $0.kind == "ceiling" })
                 where !netNotThisRequest(ns.substring(from: NSMaxRange(span.range))) {
+                    if asked && !netHas(ns.substring(with: span.range), netDirectiveEffortSpan) {
+                        if clauseRequest == nil { clauseRequest = matches(clause, inquiryRequestWords) || volitionalEnding(clause) }
+                        if clauseRequest == false { continue }
+                    }
+                    func hold(_ range: NSRange) {
+                        guard let target = NetTarget(token: ns.substring(with: range)) else { return }
+                        netItems.append(NetItem(target: target, word: ns.substring(with: range), form: .instrument, clause: index, range: range,
+                                                reportLabel: false))
+                    }
                     let start = max(0, span.range.location - 64)
                     let window = ns.substring(with: NSRange(location: start, length: span.range.location - start)), windowNS = window as NSString
-                    guard let name = netEffortName.regex.firstMatch(in: window, range: NSRange(location: 0, length: windowNS.length)),
-                          let target = NetTarget(token: windowNS.substring(with: name.range(at: 1))) else { continue }
-                    netItems.append(NetItem(target: target, word: windowNS.substring(with: name.range(at: 1)), form: .instrument,
-                                            clause: index, range: NSRange(location: start + name.range(at: 1).location,
-                                                                         length: name.range(at: 1).length), reportLabel: false))
+                    if let name = netEffortName.regex.firstMatch(in: window, range: NSRange(location: 0, length: windowNS.length)) {
+                        hold(NSRange(location: start + name.range(at: 1).location, length: name.range(at: 1).length))
+                    }
+                    let lead = NSRange(location: span.range.location, length: span.valueRange.location - span.range.location)
+                    if lead.length > 0, let name = netTargetPattern.regex.firstMatch(in: subject, range: lead) { hold(name.range) }
+                    let afterStart = NSMaxRange(span.range), afterLength = min(64, ns.length - afterStart)
+                    if afterLength > 0,
+                       let name = netEffortNameAfter.regex.firstMatch(in: subject, options: .anchored, range: NSRange(location: afterStart, length: afterLength)) {
+                        hold(name.range(at: 1))
+                    }
                 }
             }
             settings = settings.filter { !taskArgument($0.range) && !informational($0) }
@@ -759,19 +906,28 @@ extension RoutingIntent {
             }
             // Conditional mentions without a directive do not grant a pin;
             // actual negative setting mentions remain unsupported exclusions.
-            if (settings + ownedMentions).contains(where: { candidate in
+            let refusing = (settings + ownedMentions).filter { candidate in
                 negative(candidate) || settings.contains(where: {
                     $0.range == candidate.range && $0.kind == candidate.kind
                 }) && conditional(candidate)
-            }) { unresolve(.negatedOrConditional); continue }
-            for setting in routes {
+            }
+            var clauseRoutes = routes
+            if !refusing.isEmpty {
+                // 8c (T): an exclusion of named targets keeps the clause's other settings; judged after the loop.
+                let waivable = ownerLine && refusing.allSatisfy { $0.kind == "target" && NetTarget(token: $0.value) != nil && negative($0) && !conditional($0) }
+                guard waivable else { unresolve(.negatedOrConditional); continue }
+                excludedTargets += refusing.compactMap { NetTarget(token: $0.value) }
+                settings.removeAll { setting in refusing.contains { $0.range == setting.range && $0.kind == setting.kind } }
+                clauseRoutes.removeAll { setting in refusing.contains { $0.range == setting.range && $0.kind == setting.kind } }
+            }
+            for setting in clauseRoutes {
                 let token = setting.value
                 if matches(token, rCodexWhole) { surfaces.insert("codex") }
                 else if matches(token, rClaudeWhole) {
                     surfaces.insert("claude"); surfaces.insert("claude-chat")
                 } else if matches(token, rChatWhole) { unresolve(.unsupportedSurface) }
             }
-            let quality = matches(clause, rQualityResult) && matches(clause, rQualityLevel)
+            let quality = matches(clause, rQualityResult) && (safetyNet ? netQualityTarget(clause, asked: asked) : matches(clause, rQualityLevel))
             if quality {
                 result.qualityTarget = "current_host_reference"
                 // A quality descriptor cannot swallow an independently
@@ -831,6 +987,13 @@ extension RoutingIntent {
         if surfaces.contains("codex") && surfaces.contains("claude") { unresolve(.conflicting) }
         if models.count > 1 || families.count > 1 || efforts.count > 1 ||
             (!models.isEmpty && !families.isEmpty) || (ceiling && !efforts.isEmpty) { unresolve(.conflicting) }
+        if !excludedTargets.isEmpty {
+            let pinned = surfaces.filter { $0 != "claude-chat" }.map { NetTarget.surface($0) } + families.map { NetTarget.family($0) } +
+                models.map { NetTarget.model($0.lowercased()) }
+            if pinned.isEmpty || pinned.contains(where: { pin in excludedTargets.contains { $0.compatible(pin) } }) {
+                unresolve(.negatedOrConditional)
+            }
+        }
         // Release 8b: the safety net (v2 path only), after every other rule and only on a resolved reading. A name
         // inquiry() dropped stays dropped (a routing question, or an unasked name with no request elsewhere) or is
         // held (unresolved, with one sentence and a self-checked example). The N1 promotion of a nominal task
@@ -856,7 +1019,7 @@ extension RoutingIntent {
                 let without = others.reduce(lowered) { $0.replacingOccurrences(of: $1, with: " ") }
                 for korean in [true, false] {
                     let check = readV2(unconfirmedExample(name: target.displayName(knownModelIDs), korean: korean) + " " + without,
-                                       knownModelIDs: knownModelIDs, safetyNet: true, verifyExample: false, scope: scope).intent
+                                       knownModelIDs: knownModelIDs, safetyNet: true, verifyExample: false, scope: scope, memo: clauseMemo).intent
                     guard check.state == "resolved", target.bound(by: check), !target.foreign(in: check) else { return [] }
                 }
             }
@@ -893,7 +1056,8 @@ extension RoutingIntent {
                 // example itself gets ("opus로 이 출력이 이상한 이유가 뭐야?": the quality rule's), or the general sentence.
                 for korean in [true, false] {
                     let check = readV2(unconfirmedExample(name: display, korean: korean) + " " + text,
-                                       knownModelIDs: knownModelIDs, safetyNet: true, verifyExample: false, scope: scope)
+                                       knownModelIDs: knownModelIDs, safetyNet: true, verifyExample: false, scope: scope,
+                                       memo: clauseMemo)
                     let example = check.intent
                     guard example.state == "resolved", name.bound(by: example), !name.foreign(in: example) else {
                         switch check.reason {
@@ -911,7 +1075,8 @@ extension RoutingIntent {
                 let without = owned.reduce(text.precomposedStringWithCanonicalMapping.lowercased()) {
                     $0.replacingOccurrences(of: $1, with: " ")
                 }
-                let reading = readV2(without, knownModelIDs: knownModelIDs, safetyNet: true, verifyExample: false, scope: scope).intent
+                let reading = readV2(without, knownModelIDs: knownModelIDs, safetyNet: true, verifyExample: false, scope: scope,
+                                     memo: clauseMemo).intent
                 if reading.state != "resolved" || !reading.allowedSurfaces.isEmpty || reading.modelFamily != nil ||
                     reading.exactModel != nil || !matches(without, rLetterOrDigit) { owned = [] }
             }
@@ -924,7 +1089,7 @@ extension RoutingIntent {
             if scope.short {
                 for index in clauses.indices where owner(index) && !keptRouteClauses.contains(index) &&
                     !clauses[index].trimmingCharacters(in: .whitespaces).isEmpty &&
-                    netRequests(clauses[index], asked: clauseAsked(index)) {
+                    netRequests(clauses[index], asked: clauseAsked(index)) && !netStatusAboutRoute(clauses[index], asked: clauseAsked(index)) {
                     requestFlags[index] = true; requestTotal += 1
                 }
             }
@@ -965,7 +1130,7 @@ extension RoutingIntent {
             for drop in netDrops {
                 guard let target = NetTarget(token: drop.span.value) else { continue }
                 let word = (drop.text as NSString).substring(with: drop.span.range)
-                switch netClass(drop.text, drop.span.range, asked: drop.asked) {
+                switch netClass(drop.text, drop.span.range, asked: drop.asked, multiTarget: multiTarget) {
                 case .routing: continue
                 case .unasked:
                     guard scope.short ? requestElsewhere(drop) : lineRequest(lineOf(drop.clause)) else { continue }
@@ -991,12 +1156,16 @@ extension RoutingIntent {
                 if keptAsked && !netHas(segment, netPoliteAsk) && !netHas(segment, netKoreanRequestWords) && !volitionalEnding(segment) {
                     return false
                 }
-                if netHas(own, rParticleEnd) { return netOwnRequest(suffix, asked: keptAsked, .use) }
+                if netHas(own, rParticleEndV2) { return netOwnRequest(suffix, asked: keptAsked, .use) }
                 if netHas(own, netRouteVerbStart) { return netHas(before, netDirectiveFillers) || netHas(before, netTaskVerbStart) }
                 return true
             }
             let yielding: Set<NetForm> = [.vocative, .mention, .addressSpace, .greetingSpace, .with, .subject, .agentAddress]
             items.removeAll { item in
+                if !item.target.honours(surfaces: surfaces, families: families, models: models),
+                   netKept.contains(where: { $0.clause > item.clause && netHas(clauses[$0.clause], netCorrectionStart) && directive($0, from: 0) }) {
+                    return true
+                }
                 guard yielding.contains(item.form), !netKept.isEmpty,
                       !item.target.honours(surfaces: surfaces, families: families, models: models) else { return false }
                 let itemNS = clauses[item.clause] as NSString, end = NSMaxRange(item.range)
@@ -1012,6 +1181,12 @@ extension RoutingIntent {
             }
             netOutcome(items)
         }
+        // 8c review round 1 (LEAD-RULINGS-R1 C3): on the v2 path a reading never carries two providers: a surface of one
+        // provider with a family or exact model of the other is conflicting (the one place before a pin is returned).
+        if safetyNet, result.state == "resolved", netCrossProvider(surfaces: surfaces, family: families.count == 1 ? families.first : nil,
+                                                                    model: models.count == 1 ? models.first : nil) {
+            unresolve(.conflicting)
+        }
         result.allowedSurfaces = surfaces.sorted()
         result.exactModel = models.count == 1 ? models.first : nil
         result.modelFamily = families.count == 1 ? families.first : nil
@@ -1020,6 +1195,12 @@ extension RoutingIntent {
         return (result, reason, namedExactID, words, options)
     }
 
+    /// 8c review round 1 (C3): a Claude surface with an OpenAI family or model, or the Codex surface with a Claude one.
+    static func netCrossProvider(surfaces: Set<String>, family: String?, model: String?) -> Bool {
+        let named = Set(surfaces.compactMap { $0 == "codex" ? "codex" : $0.hasPrefix("claude") ? "claude" : nil })
+        let pinned = [family.map { NetTarget.provider(family: $0) }, model.map { NetTarget.provider(model: $0) }].compactMap { $0 }
+        return pinned.contains { pin in named.contains { $0 != pin } }
+    }
     /// Review fix 1 (D1): an exact model id is read whole, segments joined by
     /// one "." or "-" and never followed by another segment, so a backtrack
     /// can never cut "gpt-6.2-astra" to "gpt-6" (a sentence-final "." is not
@@ -1072,6 +1253,57 @@ extension RoutingIntent {
     }
     static let rRoutePlain = rRoutes(modelWord: "")
     static let rRouteModelWord = rRoutes(modelWord: #"(?:\s*(?:model|모델))?"#)
+    // 8c (M): owner-line routes: a transparent particle chain reads as its plain particle.
+    static let netTransparentChain = #"(?:(?:으로|로|한테|에게)(?:다가)?(?:만)?(?:요)?|만(?:으로|로)(?:요)?)"#
+    static let rRouteV2: [(pattern: RIPattern, cue: String?)] = {
+        var routes = rRouteModelWord
+        routes[2] = RIPattern("(" + rvTargetToken + #")(?:\s*[0-9]+(?:\.[0-9]+)*)?(?:\s*(?:model|모델))?\s*"# + netTransparentChain +
+                              #"(?=\s|$|[,.!?~]|돌려|설명|실행|써|사용|해|보내|맡겨)"#)
+        routes.append(RIPattern("(" + rvProviderToken + "|" + modelIDToken + #")만\s+(?:써줘|사용해|돌려|실행해|맡겨|보내줘)"#))
+        // 8c (D8): the honorific dative 께, after a provider or an exact id only ("클로드께 여쭤봐"; "테라께" is none).
+        routes.append(RIPattern("(" + rvProviderToken + "|" + modelIDToken + #")(?:\s*[0-9]+(?:\.[0-9]+)*)?(?:\s*(?:model|모델))?\s*께(?:만)?(?:요)?"# +
+                                #"(?=\s|$|[,.!?~]|돌려|설명|실행|써|사용|해|보내|맡겨)"#))
+        // 8c (P3): the 만 and 께 routes run only on a clause holding their particle (the matches are the same).
+        return routes.enumerated().map { ($0.element, $0.offset == 4 ? "만" : $0.offset == 5 ? "께" : nil) }
+    }()
+    // 8c (G-en): With/On product how-to and capability questions; ask-form configuration.
+    static let netWithProduct = RIPattern(#"^\s*[,:：]?\s*(?:(?:how|where)\s+(?:do|can|should|would)\s+(?:i|we)\s+(?:enable|disable|turn|add|install|configure|set|connect|upload|update|change|switch|log|sign|get|access|reset|clear|use|stop|start)(?![a-z])|(?:can|could|do|should)\s+(?:i|we)\s+(?:use|upload|add|install|run|enable|disable|connect|access|get|set|change|switch)(?![a-z])|is\s+(?:there|it|the\s+[a-z\s]{1,30}?|[a-z\s]{1,30}?)\s+(?:supported|available|enabled|disabled|possible|free|limited|on\s+by\s+default|off\s+by\s+default)(?![a-z])|what(?:'s|\s+is)\s+(?:the|your)\s+(?:max(?:imum)?|context|default|limit|price|pricing|rate\s+limit)|[^?]*(?<![a-z])(?:right|correct|isn't\s+it)\s*\??\s*$)"#)
+    static let netGuardDeictic = RIPattern(#"(?<![a-z])(?:this|that|these|those|my|our)(?![a-z])|(?:^|\s)(?:이|그|저|이거|그거|저거|이걸|그걸)(?=\s|$)"#)
+    static let netAskConfig = RIPattern(#"^\s+to\s+(?:stop\s+[a-z\-]+ing|work\s+(?:behind|offline|again|properly|correctly|with\s+(?:our|my|the|a)\s+(?:proxy|vpn|firewall|network|setup|config)|on\s+(?:windows|linux|macos|mac|wsl|ubuntu|ios|android))|respect|ignore|honou?r|recognize|accept|trust|remember|behave|cooperate|play\s+nice|run\s+(?:on\s+(?:startup|login|boot|windows|linux|mac)|in\s+the\s+background|behind|offline))(?![a-z])"#)
+    // 8c (A14): a version or issue token ends inquiry()'s list join.
+    static let netVersionListNext = RIPattern(#"^\s*(?:v[0-9]+(?:\.[0-9]+)+|#[0-9]+)(?![a-z0-9.\-])"#)
+    static let netVersionToken = RIPattern(#"(?<![a-z0-9.\-])(?:v[0-9]+(?:\.[0-9]+)+|#[0-9]+)(?![a-z0-9.\-])"#)
+    // 8c (A13): a later clause that corrects an earlier route.
+    static let netCorrectionStart = RIPattern(#"^\s*(?:actually|instead|no\s+wait|wait|scratch\s+that|on\s+second\s+thought|correction|아니|아니다|아냐|아니야|그게\s+아니라|정정)(?![a-z가-힣])"#)
+    // 8c (V): loanword and spaced 되다 routing verbs, a routing adnominal before a criterion noun.
+    static let netLoanRouting = RIPattern(#"(?<![a-z])(?:auto-?)?(?:route[sd]?|routing|mapp(?:ing|ed)|map|switch(?:ed)?|hand-?off|fall-?back|redirect(?:ed)?|connect(?:ed)?|assign(?:ed)?|pin(?:ned)?|escalat(?:e|ed)|swap(?:ped)?|dispatch(?:ed)?|forward(?:ed)?)\s*(?=돼|되|된|될|됐|됨|됩)"#)
+    static let netSpacedDoeda = RIPattern(#"(설정|연결|전환|변경|고정|지정|선택|배정|실행|라우팅|지원|처리|할당|매핑|분기|배분|이관)\s+(?=돼|되|된|될|됐|됨|됩)"#)
+    static let netCriterionNoun = RIPattern(#"^(?:조건|기준|규칙|시점|시간|방식|정책|우선순위|확률|경로|타이밍|방법|법)"#)
+    static let netNotContentAfterIf = RIPattern(#"^(?:안|못|돼|되|될|좋|괜찮|어때|어떨)"#)
+    static func netNormalizeRouting(_ text: String) -> String {
+        let ns = text as NSString
+        let cut = min(ns.length, 256)
+        var head = ns.substring(to: cut)
+        head = netLoanRouting.regex.stringByReplacingMatches(in: head, range: NSRange(location: 0, length: (head as NSString).length), withTemplate: "라우팅")
+        head = netSpacedDoeda.regex.stringByReplacingMatches(in: head, range: NSRange(location: 0, length: (head as NSString).length), withTemplate: "$1")
+        return head + ns.substring(from: cut)
+    }
+    static let rParticleEndV2 = RIPattern(#"(?:(?:으로|로|한테|에게)(?:다가)?(?:만)?(?:요)?|만(?:으로|로)(?:요)?)$|^(?:"# + rvProviderToken + "|" + modelIDToken +
+                                          #")(?:\s*[0-9]+(?:\.[0-9]+)*)?(?:\s*(?:model|모델))?\s*께(?:만)?(?:요)?$"#)
+    // 8c (D7): a permission request with a going verb ("클로드로 가면 안 돼?").
+    static let rPermissionRequestV2 = RIPattern(#"(?<![가-힣])(?:가|넘어가|들어가)면\s*안\s*(?:돼|되|될)"#)
+    // 8c (T): a prohibition without "?" excludes the name ("코덱스로 하면 안 돼", "코덱스로 넘어가면 안 돼").
+    static let rProhibitedAfter = RIPattern(#"^\s*(?:(?:은|는|도|만)\s*)?(?:(?:절대|절대로|그냥|이제|다시는|더는|굳이|아예|이번엔|이번에는)\s+)?[가-힣]{0,6}면\s*(?:절대\s*)?안\s*(?:돼|되|된다|됩니다|돼요|되요)(?![가-힣])"#)
+    // 8c (T): a provider list before a kept route.
+    static let netListedBefore = RIPattern("(?:^|[\\s(])(" + rvTargetToken + #")\s*(이랑|랑|하고|와|과|및|[,，/&+])\s*$"#)
+    static let netBothUse = RIPattern("(" + rvTargetToken + #")\s*(?:이랑|랑|하고|와|과|및|[,，/&+])\s*("# + rvTargetToken +
+        #")\s*(?:둘\s*다|각각|동시에|모두|같이|both|each)\s*(?:를|을)?\s*(?:써서|써|돌려서|돌려|사용해서|사용해|시켜서|시켜)"#)
+    static let netListComma = RIPattern(#"^[,，/&+]$"#)
+    static let netBothQuantifier = RIPattern(#"둘\s*다|각각|동시에|모두|같이|비교|(?<![a-z])(?:both|each|compare)(?![a-z])"#)
+    static let netTaskAdnominal = RIPattern(#"^(?:작성|생성|번역|정리|요약|분석|구현|수정|개발|리뷰|검토|테스트|빌드|배포|설계|작업|변환|추출|계산|편집|교정|코딩|커밋|확인|비교|조사|검색|추천|평가|제작|기획|디버깅|리팩터링|답변|설명|해결|처리)(?:할|하는)$"#)
+    static let netOngoingAdnominal = RIPattern(#"^중(?:인|이던|이었던)$"#)
+    static let netComplaintConnective = RIPattern(#"[가-힣](?:면|니까|니|더니|는데)$"#)
+    static let netComplaintWord = RIPattern(#"^(?:느려|느리|느림|이상해|이상하|이상함|별로|틀려|틀리|틀림|에러|오류|비싸|비쌈|답답|구려|엉망|늦어|늦게|오래)"#)
     static func rTuples(_ value: String) -> [RIPattern] {
         let tuple = "(?:" + rvFamilyToken + "|" + modelIDToken + #")(?:\s+[0-9]+(?:\.[0-9]+)*)?\s+"# + value
         return [RIPattern(#"^\s*("# + tuple + ")" + rvEnd), RIPattern(#"\b(?:use|using)\s+(?:the\s+)?("# + tuple + ")" + rvEnd)]
@@ -1090,6 +1322,14 @@ extension RoutingIntent {
     }
     static let rEffortFormsLegacy = rEffortForms(rvEffortToken(rvEffortValue))
     static let rEffortFormsV2 = rEffortForms(rvEffortToken(rvEffortValueV2))
+    /// 8c (D6): the owner-line adjacency forms ("opus max effort", "opus + max effort", "max reasoning on opus"); the effort
+    /// token is the value, the name stays in the span's lead or right after it.
+    static let rEffortAdjacentV2: [RIPattern] = [
+        RIPattern(#"^\s*(?:(?:use|using)\s+)?(?:the\s+)?(?:"# + rvTargetToken + #")(?:\s+[0-9]+(?:\.[0-9]+)*)?(?:\s+(?:cli|app|model))?\s*[+,&]?\s*("# +
+                  rvEffortToken(rvEffortValueV2) + #")(?:\s+(?:mode|level))?(?=$|\s*[,;:.!?]|\s+(?:please|now|for|to|and|then|instead)(?![a-z]))"#),
+        RIPattern(#"^\s*(?:please\s+)?(?:(?:use|using|with|at|run|set)\s+(?:the\s+)?)?("# + rvEffortToken(rvEffortValueV2) +
+                  #")(?:\s+(?:mode|level))?(?=\s+(?:on|with|for|in|using|via|at)\s+(?:the\s+)?(?:"# + rvTargetToken + "))"),
+    ]
     static let rCeiling = RIPattern(#"(최대로)\s*(?:실행|돌려)"#)
     static let rSuperlative = RIPattern(#"\b(?:use|run|execute)\s+(?:the\s+)?((?:strongest|best|top|flagship)\s+model)\b"#)
     static let rMentionTarget = RIPattern("(" + rvTargetToken + #")(?:\s+[0-9]+(?:\.[0-9]+)*)?(?:\s+(?:cli|app|model))?"# + rvEnd)
@@ -1104,6 +1344,24 @@ extension RoutingIntent {
     static let rFamilyWholes: [(family: String, pattern: RIPattern)] = familyWords.map { ($0.family, RIPattern("^(?:" + $0.pattern + ")$")) }
     static let rQualityResult = RIPattern(#"결과|출력|품질|\b(result|output|quality|parity)\b"#)
     static let rQualityLevel = RIPattern(#"수준|동등|이상|같거나|똑같|최고|최상|최대|맥스|\b(match|equal|same|equivalent|highest|top|max|maximum|ultra|flagship|quality\s*target)\b"#)
+    /// 8c (R6, A12): the v2 path's quality level (이상 not before 한/해/하/했/합/함) and its target rule.
+    static let rQualityLevelV2 = RIPattern(#"수준|동등|이상(?!한|해|하|했|합|함)|같거나|똑같|최고|최상|최대|맥스|\b(match|equal|same|equivalent|highest|top|max|maximum|ultra|flagship|quality\s*target)\b"#)
+    static let netColons = CharacterSet(charactersIn: ":：」")
+    static let rQualitySameOnly = RIPattern(#"^(?:same|equal|equivalent|똑같)$"#)
+    static let rCanExist = RIPattern(#"수\s*(?:있|없)"#)
+    static func netQualityTarget(_ clause: String, asked: Bool) -> Bool {
+        let matches = rQualityLevelV2.matches(clause)
+        guard let first = matches.first else { return false }
+        // The words from the first level word to the next colon: a resend's "opus로 해줘" before them asks nothing of them.
+        let ns0 = clause as NSString
+        let tail = ns0.substring(from: first.range.location)
+        let end = (tail as NSString).rangeOfCharacter(from: netColons)
+        let segment = end.location == NSNotFound ? tail : (tail as NSString).substring(to: end.location)
+        if asked && !netRequestAny(segment) && !netHas(segment, rCanExist) { return false }
+        let ns = clause as NSString
+        if netHas(clause, netWhy) && matches.allSatisfy({ netHas(ns.substring(with: $0.range), rQualitySameOnly) }) { return false }
+        return true
+    }
     static let rGenericMax = RIPattern(#"(?:최대|\bmax(?:imum)?|\bhighest)\s*(?:추론|리즈닝|reasoning|effort|thinking)|(?:추론|리즈닝|reasoning|effort|thinking)\s*(?:최대|max(?:imum)?\b|highest\b)"#)
     static let rNegativeBefore = RIPattern(negativeBefore)
     static let rNegativeAfter = RIPattern(negativeAfter)
@@ -1197,7 +1455,7 @@ extension RoutingIntent {
     static let netAdverbs: Set<String> = Set(("안 못 계속 계속해서 또 또다시 다시 자꾸 그냥 지금 이제 이젠 좀 항상 늘 맨날 매번 언제나 " +
         "여전히 자동으로 아직 아직도 요즘 요새 벌써 이미 혹시 왜 어째서 정말 진짜 결국 원래 이번 이번에도 이번엔 이번에는 요번 아까 " +
         "방금 오늘 어제 내일 주로 보통 굳이 꼭 다 전부 일단 먼저 여태 도대체 대체 자주 얼마나 몇 번 번이나 몇번 언제 언제부터 " +
-        "언제까지").split(separator: " ").map(String.init))
+        "언제까지 자동 수동으로").split(separator: " ").map(String.init))
     static let netQuestionWord = RIPattern(#"^(?:왜|어째서|어떻게|어떤|뭐|뭘|뭔|무엇|무슨|어디|언제|누가|누구|얼마|몇|어느)|^(?:what|which|where|when|who|how|why)$"#)
     static let netBareQuestionWords: Set<String> = ["왜", "어째서", "어떻게", "언제", "어디", "뭐", "무엇", "누가", "누구", "얼마나", "몇",
                                                     "why", "how", "what", "when", "where", "who", "which"]
@@ -1296,17 +1554,42 @@ extension RoutingIntent {
     static let netFamilyMaterial = RIPattern(#"(?<![가-힣])(?:형식|운율|음절|정형시|한\s*편|뜻|의미|어원)|(?<![가-힣0-9])시(?:를|가|는|도|로|의|란)?(?![가-힣])|5-7-5|(?<![0-9])[0-9]+\s*행(?![가-힣])|(?<![a-z])(?:poems?|poetry|verses?|syllables?|stanzas?|rhymes?|meaning|codec|bitrate)(?![a-z])"#)
     /// The openers before an address, each a word of its own (English hey/hi/hello/ok/okay/yo/dear; Korean 야, 안녕, 헤이,
     /// 하이, 저기).
-    static let netGreeting: String = #"(?:(?:hey|hi|hello|ok|okay|yo|dear)(?![a-z])|(?:야|안녕|헤이|하이|저기)(?![가-힣]))[\s,]*"#
+    static let netGreeting: String = #"(?:(?:hey|hi|hello|ok|okay|yo|dear)(?![a-z])|(?:야|안녕|헤이|하이|저기|저기요|있잖아|있잖아요|음+|흠+|오케이|자|그럼)(?![가-힣]))[\s,.…~!]*"#
+    /// 8c (D4): the name alone in its clause; a bracket, parenthesis or slash before the name; a Korean or English greeting,
+    /// the name and a space.
+    static let netAddressAlone = RIPattern(#"^\s*("# + netGreeting + #")?("# + netAddressName + #")(야|아|\s?님|\s?씨)?\s*([~!…]+|\.{2,})?\s*$"#)
+    static let netAddressMark = RIPattern(#"^\s*[\[(/]\s*("# + netAddressName + #")(?:\s*[\])])?(?=\s|[:,，])\s*[:,，]?"#)
+    static let netGreetingName = RIPattern(#"^\s*((?:야|안녕|헤이|하이|저기|저기요|hey|hi|hello|yo)(?![가-힣a-z])[\s,!~]*)("# + netAddressName + #")(?:야|아|\s?님|\s?씨)?\s+(?=\S)"#)
+    static let netProductNameEnd = RIPattern(#"(?:코드|code)$"#)
+    static let netOpenerWords: Set<String> = Set(("안녕 안녕하세요 하이 헤이 야 저기 저기요 있잖아 있잖아요 음 흠 아 어 오케이 좋아 자 그럼 근데 응 네 " +
+        "예 오 와 좋은 아침 굿모닝 hi hello hey yo ok okay um umm hmm so well alright good morning").split(separator: " ").map(String.init))
+    /// 8c (D4): a clause of opener words only (at most 64 UTF-16 units).
+    static func netOpenerClause(_ clause: String) -> Bool {
+        guard (clause as NSString).length <= 64 else { return false }
+        let words = netWords(clause)
+        return !words.isEmpty && words.allSatisfy { netOpenerWords.contains($0) || netHas($0, netOpenerHum) }
+    }
+    static let netOpenerHum = RIPattern(#"^(?:음+|흠+|um+|hm+)$"#)
+    /// 8c (D4): a status request after an address ("야 클로드 오늘 사용량 알려줘").
+    static func netStatusRequest(_ rest: String) -> Bool {
+        let words = netWords(rest)
+        guard let last = words.last, netHas(last, netStatusRequestVerb), words.count >= 2 else { return false }
+        let others = Array(words.dropLast())
+        return netStatusOnly(others) && (netHas(rest, netStatusAnchor) || netHas(rest, netStatusWords)) && !netStatusGeneric(rest)
+    }
+    static let netStatusRequestVerb = RIPattern(#"^(?:알려|보여|확인해|말해)"#)
     /// The vocative at the start of the text: groups 2 (a comma), 3 (a colon: before a space, the end or Hangul, or with no
     /// space between Hangul and arithmetic), 4 (" - " or an em/en dash) and 5 (야/아 then a space).
-    static let netVocative = RIPattern(#"^\s*(?:"# + netGreeting + #")?("# + netAddressName + #")(?:야|아|님|씨)?(?:(\s*[,，])|(\s*[:：](?=\s|$|[가-힣])|(?<=[가-힣])[:：](?=[0-9]+\s*[+\-*/×÷=]))|(\s+-\s+(?!code(?![a-z]))|\s*[—–]\s*)|(?<=야|아)(\s))"#)
+    static let netVocative = RIPattern(#"^\s*(?:"# + netGreeting + #")?("# + netAddressName + #")(?:야|아|\s?님|\s?씨)?(?:(\s*[,，])|(\s*[:：](?=\s|$|[가-힣])|(?<=[가-힣])[:：](?=[0-9]+\s*[+\-*/×÷=]))|(\s+-\s+(?!code(?![a-z]))|\s*[—–]\s*|\s*(?:-+|=+)>\s*)|(?<=야|아)(\s)|(\s*(?:~+|…+|\.{2,})\s*(?=\S)))"#)
     /// An @mention of a name at the start ("@claude what is 1+1?").
     static let netMention = RIPattern(#"^\s*@("# + netAddressName + #")(?![a-z0-9_\-])"#)
     /// An address with no separator (a provider, a two-word name or an id), in a clause with no route span: the name then a
     /// space and a deictic pronoun (group 3), or the name with 님 or 씨 (group 2), whose own words end in a request
     /// (`netOwnRequest`: "클로드 이거 요약해줘", "codex 이거 고쳐", "코덱스님 빌드 고쳐주세요"), or an arithmetic question (group 4)
     /// that compares nothing and names no other provider ("클로드 1+1은?").
-    static let netAddressSpace = RIPattern(#"^\s*(?:"# + netGreeting + #")?((?:"# + netTwoWordName + "|" + netNameToken + #"))(님|씨)?\s+(?:(?=(이거|이것|이걸|이건|그거|그것|그걸|그건|저거|저것|저걸|저건)(?:\s|$))|(?=([0-9]+\s*[+\-*/×÷^=])))?"#)
+    static let netAddressSpace = RIPattern(#"^\s*(?:"# + netGreeting + #")?((?:"# + netTwoWordName + "|" + netNameToken + #"))(\s?님|\s?씨)?\s+(?:(?=(이거|이것|이걸|이건|그거|그것|그걸|그건|저거|저것|저걸|저건)(?:\s|$))|(?=([0-9]+\s*[+\-*/×÷^=]\s*[0-9(][^\s]*(?<!분|초|시간|개|번|명|일|주|달|년|배|%|원|줄|행|건)(?:\s|$|[은는이가?])))|(?=(이|그|저|이런|그런|저런|이번|요번|오늘|지금|방금|아까|내일|요즘)\s))?"#)
+    static let netAddressTaskVerb = RIPattern(#"(?<![가-힣])(?:리뷰|고쳐|고치|요약|정리|테스트|짜|만들|돌려|번역|분석)"#)
+    static let netAddressInfoVerb = RIPattern(#"(?<![가-힣])(?:설명|알려|보여)"#)
     /// The shared English task-verb lexicon (E8: ask, the with-end task start, the agent forms and the slots).
     static let netEnglishTaskVerb = #"(?:answer|explain|tell|say|reply|respond|check|look|review|fix|write|run|solve|handle|help|try|summari[sz]e|translate|compute|calculate|refactor|implement|test|debug|deploy|merge|build|commit|push|rebase|lint|format|rename|update|upgrade|add|remove|delete|clean|optimi[sz]e|document|generate|create|draft|convert|migrate|port|rewrite|rerun|re-run|retry|redo|finish|complete|continue|investigate|analy[sz]e|verify|validate|approve|triage|profile|audit|inspect|examine|design|plan|outline|edit|improve|simplify|refine|patch|resolve|address|make|show|find|give|list|describe|compare|polish|proofread|do|take)(?![a-z])"#
     /// An English greeting, the name, a space, then a question word, a request word or a task verb ("Hey Claude what is
@@ -1440,6 +1723,99 @@ extension RoutingIntent {
         return netHas(rest, netStatusWords) || netHas(rest, netStatusWhich) || netHas(rest, netStatusAvail) ||
             (netHas(rest, netHangulSyllable) && netStatusOnly(netWords(rest)))
     }
+    /// 8c (D5): a generic content noun (원인, 이유, 방법, 차이 …) before any verb, with no status anchor in the text, asks about
+    /// the content, not about OS-1 ("클로드야, 원인이 뭐야?"); "코덱스: 오늘 요청 수는?" keeps its anchor.
+    static let netGenericNoun = RIPattern(#"^(?:원인|이유|까닭|방법|차이|차이점|장점|단점|순서|규칙|응답|뜻|의미|정답|해결책|해법|방식)(?:들)?(?:[은는이가을를도만에의]|이야|야|이에요|예요|에요|이지|지|이냐|냐|이니|니|인가요?|일까요?|인데|이랑|랑)?$"#)
+    static let netStatusAnchor = RIPattern(#"요청|사용량|한도|쿼터|리밋|라우팅|라우트|대기열|대기|폴백|페일오버|리다이렉트|디스패치|전환|배정|할당|분기|배분|이관|매핑|토큰|청구|요금|비용|가격|속도|지연|응답\s*시간|상태|현황|목록|내역|기록|횟수|비율|빈도|설정|기본값|모델|버전|가용|접속|연결|로그인|실행\s*중|진행\s*중|처리\s*중|대기\s*중"#)
+    static func netStatusGeneric(_ text: String) -> Bool {
+        let words = netWords(text)
+        guard let index = words.firstIndex(where: { netHas($0, netGenericNoun) }),
+              !words[..<index].contains(where: { netVerbClass($0) != nil }) else { return false }
+        return !netHas(text, netStatusWords) && !netHas(text, netStatusWhich) && !netHas(text, netStatusAvail) && !netHas(text, netStatusAnchor)
+    }
+    /// 8c (R10, A2): the words after an address ask no task of the name.
+    static let netSocialWords: Set<String> = Set(("고마워 고마워요 고맙다 고맙습니다 감사 감사해 감사해요 감사합니다 땡큐 수고 수고했어 수고했어요 " +
+        "수고해 수고하셨습니다 잘했어 최고 최고야 굿 사랑해 반가워 안녕 오늘도 정말 진짜 너무 항상 늘 많이 thanks thank you thx ty great " +
+        "nice good job awesome bye " +
+        // 8c review round 1 (LEAD-RULINGS-R1 C1 item 3): the greetings found held: good morning, good night, 잘 자, 고생했어,
+        // 고생 많았어, 수고했어, and their polite forms.
+        "morning night goodnight 굿나잇 굿모닝 좋은 아침 아침이에요 아침입니다 잘 자 자요 잘자 잘자요 안녕히 주무세요 " +
+        "고생 고생했어 고생했어요 고생했습니다 고생하셨어요 고생하셨습니다 많았어 많았어요 많았습니다 많으셨어요 많으셨습니다 " +
+        "수고했습니다 수고하셨어요").split(separator: " ").map(String.init))
+    static let netSecondPerson = RIPattern(#"^(?:너|넌|너는|너가|네가|니가|너도|너의|당신|you|your|yours|yourself)$"#)
+    static let netProviderStateWhy = RIPattern(#"(?<![a-z])why\s+(?:(?:are|is)\s+(?:you|it|the\s+(?:latency|response\s+time|speed|service|api|queue|wait))\s+)?(?:so\s+)?(?:slow|laggy|lagging|down|busy|unavailable|unresponsive|expensive|flaky|rate[\s-]?limited|high|long)(?![a-z])(?:\s+(?:today|now|lately|again|recently))?\s*$"#)
+    /// 8c review round 1 (C1): the Korean form of the provider-state why question ("오늘 왜 이렇게 느려?", "왜 이렇게 느려요?").
+    static let netProviderStateWhyKo = RIPattern(#"^\s*(?:(?:오늘|요즘|요새|지금|또|자꾸|계속)\s+)*왜\s*(?:(?:이렇게|그렇게|자꾸|계속|또|오늘|요즘)\s+)*(?:느려|느리|늦어|버벅|먹통|오래\s*걸려)[가-힣]{0,4}\s*[?？]*\s*$"#)
+    static let netPastedOutput = RIPattern(#"^\s*(?:i\s+(?:cannot|can't|can\s+not|won't|am\s+unable|am\s+not\s+able)|i'm\s+(?:sorry|unable|not\s+able)|sorry,|as\s+an\s+ai)(?![a-z])|^\s*(?:안녕하세요[,!.]?\s*)?(?:무엇을|뭘)\s*도와\s*드릴까요|^\s*죄송(?:하지만|합니다)"#)
+    static let netDataList = RIPattern(#"^\s*[0-9][0-9.,%]*\s*[,;/]\s*\S+\s*[:：]\s*[0-9]"#)
+    static let netUsageOpinionCue = RIPattern(#"^(?:써보니|써봤는데|사용해보니|요즘|요새)$"#)
+    static let netUsageOpinion = RIPattern(#"^(?:어때|어떨|별로|좋아|괜찮|나아)\S*$"#)
+    static let netEnglishTaskWord = RIPattern(#"(?<![a-z])"# + netEnglishTaskVerb)
+    static func netRequestAny(_ text: String) -> Bool {
+        netHas(text, inquiryRequestWords) || volitionalEnding(text) || netHas(text, netTaskImperative) || netHas(text, netActionImperative) ||
+            netHas(text, netEnglishStart) || netHas(text, netEnglishTaskWord)
+    }
+    static func netAddressNoTask(_ rest: String, asked: Bool) -> Bool {
+        let words = netWords(rest)
+        let deictic = words.contains { netHas($0, netDeicticWord) }
+        if !words.isEmpty && words.allSatisfy({ netSocialWords.contains($0) }) { return true }
+        if words.contains(where: { netHas($0, netSecondPerson) }) && !netRequestAny(rest) && !deictic { return true }
+        if netHas(rest, netProviderStateWhy) || netHas(rest, netProviderStateWhyKo) || netHas(rest, netPastedOutput) || netHas(rest, netDataList) { return true }
+        return words.contains { netHas($0, netUsageOpinionCue) } && words.contains { netHas($0, netUsageOpinion) } && !netRequestAny(rest) && !deictic
+    }
+    /// 8c review round 1 (LEAD-RULINGS-R1 C1): the one no-task guard of every address form (the comma and colon vocative,
+    /// the marks ! ; … ~, 야/아, 씨/님, the openers, @, the arrows and dash, the bracket tag): a status question or status
+    /// request about OS-1 that names no other provider's target, or words that ask no task of the name (`netAddressNoTask`).
+    /// Called once, in `netNoSpanKeep`, for every address rule.
+    static func netAddressNoTaskBody(_ body: String, asked: Bool, provider: String) -> Bool {
+        if netAddressNoTask(body, asked: asked) { return true }
+        return (netStatusQuestion(body, asked: asked) || netStatusRequest(body)) && !netNamesOther(body, provider: provider) && !netStatusGeneric(body)
+    }
+    /// 8c review round 1 (C2): a report word after a bracket tag ("[codex] build failed", "[Codex] tests passed").
+    static let netBracketReport = RIPattern(#"(?<![a-z])(?:fail|failed|fails|failing|failure|pass|passed|passes|succeeded|success|finished|completed|done|crashed|crash|error|errors|exception|timeout|timed\s+out|warning|warn|exited|aborted|killed)(?![a-z])|실패|성공|완료|에러|오류|타임아웃|종료|경고|크래시"#)
+    /// 8c review round 1 (C2): the rest of a bracket tag's line reports (a report word, no Korean request ending, no please,
+    /// and the English line does not start with an imperative and an object: "build failed" reports, "fix the build error"
+    /// asks).
+    static func netBracketReportLine(_ rest: String) -> Bool {
+        guard netHas(rest, netBracketReport), !volitionalEnding(rest), !netHas(rest, inquiryRequestWords) else { return false }
+        return !netHas(rest, netBracketImperative)
+    }
+    static let netBracketImperative = RIPattern(#"^\s*(?:please\s+)?"# + netEnglishTaskVerb + #"\s+(?:the|this|that|these|those|my|our|a|an|it|all)(?![a-z])"#)
+    /// 8c (R10, A18): a label line after a colon: a few words with no question, request, task noun, arithmetic or deictic, or a
+    /// list of numbers with their units.
+    static let netKoreanTaskNoun = RIPattern(#"번역|요약|정리|설명|리뷰|검토|분석|계산|확인"#)
+    static let netArithmetic = RIPattern(#"[0-9]\s*[+\-*/×÷^=]\s*[0-9]"#)
+    static let netNumberList = RIPattern(#"^\s*[0-9][0-9,.]*\s*[a-z가-힣]*(?:\s*[,;]\s*[0-9][0-9,.]*\s*[a-z가-힣]*)+\s*$"#)
+    static func netLabelLine(_ text: String, asked: Bool) -> Bool {
+        let words = netWords(text)
+        if !words.isEmpty, words.count <= 4, !asked, !netHas(text, inquiryAsksByWord), !netRequestAny(text), !netHas(text, netKoreanTaskNoun),
+           !netHas(text, netArithmetic), !words.contains(where: { netHas($0, netDeicticWord) }),
+           // a setting, a name, a verb or a past report is no label (a report label keeps its own rule)
+           !netHas(text, netReportSetting), !netHas(text, netTargetPattern),
+           !words.contains(where: { netPast($0) || netVerbClass($0) != nil }) { return true }
+        return netHas(text, netNumberList)
+    }
+    /// 8c (R10, A19): a first-person subject right before a use form.
+    static let netFirstPersonUse = RIPattern(#"(?<![a-z])(?:i|we|they|he|she|people|everyone|my\s+team|our\s+team)\s+(?:also\s+|still\s+|mostly\s+|usually\s+|always\s+|now\s+|just\s+)?$"#)
+    /// 8c (R12, A17): a clause that asks about a route's status ("클로드로 오늘 요청 수는?"): a target with its particle, only
+    /// adverbs or time words before it, status words after it.
+    static let netRouteParticleWord = RIPattern("^" + netTargetToken + #"(?:으로|로|한테|에게)$"#)
+    static func netStatusAboutRoute(_ clause: String, asked: Bool) -> Bool {
+        guard asked else { return false }
+        let words = netWords(clause)
+        guard let index = words.firstIndex(where: { netHas($0, netRouteParticleWord) }), index + 1 < words.count,
+              words[..<index].allSatisfy({ netAdverbs.contains($0) || netHas($0, netStatusTime) }) else { return false }
+        let after = Array(words[(index + 1)...])
+        return (netStatusOnly(after) || netStatusCountQuestion(after)) && !netStatusGeneric(after.joined(separator: " "))
+    }
+    /// 8c (R12, finding 18): a count question about routed work ("오늘 코덱스로 실패한 테스트 몇 개야?"): a status adnominal, one
+    /// noun, 몇 and a counter.
+    static let netStatusAdnominalHan = RIPattern("^(?:" + netStatusStems + ")(?:한|된|했던|됐던)$")
+    static func netStatusCountQuestion(_ words: [String]) -> Bool {
+        guard words.count == 4, words[2] == "몇", netHas(words[3], netStatusCount), netHas(words[0], netStatusAdnominalHan),
+              netVerbClass(words[1]) == nil, netHas(words[1], netHangulSyllable) else { return false }
+        return true
+    }
     /// (E6d) The next clause reports this one as typed ("… 이라고 보냈는데").
     static let netReportedSpeech = RIPattern(#"^\s*(?:이)?라고\s+\S*(?:보냈|했|물었|썼|쳤|입력했|말했)"#)
     static let netReportSetting = RIPattern(rvEffortValueV2 + "|reasoning|effort|리즈닝|추론|model|모델")
@@ -1470,11 +1846,24 @@ extension RoutingIntent {
     static let netUseAsk = RIPattern("(" + netTargetToken + ")" + netUseQualifier + #"\s*(?:을|를)?\s*(?:(?:써|사용해|이용해|활용해|시켜|맡겨|돌려)\s*(?:줘|주세요|주실래|줄래|주라|봐|볼래|보자)(?:요)?|(?:쓰|사용하|이용하|활용하)자|부탁(?:해|할게|합니다|드려요|드립니다|해요)?)(?![가-힣])"#)
     static let netUse = RIPattern("(" + netTargetToken + ")" + netUseQualifier + #"\s*(?:을|를)?\s*(?:써서|이용해서|활용해서|시켜서|사용해서|사용하여|이용하여|활용하여|통해서|통하여|통해(?![가-힣])|(?:사용해|이용해|활용해)(?=\s))(?!\s*\S*(?:한|된|든|친|짠|쓴|푼|던|는)(?:\s|$))"#)
     static let netUseBareVerb = RIPattern("(" + netTargetToken + ")" + netUseQualifier + #"\s*(?:을|를)?\s*(?:써|시켜|사용해|이용해|활용해|맡겨|돌려|실행해)(?:라|요)?(?=\s*$|\s*[,，])"#)
+    /// 8c (D3): a name delimited by 도/만 before a bare use verb ("클로드도 써줘", "이번엔 클로드만 써").
+    static let netUseDelimited = RIPattern("(" + netNameToken + ")" + netUseQualifier + #"(?:도|만)\s*(?:을|를)?\s*(?:(?:써|사용해|이용해|활용해|시켜|맡겨|돌려)\s*(?:줘|주세요|주실래|줄래|주라|봐|볼래|보자|라|요)?|(?:쓰|사용하|이용하|활용하)자|부탁(?:해|할게|합니다|드려요|드립니다|해요)?)(?![가-힣])"#)
+    /// 8c (R8): a statement subject before a bare use form ("다들 클로드 써", "친구가 코덱스 시켜", "개발팀은 클로드 써").
+    static let netStatementSubjectWords: Set<String> = ["다들", "모두", "모두들", "사람들", "남들", "애들"]
+    static let netStatementEnding = RIPattern(#"[가-힣](?:은|는|이|가|에서|에서는|들이|들은)$"#)
+    static let netStatementExempt: Set<String> = ["오늘은", "이번엔", "이번에는", "지금은", "이제는", "앞으로는", "다음엔", "이건", "그건", "저건",
+                                                  "이거는", "그거는", "이게", "그게", "저게"]
+    static func netStatementSubject(_ words: [String]) -> Bool {
+        words.contains { word in
+            netStatementSubjectWords.contains(word) ||
+                (netHas(word, netStatementEnding) && !netStatementExempt.contains(word) && !netNotSubject.contains(word))
+        }
+    }
     static let netFirstPerson = RIPattern(#"^(?:나|난|내가|저|전|제가|우리|우린|요즘|요새|평소|주로|보통|자주|맨날|항상|늘|매번|원래)(?:은|는|에|에는|엔)?$"#)
     /// (K3) The Korean variant forms: a delimiter (로만, 로도, 로는, 한테만), a place (에서, 에 + a hand-over verb, 쪽으로) and a
     /// qualifier (CLI로, 앱으로, 버전으로).
     static let netVariantDelimiter = RIPattern("(" + netTargetToken + #")(?:\s*[0-9]+(?:\.[0-9]+)*)?(?:\s*(?:모델|model))?\s*(?:으로|로|한테|에게)(?:만|도|는)(?![가-힣])"#)
-    static let netVariantPlace = RIPattern("(" + netNameToken + #")(?:\s*[0-9]+(?:\.[0-9]+)*)?(?:\s*(?:cli|app|앱|버전|모델|model))?\s*(?:에서(?:만|도|는)?|에(?=\s+(?:맡겨|맡기|물어|여쭤|보내|넘겨|시켜|부탁))|\s*쪽(?:으로|에서))(?![가-힣])"#)
+    static let netVariantPlace = RIPattern("(" + netNameToken + #")(?:\s*[0-9]+(?:\.[0-9]+)*)?(?:\s*(?:cli|app|앱|버전|모델|model))?\s*(?:에서(?:만|도|는)?|에(?:만|도)?(?=\s+(?:맡겨|맡기|물어|여쭤|보내|넘겨|시켜|부탁|질문|요청|문의))|\s*쪽(?:으로|에서|에)(?:만|도|는)?)(?:요)?(?![가-힣])"#)
     static let netVariantQualifier = RIPattern("(" + netNameToken + #")(?:\s*[0-9]+(?:\.[0-9]+)*)?\s*(?:cli|app|앱|버전)\s*(?:으로|로|한테|에게)(?:만|도|는)?(?![가-힣])"#)
     static let netVariantSource = RIPattern(#"^(?:가져|받아|불러|꺼내|복사|내보내|다운|옮겨|뽑아|따와|긁어|export|import)"#)
     /// (K1) A name as the subject of the clause's own request ("클로드가 1+1 계산해줘"); the particle is glued to the name.
@@ -1483,6 +1872,9 @@ extension RoutingIntent {
     static let netWithEnd = RIPattern(#"\bwith\s+(?:the\s+)?("# + netAddressName + #")(?:\s+(?:cli|app|model))?(?=\s*(?:[.!?:;,]|$)|\s+(?:please|pls|plz|now|today|instead|again|first|thanks|thank\s+you)(?![a-z]))"#)
     /// An English task clause's start (round 3: the shared lexicon; not a do-question, help or compare).
     static let netTaskVerbStart = RIPattern(#"^\s*(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|let'?s\s+|i\s+(?:want|need)\s+you\s+to\s+|i'?d\s+like\s+you\s+to\s+)?(?!do\s+(?:i|you|we|they|he|she)(?![a-z])|help(?![a-z])|compare(?![a-z]))"# + netEnglishTaskVerb)
+    static let netPoemFamily = RIPattern(#"^(?:haiku|sonnet|fable|하이쿠|소네트|소넷|페이블)$"#)
+    static let netPoemTail = RIPattern(#"^\s*(?:(?:please|pls|plz)\s*)?[.!]*\s*$"#)
+    static let netAnswerStart = RIPattern(#"^\s*(?:please\s+)?(?:answer|reply|respond|write|say)(?![a-z])"#)
     static let netWithKoreanRequest = RIPattern(#"(?:줘|주세요|해|해라|해요)\s*$"#)
     static let netWithSub = RIPattern(#"(?<![a-z'])(?:what(?:'s)?|whats|how|if|whether|why|where|when|which|who|whom|whose)(?![a-z])|[a-z]\s+that(?![a-z])"#)
     static let netWithComp = RIPattern(#"(?<![a-z])(?:integrat[a-z]*|interop[a-z]*|compatib[a-z]*|compar[a-z]*|differen[a-z]*|work(?:s|ing|ed)?|talk(?:s|ing|ed)?|chat(?:s|ted|ting)?|conversations?|sessions?|threads?|exchanges?|discussions?|dialog(?:ue)?s?|interactions?|experiences?|wrong|new|happened|changed|available|availability|log\s*in|login|sign[\s\-]?in|signin|set\s*up|setup|connect(?:s|ed|ion|ions|ivity)?|familiar|deal(?:s|ing|t)?|along|together|sync(?:s|ed|ing)?|consistent|parity)\s*$"#)
@@ -1501,6 +1893,10 @@ extension RoutingIntent {
                 (netHas(phrase, netWithTrouble) && !netHas(phrase, netWithDeictic)) { return false }
         }
         let name = ns.substring(with: match.range(at: 1))
+        // 8c (R11, A8): "answer/reply/write … with haiku" names the poem form.
+        if netHas(name, netPoemFamily) && netHas(before, netAnswerStart) && netHas(ns.substring(from: NSMaxRange(match.range)), netPoemTail) {
+            return false
+        }
         guard netHas(name, netFamilyWhole) else { return true }
         let others = ns.replacingCharacters(in: match.range(at: 1), with: " ")
         return !netHas(ns as String, netFamilyMaterial) && !(netFamilyPattern(of: name).map { netHas(others, $0) } ?? false)
@@ -1522,15 +1918,22 @@ extension RoutingIntent {
     static let netSlotOnEnd = RIPattern(#"^\s*(?:please\s+)?(?:(?:can|could|would)\s+you\s+(?:please\s+)?)?(?:let'?s\s+)?(?!do\s+(?:i|you|we|they|he|she)(?![a-z]))"# + netEnglishTaskVerb + #"(?:\s+(?:this|it|that|these|them|those)(?:\s+one)?)?\s+((?:on|in|through)\s+(?:the\s+)?("# + netNameToken + #")(?:\s+(?:cli|app|model))?)(?=\s*(?:[.!?:;,]|$)|\s+(?:please|pls|plz|now|today|instead|again|first)(?![a-z]))"#)
     static let netSlotInWith = RIPattern(#"^\s*(?:(?:hey|hi|ok|okay|please)\b[\s,]*)?((?:in|through)\s+(?:the\s+)?("# + netNameToken + #")(?:\s+(?:cli|app|model))?)\s*[,:]\s*(?:please\s+)?"# + netEnglishTaskVerb)
     /// (E7e) A name right before a kept effort phrase or ceiling.
-    static let netEffortName = RIPattern(#"(?:^|(?<=[\s,(]))("# + netTargetToken + #")(?:\s*[0-9]+(?:\.[0-9]+)*)?(?:\s+(?:cli|app|model|모델))?\s+$"#)
+    static let netEffortName = RIPattern(#"(?:^|(?<=[\s,(]))("# + netTargetToken + #")(?:\s*[0-9]+(?:\.[0-9]+)*)?(?:\s+(?:cli|app|model|모델))?(?:\s*[+,&]\s*|\s+)$"#)
+    /// 8c (D6): a name right after an effort phrase ("max effort with opus", "max reasoning on opus", "max effort, opus").
+    static let netEffortNameAfter = RIPattern(#"^\s*(?:[,+&]\s*|(?:with|on|at|using|via|for|in)\s+(?:the\s+)?)("# + netTwoWordName + "|" + netTargetToken +
+        #")(?:\s+(?:cli|app|model))?(?=\s*$|\s*[,.!?;:)]|\s+(?:please|now|for|to|and|then)(?![a-z]))"#)
+    static let netDirectiveEffortSpan = RIPattern(#"(?:으로|로)$|^\s*(?:use|using|with|at|run)(?![a-z])"#)
 
     /// Round 3 (E8): the no-span rules in their order (the address forms on the text's first clause only).
     enum NetRule: CaseIterable {
-        case vocative, mention, addressSpace, greetingSpace, useTwo, ask, with, glued, useAsk, use, useBare, variantDelimiter,
+        case vocative, mention, addressSpace, greetingSpace, addressAlone, addressMark, greetingName, useTwo, ask, with, glued, useAsk, use, useBare, variantDelimiter,
              variantPlace, variantQualifier, subject, withEnd, switchTo, handTo, choose, runOn, useKorean, please, modal,
-             agentVerb, can, want, onEnd, inWith
+             agentVerb, can, want, onEnd, inWith, useDelimited
         var address: Bool {
-            switch self { case .vocative, .mention, .addressSpace, .greetingSpace: return true; default: return false }
+            switch self {
+            case .vocative, .mention, .addressSpace, .greetingSpace, .addressAlone, .addressMark, .greetingName: return true
+            default: return false
+            }
         }
         /// A rule that needs an English word of two letters or more besides the name (use, with, switch, please, a verb).
         var english: Bool {
@@ -1542,7 +1945,7 @@ extension RoutingIntent {
         }
         var form: NetForm {
             switch self {
-            case .vocative: return .vocative
+            case .vocative, .addressAlone, .addressMark, .greetingName: return .vocative
             case .mention: return .mention
             case .addressSpace: return .addressSpace
             case .greetingSpace: return .greetingSpace
@@ -1550,7 +1953,7 @@ extension RoutingIntent {
             case .ask: return .ask
             case .with: return .with
             case .glued: return .glued
-            case .useAsk, .use, .useBare: return .use
+            case .useAsk, .use, .useBare, .useDelimited: return .use
             case .variantDelimiter, .variantPlace, .variantQualifier: return .variant
             case .subject: return .subject
             case .withEnd: return .withEnd
@@ -1566,6 +1969,9 @@ extension RoutingIntent {
             case .mention: return RoutingIntent.netMention
             case .addressSpace: return RoutingIntent.netAddressSpace
             case .greetingSpace: return RoutingIntent.netGreetingSpace
+            case .addressAlone: return RoutingIntent.netAddressAlone
+            case .addressMark: return RoutingIntent.netAddressMark
+            case .greetingName: return RoutingIntent.netGreetingName
             case .useTwo: return RoutingIntent.netUseTwo
             case .ask: return RoutingIntent.netAsk
             case .with: return RoutingIntent.netWith
@@ -1590,6 +1996,7 @@ extension RoutingIntent {
             case .want: return RoutingIntent.netSlotWant
             case .onEnd: return RoutingIntent.netSlotOnEnd
             case .inWith: return RoutingIntent.netSlotInWith
+            case .useDelimited: return RoutingIntent.netUseDelimited
             }
         }
         /// The capture group of the owner's word (0: the whole match; nil: no word, the select forms) and of the name.
@@ -1598,6 +2005,7 @@ extension RoutingIntent {
             case .switchTo, .handTo, .choose, .runOn, .useKorean: return (nil, 1)
             case .please, .modal, .agentVerb, .can: return (1, 1)
             case .want, .onEnd, .inWith: return (1, 2)
+            case .addressAlone, .greetingName: return (0, 2)
             default: return (0, 1)
             }
         }
@@ -1615,11 +2023,12 @@ extension RoutingIntent {
     /// Round 3 (E8): the names held in a no-span form of one clause: a match whose name lies in no route candidate and that
     /// its form's rule keeps; a use, variant, two-word or select match that overlaps an earlier item is listed once.
     static func netNoSpanKeep(_ found: [(rule: NetRule, matches: [NSTextCheckingResult])], clause: String, index: Int, asked: Bool,
-                              next: (text: String, asked: Bool)?, candidates: [NSRange],
+                              next: (text: String, asked: Bool)?, bang: Bool = false, following: (text: String, asked: Bool)? = nil, laterLine: Bool = false,
+                              candidates: [NSRange],
                               taskArgument: (NSRange) -> Bool) -> [NetItem] {
         let ns = clause as NSString
         // The owner's word, without the comma, colon or dash that ends a vocative ("claude", "hey claude").
-        let trim = CharacterSet(charactersIn: ",，:：-—–").union(.whitespacesAndNewlines)
+        let trim = CharacterSet(charactersIn: ",，:：-—–~!….[]()/<>=").union(.whitespacesAndNewlines)
         var items: [NetItem] = []
         func has(_ match: NSTextCheckingResult, _ group: Int) -> Bool { match.range(at: group).location != NSNotFound }
         for (rule, matches) in found {
@@ -1635,11 +2044,24 @@ extension RoutingIntent {
                 var report = false
                 // A status question after an address drops it, unless its words name another provider's target (R3: then
                 // the address keeps its hold, and a route of that target does not run silently).
-                func status(_ words: String) -> Bool { netStatusQuestion(words, asked: asked) && !netNamesOther(words, provider: target.provider) }
+                func status(_ words: String) -> Bool {
+                    netStatusQuestion(words, asked: asked) && !netNamesOther(words, provider: target.provider) && !netStatusGeneric(words)
+                }
+                // 8c review round 1 (LEAD-RULINGS-R1 C1): one no-task guard for every address form, on the address's body (the
+                // rest of the clause; for the name alone in its clause, the next clause).
+                if rule.address {
+                    let body = rule == .addressAlone ? following : (text: rest, asked: asked)
+                    if let body, netAddressNoTaskBody(body.text, asked: body.asked, provider: target.provider) { continue }
+                }
                 let keep: Bool
                 switch rule {
                 case .vocative:
-                    if status(rest) || (has(match, 2) && netHas(rest, netCSVField)) { keep = false; break }
+                    if has(match, 2) && netHas(rest, netCSVField) { keep = false; break }
+                    // 8c (R10, A18): a label line after the colon ("claude-cli: B note", "Claude Haiku 5.5: 100,000 standard, …").
+                    if has(match, 3) {
+                        let blank = rest.trimmingCharacters(in: .whitespaces).isEmpty
+                        if netLabelLine(blank ? (next?.text ?? "") : rest, asked: blank ? (next?.asked ?? false) : asked) { keep = false; break }
+                    }
                     keep = has(match, 5) || netAddressed(name, rest: rest)
                     if keep && (has(match, 3) || has(match, 4)) {
                         let blank = rest.trimmingCharacters(in: .whitespaces).isEmpty
@@ -1647,24 +2069,49 @@ extension RoutingIntent {
                             report = netReportLabel(content, asked: blank ? (next?.asked ?? false) : asked)
                         }
                     }
-                case .mention: keep = !status(rest)
+                case .mention: keep = true
                 case .addressSpace:
-                    if !candidates.isEmpty || status(rest) { keep = false }
+                    if !candidates.isEmpty { keep = false }
                     else if has(match, 4) { keep = !netComparesName(rest) && !netNamesOther(rest, provider: target.provider) }
+                    else if has(match, 5) {
+                        // 8c (D4): a determiner (이, 그, 이번 …) holds the name only with a task verb ("클로드 이 코드 리뷰해줘"; "클로드 이
+                        // 기능 설명해줘" stays Auto: lead answer 4).
+                        keep = netHas(rest, netAddressTaskVerb) && !netHas(rest, netAddressInfoVerb) && netOwnRequest(rest, asked: asked, .subject)
+                    }
                     else { keep = (has(match, 2) || has(match, 3)) && netOwnRequest(rest, asked: asked, .subject) }
-                case .greetingSpace: keep = !status(rest) && netAddressed(name, rest: rest)
-                case .ask: keep = !(has(match, 2) && netHas(rest, netAskSettings))
-                case .with: keep = !status(rest) && !netHas(rest, netWithList)
+                case .greetingSpace: keep = netAddressed(name, rest: rest)
+                case .addressAlone:
+                    // 8c (D4): the name alone in its clause, marked (an opener, an honorific, ~ ! … .., or a ! or ; ender),
+                    // with a next clause that asks or requests and is no status question.
+                    let marked = has(match, 1) || has(match, 3) || has(match, 4) || bang
+                    guard marked, let content = following else { keep = false; break }
+                    let asks = content.asked || netRequests(content.text, asked: content.asked) || netHas(content.text, inquiryAsksByWord) ||
+                        netHas(content.text, netTaskVerbStart)
+                    keep = asks && !netNamesOther(content.text, provider: target.provider) && !netReportLabel(content.text, asked: content.asked) &&
+                        netAddressed(name, rest: content.text)
+                case .addressMark, .greetingName:
+                    // 8c review round 1 (LEAD-RULINGS-R1 C2): a bracket tag is an address only with a request on its own line
+                    // and nothing on a later line; a report, a question or a multi-line paste is no address.
+                    let bracket = rule == .addressMark && ns.substring(to: nameRange.location).contains("[")
+                    keep = (bracket || !netHas(name, netProductNameEnd)) && netAddressed(name, rest: rest) &&
+                        !items.contains(where: { [.vocative, .mention, .addressSpace, .greetingSpace].contains($0.form) }) &&
+                        (netOwnRequest(rest, asked: asked, .subject) || netHas(rest, netTaskVerbStart)) &&
+                        !(bracket && (laterLine || asked || netBracketReportLine(rest)))
+                case .ask: keep = !(has(match, 2) && netHas(rest, netAskSettings)) && !netHas(rest, netAskConfig)
+                case .with: keep = !status(rest) && !netHas(rest, netWithList) && !(netHas(rest, netWithProduct) && !netHas(rest, netGuardDeictic))
                 case .use: keep = !taskArgument(match.range) && netOwnRequest(rest, asked: asked, .use)
-                case .useBare:
-                    keep = !asked && !taskArgument(match.range) &&
-                        !netWords(ns.substring(to: match.range.location)).contains { netHas($0, netFirstPerson) }
+                case .useBare, .useDelimited:
+                    let before = netWords(ns.substring(to: match.range.location))
+                    keep = !asked && !taskArgument(match.range) && !before.contains { netHas($0, netFirstPerson) } && !netStatementSubject(before)
                 case .variantDelimiter, .variantPlace, .variantQualifier:
                     let segment = netOwnSegment(rest), own = netWords(segment)
                     keep = !taskArgument(match.range) && netOwnRequest(rest, asked: asked, .variant) &&
                         !(own.last.map { netHas($0, netVariantSource) } ?? false) && !netHas(segment, netTargetPattern)
                 case .subject: keep = !taskArgument(match.range) && netOwnRequest(rest, asked: asked, .subject)
                 case .withEnd: keep = netWithEndKeeps(ns, match, taskArgument: taskArgument)
+                case .useTwo:
+                    // 8c (R10, A19): a first-person use statement ("I use Claude Opus at work, what do you think?").
+                    keep = !taskArgument(match.range) && !netHas(ns.substring(to: match.range.location), netFirstPersonUse)
                 default: keep = !taskArgument(match.range)
                 }
                 guard keep else { continue }
@@ -1695,6 +2142,11 @@ extension RoutingIntent {
         if let colon = segment.firstIndex(where: { $0 == ":" || $0 == "：" }) { segment = String(segment[..<colon]) }
         return segment
     }
+    static let netSubjectStateEnd = RIPattern(#"^(?:길어|짧아|어려워|쉬워|아파|아퍼|커|작아|많아|적어|무거워|가벼워|비싸|복잡해|헷갈려|애매해|끊겨|끊겼어|끊어져|멈췄어|죽어|죽었어|튕겨|튕겼어|꺼져|꺼졌어|먹통이야|버벅여|이상해)$"#)
+    static let netHearsay = RIPattern(#"^(?:맞대|틀리대|틀렸대|없대|있대|됐대|된대|한대|했대|좋대|싫대|이상하대|느리대|어렵대|같대|아니래|버그래|문제래|에러래|오류래|맞다고|없다고|있다고|했다고|된다고|아니라고|버그라고|문제라고)$"#)
+    static let netTroubleNouns: Set<String> = ["에러", "오류", "버그", "문제", "경고", "예외", "에러가", "오류가", "버그가", "문제가"]
+    static let netTroubleVerbs: Set<String> = ["나", "났어", "떠", "떴어", "생겨", "생겼어", "낸", "난", "뜬", "생긴"]
+    static let netWrongAdverbs: Set<String> = ["이상하게", "엉뚱하게", "틀리게", "잘못"]
     /// The vowel index of a Hangul syllable, or nil.
     static func netVowel(_ character: Character) -> UInt32? {
         guard netHangul(character) else { return nil }
@@ -1708,6 +2160,12 @@ extension RoutingIntent {
         if form != .use && netEmbedded(netStem(word)) { return true }
         if netHas(word, netOwnConnective) { return true }
         if form == .subject {
+            // 8c (R11, A7): a state adjective, hearsay, a trouble noun + 나/났어, or 이상하게/틀리게 + 해/했어 ends the subject's clause
+            // ("sonnet이 너무 길어 14행으로 줄여줘", "클로드가 이거 맞대 확인해줘", "코덱스가 에러 나 확인해줘").
+            if netHas(word, netSubjectStateEnd) || netHas(word, netHearsay) { return true }
+            if index > 0, netTroubleNouns.contains(words[index - 1]), netTroubleVerbs.contains(word) { return true }
+            if index > 0, netWrongAdverbs.contains(words[index - 1]), word.hasSuffix("해") || word.hasSuffix("했어"),
+               !(index + 1 < words.count && netHas(words[index + 1], netOwnAuxiliary)) { return true }
             if word.hasSuffix("고") { return true }
             if word.hasSuffix("서"), characters.count >= 2 {
                 let before = characters[characters.count - 2]
@@ -1747,6 +2205,9 @@ extension RoutingIntent {
         if words.count >= 2 && ["안", "못"].contains(words[words.count - 2]) { return false }
         if words.indices.dropLast().contains(where: { netOwnEnd(words, $0, form) }) { return false }
         if netHas(last, inquiryRequestWords) { return true }
+        // 8c (D9): "클로드 써서 해도 돼?" (a request split over two words) and "claude 써서 explain this" (English own words).
+        if form == .use, words.count >= 2, netHas(words[words.count - 2] + " " + last, inquiryRequestWords) { return true }
+        if form == .use, !words.contains(where: { netHas($0, netHangulSyllable) }), netHas(segment, netEnglishStart) { return true }
         if form != .subject && volitionalEnding(last) { return true }
         if !asked && netHas(" " + last, netTaskImperative) { return true }
         if !asked && !words.contains(where: { netHabit.contains($0) }) &&
@@ -1761,7 +2222,37 @@ extension RoutingIntent {
 
     // MARK: Round 3 (E7c): a provenance or a report after a target.
 
-    static let netCreationAdnominal = RIPattern(#"^(?:만든|만들어진|짠|쓴|쓰는|고친|뽑은|받은|나온|해본|해준|돌려본|(?:작성|생성|번역|정리|요약|분석|구현|수정|개발|리뷰|검토|테스트|빌드|배포|설계|작업|학습|변환|추출|계산|편집|교정|코딩|커밋|확인|비교|조사|검색|추천|평가|제작|기획|디버깅|리팩터링)(?:한|하는|할|했던|해본|해준)|(?:작성|생성|번역|요약|구현|개발|설계|변환|추출|편집|제작|기획)(?:된|되는|될))$"#)
+    static let netCreationAdnominal = RIPattern(#"^(?:만든|만들어진|짠|쓴|쓰는|고친|뽑은|받은|나온|해본|해준|돌려본|(?:작성|생성|번역|정리|요약|분석|구현|수정|개발|리뷰|검토|테스트|빌드|배포|설계|작업|학습|변환|추출|계산|편집|교정|코딩|커밋|확인|비교|조사|검색|추천|평가|제작|기획|디버깅|리팩터링)(?:한|하는|할|했던|해본|해준)|(?:작성|생성|번역|요약|구현|개발|설계|변환|추출|편집|제작|기획)(?:된|되는|될)|(?:학습|훈련|분석|정리|처리)(?:된|되는|될)|(?:학습|훈련)(?:시킨|시켜진))$"#)
+    /// 8c (R7, A11): the words around an "X 모델로" span name the material, not this request's route: (i) an object or subject
+    /// (을/를/이/가/의) that does not refer to the request, then a change verb or a causative ("API 호출을 opus 모델로 바꿔줘", "이
+    /// 스크립트가 codex 모델로 요청 보내게 고쳐줘"); (ii) a determiner + noun before a causative; (iii) 한 + a non-counter noun ("opus
+    /// 모델로 한 작업"); (iv) a status request with an anchor ("opus 모델로 오늘 요청 수 알려줘").
+    static let netMaterialMarked = RIPattern(#"^([가-힣a-z0-9]+?)(?:을|를|이|가|의)$"#)
+    static let netRequestReferring = RIPattern(#"^(?:이|그|저)?\s*(?:요청|작업|질문|답|답변|대답|응답|이거|그거|저거|이것|그것|모델|것|거|이번)$"#)
+    static let netChangeVerbStart = RIPattern(#"^\s*(?:바꿔|바꾸|변경|교체|전환|마이그레이션|업그레이드|다운그레이드|옮겨|옮기)"#)
+    static let netCausative = RIPattern(#"^[^,.!?]{0,40}?[가-힣](?:게|도록)\s+(?:고쳐|수정|바꿔|만들어|변경|설정|해)"#)
+    static let netDeterminerNounEnd = RIPattern(#"(?:^|\s)(?:이|그|저)\s+\S+\s*$"#)
+    static let netMaterialCounter = RIPattern(#"^(?:번째|번|개|시|시간|분|초|퍼센트|프로|원|달러|토큰|회|건|째|줄|문장|단어|마디|가지|명|장|페이지|문단|단락)"#)
+    static let netStatusAsk = RIPattern(#"^(?:알려줘|알려주세요|보여줘|보여주세요|말해줘|알려줄래|보여줄래)$"#)
+    static func netModelWordMaterial(before: String, after: String) -> Bool {
+        let beforeWords = netWords(before)
+        if let last = beforeWords.last {
+            let ns = last as NSString
+            if let marked = netMaterialMarked.regex.firstMatch(in: last, range: NSRange(location: 0, length: ns.length)) {
+                let stem = ns.substring(with: marked.range(at: 1))
+                if !netHas(stem, netRequestReferring), !netHas(last, netTargetPattern),
+                   netHas(after, netChangeVerbStart) || netHas(after, netCausative) { return true }
+            }
+        }
+        if netHas(before, netDeterminerNounEnd), netHas(after, netCausative) { return true }
+        let own = netWords(netJoined(after.components(separatedBy: netCommas)).first ?? "")
+        if own.count >= 2, own[0] == "한", !netHas(own[1], netMaterialCounter) { return true }
+        if own.count >= 2, let last = own.last, netHas(last, netStatusAsk) {
+            let others = Array(own.dropLast())
+            if netStatusOnly(others) && !netStatusGeneric(others.joined(separator: " ")) { return true }
+        }
+        return false
+    }
     static let netNotThisPlain: Set<String> = ["한", "할", "하는", "했던", "된", "될", "되는", "됐던"]
     static let netNotThisRequestWord = RIPattern(#"^(?:해|해라|돌려|써|시켜|맡겨|보내|바꿔|넘겨|(?!(?:이상|불편|답답|애매|부족|복잡|불안|위험|비슷|심각|곤란|지루|어색|피곤)해$)[가-힣]+해)$"#)
     static let netNotThisQuote = RIPattern(#"(?:라고|다고|냐고|자고)$"#)
@@ -1776,19 +2267,29 @@ extension RoutingIntent {
     /// Correction 1 (notThisRequest only; the E7e caller keeps the defaults): `stepAware`, an adnominal before a sequence
     /// noun is no provenance; `currentAdnominalIsRequest` (a target without the model word, in a text naming two targets),
     /// a present or future adnominal ("요약할", "리뷰하는") names this request's object unless a condition noun follows.
-    static func netNotThisRequest(_ after: String, stepAware: Bool = false, currentAdnominalIsRequest: Bool = false) -> Bool {
+    static func netNotThisRequest(_ after: String, stepAware: Bool = false, currentAdnominalIsRequest: Bool = false,
+                                  taskAdnominalOnly: Bool = false, complaint: Bool = false) -> Bool {
         var part = netJoined(after.components(separatedBy: netCommas)).first ?? ""
         if part.count > 64 { part = String(part.prefix(64)) }
         var own: [String] = []
+        var stoppedAtTarget = false
         for word in netWords(part) {
-            if own.count == 6 || netHas(word, netTargetPattern) { break }
+            if own.count == 6 { break }
+            if netHas(word, netTargetPattern) { stoppedAtTarget = true; break }
             own.append(word)
         }
         if let index = own.firstIndex(where: { !netAdverbs.contains($0) }), let last = own[index].last, netHangul(last) {
             let first = own[index], next = index + 1 < own.count ? own[index + 1] : ""
-            let step = stepAware && netHas(next, netSequenceNoun)
-            let request = currentAdnominalIsRequest && (last == "는" || netFinal(last) == 8) && !netHas(next, netConditionNoun)
+            let step = stepAware && (netHas(next, netSequenceNoun) ||
+                (stoppedAtTarget && index + 2 == own.count && netHas(next, netConditionNoun)))
+            let request = currentAdnominalIsRequest && (last == "는" || netFinal(last) == 8) && !netHas(next, netConditionNoun) &&
+                (!taskAdnominalOnly || netHas(first, netTaskAdnominal))
             if !step && !request {
+                if taskAdnominalOnly && netHas(next, netOngoingAdnominal) { return true }
+                if complaint && !stoppedAtTarget && netVerbClass(first) != nil && netHas(first, netComplaintConnective) &&
+                    own[(index + 1)...].contains(where: { netHas($0, netComplaintWord) }) &&
+                    !own[(index + 1)...].contains(where: { netHas($0, inquiryRequestWords) || netHas(" " + $0, netTaskImperative) ||
+                        netHas($0, netActionImperative) || netHas($0, netBareDo) || netHas($0, netNotThisRequestWord) }) { return true }
                 if netHas(first, netCreationAdnominal) { return true }
                 if netVerbClass(first) != nil, [4, 8].contains(netFinal(last)), !["면", "만", "든"].contains(last),
                    !netNotThisPlain.contains(first) { return true }
@@ -1886,10 +2387,13 @@ extension RoutingIntent {
         let after = commas.filter { $0 >= location }
         let total = after.count + 1, firstEnd = after.first ?? ns.length
         let first = ns.substring(with: NSRange(location: location, length: firstEnd - location))
+        // 8c (A14): a version or issue token ends the list, unless the next part starts with one too (a list of versions).
+        let versions = total >= 2 && netHas(ns.substring(from: firstEnd + 1), netVersionListNext)
         guard total >= 2, !first.trimmingCharacters(in: .whitespaces).isEmpty,
-              !netHas(first, netHangulSyllable), !netHas(first, netLatinWord), !netHas(first, netFileName) else { return (first, total) }
+              !netHas(first, netHangulSyllable), !netHas(first, netLatinWord), !netHas(first, netFileName),
+              versions || !netHas(first, netVersionToken) else { return (first, total) }
         let rest = NSRange(location: firstEnd + 1, length: ns.length - firstEnd - 1)
-        let hits = [netHangulSyllable, netLatinWord, netFileName].compactMap { $0.regex.firstMatch(in: ns as String, range: rest)?.range.location }
+        let hits = (versions ? [netHangulSyllable, netLatinWord, netFileName] : [netHangulSyllable, netLatinWord, netFileName, netVersionToken]).compactMap { $0.regex.firstMatch(in: ns as String, range: rest)?.range.location }
         var end = total - 1
         if let hit = hits.min() { end = 1 + after.dropFirst().prefix(while: { $0 < hit }).count }
         let endLocation = end < after.count ? after[end] : ns.length
@@ -2050,12 +2554,12 @@ extension RoutingIntent {
         return nil
     }
     /// The class of one name inquiry() dropped (rule 3): the first rule that applies decides.
-    static func netClass(_ clause: String, _ range: NSRange, asked: Bool) -> NetClass {
+    static func netClass(_ clause: String, _ range: NSRange, asked: Bool, multiTarget: Bool = false) -> NetClass {
         let ns = clause as NSString
         let own = ns.substring(with: range)
         let before = ns.substring(to: range.location).components(separatedBy: netCommas).last ?? ""
         let afterParts = netJoined(ns.substring(from: NSMaxRange(range)).components(separatedBy: netCommas))
-        let after = afterParts.first ?? ""
+        let after = netNormalizeRouting(afterParts.first ?? "")
         let segment = (before + own + after).trimmingCharacters(in: .whitespaces)
         let words = netWords(after)
         let questionWord = words.contains { netHas($0, netQuestionWord) }
@@ -2063,6 +2567,14 @@ extension RoutingIntent {
         // C2: a bare name.
         if netWhyOpen(before) { return .routing }
         guard !words.isEmpty else { return .unasked }
+        // 8c (R11, A8): a beneficiary ("루나한테 뭐 사줄까?") is no route.
+        if own.hasSuffix("한테") || own.hasSuffix("에게"), words.contains(where: { netHas($0, netBeneficiaryVerb) }) { return .routing }
+        // 8c (R9, A1): a hypothetical about the route ("코덱스로 하면 더 정확해?", "클로드로 보내면 언제 와?") asks about routing.
+        if netHypothetical(words, multiTarget: multiTarget) { return .routing }
+        // 8c (A6): a capability question ("코덱스로 뭘 할 수 있어?") asks about routing; NOUN+했는데 ("클로드로 로그인했는데 왜 안 돼?")
+        // is a report.
+        if netCapability(words) { return .routing }
+        if let first = words.firstIndex(where: { !netAdverbs.contains($0) }), netHas(words[first], netNounReport) { return .unasked }
         // C3: the first predicate (F1: a past or connective verb is a report; F2: a routing adnominal before a
         // reason or routing noun is a routing question).
         if let first = words.firstIndex(where: { !netAdverbs.contains($0) }), let verb = netVerbClass(words[first]) {
@@ -2072,6 +2584,10 @@ extension RoutingIntent {
             if netPast(word) || connective { return verb == .motion ? .routing : .unasked }
             if verb != .doUse, word.hasSuffix("는") || [4, 8].contains(netFinal(word.last)),
                first + 1 < words.count, netHas(words[first + 1], netReasonNoun) { return .routing }
+            let asks = asked || questionWord || netHas(segment, inquiryAsksByWord)
+            if asks, verb != .doUse, word.hasSuffix("는") || [4, 8].contains(netFinal(word.last)), first + 1 < words.count,
+               netHas(words[first + 1], netCriterionNoun) || netHas(words[first + 1], netConditionNoun) { return .routing }
+            if asks, verb == .motion, word.hasSuffix("면"), first + 1 < words.count, !netHas(words[first + 1], netNotContentAfterIf) { return .routing }
         }
         // C4: an embedded predicate.
         if let index = words.firstIndex(where: { netEmbedded(netStem($0)) }) {
@@ -2114,10 +2630,51 @@ extension RoutingIntent {
         // Round 3 (E6c): a status question about OS-1 in the name's own words ("codex로 오늘 요청 수는?", "클로드로 실행
         // 중인 작업 있어?") is an unasked name: dropped unless a request comes elsewhere. N1 (a nominal task question
         // promoted to the named provider) stays deleted: any other such question is held.
-        if ((afterParts.count == 1 && asked) || netHas(words[words.count - 1], netStatusQuestionEnding)) && netStatusOnly(words) {
+        if ((afterParts.count == 1 && asked) || netHas(words[words.count - 1], netStatusQuestionEnding)) &&
+            (netStatusOnly(words) || netStatusCountQuestion(words)) && !netStatusGeneric(after) {
             return .unasked
         }
         return .task
+    }
+
+    /// 8c (R9, A1): the words after a route name a condition (-면, -는 거/게, -ㄹ 때) among their first three words past the
+    /// adverbs, with no deictic before it, and then a property (빨라, 정확, 비싸, 달라, 차이 …), 언제, 어떻게 + 되다, or (one
+    /// target only) a preference (나아, 좋아, 어때 …).
+    static let netNounReport = RIPattern(#"^[가-힣]{2,}(?:했는데|했더니|했었는데|했다가|했지만|됐는데|됐더니|됐지만)$"#)
+    static let netCapabilityWhat: Set<String> = ["뭘", "뭐", "무엇을", "무엇", "뭐가", "어떤", "무슨", "어디까지"]
+    static let netCapabilityVerb: Set<String> = ["할", "쓸", "돌릴", "만들"]
+    static func netCapability(_ words: [String]) -> Bool {
+        guard words.contains(where: { netCapabilityWhat.contains($0) }), !words.contains(where: { netHas($0, netDeicticWord) }) else { return false }
+        return words.indices.contains { index in
+            netCapabilityVerb.contains(words[index]) && index + 2 < words.count && netHas(words[index + 1], netCanNoun) &&
+                netHas(words[index + 2], netExistStart)
+        }
+    }
+    static let netBeneficiaryVerb = RIPattern(#"^(?:사줄|사주|선물|챙겨)\S*$"#)
+    static let netDeicticWord = RIPattern(#"^(?:이|그|저|이거|그거|저거|이것|그것|저것|이걸|그걸|이건|그건|이런|그런|this|that|these|those|my|our)$"#)
+    static let netHypoNounTail = RIPattern(#"^(?:거|게|건|것|걸)(?:랑|이랑|하고|와|과|보다|이|가|은|는)?$"#)
+    static let netHypoWhen = RIPattern(#"^때(?:가|는|에|엔|도|랑)?$"#)
+    static let netHypoProperty = RIPattern(#"^(?:빨라|빠를|빠른|빠르|느려|느릴|느리|정확|비싸|비쌀|싸|쌀|저렴|걸려|걸릴|걸리|기다려|기다릴|달라|다르|다를|떨어|생겨|생기|닳|줄어|늘어|많아|적어|들어|드나|들까|자연스러|부자연|어색|차이)\S*$"#)
+    static let netHypoPreference = RIPattern(#"^(?:나아|나을|낫|좋아|좋을|좋지|괜찮|어때|어떨|별로)\S*$"#)
+    static let netBecome = RIPattern(#"^(?:돼|되|된|될|됐|됨|됩)"#)
+    static func netHypothetical(_ words: [String], multiTarget: Bool) -> Bool {
+        let content = words.indices.filter { !netAdverbs.contains(words[$0]) }.prefix(3)
+        guard let cond = content.first(where: { index in
+            let word = words[index], next = index + 1 < words.count ? words[index + 1] : ""
+            if word.count >= 2, word.hasSuffix("면"), netHangul(word.last!), !netOwnNE.contains(word), !word.hasSuffix("라면"),
+               !word.hasSuffix("이면") { return true }
+            if word.hasSuffix("는"), netHas(next, netHypoNounTail) { return true }
+            if netFinal(word.last) == 8, netHas(next, netHypoWhen) { return true }
+            return false
+        }) else { return false }
+        guard !words[..<cond].contains(where: { netHas($0, netDeicticWord) }) else { return false }
+        let after = words[(cond + 1)...]
+        for (offset, word) in zip(after.indices, after) {
+            if netHas(word, netHypoProperty) || word == "언제" { return true }
+            if word == "어떻게", offset + 1 < words.count, netHas(words[offset + 1], netBecome) { return true }
+            if !multiTarget && netHas(word, netHypoPreference) { return true }
+        }
+        return false
     }
 
     /// A provider or model the net holds.
@@ -2338,6 +2895,11 @@ extension RoutingIntent {
     static let rDateSuffix = RIPattern(#"^[0-9]{8}$"#)
     /// Round 3 (R1): the 16 patterns of `versionQualifiedModelIDs`, compiled once (form 0: a version then the family; form 1:
     /// the family then the version).
+    /// Release 8c (P0): the literal every match of a family word contains (a necessary condition, checked before its patterns).
+    static let rFamilyLiterals: [(family: String, literals: [String])] = [
+        ("fable", ["fable", "페이블"]), ("opus", ["opus", "오퍼스", "오푸스"]), ("sonnet", ["sonnet", "소네트", "소넷"]),
+        ("haiku", ["haiku", "하이쿠"]), ("sol", ["sol", "솔"]), ("luna", ["luna", "루나"]), ("terra", ["terra", "테라"]),
+        ("astra", ["astra", "아스트라"]), ("daybreak", ["daybreak", "데이브레이크"])]
     static let rVersionForms: [(family: String, forms: [(form: Int, pattern: RIPattern)])] =
         familyWords.filter { $0.family != "daybreak" }.map { word in
             let version = #"([0-9]+(?:\.[0-9]+)?)(?![0-9]|[.\-][0-9])"#
@@ -2358,9 +2920,16 @@ extension RoutingIntent {
     /// "2.5.1") and a gpt/claude word of the other provider are left alone.
     /// Round 3 (R1): each pattern's replacements are made in one forward pass (no copy of the text per match); the
     /// replacements and their order are unchanged.
-    static func versionQualifiedModelIDs(_ body: String, knownModelIDs: Set<String>) -> String {
+    static func versionQualifiedModelIDs(_ body: String, knownModelIDs: Set<String>, prefilter: Bool = false) -> String {
         var text = body
-        for (family, forms) in rVersionForms {
+        // Release 8c (P0, v2 path): a family's two patterns run only when its word is in the text (each pattern contains
+        // the word with its own context; a replacement adds only its own family's word), so the result is the same.
+        var present: Set<String>? = nil
+        if prefilter {
+            let ns = body as NSString
+            present = Set(rFamilyLiterals.filter { $0.literals.contains { ns.range(of: $0).location != NSNotFound } }.map(\.family))
+        }
+        for (family, forms) in rVersionForms where present?.contains(family) ?? true {
             let openAI = openAIFamilies.contains(family)
             for (form, pattern) in forms {
                 let ns = text as NSString

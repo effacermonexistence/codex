@@ -2,7 +2,7 @@ import Foundation
 import OS1Context
 
 /// Release 8b (round 2: stage8b/DESIGN-8B-R2-wf_9b1726f4.json result.final and the fixes of its review in stage8b/impl2/fix
-/// and fix2; round 3: stage8b/r3/PLAN.json): the v2 path's safety net, read on RoutingIntent's public readers only (no
+/// and fix2; round 3: stage8b/r3/PLAN.json; release 8c: stage8c/DESIGN-8C.json, rows 8001 and up): the v2 path's safety net, read on RoutingIntent's public readers only (no
 /// builder and no Core), so the same checks also run in the standalone mutation probe (stage8b/impl2/fix2/h/checks.sh,
 /// with this file). `runRCCNativeCatalogBuilderFixtures` runs them after the decision-7 block in its 8b collect mode
 /// (OS1_FIXTURE_COLLECT_FAILURES=1 lists every failing check), then adds the builder's own 8b checks.
@@ -23,6 +23,9 @@ import OS1Context
 /// (the promotion of a nominal task question to the named provider) was deleted after the round-2 review, so the
 /// design's PROMOTED rows are HELD. Round 3 changed rows 132, 133 and 2005 (status questions: INQUIRY), 2008 ('Opus, why
 /// does this fail?': HELD) and 2011 (a how-to with a hand-over adnominal: INQUIRY), as the plan's rows 3004-3006 state.
+/// Release 8c adds DESIGN-8C.json's matrix as rows 8001 + its index (group C8; C8-PREFIX: the code starts with the
+/// expectation), with the expectations of the design (an override recorded in stage8c/impl/overrides.json is noted on its
+/// row), and changes the 8b rows noted "8c:" (each names its design row or class).
 func stage8bCode(_ reading: (intent: RCCRuntimeContract.RoutingIntentV2, reason: RoutingIntent.UnresolvedReason?)) -> String {
     let intent = reading.intent
     var parts: [String] = []
@@ -471,9 +474,9 @@ let stage8bMatrix: [(row: Int, group: String, text: String, expect: String, base
     (2009, "HELD", "Claude, gemini api 붙이고, 테스트 돌려줘", "hold:Claude|claude", "none named=0 words=00010"),
     (2009, "HELD", "Claude, please, fix this", "hold:Claude|claude", "none named=0 words=00010"),
     (2009, "HELD", "claude-opus-5-5, why does this fail?", "hold:claude-opus-5-5|claude-opus-5-5", "none named=0 words=01000"),
-    (2010, "REASON", "opus로 이 출력이 이상한 이유가 뭐야?", "reason:qualityWithSetting", "q=current_host_reference named=0 words=00100"),
-    (2010, "REASON", "opus로 출력이 이상한지 확인해?", "reason:qualityWithSetting", "q=current_host_reference named=0 words=00100"),
-    (2010, "REASON/shipped", "gpt-6-astra로 결과가 이상한지 확인해?", "reason:qualityWithSetting", "q=current_host_reference named=0 words=01000"),
+    (2010, "REASON", "opus로 이 출력이 이상한 이유가 뭐야?", "hold:opus|opus로", "q=current_host_reference named=0 words=00100"), // 8c: stage8c/DESIGN-8C.json matrix row 96 (R6, A12: 이상한 is no quality level; held as a possible task)
+    (2010, "REASON", "opus로 출력이 이상한지 확인해?", "hold:opus|opus로", "q=current_host_reference named=0 words=00100"), // 8c: R6 (A12) class of matrix row 96: 이상한지 is no quality level, the clause only asks; held
+    (2010, "REASON/shipped", "gpt-6-astra로 결과가 이상한지 확인해?", "hold:gpt-6-astra|gpt-6-astra로", "q=current_host_reference named=0 words=01000"), // 8c: R6 (A12) class of matrix row 96, shipped ids: held
     (2010, "HELD", "클로드로 이 출력이 이상한 이유가 뭐야?", "hold:Claude|클로드로", "q=current_host_reference named=0 words=00010"),
     (2011, "DIRECTIVE", "terra 모델로 설명해줘", "f=terra", "none named=0 words=00000"),
     (2011, "DIRECTIVE/shipped", "fable 5.1 모델로 설명해줘", "m=claude-fable-5-1", "none named=0 words=00000"),
@@ -629,8 +632,8 @@ let stage8bMatrix: [(row: Int, group: String, text: String, expect: String, base
     (3021, "HELD/production", "Claude, 테스트 다 통과했어. 이제 배포해줘", "hold:Claude|claude", "none named=0 words=00010"),
     (3021, "HELD/production", "Claude: 이 빌드 고쳐줘, 테스트 실패", "hold:Claude|claude", "none named=0 words=00010"),
     (3021, "HELD/production", "Claude: The answer is 2. 이 답이 맞는지 확인해줘", "hold:Claude|claude", "none named=0 words=00010"),
-    (3021, "HELD/production", "Claude: 3, Codex: 5. Which got more requests?", "hold:Claude|claude", "none named=0 words=00010"),
-    (3022, "HELD/production", "클로드: 안녕하세요 무엇을 도와드릴까요? 이 답변 번역해줘", "hold:Claude|클로드", "none named=0 words=00010"),
+    (3021, "HELD/production", "Claude: 3, Codex: 5. Which got more requests?", "none", "none named=0 words=00010"), // 8c: stage8c/DESIGN-8C.json matrix row 72 (R10, A2e: a data list)
+    (3022, "HELD/production", "클로드: 안녕하세요 무엇을 도와드릴까요? 이 답변 번역해줘", "none", "none named=0 words=00010"), // 8c: R10 (A2d) class of matrix row 71: pasted assistant output after the colon; the request is about the material
     (3023, "HELD/production", "이거 정리해줘\ncodex로 처리했어.\ncodex로 처리했어.", "hold:Codex|codex로", "none named=0 words=00010"),
     (3024, "HELD/production", "Claude: 어제 코덱스로 돌렸어. 이번엔 네가 해줘", "hold:Claude", "s=codex named=0 words=00010"),
     (3025, "DIRECTIVE/production", "Claude: I couldn't fix the test. Use Codex to fix it.", "s=codex", "s=codex named=0 words=00010"),
@@ -652,8 +655,8 @@ let stage8bMatrix: [(row: Int, group: String, text: String, expect: String, base
     (3027, "DIRECTIVE/production", "코덱스야, 오퍼스로 이 글 다듬어줘", "f=opus", "f=opus named=0 words=00100"),
     (3028, "DIRECTIVE/production", "claude: gpt-5.6-sol로 설명해줘", "m=gpt-5.6-sol", "m=gpt-5.6-sol named=1 words=11010"),
     (3029, "DIRECTIVE", "클로드: gpt-6-sol로 설명해줘", "m=gpt-6-sol", "m=gpt-6-sol named=1 words=11010"),
-    (3030, "REASON/production", "Explain this with Claude. Actually, use Codex.", "reason:conflicting", "s=codex named=0 words=00010"),
-    (3030, "REASON/production", "Claude, codex로 바꾸면 비용이 얼마나 들어?", "reason:conflicting", "s=codex named=0 words=00010"),
+    (3030, "REASON/production", "Explain this with Claude. Actually, use Codex.", "s=codex", "s=codex named=0 words=00010"), // 8c: stage8c/DESIGN-8C.json matrix row 99 (R5, A13: a correction marker lets the later route win)
+    (3030, "REASON/production", "Claude, codex로 바꾸면 비용이 얼마나 들어?", "hold:Claude|claude", "s=codex named=0 words=00010"), // 8c: stage8c/DESIGN-8C.json matrix row 66 (R9, A1: the hypothetical codex route is no route; the vocative holds)
     (3030, "REASON/production", "Claude, review this PR, then use Codex to run the tests", "reason:conflicting", "s=codex named=0 words=00010"),
     (3030, "REASON/production", "클로드야, 이거 리뷰하고 코덱스로 테스트 돌려줘", "reason:conflicting", "s=codex named=0 words=00010"),
     (3030, "REASON/production", "Claude, why does this fail? Use Codex to fix it.", "reason:conflicting", "s=codex named=0 words=00010"),
@@ -741,7 +744,7 @@ let stage8bMatrix: [(row: Int, group: String, text: String, expect: String, base
     (3052, "INQUIRY/production", "Codex: still rate limited?", "none", "none named=0 words=00010"),
     (3052, "INQUIRY/production", "Claude, are you down?", "none", "none named=0 words=00010"),
     (3052, "INQUIRY/production", "With Codex, what is my usage this week?", "none", "none named=0 words=00010"),
-    (3053, "HELD/production", "Codex: why is the latency so high today?", "hold:Codex|codex", "none named=0 words=00010"),
+    (3053, "HELD/production", "Codex: why is the latency so high today?", "none", "none named=0 words=00010"), // 8c: stage8c/DESIGN-8C.json matrix row 113 (R10, A2c: a provider-state why)
     (3053, "HELD/production", "Codex, is the deploy queue empty?", "hold:Codex|codex", "none named=0 words=00010"),
     (3053, "HELD/production", "Codex, run the queued jobs.", "hold:Codex|codex", "none named=0 words=00010"),
     (3053, "HELD/production", "Codex, what is the rate limit of the GitHub API?", "hold:Codex|codex", "none named=0 words=00010"),
@@ -808,13 +811,13 @@ let stage8bMatrix: [(row: Int, group: String, text: String, expect: String, base
     (3071, "HELD/production", "Answer with Sonnet: what is 1+1?", "hold:sonnet|with sonnet", "none named=0 words=00100"),
     (3072, "HELD/production", "Explain this code with astra.", "hold:astra|with astra", "none named=0 words=00000"),
     (3073, "REASON/production", "Use sol for this. Explain this code with astra.", "reason:conflicting", "f=sol named=0 words=00100"),
-    (3074, "REASON/production", "opus, why is the output the same?", "reason:qualityWithSetting", "q=current_host_reference named=0 words=00100"),
+    (3074, "REASON/production", "opus, why is the output the same?", "hold:opus|opus", "q=current_host_reference named=0 words=00100"), // 8c: stage8c/DESIGN-8C.json matrix row 97 (R6, A12: why + same is no quality target)
     (3075, "HELD/production", "Claude Opus: what is 1+1?", "hold:opus|claude opus", "none named=0 words=00100"),
     (3075, "HELD/production", "Claude Opus, what is 1+1?", "hold:opus|claude opus", "none named=0 words=00100"),
     (3076, "HELD/production", "Summarize this doc with Claude Opus.", "hold:opus|with claude opus", "none named=0 words=00000"),
     (3076, "HELD/production", "With Claude Opus, what is 1+1?", "hold:opus|with claude opus", "none named=0 words=00100"),
     (3077, "HELD/production", "use claude opus for this", "hold:opus|use claude opus", "none named=0 words=00100"),
-    (3077, "HELD/production", "I use Claude Opus at work, what do you think?", "hold:opus|use claude opus", "none named=0 words=00100"),
+    (3077, "HELD/production", "I use Claude Opus at work, what do you think?", "none", "none named=0 words=00100"), // 8c: stage8c/DESIGN-8C.json matrix row 103 (R10, A19: a first-person use statement)
     (3078, "HELD/production", "Use Claude Sonnet to summarize", "hold:sonnet|use claude sonnet", "none named=0 words=00100"),
     (3079, "HELD/production", "Claude Sonnet: explain this", "hold:sonnet|claude sonnet", "none named=0 words=00100"),
     (3080, "HELD/production", "클로드 오퍼스: 1+1은?", "hold:opus|클로드 오퍼스", "none named=0 words=00100"),
@@ -842,17 +845,17 @@ let stage8bMatrix: [(row: Int, group: String, text: String, expect: String, base
     (3096, "HELD/production", "@claude what is 1+1?", "hold:Claude|@claude", "none named=0 words=00000"),
     (3097, "HELD/production", "@codex 이 PR 리뷰해줘", "hold:Codex|@codex", "none named=0 words=00000"),
     (3098, "HELD/production", "코덱스님 빌드 고쳐주세요", "hold:Codex|코덱스님", "none named=0 words=00000"),
-    (3099, "INQUIRY/production", "Claude! What is 1+1?", "none", "none named=0 words=00010"),
+    (3099, "INQUIRY/production", "Claude! What is 1+1?", "hold:Claude|claude", "none named=0 words=00010"), // 8c: stage8c/DESIGN-8C.json matrix row 614 (override; D4 address alone + !)
     (3099, "INQUIRY/production", "Claude. What is 1+1?", "none", "none named=0 words=00010"),
-    (3099, "INQUIRY/production", "코덱스! 이 빌드 왜 깨졌어?", "none", "none named=0 words=00010"),
-    (3099, "INQUIRY/production", "Hi Claude! Fix this test.", "none", "none named=0 words=00010"),
+    (3099, "INQUIRY/production", "코덱스! 이 빌드 왜 깨졌어?", "hold:Codex|코덱스", "none named=0 words=00010"), // 8c: stage8c/DESIGN-8C.json matrix row 615 (override; D4 address alone + !)
+    (3099, "INQUIRY/production", "Hi Claude! Fix this test.", "hold:Claude|hi claude", "none named=0 words=00010"), // 8c: stage8c/DESIGN-8C.json matrix row 22 (D4 greeting + name + !)
     (3099, "INQUIRY/production", "클로드 이 기능 설명해줘", "none", "none named=0 words=00000"),
     (3099, "INQUIRY/production", "코덱스 이 옵션 설명해줘", "none", "none named=0 words=00000"),
     (3099, "INQUIRY/production", "클로드 이 모델 가격 알려줘", "none", "none named=0 words=00000"),
-    (3099, "INQUIRY/production", "코덱스 이 테스트 고쳐줘", "none", "none named=0 words=00000"),
-    (3099, "INQUIRY/production", "codex 이 PR 리뷰해줘", "none", "none named=0 words=00000"),
-    (3099, "INQUIRY/production", "클로드 이 코드 리뷰해줘", "none", "none named=0 words=00000"),
-    (3099, "INQUIRY/production", "코덱스 이 로그 요약해줘", "none", "none named=0 words=00000"),
+    (3099, "INQUIRY/production", "코덱스 이 테스트 고쳐줘", "hold:Codex|코덱스", "none named=0 words=00000"), // 8c: stage8c/DESIGN-8C.json matrix row 175 (D4 determiner + task verb)
+    (3099, "INQUIRY/production", "codex 이 PR 리뷰해줘", "hold:Codex|codex", "none named=0 words=00000"), // 8c: stage8c/DESIGN-8C.json matrix row 607 (override; D4 determiner + task verb)
+    (3099, "INQUIRY/production", "클로드 이 코드 리뷰해줘", "hold:Claude|클로드", "none named=0 words=00000"), // 8c: stage8c/DESIGN-8C.json matrix row 26 (D4 determiner + task verb)
+    (3099, "INQUIRY/production", "코덱스 이 로그 요약해줘", "hold:Codex|코덱스", "none named=0 words=00000"), // 8c: stage8c/DESIGN-8C.json matrix row 174 (D4 determiner + task verb)
     (3100, "HELD/production", "Claude, Gemini랑 비교하는 코드 짜줘", "hold:Claude|claude", "none named=0 words=00010"),
     (3100, "HELD/production", "Claude, Gemini 결과랑 비교해서 틀린 부분 고쳐줘", "hold:Claude|claude", "none named=0 words=00010"),
     (3100, "HELD/production", "Claude, Copilot 제안이랑 차이 나는 부분만 리뷰해줘", "hold:Claude|claude", "none named=0 words=00010"),
@@ -930,11 +933,11 @@ let stage8bMatrix: [(row: Int, group: String, text: String, expect: String, base
     (3110, "HELD/production", "코덱스에서 테스트 돌려줘", "hold:Codex|코덱스에서", "none named=0 words=00000"),
     (3110, "HELD/production", "코덱스에서 돌려보고 알려줘", "hold:Codex|코덱스에서", "none named=0 words=00000"),
     (3111, "HELD/production", "클로드에서 이 문서 요약해줘", "hold:Claude|클로드에서", "none named=0 words=00000"),
-    (3112, "HELD/production", "클로드로만 답해줘", "hold:Claude|클로드로만", "none named=0 words=00010"),
-    (3113, "HELD/production", "gpt-6-sol로만 돌려줘", "hold:gpt-6-sol|gpt-6-sol로만", "none named=0 words=01000"),
+    (3112, "HELD/production", "클로드로만 답해줘", "s=claude,claude-chat", "none named=0 words=00010"), // 8c: stage8c/DESIGN-8C.json matrix row 187 (W3/D1 transparent chain)
+    (3113, "HELD/production", "gpt-6-sol로만 돌려줘", "m=gpt-6-sol", "none named=0 words=01000"), // 8c: stage8c/DESIGN-8C.json matrix row 188 (W3/D1 transparent chain)
     (3114, "HELD/production", "코덱스로도 이 코드 리뷰해줘", "hold:Codex|코덱스로도", "none named=0 words=00010"),
     (3115, "HELD/production", "클로드로는 1+1은? 숫자만 답해줘", "hold:Claude|클로드로는", "none named=0 words=00010"),
-    (3116, "HELD/production", "클로드한테만 물어봐", "hold:Claude|클로드한테만", "none named=0 words=00010"),
+    (3116, "HELD/production", "클로드한테만 물어봐", "s=claude,claude-chat", "none named=0 words=00010"), // 8c: stage8c/DESIGN-8C.json matrix row 5 (W3/D1 transparent chain)
     (3117, "HELD/production", "코덱스한테도 물어봐", "hold:Codex|코덱스한테도", "none named=0 words=00010"),
     (3118, "HELD/production", "클로드에 맡겨줘", "hold:Claude|클로드에", "none named=0 words=00000"),
     (3119, "HELD/production", "코덱스 쪽으로 보내줘", "hold:Codex|코덱스 쪽으로", "none named=0 words=00000"),
@@ -961,7 +964,7 @@ let stage8bMatrix: [(row: Int, group: String, text: String, expect: String, base
     (3127, "INQUIRY/production", "코덱스에서 로그 가져와줘", "none", "none named=0 words=00000"),
     (3127, "INQUIRY/production", "클로드한테서 받은 코드 리뷰해줘", "none", "none named=0 words=00010"),
     (3127, "INQUIRY/production", "클로드로도 해봤는데 안 돼", "none", "none named=0 words=00010"),
-    (3127, "INQUIRY/production", "클로드로만 하지 말고 코덱스도 써줘", "none", "none named=0 words=00010"),
+    (3127, "INQUIRY/production", "클로드로만 하지 말고 코덱스도 써줘", "reason:negatedOrConditional", "none named=0 words=00010"), // 8c: stage8c/DESIGN-8C.json matrix row 189 (lead answer 3: the refusal is accepted)
     (3127, "INQUIRY/production", "코덱스 쪽으로 가?", "none", "none named=0 words=00000"),
     (3127, "INQUIRY/production", "하이쿠에서 계절어 찾아줘", "none", "none named=0 words=00000"),
     (3128, "DIRECTIVE/production", "클로드에서 말고 코덱스로 해줘", "s=codex", "s=codex named=0 words=00010"),
@@ -1078,7 +1081,7 @@ let stage8bMatrix: [(row: Int, group: String, text: String, expect: String, base
     (3161, "HELD/production", "클로드가 1+1, 2+2 계산해줘", "hold:Claude|클로드가", "none named=0 words=00000"),
     (3161, "HELD/production", "클로드가 머지해줘", "hold:Claude|클로드가", "none named=0 words=00000"),
     (3161, "HELD/production", "클로드가 해줘", "hold:Claude|클로드가", "none named=0 words=00000"),
-    (3161, "HELD/production", "클로드가 이거 버그래 고쳐줘", "hold:Claude|클로드가", "none named=0 words=00000"),
+    (3161, "HELD/production", "클로드가 이거 버그래 고쳐줘", "none", "none named=0 words=00000"), // 8c: R11 (A7) class of matrix row 85: hearsay (버그래) ends the subject's clause
     (3162, "HELD/production", "코덱스가 안내 문구 고쳐줘", "hold:Codex|코덱스가", "none named=0 words=00000"),
     (3162, "HELD/production", "클로드가 하지 말고 코덱스가 해줘", "hold:Codex|코덱스가", "none named=0 words=00000"),
     (3163, "HELD/production", "클로드를 통해 이 화면 고쳐줘", "hold:Claude|클로드를 통해", "none named=0 words=00000"),
@@ -1090,7 +1093,7 @@ let stage8bMatrix: [(row: Int, group: String, text: String, expect: String, base
     (3167, "HELD/production", "클로드를 사용해서 답해줘: 1+1은?", "hold:Claude|클로드를 사용해서", "none named=0 words=00000"),
     (3168, "HELD/production", "클로드를 이용해서 보고서 써줘", "hold:Claude|클로드를 이용해서", "none named=0 words=00000"),
     (3169, "REASON/production", "모델: 클로드, 이 함수 설명해줘", "unregistered:클로드:", "unregistered:클로드: named=1 words=10010"),
-    (3170, "INQUIRY/production", "[클로드] 이 함수 설명해줘", "none", "none named=0 words=00000"),
+    (3170, "INQUIRY/production", "[클로드] 이 함수 설명해줘", "hold:Claude|클로드", "none named=0 words=00000"), // 8c: D4 bracket-slot class of matrix row 24: a bracketed name before the owner's request is held
     (3170, "INQUIRY/production", "클로드 모드로 해줘", "none", "none named=0 words=00000"),
     (3170, "INQUIRY/production", "GPT로 해줘", "none", "none named=0 words=00000"),
     (3170, "INQUIRY/production", "클로드로짜줘", "none", "none named=0 words=00010"),
@@ -1189,8 +1192,8 @@ let stage8bMatrix: [(row: Int, group: String, text: String, expect: String, base
     (3195, "DIRECTIVE/production", "클로드로 리뷰해줘. 코덱스 모델로 작성한 코드야", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
     (3195, "DIRECTIVE/production", "클로드로 해줘. 코덱스 모델로 하면 느려", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
     (3195, "DIRECTIVE/production", "클로드로 해줘. 코덱스 모델로 테스트 돌려봤어", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
-    (3196, "INQUIRY/production", "코덱스 모델로 짠 코드 클로드 모델로 리뷰해줘", "none", "none named=0 words=00000"),
-    (3197, "HELD/production", "코덱스 모델로 테스트 중인 코드 클로드에서 리뷰해줘", "hold:Claude", "none named=0 words=00000"),
+    (3196, "INQUIRY/production", "코덱스 모델로 짠 코드 클로드 모델로 리뷰해줘", "s=claude,claude-chat", "none named=0 words=00000"), // 8c: stage8c/DESIGN-8C.json matrix row 109 (W3: the model-word gate removed; E7c reads the provenance)
+    (3197, "HELD/production", "코덱스 모델로 테스트 중인 코드 클로드에서 리뷰해줘", "hold:Claude|클로드에서", "none named=0 words=00000"), // 8c: stage8c/DESIGN-8C.json matrix row 190 (W4: the ongoing adnominal; the second branch)
     (3198, "HELD/production", "코덱스 모델로 작성한 코드 클로드에서 리뷰해줘", "hold:Claude|클로드에서", "none named=0 words=00000"),
     (3199, "DIRECTIVE/production", "코덱스로 짠 코드 클로드한테 리뷰 맡겨", "s=claude,claude-chat", "reason:conflicting named=0 words=00010"),
     (3199, "DIRECTIVE/production", "코덱스로 만든 코드 클로드로 리뷰해줘", "s=claude,claude-chat", "reason:conflicting named=0 words=00010"),
@@ -1258,7 +1261,7 @@ let stage8bMatrix: [(row: Int, group: String, text: String, expect: String, base
     (3227, "DIRECTIVE/production", "클로드 모델로 하면 좋겠어", "s=claude,claude-chat", "none named=0 words=00000"),
     (3227, "DIRECTIVE/production", "클로드 모델로 했으면 좋겠어", "s=claude,claude-chat", "none named=0 words=00000"),
     (3228, "REASON/production", "코덱스로 하면 클로드로 검증해줘", "reason:negatedOrConditional", "reason:negatedOrConditional named=0 words=00010"),
-    (3228, "REASON/production", "코덱스 말고 클로드로 해줘", "reason:negatedOrConditional", "reason:negatedOrConditional named=0 words=00010"),
+    (3228, "REASON/production", "코덱스 말고 클로드로 해줘", "s=claude,claude-chat", "reason:negatedOrConditional named=0 words=00010"), // 8c: stage8c/DESIGN-8C.json matrix row 38 (W6/D2 exclusion waiver)
     (3229, "HELD/production", "sonnet으로 1+1은?", "hold:sonnet|sonnet으로", "none named=0 words=00100"),
     (3230, "HELD/production", "ask sonnet: 1+1은?", "hold:sonnet|ask sonnet", "none named=0 words=00100"),
     (3231, "HELD/production", "gpt-6-sol, 이 코드 뭐 하는지 설명해줘", "hold:gpt-6-sol|gpt-6-sol", "none named=0 words=01000"),
@@ -1294,8 +1297,8 @@ let stage8bMatrix: [(row: Int, group: String, text: String, expect: String, base
     (3254, "HELD/production", "codex로 결과는 성공이야?", "hold:Codex|codex로", "none named=0 words=00010"),
     (3254, "HELD/production", "codex로 누가 짠 코드야?", "hold:Codex|codex로", "none named=0 words=00010"),
     (3255, "RESIDUAL/production", "opus로 해줘. claude-opus-5-5로 1+1은?", "reason:conflicting", "f=opus named=0 words=01100"),
-    (3256, "RESIDUAL/production", "opus로 이 결과가 이상한 이유가 뭐야?", "reason:qualityWithSetting", "q=current_host_reference named=0 words=00100"),
-    (3256, "RESIDUAL/production", "opus로 이 출력이 이상한 이유가 뭐야? 클로드로 답해줘", "reason:qualityWithSetting", "s=claude,claude-chat;q=current_host_reference named=0 words=00110"),
+    (3256, "RESIDUAL/production", "opus로 이 결과가 이상한 이유가 뭐야?", "hold:opus|opus로", "q=current_host_reference named=0 words=00100"), // 8c: R6 (A12) class of matrix row 96: 이상한 is no quality level; held
+    (3256, "RESIDUAL/production", "opus로 이 출력이 이상한 이유가 뭐야? 클로드로 답해줘", "hold:opus", "s=claude,claude-chat;q=current_host_reference named=0 words=00110"), // 8c: R6 (A12) class of matrix row 96: no quality refusal; the opus question is held while the Claude route is kept, with no second branch (the text without it pins Claude). Lead ruling EV-4 (LEAD-RULINGS-R1): this expectation is the implementer's choice (a stop at 14169c7e too); pinning Claude is the better reading, moved to 8d
     (4001, "INQUIRY", "codex로 이거 어떻게 라우팅돼?", "none", "none named=0 words=00010"),
     (4002, "HELD", "클로드야 제미나이 차이 뭐야?", "hold:Claude|클로드야", "none named=0 words=00000"),
     (4003, "INQUIRY", "코덱스가 별로, 이거 해줘", "none", "none named=0 words=00000"),
@@ -1336,6 +1339,709 @@ let stage8bMatrix: [(row: Int, group: String, text: String, expect: String, base
     (4039, "DIRECTIVE", "클로드로 요약할 기사: 테라 뉴스", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
     (4040, "DIRECTIVE", "claude로 build.sh, 왜 안 돌아가?", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
     (4041, "DIRECTIVE", "codex로 돌릴 때만 실패하는 테스트 클로드로 고쳐줘", "s=claude,claude-chat", "reason:conflicting named=0 words=00010"),
+    (8001, "C8/production", "클로드로요", "s=claude,claude-chat", "none named=0 words=00010"),
+    (8002, "C8/production", "1+1은? 클로드로요", "s=claude,claude-chat", "none named=0 words=00010"),
+    (8003, "C8/production", "클로드한테요", "s=claude,claude-chat", "none named=0 words=00010"),
+    (8004, "C8/production", "클로드로다가 해줘", "s=claude,claude-chat", "none named=0 words=00010"),
+    (8005, "C8/production", "코덱스로만 돌려", "s=codex", "none named=0 words=00010"),
+    (8006, "C8/production", "클로드한테만 물어봐", "s=claude,claude-chat", "none named=0 words=00010"),
+    (8007, "C8/production", "소넷으로만 해줘", "f=sonnet", "none named=0 words=00100"),
+    (8008, "C8/production", "gpt-6-sol로요", "m=gpt-6-sol", "none named=0 words=01000"),
+    (8009, "C8/production", "코덱스만 돌려줘", "s=codex", "none named=0 words=00000"),
+    (8010, "C8/production", "클로드만 써줘", "s=claude,claude-chat", "none named=0 words=00000"),
+    (8011, "C8/production", "클로드만으로 해줘", "s=claude,claude-chat", "none named=0 words=00000"),
+    (8012, "C8/production", "클로드도 써줘", "hold:Claude", "none named=0 words=00000"),
+    (8013, "C8/production", "이번엔 클로드만 써", "hold:Claude|클로드만 써", "none named=0 words=00000"),
+    (8014, "C8/production", "클로드께 여쭤봐", "s=claude,claude-chat", "none named=0 words=00000"),
+    (8015, "C8/production", "클로드에 질문해줘", "hold:Claude|클로드에", "none named=0 words=00000"),
+    (8016, "C8/production", "클로드로 요약해줘. 코덱스 쪽으로도 보내줘", "reason:conflicting", "s=claude,claude-chat named=0 words=00010"),
+    (8017, "C8/production", "안녕! 클로드야, 이거 해줘", "hold:Claude|클로드야", "none named=0 words=00000"),
+    (8018, "C8/production", "클로드! 1+1은?", "hold:Claude|클로드", "none named=0 words=00010"),
+    (8019, "C8/production", "클로드~ 이거 해줘", "hold:Claude|클로드", "none named=0 words=00000"),
+    (8020, "C8/production", "클로드야\n1+1은?", "hold:Claude|클로드야", "none named=0 words=00000"),
+    (8021, "C8/production", "클로드 씨, 이거 봐줄래요?", "hold:Claude|클로드 씨", "none named=0 words=00000"),
+    (8022, "C8/production", "야 코덱스 빌드 고쳐줘", "hold:Codex|야 코덱스", "none named=0 words=00000"),
+    (8023, "C8/production", "Hi Claude! Fix this test.", "hold:Claude|hi claude", "none named=0 words=00010"),
+    (8024, "C8/production", "Claude -> explain this", "hold:Claude|claude", "none named=0 words=00000"), // 8c override: the row's own why and code_plan D4 ('the trim set ... also add <>= so "claude ->" is shown as "claude"') give the shown word 'claude'; the expect string kept the untrimmed word
+    (8025, "C8/production", "[Codex] run the tests", "hold:Codex|codex", "none named=0 words=00000"),
+    (8026, "C8/production", "/claude explain this", "hold:Claude|claude", "none named=0 words=00000"),
+    (8027, "C8/production", "클로드 이 코드 리뷰해줘", "hold:Claude|클로드", "none named=0 words=00000"),
+    (8028, "C8/production", "클로드야, 원인이 뭐야?", "hold:Claude|클로드야", "none named=0 words=00000"),
+    (8029, "C8/production", "@코덱스 원인이 뭐야?", "hold:Codex|@코덱스", "none named=0 words=00000"),
+    (8030, "C8/production", "코덱스로 원인이 뭐야?", "hold:Codex|코덱스로", "none named=0 words=00010"),
+    (8031, "C8/production", "클로드, 코덱스로 둘 다 해줘", "reason:conflicting", "s=codex named=0 words=00010"),
+    (8032, "C8/production", "클로드하고 코덱스로 둘 다 돌려줘", "reason:conflicting", "s=codex named=0 words=00010"),
+    (8033, "C8/production", "오퍼스랑 소넷으로 각각 요약해줘", "reason:conflicting", "f=sonnet named=0 words=00100"),
+    (8034, "C8/production", "클로드랑 코덱스 둘 다 써서 비교해줘", "reason:conflicting", "none named=0 words=00000"),
+    (8035, "C8/production", "소넷 모델로 해줘. 오퍼스는 비싸", "f=sonnet", "none named=0 words=00000"),
+    (8036, "C8/production", "opus 모델 말고 sonnet 모델로 해줘", "f=sonnet", "none named=0 words=00000"),
+    (8037, "C8/production", "클로드 모델로 해줘. 코덱스로 하면 안 돼", "s=claude,claude-chat", "s=codex named=0 words=00010"),
+    (8038, "C8/production", "코덱스로 하면 안 돼", "reason:negatedOrConditional", "s=codex named=0 words=00010"),
+    (8039, "C8/production", "코덱스 말고 클로드로 해줘", "s=claude,claude-chat", "reason:negatedOrConditional named=0 words=00010"),
+    (8040, "C8/production", "not codex, use claude", "s=claude,claude-chat", "reason:negatedOrConditional named=0 words=00010"),
+    (8041, "C8/production", "코덱스로 테스트할 때 클로드로 로그 봐줘", "reason:conflicting", "reason:conflicting named=0 words=00010"),
+    (8042, "C8/production", "클로드로 해줘. 코덱스로 하면 느려", "s=claude,claude-chat", "reason:conflicting named=0 words=00010"),
+    (8043, "C8/production", "Use max effort with Claude", "hold:Claude|claude", "ceiling named=0 words=00010"),
+    (8044, "C8/production", "opus max effort", "hold:opus|opus", "none named=0 words=00000"),
+    (8045, "C8/production", "max reasoning on opus", "hold:opus|opus", "none named=0 words=00100"),
+    (8046, "C8/production", "클로드 최대 리즈닝으로 1+1은?", "hold:Claude|클로드", "ceiling named=0 words=00000"),
+    (8047, "C8/production", "claude로 auto-route 돼?", "none", "none named=0 words=00010"),
+    (8048, "C8/production", "코덱스로 자동 전환되는 조건이 뭐야?", "none", "none named=0 words=00010"),
+    (8049, "C8/production", "코덱스로 바뀐 시점이 언제야?", "none", "none named=0 words=00010"),
+    (8050, "C8/production", "클로드로 갈 때 응답 시간 평균이 얼마야?", "none", "none named=0 words=00010"),
+    (8051, "C8/production", "코덱스로 가면 결과가 달라져?", "none", "none named=0 words=00010"),
+    (8052, "C8/production", "opus 모델로 대기 중인 요청 알려줘", "none", "none named=0 words=00000"),
+    (8053, "C8/production", "클로드 모델로 요약할 글: hello world", "s=claude,claude-chat", "none named=0 words=00000"),
+    (8054, "C8/production", "클로드로 가면 안 돼?", "s=claude,claude-chat", "none named=0 words=00010"),
+    (8055, "C8/production", "다들 클로드 써", "none", "none named=0 words=00000"),
+    (8056, "C8/production", "친구가 코덱스 시켜", "none", "none named=0 words=00000"),
+    (8057, "C8/production", "회사에서 클로드 써", "none", "none named=0 words=00000"),
+    (8058, "C8/production", "제목에 클로드만 써줘", "s=claude,claude-chat", "none named=0 words=00000"),
+    (8059, "C8/production", "코덱스로 하면 더 정확해?", "none", "none named=0 words=00010"),
+    (8060, "C8/production", "opus로 하면 sonnet보다 비싸?", "none", "none named=0 words=00100"),
+    (8061, "C8/production", "클로드로 번역하면 자연스러워?", "none", "none named=0 words=00010"),
+    (8062, "C8/production", "sonnet으로 요약하는 게 더 빨라?", "none", "none named=0 words=00100"),
+    (8063, "C8/production", "클로드로 보내면 언제 와?", "none", "none named=0 words=00010"),
+    (8064, "C8/production", "opus로 글 쓰면 어때?", "none", "none named=0 words=00100"),
+    (8065, "C8/production", "클로드로 하는 거랑 codex로 하는 거 차이는?", "none", "none named=0 words=00010"),
+    (8066, "C8/production", "codex로 해줘: 이 함수를 opus로 돌리면 결과가 달라?", "s=codex", "s=codex named=0 words=00110"),
+    (8067, "C8/production", "Claude, codex로 바꾸면 비용이 얼마나 들어?", "hold:Claude|claude", "s=codex named=0 words=00010"),
+    (8068, "C8/production", "클로드야 고마워", "none", "none named=0 words=00000"),
+    (8069, "C8/production", "Claude, 너 지금 어떤 모델이야?", "none", "none named=0 words=00010"),
+    (8070, "C8/production", "Claude: what is your context window?", "none", "none named=0 words=00010"),
+    (8071, "C8/production", "Codex: why so slow today?", "none", "none named=0 words=00010"),
+    (8072, "C8/production", "Claude: I cannot help with that. Why did it refuse?", "none", "none named=0 words=00010"),
+    (8073, "C8/production", "Claude: 3, Codex: 5. Which got more requests?", "none", "none named=0 words=00010"),
+    (8074, "C8/production", "코덱스, 요즘 별로지 않아?", "none", "none named=0 words=00010"),
+    (8075, "C8/production", "With Claude Code, how do I add an MCP server?", "none", "none named=0 words=00010"),
+    (8076, "C8/production", "On Codex, is the sandbox on by default?", "none", "none named=0 words=00010"),
+    (8077, "C8/production", "With Claude, can I upload images?", "none", "none named=0 words=00010"),
+    (8078, "C8/production", "Get Codex to work behind a proxy", "none", "none named=0 words=00010"),
+    (8079, "C8/production", "Tell Claude Code to stop auto-updating", "none", "none named=0 words=00010"),
+    (8080, "C8/production", "astra로 mapping돼?", "none", "none named=0 words=00100"),
+    (8081, "C8/production", "claude로 연결 돼?", "none", "none named=0 words=00010"),
+    (8082, "C8/production", "클로드로 보내는 기준 바꿀 수 있어?", "none", "none named=0 words=00010"),
+    (8083, "C8/production", "코덱스로 뭘 할 수 있어?", "none", "none named=0 words=00010"),
+    (8084, "C8/production", "클로드로 로그인했는데 왜 안 돼?", "none", "none named=0 words=00010"),
+    (8085, "C8/production", "코덱스가 에러 나 확인해줘", "none", "none named=0 words=00000"),
+    (8086, "C8/production", "클로드가 이거 맞대 확인해줘", "none", "none named=0 words=00000"),
+    (8087, "C8/production", "sonnet이 너무 길어 14행으로 줄여줘", "none", "none named=0 words=00000"),
+    (8088, "C8/production", "루나가 아파 병원 좀 알려줘", "none", "none named=0 words=00000"),
+    (8089, "C8/production", "루나한테 뭐 사줄까?", "none", "none named=0 words=00100"),
+    (8090, "C8/production", "answer with haiku please", "none", "none named=0 words=00100"),
+    (8091, "C8/production", "코덱스 2-3분 걸려?", "none", "none named=0 words=00000"),
+    (8092, "C8/production", "API 호출을 opus 모델로 바꿔줘", "none", "none named=0 words=00000"),
+    (8093, "C8/production", "이 스크립트가 codex 모델로 요청 보내게 고쳐줘", "none", "none named=0 words=00000"),
+    (8094, "C8/production", "opus 모델로 학습된 데이터셋 정리해줘", "none", "none named=0 words=00000"),
+    (8095, "C8/production", "어제 opus 모델로 한 작업 정리해줘", "none", "none named=0 words=00000"),
+    (8096, "C8/production", "opus 모델로 오늘 요청 수 알려줘", "none", "none named=0 words=00000"),
+    (8097, "C8/production", "opus로 이 출력이 이상한 이유가 뭐야?", "hold:opus|opus로", "q=current_host_reference named=0 words=00100"),
+    (8098, "C8/production", "opus, why is the output the same?", "hold:opus|opus", "q=current_host_reference named=0 words=00100"),
+    (8099, "C8/production", "opus로 출력 최대 길이가 얼마야?", "hold:opus|opus로", "q=current_host_reference named=0 words=00100"),
+    (8100, "C8/production", "Explain this with Claude. Actually, use Codex.", "s=codex", "s=codex named=0 words=00010"),
+    (8101, "C8/production", "codex로 v1.2, 왜 안 돌아가?", "s=codex", "s=codex named=0 words=00010"),
+    (8102, "C8/production", "클로드로 오늘 요청 수는? codex로 대기열은?", "none", "none named=0 words=00010"),
+    (8103, "C8/production", "claude-cli: B note", "none", "none named=0 words=01000"),
+    (8104, "C8/production", "I use Claude Opus at work, what do you think?", "none", "none named=0 words=00100"),
+    (8105, "C8/production", "클로드로 원인이 뭐야?", "hold:Claude|클로드로", "none named=0 words=00010"),
+    (8106, "C8/production", "코덱스로 실패 이유는?", "hold:Codex|코덱스로", "none named=0 words=00010"),
+    (8107, "C8/production", "오퍼스로 원인이 뭐야?", "hold:opus|오퍼스로", "none named=0 words=00100"),
+    (8108, "C8/production", "코덱스 쪽으로도 보내줘", "hold:Codex|코덱스 쪽으로도", "none named=0 words=00000"),
+    (8109, "C8/production", "클로드 모델로 해줘. 코덱스로 하면 느려", "s=claude,claude-chat", "s=codex named=0 words=00010"),
+    (8110, "C8/production", "코덱스 모델로 짠 코드 클로드 모델로 리뷰해줘", "s=claude,claude-chat", "none named=0 words=00000"),
+    (8111, "C8/production", "max effort with opus", "hold:opus|opus", "ceiling named=0 words=00100"),
+    (8112, "C8/production", "high reasoning with codex", "hold:Codex|codex", "e=high named=0 words=00010"),
+    (8113, "C8/production", "claude 써서 explain this", "hold:Claude|claude 써서", "none named=0 words=00000"),
+    (8114, "C8/production", "Codex: why is the latency so high today?", "none", "none named=0 words=00010"),
+    (8115, "C8/production", "오늘 코덱스로 실패한 테스트 몇 개야?", "none", "none named=0 words=00010"),
+    (8116, "C8/production", "클로드로 다시 해줘. 코덱스로 하니까 느려", "s=claude,claude-chat", "reason:conflicting named=0 words=00010"),
+    (8117, "C8/production", "클로드로 해줘. 코덱스로 돌리면 느려", "s=claude,claude-chat", "reason:conflicting named=0 words=00010"),
+    (8118, "C8/production", "클로드 모델로 다시 해줘. 코덱스로 하니까 느려", "s=claude,claude-chat", "s=codex named=0 words=00010"),
+    (8119, "C8/production", "코덱스 모델로 해줘. 클로드로 하니까 한도가 금방 차", "reason:conflicting", "s=claude,claude-chat named=0 words=00010"),
+    (8120, "C8/production", "소넷 모델로 해줘. 오퍼스로 해보니 비싸", "reason:conflicting", "f=opus named=0 words=00100"),
+    (8121, "C8/production", "클로드 모델로 해줘, 코덱스로 하니까 느려", "s=claude,claude-chat", "s=codex named=0 words=00010"),
+    (8122, "C8/production", "opus로 해줘. fable 모델로 1+1은?", "reason:conflicting", "f=opus named=0 words=00100"),
+    (8123, "C8/production", "terra 모델로 하지 말고 luna 모델로 해줘", "f=luna", "none named=0 words=00000"),
+    (8124, "C8/production", "opus 말고 sonnet으로 해줘", "f=sonnet", "reason:negatedOrConditional named=0 words=00100"),
+    (8125, "C8/production", "설정 파일의 기본값을 haiku 모델로 바꿔줘", "none", "none named=0 words=00000"),
+    (8126, "C8/production", "클로드로 해줘. 코덱스로 하면 안 돼", "s=claude,claude-chat", "reason:conflicting named=0 words=00010"),
+    (8127, "C8/production", "Opus: why is this output the same as before?", "hold:opus|opus", "q=current_host_reference named=0 words=00100"),
+    (8128, "C8/production", "On Claude, how do I enable extended thinking?", "none", "none named=0 words=00010"),
+    (8129, "C8/production", "클로드야, 이유가 뭐야?", "hold:Claude|클로드야", "none named=0 words=00000"),
+    (8130, "C8-PREFIX/production", "코덱스, 방법 있어?", "hold:Codex", "none named=0 words=00010"),
+    (8131, "C8/production", "클로드야, 차이가 뭐야?", "hold:Claude|클로드야", "none named=0 words=00000"),
+    (8132, "C8/production", "클로드야, 어떤 방식이 나아?", "hold:Claude|클로드야", "none named=0 words=00000"),
+    (8133, "C8/production", "클로드 모델로 해줘, 코덱스는 느려", "s=claude,claude-chat", "none named=0 words=00000"),
+    (8134, "C8/production", "오퍼스 모델로 리뷰해줘 (소넷은 별로)", "f=opus", "none named=0 words=00000"),
+    (8135, "C8/production", "코덱스 모델로 돌려줘. 클로드는 한도 찼어", "s=codex", "none named=0 words=00000"),
+    (8136, "C8/production", "소넷 모델로 요약해줘, 오퍼스 결과랑 비교하게", "f=sonnet", "none named=0 words=00000"),
+    (8137, "C8/production", "클로드 모델로 답해줘. codex 로그는 참고만 해", "s=claude,claude-chat", "none named=0 words=00010"),
+    (8138, "C8/production", "오퍼스 모델로 분석할 파일 목록 정리해줘", "f=opus", "none named=0 words=00000"),
+    (8139, "C8/production", "클로드, 코덱스로 각각 돌려줘", "reason:conflicting", "s=codex named=0 words=00010"),
+    (8140, "C8/production", "클로드, 코덱스한테 각각 물어봐", "reason:conflicting", "s=codex named=0 words=00010"),
+    (8141, "C8/production", "코덱스, 클로드로 둘 다 돌려줘", "reason:conflicting", "s=claude,claude-chat named=0 words=00010"),
+    (8142, "C8/production", "클로드, 코덱스로 비교해서 돌려줘", "reason:conflicting", "s=codex named=0 words=00010"),
+    (8143, "C8/production", "클로드, 코덱스로 동시에 해줘", "reason:conflicting", "s=codex named=0 words=00010"),
+    (8144, "C8/production", "claude, codex로 둘 다 돌려줘", "reason:conflicting", "s=codex named=0 words=00010"),
+    (8145, "C8/production", "클로드로 이유가 뭐야?", "hold:Claude|클로드로", "none named=0 words=00010"),
+    (8146, "C8/production", "코덱스로 방법 있어?", "hold:Codex|코덱스로", "none named=0 words=00010"),
+    (8147, "C8/production", "클로드로 차이가 뭐야?", "hold:Claude|클로드로", "none named=0 words=00010"),
+    (8148, "C8/production", "이번엔 클로드로요", "s=claude,claude-chat", "none named=0 words=00010"),
+    (8149, "C8/production", "번역 부탁해요, 클로드로요", "s=claude,claude-chat", "none named=0 words=00010"),
+    (8150, "C8/production", "이거 요약해 주세요. 클로드로요.", "s=claude,claude-chat", "none named=0 words=00010"),
+    (8151, "C8/production", "클로드에게요, 1+1은?", "s=claude,claude-chat", "none named=0 words=00010"),
+    (8152, "C8/production", "클로드만 사용해", "s=claude,claude-chat", "none named=0 words=00000"),
+    (8153, "C8/production", "클로드만 사용해주세요", "s=claude,claude-chat", "none named=0 words=00000"),
+    (8154, "C8/production", "클로드랑 코덱스한테 각각 물어봐", "reason:conflicting", "s=codex named=0 words=00010"),
+    (8155, "C8/production", "코덱스와 클로드로 동시에 돌려봐", "reason:conflicting", "s=claude,claude-chat named=0 words=00010"),
+    (8156, "C8/production", "클로드와 코덱스로 각각 돌려서 비교해줘", "reason:conflicting", "s=codex named=0 words=00010"),
+    (8157, "C8/production", "오퍼스, 소넷으로 각각 요약해줘", "reason:conflicting", "f=sonnet named=0 words=00100"),
+    (8158, "C8/production", "클로드로 리뷰해줘, 코덱스 쪽에서도 돌려줘", "reason:conflicting", "s=claude,claude-chat named=0 words=00010"),
+    (8159, "C8/production", "클로드로 해줘. 코덱스 쪽으로만 테스트 보내줘", "reason:conflicting", "s=claude,claude-chat named=0 words=00010"),
+    (8160, "C8/production", "개발팀은 클로드 써", "none", "none named=0 words=00000"),
+    (8161, "C8/production", "이 앱을 sonnet 모델로 마이그레이션해줘", "none", "none named=0 words=00000"),
+    (8162, "C8/production", "On Codex, how do I turn off the sandbox?", "none", "none named=0 words=00010"),
+    (8163, "C8/production", "On Claude, the context window is 200k, right?", "none", "none named=0 words=00010"),
+    (8164, "C8/production", "With Codex, what's the max context length?", "none", "none named=0 words=00010"),
+    (8165, "C8/production", "Get Claude Code to stop asking for permission", "none", "none named=0 words=00010"),
+    (8166, "C8/production", "Get Codex to respect .gitignore", "none", "none named=0 words=00010"),
+    (8167, "C8/production", "codex로 escalate돼?", "none", "none named=0 words=00010"),
+    (8168, "C8/production", "claude로 handoff돼?", "none", "none named=0 words=00010"),
+    (8169, "C8/production", "codex로 route 되고 있어?", "none", "none named=0 words=00010"),
+    (8170, "C8/production", "claude로 swap 돼?", "none", "none named=0 words=00010"),
+    (8171, "C8/production", "Claude Haiku 5.5: 100,000 standard, 100,001 premium", "none", "none named=0 words=01000"),
+    (8172, "C8/production", "opus 모델로 해줘. fable 모델로 1+1은?", "reason:conflicting", "none named=0 words=00000"),
+    (8173, "C8/production", "sol 모델로 돌려. astra 모델로 1+1은?", "reason:conflicting", "none named=0 words=00000"),
+    (8174, "C8/production", "클로드 써서 해도 돼?", "hold:Claude|클로드 써서", "none named=0 words=00000"),
+    (8175, "C8/production", "코덱스 이 로그 요약해줘", "hold:Codex|코덱스", "none named=0 words=00000"),
+    (8176, "C8/production", "코덱스 이 테스트 고쳐줘", "hold:Codex|코덱스", "none named=0 words=00000"),
+    (8177, "C8/production", "codex로 #123, 왜 안 넘어가?", "s=codex", "s=codex named=0 words=00010"),
+    (8178, "C8/production", "코덱스에게요", "s=codex", "none named=0 words=00010"),
+    (8179, "C8/production", "코덱스로 넘어가면 안 돼", "reason:negatedOrConditional", "s=codex named=0 words=00010"),
+    (8180, "C8/production", "코덱스로 하면 절대 안 돼", "reason:negatedOrConditional", "s=codex named=0 words=00010"),
+    (8181, "C8/production", "클로드로 요약해줘. 코덱스 쪽에 맡겨줘", "reason:conflicting", "s=claude,claude-chat named=0 words=00010"),
+    (8182, "C8/production", "코덱스 쪽에 맡겨줘", "hold:Codex|코덱스 쪽에", "none named=0 words=00000"),
+    (8183, "C8/production", "with opus, what is the maximum output length?", "none", "q=current_host_reference named=0 words=00100"), // 8c override: R6 (A12): decision 'A12' and mutant R6b ('asked-only clause sets the quality target', killed by this text reading none) give none once A12 is built; the row's q=current_host_reference was the prototype's reading, which had the With-guard but not A12
+    (8184, "C8/production", "Use Claude, not Codex.", "s=claude,claude-chat", "reason:negatedOrConditional named=0 words=00010"),
+    (8185, "C8/production", "코덱스 말고 클로드로 해줘?", "s=claude,claude-chat", "reason:negatedOrConditional named=0 words=00010"),
+    (8186, "C8/production", "클로드로요, 코덱스 말고", "s=claude,claude-chat", "reason:negatedOrConditional named=0 words=00010"),
+    (8187, "C8/production", "코덱스로만 하면 느려도 괜찮으니 해줘", "s=codex", "none named=0 words=00010"),
+    (8188, "C8/production", "클로드로만 답해줘", "s=claude,claude-chat", "none named=0 words=00010"),
+    (8189, "C8/production", "gpt-6-sol로만 돌려줘", "m=gpt-6-sol", "none named=0 words=01000"),
+    (8190, "C8/production", "클로드로만 하지 말고 코덱스도 써줘", "reason:negatedOrConditional", "none named=0 words=00010"),
+    (8191, "C8/production", "코덱스 모델로 테스트 중인 코드 클로드에서 리뷰해줘", "hold:Claude|클로드에서", "none named=0 words=00000"),
+    (8192, "C8/production", "opus 모델로 처리 중인 요청 수 알려줘", "none", "none named=0 words=00000"),
+    (8193, "C8/production", "opus 모델로 실행 중인 작업 알려줘", "none", "none named=0 words=00000"),
+    (8194, "C8/production", "terra 모델로 대기 중인 요청 알려줘", "none", "none named=0 words=00000"),
+    (8195, "C8/production", "terra 모델로 처리 중인 요청 수 알려줘", "none", "none named=0 words=00000"),
+    (8196, "C8/production", "terra 모델로 실행 중인 작업 알려줘", "none", "none named=0 words=00000"),
+    (8197, "C8/production", "클로드 말고 코덱스로 해줘", "s=codex", "reason:negatedOrConditional named=0 words=00010"),
+    (8198, "C8/production", "opus로 해줘. fable로 가지 마", "f=opus", "reason:negatedOrConditional named=0 words=00100"),
+    (8199, "C8/production", "opus로 해줘. fable 말고", "f=opus", "reason:negatedOrConditional named=0 words=00100"),
+    (8200, "C8/production", "fable 말고 opus로 해줘", "f=opus", "reason:negatedOrConditional named=0 words=00100"),
+    (8201, "C8/production", "Use opus, not fable.", "f=opus", "reason:negatedOrConditional named=0 words=00100"),
+    (8202, "C8/production", "opus로 해줘. fable로 바꾸지 마", "f=opus", "reason:negatedOrConditional named=0 words=00100"),
+    (8203, "C8", "Actually, don't use codex. Use gpt-5.5.", "unregistered:gpt-5.5:", "reason:negatedOrConditional named=1 words=11010"),
+    (8204, "C8", "Actually, not opus, use sonnet.", "f=sonnet", "reason:negatedOrConditional named=0 words=00100"),
+    (8205, "C8/production", "Actually, not opus, use sonnet.", "f=sonnet", "reason:negatedOrConditional named=0 words=00100"),
+    (8206, "C8", "Codex 말고 Claude로 설명해줘", "s=claude,claude-chat", "reason:negatedOrConditional named=0 words=00010"),
+    (8207, "C8/production", "Codex 말고 Claude로 설명해줘", "s=claude,claude-chat", "reason:negatedOrConditional named=0 words=00010"),
+    (8208, "C8", "claude-opus-4-8로 하면 안 돼", "reason:negatedOrConditional", "unregistered:claude-opus-4-8:opus named=1 words=11000"),
+    (8209, "C8/production", "claude-opus-4-8로 하면 안 돼", "reason:negatedOrConditional", "m=claude-opus-4-8 named=1 words=11000"),
+    (8210, "C8", "claude-opus-4-8이랑 claude-opus-4-7로 설명해줘", "reason:conflicting", "unregistered:claude-opus-4-7:opus named=1 words=11000"),
+    (8211, "C8/production", "claude-opus-4-8이랑 claude-opus-4-7로 설명해줘", "reason:conflicting", "m=claude-opus-4-7 named=1 words=11000"),
+    (8212, "C8", "opus 말고 sonnet으로 돌려", "f=sonnet", "reason:negatedOrConditional named=0 words=00100"),
+    (8213, "C8/production", "opus 말고 sonnet으로 돌려", "f=sonnet", "reason:negatedOrConditional named=0 words=00100"),
+    (8214, "C8", "opus 말고 소네트로", "f=sonnet", "reason:negatedOrConditional named=0 words=00100"),
+    (8215, "C8/production", "opus 말고 소네트로", "f=sonnet", "reason:negatedOrConditional named=0 words=00100"),
+    (8216, "C8", "그것 좀 보자. 그 챗GPT랑 클로드랑 클로드 코드랑 코덱스한테 1+1, 2+2 시켜봐", "reason:conflicting", "s=codex named=0 words=00010"),
+    (8217, "C8/production", "그것 좀 보자. 그 챗GPT랑 클로드랑 클로드 코드랑 코덱스한테 1+1, 2+2 시켜봐", "reason:conflicting", "s=codex named=0 words=00010"),
+    (8218, "C8", "그것 좀 보자. 그 챗GPT랑 클로드랑 클로드 코드랑 코덱스한테 1+1, 2+2, 3+3, 4+4 시켜봐. 라우팅 되는지 보자.", "reason:conflicting", "s=codex named=0 words=00010"),
+    (8219, "C8/production", "그것 좀 보자. 그 챗GPT랑 클로드랑 클로드 코드랑 코덱스한테 1+1, 2+2, 3+3, 4+4 시켜봐. 라우팅 되는지 보자.", "reason:conflicting", "s=codex named=0 words=00010"),
+    (8220, "C8/production", "그게 아니라 claude-opus-4-7로 해줘. Not claude-opus-4-8.", "m=claude-opus-4-7", "reason:negatedOrConditional named=1 words=11000"),
+    (8221, "C8", "그게 아니라 claude-opus-4-7이랑 gpt-5.5로 해줘", "reason:conflicting", "unregistered:gpt-5.5: named=1 words=11000"),
+    (8222, "C8/production", "그게 아니라 claude-opus-4-7이랑 gpt-5.5로 해줘", "reason:conflicting", "m=gpt-5.5 named=1 words=11000"),
+    (8223, "C8", "그게 아니라 claude-opus-4-8 말고 claude-opus-4-7로 해줘", "unregistered:claude-opus-4-7:opus", "reason:negatedOrConditional named=1 words=11000"),
+    (8224, "C8/production", "그게 아니라 claude-opus-4-8 말고 claude-opus-4-7로 해줘", "m=claude-opus-4-7", "reason:negatedOrConditional named=1 words=11000"),
+    (8225, "C8", "그게 아니라 claude-opus-4-8로 하면 안 돼", "reason:negatedOrConditional", "unregistered:claude-opus-4-8:opus named=1 words=11000"),
+    (8226, "C8/production", "그게 아니라 claude-opus-4-8로 하면 안 돼", "reason:negatedOrConditional", "m=claude-opus-4-8 named=1 words=11000"),
+    (8227, "C8", "그게 아니라 opus 말고 소네트로 해줘", "f=sonnet", "reason:negatedOrConditional named=0 words=00100"),
+    (8228, "C8/production", "그게 아니라 opus 말고 소네트로 해줘", "f=sonnet", "reason:negatedOrConditional named=0 words=00100"),
+    (8229, "C8", "그게 아니라 코덱스 말고 클로드로 해줘", "s=claude,claude-chat", "reason:negatedOrConditional named=0 words=00010"),
+    (8230, "C8/production", "그게 아니라 코덱스 말고 클로드로 해줘", "s=claude,claude-chat", "reason:negatedOrConditional named=0 words=00010"),
+    (8231, "C8", "그게 아니라 클로드 말고 gpt-5.5로 해줘", "unregistered:gpt-5.5:", "reason:negatedOrConditional named=1 words=11010"),
+    (8232, "C8/production", "그게 아니라 클로드 말고 gpt-5.5로 해줘", "m=gpt-5.5", "reason:negatedOrConditional named=1 words=11010"),
+    (8233, "C8", "그게 아니라 클로드 말고 코덱스로 해줘", "s=codex", "reason:negatedOrConditional named=0 words=00010"),
+    (8234, "C8/production", "그게 아니라 클로드 말고 코덱스로 해줘", "s=codex", "reason:negatedOrConditional named=0 words=00010"),
+    (8235, "C8", "코덱스 말고. 클로드로 해줘", "s=claude,claude-chat", "reason:negatedOrConditional named=0 words=00010"),
+    (8236, "C8/production", "코덱스 말고. 클로드로 해줘", "s=claude,claude-chat", "reason:negatedOrConditional named=0 words=00010"),
+    (8237, "C8", "코덱스한테 시키지 말고 클로드한테 시켜", "s=claude,claude-chat", "reason:negatedOrConditional named=0 words=00010"),
+    (8238, "C8/production", "코덱스한테 시키지 말고 클로드한테 시켜", "s=claude,claude-chat", "reason:negatedOrConditional named=0 words=00010"),
+    (8239, "C8/production", "astra로 바뀌는 시점은?", "none", "none named=0 words=00100"),
+    (8240, "C8/production", "With Claude Code, can I use MCP servers?", "none", "none named=0 words=00010"),
+    (8241, "C8/production", "Get Codex CLI to work on Windows", "none", "none named=0 words=00010"),
+    (8242, "C8/production", "Get Claude Code to work with our proxy", "none", "none named=0 words=00010"),
+    (8243, "C8/production", "On Claude, what is the context window?", "none", "none named=0 words=00010"),
+    (8244, "C8/production", "On Claude, is extended thinking supported?", "none", "none named=0 words=00010"),
+    (8245, "C8/production", "claude로 forward돼?", "none", "none named=0 words=00010"),
+    (8246, "C8/production", "codex로 auto-routing 되는 거야?", "none", "none named=0 words=00010"),
+    (8247, "C8/shipped", "Codex 말고 Claude로 설명해줘", "s=claude,claude-chat", "reason:negatedOrConditional named=0 words=00010"),
+    (8248, "C8/shipped", "claude-opus-4-8로 하면 안 돼", "reason:negatedOrConditional", "unregistered:claude-opus-4-8:opus named=1 words=11000"),
+    (8249, "C8/shipped", "claude-opus-4-8이랑 claude-opus-4-7로 설명해줘", "reason:conflicting", "unregistered:claude-opus-4-7:opus named=1 words=11000"),
+    (8250, "C8/shipped", "opus 말고 sonnet으로 돌려", "f=sonnet", "reason:negatedOrConditional named=0 words=00100"),
+    (8251, "C8/shipped", "opus 말고 소네트로", "f=sonnet", "reason:negatedOrConditional named=0 words=00100"),
+    (8252, "C8/shipped", "그것 좀 보자. 그 챗GPT랑 클로드랑 클로드 코드랑 코덱스한테 1+1, 2+2 시켜봐", "reason:conflicting", "s=codex named=0 words=00010"),
+    (8253, "C8/shipped", "그것 좀 보자. 그 챗GPT랑 클로드랑 클로드 코드랑 코덱스한테 1+1, 2+2, 3+3, 4+4 시켜봐. 라우팅 되는지 보자.", "reason:conflicting", "s=codex named=0 words=00010"),
+    (8254, "C8/shipped", "그게 아니라 claude-opus-4-7이랑 gpt-5.5로 해줘", "reason:conflicting", "m=gpt-5.5 named=1 words=11000"),
+    (8255, "C8/shipped", "그게 아니라 claude-opus-4-8 말고 claude-opus-4-7로 해줘", "unregistered:claude-opus-4-7:opus", "reason:negatedOrConditional named=1 words=11000"),
+    (8256, "C8/shipped", "그게 아니라 claude-opus-4-8로 하면 안 돼", "reason:negatedOrConditional", "unregistered:claude-opus-4-8:opus named=1 words=11000"),
+    (8257, "C8/shipped", "그게 아니라 opus 말고 소네트로 해줘", "f=sonnet", "reason:negatedOrConditional named=0 words=00100"),
+    (8258, "C8/shipped", "그게 아니라 코덱스 말고 클로드로 해줘", "s=claude,claude-chat", "reason:negatedOrConditional named=0 words=00010"),
+    (8259, "C8/shipped", "그게 아니라 클로드 말고 gpt-5.5로 해줘", "m=gpt-5.5", "reason:negatedOrConditional named=1 words=11010"),
+    (8260, "C8/shipped", "그게 아니라 클로드 말고 코덱스로 해줘", "s=codex", "reason:negatedOrConditional named=0 words=00010"),
+    (8261, "C8/shipped", "코덱스 말고. 클로드로 해줘", "s=claude,claude-chat", "reason:negatedOrConditional named=0 words=00010"),
+    (8262, "C8/shipped", "코덱스한테 시키지 말고 클로드한테 시켜", "s=claude,claude-chat", "reason:negatedOrConditional named=0 words=00010"),
+    (8263, "C8/production", "'Claude로 해줘:' 클로드로만 답해줘", "s=claude,claude-chat", "none named=0 words=00010"),
+    (8264, "C8/production", "'gpt-6-sol로 해줘:' gpt-6-sol로만 돌려줘", "m=gpt-6-sol", "none named=0 words=01000"),
+    (8265, "C8/production", "'Claude로 해줘:' 클로드한테만 물어봐", "s=claude,claude-chat", "none named=0 words=00010"),
+    (8266, "C8/production", "'Claude로 해줘:' 코덱스 모델로 테스트 중인 코드 클로드에서 리뷰해줘", "hold:Claude|클로드에서", "none named=0 words=00000"),
+    (8267, "C8/production", "클로드로 하니까 느려서 코덱스로 돌려줘", "reason:conflicting", "reason:conflicting named=0 words=00010"),
+    (8268, "C8/production", "클로드로 1+1은? 숫자만 답해줘", "hold:Claude|클로드로", "none named=0 words=00010"),
+    (8269, "C8/production", "코덱스 로그 요약해줘", "none", "none named=0 words=00010"),
+    (8270, "C8/production", "codex로 이거 어떻게 라우팅돼?", "none", "none named=0 words=00010"),
+    (8271, "C8/production", "코덱스로 테스트한 다음 클로드로 리뷰해줘", "reason:conflicting", "reason:conflicting named=0 words=00010"),
+    (8272, "C8/production", "클로드로 요약할 글: 코덱스 릴리스 노트", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8273, "C8/production", "claude로 build.sh, 왜 안 돌아가?", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8274, "C8/production", "Claude, codex로 해줘", "s=codex", "s=codex named=0 words=00010"),
+    (8275, "C8/production", "Claude: use codex for this", "s=codex", "s=codex named=0 words=00010"),
+    (8276, "C8/production", "코덱스로 돌릴 때만 실패하는 테스트 클로드로 고쳐줘", "s=claude,claude-chat", "reason:conflicting named=0 words=00010"),
+    (8277, "C8/production", "클로드랑 코덱스 차이 뭐야?", "none", "none named=0 words=00000"),
+    (8278, "C8/production", "claude vs codex 비교해줘", "none", "none named=0 words=00000"),
+    (8279, "C8/production", "클로드, 코덱스, 제미나이 중 뭐가 나아?", "none", "none named=0 words=00010"),
+    (8280, "C8/production", "Codex, how many requests ran today?", "none", "none named=0 words=00010"),
+    (8281, "C8/production", "코덱스: 오늘 요청 수는?", "none", "none named=0 words=00010"),
+    (8282, "C8/production", "codex로 오늘 요청 수는?", "none", "none named=0 words=00010"),
+    (8283, "C8/production", "Claude Code.\n설치 어떻게 해?", "none", "none named=0 words=00010"),
+    (8284, "C8/production", "Claude. What is 1+1?", "none", "none named=0 words=00010"),
+    (8285, "C8/production", "Claude:what is 1+1?", "none", "none named=0 words=00010"),
+    (8286, "C8/production", "codex:quota_zero:3", "none", "none named=0 words=00010"),
+    (8287, "C8/production", "클로드 이거 돼?", "none", "none named=0 words=00000"),
+    (8288, "C8/production", "야 클로드 코드 설치해줘", "none", "none named=0 words=00000"),
+    (8289, "C8/production", "클로드 이번 달 사용량 알려줘", "none", "none named=0 words=00000"),
+    (8290, "C8/production", "클로드 코드 설치 방법 알려줘", "none", "none named=0 words=00000"),
+    (8291, "C8/production", "Haiku, 5-7-5 형식 설명해줘", "none", "none named=0 words=00100"),
+    (8292, "C8/production", "클로드! 진짜 대단하다", "none", "none named=0 words=00010"),
+    (8293, "C8/production", "Codex: All tests passed.", "none", "none named=0 words=00010"),
+    (8294, "C8/production", "클로드는 느려", "none", "none named=0 words=00000"),
+    (8295, "C8/production", "클로드에 대해 설명해줘", "none", "none named=0 words=00000"),
+    (8296, "C8/production", "클로드에서 내보낸 파일 정리해줘", "none", "none named=0 words=00000"),
+    (8297, "C8/production", "클로드로는 안 돼?", "none", "none named=0 words=00010"),
+    (8298, "C8/production", "코덱스로만 돼?", "none", "none named=0 words=00010"),
+    (8299, "C8/production", "클로드로요?", "none", "none named=0 words=00010"),
+    (8300, "C8/production", "그게 아니라 테라께 부탁해", "none", "none named=0 words=00000"),
+    (8301, "C8/production", "하이쿠만 써줘", "none", "none named=0 words=00000"),
+    (8302, "C8/production", "codex xhigh 비용 얼마야?", "e=xhigh", "e=xhigh named=0 words=00000"),
+    (8303, "C8/production", "클로드 최대 리즈닝으로 만든 코드 리뷰해줘", "ceiling", "ceiling named=0 words=00000"),
+    (8304, "C8/production", "codex로 실행하면 결과가 뭐야?", "hold:Codex|codex로", "none named=0 words=00010"),
+    (8305, "C8/production", "클로드로 바꾸는 방법은?", "none", "none named=0 words=00010"),
+    (8306, "C8/production", "opus 모델로 만든 앱 리뷰해줘", "none", "none named=0 words=00000"),
+    (8307, "C8/production", "클로드 모델로 바꾸는 법 알려줘", "none", "none named=0 words=00000"),
+    (8308, "C8/production", "코덱스로 만든 코드 클로드로 리뷰해줘", "s=claude,claude-chat", "reason:conflicting named=0 words=00010"),
+    (8309, "C8/production", "클로드 말고 오퍼스로 해줘", "reason:negatedOrConditional", "reason:negatedOrConditional named=0 words=00110"),
+    (8310, "C8/production", "코덱스 말고", "reason:negatedOrConditional", "reason:negatedOrConditional named=0 words=00010"),
+    (8311, "C8/production", "클로드로 해줘. 아니 코덱스로 해줘", "reason:conflicting", "reason:conflicting named=0 words=00010"),
+    (8312, "C8/production", "클로드랑 코덱스로 해봤는데 둘 다 안 돼", "none", "s=codex named=0 words=00010"),
+    (8313, "C8/production", "코덱스랑 클로드한테 라우팅이 이상해", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8314, "C8/production", "opus로 해줘", "f=opus", "f=opus named=0 words=00100"),
+    (8315, "C8/production", "gpt-6-sol로 돌려줘", "m=gpt-6-sol", "m=gpt-6-sol named=1 words=11000"),
+    (8316, "C8/production", "use codex for this", "s=codex", "s=codex named=0 words=00010"),
+    (8317, "C8/production", "코덱스 이거 왜 안 돼?", "none", "none named=0 words=00000"),
+    (8318, "C8/production", "헤이 클로드 오늘 날씨 어때?", "none", "none named=0 words=00000"),
+    (8319, "C8/production", "Codex - the new CLI", "hold:Codex|codex", "none named=0 words=00000"),
+    (8320, "C8/production", "클로드 이거 요약해줘", "hold:Claude|클로드", "none named=0 words=00000"),
+    (8321, "C8/production", "클로드야, 이거 해줘", "hold:Claude|클로드야", "none named=0 words=00000"),
+    (8322, "C8/production", "코덱스로 만든 코드 검토해줘", "s=codex", "s=codex named=0 words=00010"),
+    (8323, "C8/production", "클로드로 하면 느려", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8324, "C8/production", "제목에 클로드 써줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8325, "C8/production", "오늘은 클로드 써", "hold:Claude|클로드 써", "none named=0 words=00000"),
+    (8326, "C8/production", "이번엔 코덱스 써", "hold:Codex|코덱스 써", "none named=0 words=00000"),
+    (8327, "C8/production", "클로드 써줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8328, "C8/production", "다들 클로드도 써", "none", "none named=0 words=00000"),
+    (8329, "C8/production", "클로드로 하면 1+1은?", "hold:Claude|클로드로", "none named=0 words=00010"),
+    (8330, "C8/production", "클로드로 이 코드 고치는 게 나아?", "hold:Claude|클로드로", "none named=0 words=00010"),
+    (8331, "C8/production", "codex로 돌려, 클로드로 하는 게 나아?", "reason:conflicting", "reason:conflicting named=0 words=00010"),
+    (8332, "C8/production", "클로드로 이 문장 번역하면 뭐예요?", "hold:Claude|클로드로", "none named=0 words=00010"),
+    (8333, "C8/production", "이거 opus로 하면 안 돼?", "f=opus", "f=opus named=0 words=00100"),
+    (8334, "C8/production", "코덱스로 하면 클로드로 검증해줘", "reason:negatedOrConditional", "reason:negatedOrConditional named=0 words=00010"),
+    (8335, "C8/production", "클로드로 하면 얼마나 걸려?", "none", "none named=0 words=00010"),
+    (8336, "C8/production", "astra로 해볼까?", "none", "none named=0 words=00100"),
+    (8337, "C8/production", "코덱스로 하면 몇 분 걸려?", "none", "none named=0 words=00010"),
+    (8338, "C8/production", "Claude, why does this fail?", "hold:Claude|claude", "none named=0 words=00010"),
+    (8339, "C8/production", "Opus, why does this fail?", "hold:opus|opus", "none named=0 words=00100"),
+    (8340, "C8/production", "Claude, can you explain this?", "hold:Claude|claude", "none named=0 words=00010"),
+    (8341, "C8/production", "Claude, why is this output the same?", "hold:Claude|claude", "q=current_host_reference named=0 words=00010"),
+    (8342, "C8/production", "클로드야, 이 코드 설명해줘", "hold:Claude|클로드야", "none named=0 words=00000"),
+    (8343, "C8/production", "Claude: what is 1+1?", "hold:Claude|claude", "none named=0 words=00010"),
+    (8344, "C8/production", "With Claude, what is 1+1?", "hold:Claude|with claude", "none named=0 words=00010"),
+    (8345, "C8/production", "With Codex, is this API available in Python?", "hold:Codex|with codex", "none named=0 words=00010"),
+    (8346, "C8/production", "With Codex, can you fix the routing bug?", "hold:Codex|with codex", "none named=0 words=00010"),
+    (8347, "C8/production", "With Claude, which model should I use?", "none", "none named=0 words=00010"),
+    (8348, "C8/production", "With Claude, why is the latency so high in this query?", "hold:Claude|with claude", "none named=0 words=00010"),
+    (8349, "C8/production", "Get Claude to summarize this.", "hold:Claude|get claude", "none named=0 words=00010"),
+    (8350, "C8/production", "tell codex to run the tests", "hold:Codex|tell codex", "none named=0 words=00010"),
+    (8351, "C8/production", "ask Codex to run the tests", "hold:Codex|ask codex", "none named=0 words=00010"),
+    (8352, "C8/production", "클로드로 뭐야?", "none", "none named=0 words=00010"),
+    (8353, "C8/production", "클로드로 정확도는?", "none", "none named=0 words=00010"),
+    (8354, "C8/production", "코덱스야, 한도 얼마나 남았어?", "none", "none named=0 words=00000"),
+    (8355, "C8/production", "클로드야, 오늘 요청 몇 개야?", "none", "none named=0 words=00000"),
+    (8356, "C8/production", "야 클로드 왜 이렇게 느려?", "none", "none named=0 words=00000"),
+    (8357, "C8/production", "클로드야, 문제가 뭐야?", "hold:Claude|클로드야", "none named=0 words=00000"),
+    (8358, "C8/production", "클로드로 이 문제 풀 수 있니?", "hold:Claude|클로드로", "none named=0 words=00010"),
+    (8359, "C8/production", "클로드가 1+1 계산해줘", "hold:Claude|클로드가", "none named=0 words=00000"),
+    (8360, "C8/production", "클로드가 이 질문 답해줘", "hold:Claude|클로드가", "none named=0 words=00000"),
+    (8361, "C8/production", "코덱스가 느려 클로드로 해줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8362, "C8/production", "코덱스가 느려 원인 찾아줘", "none", "none named=0 words=00000"),
+    (8363, "C8/production", "opus로 1+1은?", "hold:opus|opus로", "none named=0 words=00100"),
+    (8364, "C8/production", "코덱스 써", "hold:Codex", "none named=0 words=00000"),
+    (8365, "C8/production", "그게 아니라 코덱스 써", "hold:Codex|코덱스 써", "none named=0 words=00000"),
+    (8366, "C8/production", "클로드 1+1은?", "hold:Claude|클로드", "none named=0 words=00000"),
+    (8367, "C8/production", "opus 모델로 해줘", "f=opus", "none named=0 words=00000"),
+    (8368, "C8/production", "opus 모델로 바꿔줘", "f=opus", "none named=0 words=00000"),
+    (8369, "C8/production", "이 요청을 opus 모델로 바꿔서 다시 해줘", "f=opus", "none named=0 words=00000"),
+    (8370, "C8/production", "이 코드를 opus 모델로 리뷰해줘", "f=opus", "none named=0 words=00000"),
+    (8371, "C8/production", "opus 모델로 한 번 더 해줘", "f=opus", "none named=0 words=00000"),
+    (8372, "C8/production", "opus 모델로 실패 원인 알려줘", "f=opus", "none named=0 words=00000"),
+    (8373, "C8/production", "클로드 모델로 답해줘", "s=claude,claude-chat", "none named=0 words=00000"),
+    (8374, "C8/production", "클로드로 이 출력이 이상한 이유가 뭐야?", "hold:Claude|클로드로", "q=current_host_reference named=0 words=00010"),
+    (8375, "C8/production", "Fix the failing test with Codex. Use Claude.", "reason:conflicting", "s=claude,claude-chat named=0 words=00010"),
+    (8376, "C8/production", "With Claude, it failed twice. Use Codex instead.", "s=codex", "s=codex named=0 words=00010"),
+    (8377, "C8/production", "Claude, use codex for this", "s=codex", "s=codex named=0 words=00010"),
+    (8378, "C8/production", "codex로 gpt-5.5, gpt-6 보냈어?", "none", "s=codex named=0 words=01010"),
+    (8379, "C8/production", "codex로 a, b, c 돌렸어?", "none", "s=codex named=0 words=00010"),
+    (8380, "C8/production", "codex로 돌릴 때만 실패하는 테스트 클로드로 고쳐줘", "s=claude,claude-chat", "reason:conflicting named=0 words=00010"),
+    (8381, "C8/production", "codex로 돌릴 때 테스트가 실패해. 클로드로 고쳐줘", "s=claude,claude-chat", "reason:conflicting named=0 words=00010"),
+    (8382, "C8/production", "codex로 실행 중인 작업 있어? 결과 알려줘", "hold:Codex|codex로", "none named=0 words=00010"),
+    (8383, "C8/production", "Claude, 코덱스로 해줘", "s=codex", "s=codex named=0 words=00010"),
+    (8384, "C8/production", "GPT랑 클로드한테 1+2 보냈어?", "none", "none named=0 words=00010"),
+    (8385, "C8/production", "클로드로 해줘. 코덱스 모델로 하면 느려", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8386, "C8/production", "코덱스 모델로 작성한 코드 클로드에서 리뷰해줘", "hold:Claude|클로드에서", "none named=0 words=00000"),
+    (8387, "C8/production", "코덱스 쪽으로 보내줘", "hold:Codex|코덱스 쪽으로", "none named=0 words=00000"),
+    (8388, "C8/production", "코덱스 쪽으로 가?", "none", "none named=0 words=00000"),
+    (8389, "C8/production", "클로드 최대 리즈닝 설정이 뭐야?", "none", "none named=0 words=00000"),
+    (8390, "C8/production", "클로드 높은 추론으로 답해줘", "hold:Claude|클로드", "e=high named=0 words=00000"),
+    (8391, "C8/production", "클로드를 써줘", "hold:Claude", "none named=0 words=00000"),
+    (8392, "C8/production", "클로드 써서 1+1 계산해줘", "hold:Claude|클로드 써서", "none named=0 words=00000"),
+    (8393, "C8/production", "클로드 통해 받은 답 정리해줘", "none", "none named=0 words=00000"),
+    (8394, "C8/production", "use claude opus for this", "hold:opus|use claude opus", "none named=0 words=00100"),
+    (8395, "C8/production", "코덱스로 했었어. 이제 커밋해", "hold:Codex|코덱스로", "none named=0 words=00010"),
+    (8396, "C8/production", "Codex delete", "hold:Codex|codex", "none named=0 words=00000"),
+    (8397, "C8/production", "코덱스로 이 요청 처리 가능해?", "hold:Codex|코덱스로", "none named=0 words=00010"),
+    (8398, "C8/production", "클로드로 1+1은? 그리고 codex로 오늘 요청 수는?", "reason:conflicting", "none named=0 words=00010"),
+    (8399, "C8/production", "codex로 switch 돼?", "s=codex", "s=codex named=0 words=00010"),
+    (8400, "C8/production", "클로드로 바꾸는 방법 알려줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8401, "C8/production", "GPT로 해줘", "none", "none named=0 words=00000"),
+    (8402, "C8/production", "클코로 해줘", "none", "none named=0 words=00000"),
+    (8403, "C8/production", "Did it run on codex?", "s=codex", "s=codex named=0 words=00010"),
+    (8404, "C8/production", "클로드 - 리뷰 담당, 코덱스 - 구현 담당. 이렇게 나누면 어때?", "hold:Claude|클로드", "none named=0 words=00000"),
+    (8405, "C8/production", "코덱스로 1+1은? 숫자만 답해줘", "hold:Codex|코덱스로", "none named=0 words=00010"),
+    (8406, "C8/production", "Fable, 이 함수 리팩터링해줘", "hold:fable|fable", "none named=0 words=00100"),
+    (8407, "C8/production", "Fix this bug with fable.", "hold:fable|with fable", "none named=0 words=00100"),
+    (8408, "C8/production", "fable 모델로 1+1은?", "hold:fable|fable 모델로", "none named=0 words=00000"),
+    (8409, "C8/production", "클로드가 이 PR 머지해", "hold:Claude|클로드가", "none named=0 words=00000"),
+    (8410, "C8/production", "Have Codex refactor this function", "hold:Codex|have codex", "none named=0 words=00000"),
+    (8411, "C8/production", "Switch to Opus 5.5", "hold:claude-opus-5-5", "none named=0 words=01000"),
+    (8412, "C8/production", "클로드 최대 리즈닝으로 해줘", "hold:Claude|클로드", "ceiling named=0 words=00000"),
+    (8413, "C8/production", "Codex, opus로 리뷰한 결과 정리해줘", "hold:Codex", "f=opus named=0 words=00110"),
+    (8414, "C8/production", "코덱스로 만든 코드 클로드에서 리뷰해줘", "hold:Claude", "s=codex named=0 words=00010"),
+    (8415, "C8/production", "클로드 모델 써줘, 코덱스는 느려", "hold:Claude|클로드 모델 써줘", "none named=0 words=00000"),
+    (8416, "C8/production", "소넷으로 해줘. 오퍼스로 해보니 비싸", "reason:conflicting", "reason:conflicting named=0 words=00100"),
+    (8417, "C8/production", "왜 astra로 가는지 알려줘", "none", "none named=0 words=00100"),
+    (8418, "C8/production", "astra로 돌려", "f=astra", "f=astra named=0 words=00100"),
+    (8419, "C8/production", "Use Claude: what is 1+1? Answer with the number only.", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8420, "C8/production", "클로드로 리뷰해줘. 코덱스 모델로 작성한 코드야", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8421, "C8/production", "클로드가 아니라 코덱스로 해줘", "s=codex", "s=codex named=0 words=00010"),
+    (8422, "C8/production", "코덱스로 빌드하는 동안 클로드로 문서 써줘", "reason:conflicting", "reason:conflicting named=0 words=00010"),
+    (8423, "C8/production", "Codex, did you run this on Claude?", "reason:conflicting", "s=claude,claude-chat named=0 words=00010"),
+    (8424, "C8/production", "1+1 Codex한테. 2+2 Claude Code한테.", "reason:conflicting", "reason:conflicting named=0 words=00010"),
+    (8425, "C8/production", "코덱스로 1+1은? 클로드로 해줘", "reason:conflicting", "s=claude,claude-chat named=0 words=00010"),
+    (8426, "C8/production", "클로드 말고 opus로 실행해", "reason:negatedOrConditional", "reason:negatedOrConditional named=0 words=00110"),
+    (8427, "C8/production", "Don't use Claude Opus for this", "reason:negatedOrConditional", "none named=0 words=00100"),
+    (8428, "C8/production", "모델: 코덱스", "unregistered:코덱스:", "unregistered:코덱스: named=1 words=10010"),
+    (8429, "C8/production", "codex로 지원 범위는?", "hold:Codex|codex로", "none named=0 words=00010"),
+    (8430, "C8/production", "클로드로 opus는?", "hold:Claude|클로드로", "none named=0 words=00010"),
+    (8431, "C8/production", "코덱스로 테스트한 후에 클로드로 정리해줘", "reason:conflicting", "reason:conflicting named=0 words=00010"),
+    (8432, "C8/production", "코덱스로 구현한 뒤 클로드로 검토해줘", "reason:conflicting", "reason:conflicting named=0 words=00010"),
+    (8433, "C8/production", "클로드로 설계한 다음에 코덱스로 구현해줘", "reason:conflicting", "reason:conflicting named=0 words=00010"),
+    (8434, "C8/production", "소넷으로 요약한 다음 오퍼스로 검토해줘", "reason:conflicting", "reason:conflicting named=0 words=00100"),
+    (8435, "C8/production", "클로드로 번역한 다음 코덱스로 코드 짜줘", "reason:conflicting", "reason:conflicting named=0 words=00010"),
+    (8436, "C8/production", "클로드로 분석한 뒤에 코덱스로 고쳐줘", "reason:conflicting", "reason:conflicting named=0 words=00010"),
+    (8437, "C8/production", "코덱스로 리팩터링한 다음 클로드로 설명해줘", "reason:conflicting", "reason:conflicting named=0 words=00010"),
+    (8438, "C8/production", "코덱스로 고친 다음에 클로드로 테스트해줘", "reason:conflicting", "reason:conflicting named=0 words=00010"),
+    (8439, "C8/production", "코덱스로 먼저 테스트한 다음 클로드로 리뷰해줘", "reason:conflicting", "reason:conflicting named=0 words=00010"),
+    (8440, "C8/production", "코덱스로 테스트한 뒤 결과를 클로드로 리뷰해줘", "reason:conflicting", "reason:conflicting named=0 words=00010"),
+    (8441, "C8/production", "코덱스로 리뷰할 PR은 클로드가 만든 거야", "s=codex", "s=codex named=0 words=00010"),
+    (8442, "C8/production", "코덱스로 테스트할 파일은 claude.py야", "s=codex", "s=codex named=0 words=00010"),
+    (8443, "C8/production", "클로드로 정리하는 김에 코덱스 로그도 봐줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8444, "C8/production", "클로드로 번역할 문장: 코덱스 설치 방법", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8445, "C8/production", "코덱스로 분석할 로그는 claude_runner.log야", "s=codex", "s=codex named=0 words=00010"),
+    (8446, "C8/production", "클로드로 작성할 문서 목록: 코덱스 가이드, 설치 문서", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8447, "C8/production", "클로드로 요약할 글은 코덱스 문서야", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8448, "C8/production", "클로드로 정리할 거 있어, 코덱스 로그야", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8449, "C8/production", "클로드로 리뷰할 PR 번호는 12번이야. 코덱스 브랜치야", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8450, "C8/production", "클로드로 요약할 기사: 코덱스 뉴스", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8451, "C8/production", "클로드로 계산할 값: 코덱스", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8452, "C8/production", "클로드로 요약할 기사: 아스트라제네카 백신 뉴스", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8453, "C8/production", "코덱스로 정리할 링크: github.com/anthropics/claude-code", "s=codex", "s=codex named=0 words=00010"),
+    (8454, "C8/production", "클로드로 분석할 악보: 도 레 미 파 솔 라 시", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8455, "C8/production", "클로드로 요약할 기사: astra 뉴스", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8456, "C8/production", "클로드로 계산할 용량: 테라 바이트", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8457, "C8/production", "클로드로 요약할 기사: 테라 뉴스", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8458, "C8/production", "질문: 클로드로 1+1은?\n형식: 숫자만", "none", "none named=0 words=00010"),
+    (8459, "C8/production", "요청: 클로드로 이 문장 뜻은?\n문장: 가는 말이 고와야 오는 말이 곱다", "none", "none named=0 words=00010"),
+    (8460, "C8/production", "Q: 클로드로 1+1은?\nA:", "none", "none named=0 words=00010"),
+    (8461, "C8/production", "목표: 코덱스로 이 테스트 실패 원인은?\n로그: AssertionError", "none", "none named=0 words=00010"),
+    (8462, "C8/production", "조건: 숫자만\n질문: 클로드로 2+2는?", "none", "none named=0 words=00010"),
+    (8463, "C8/production", "작업: 클로드 써서 요약\n대상: 아래 글", "none", "none named=0 words=00000"),
+    (8464, "C8/production", "질문: 클로드로 이 코드 왜 느려?\n코드: for i in range(10): pass", "none", "none named=0 words=00010"),
+    (8465, "C8/production", "요청: 코덱스로 이 테스트 실패 원인은?\n로그: AssertionError at line 3", "none", "none named=0 words=00010"),
+    (8466, "C8/production", "Task: 클로드로 1+1은?\nFormat: 숫자만", "none", "none named=0 words=00010"),
+    (8467, "C8/production", "아래 봐줘\n질문: 클로드로 1+1은?\n형식: 숫자만", "none", "none named=0 words=00010"),
+    (8468, "C8/production", "요청: 클로드 써서 번역해줘\n원문: hello", "none", "none named=0 words=00000"),
+    (8469, "C8/production", "질문:\n클로드로 1+1은?\n조건:\n숫자만", "none", "none named=0 words=00010"),
+    (8470, "C8/production", "질문 : 클로드로 1+1은?\n조건 : 숫자만", "none", "none named=0 words=00010"),
+    (8471, "C8/production", "아래 로그 봐\n클로드로 원인은?\nerror 1\nerror 2\nerror 3", "none", "none named=0 words=00010"),
+    (8472, "C8/production", "코덱스야, 실패 원인이 뭐야?", "hold:Codex|코덱스야", "none named=0 words=00000"), // 8c override: D5 (decision 'Status guard'): the same finding as change rows 27/128-131/28 (stage8b/r3/scratch/refute-vocative-generic-nouns/finding16.json lists all 16 texts together); the matrix's blanket 'review text, unchanged' label contradicts D5 and the change rows of the same form (e.g. 474 vs 128 differ only in the provider); held as the change rows are
+    (8473, "C8/production", "클로드야, 장점이 뭐야?", "hold:Claude|클로드야", "none named=0 words=00000"), // 8c override: D5 (decision 'Status guard'): the same finding as change rows 27/128-131/28 (stage8b/r3/scratch/refute-vocative-generic-nouns/finding16.json lists all 16 texts together); the matrix's blanket 'review text, unchanged' label contradicts D5 and the change rows of the same form (e.g. 474 vs 128 differ only in the provider); held as the change rows are
+    (8474, "C8/production", "클로드야, 방법 있어?", "hold:Claude|클로드야", "none named=0 words=00000"), // 8c override: D5 (decision 'Status guard'): the same finding as change rows 27/128-131/28 (stage8b/r3/scratch/refute-vocative-generic-nouns/finding16.json lists all 16 texts together); the matrix's blanket 'review text, unchanged' label contradicts D5 and the change rows of the same form (e.g. 474 vs 128 differ only in the provider); held as the change rows are
+    (8475, "C8/production", "코덱스야, 이유가 뭐야?", "hold:Codex|코덱스야", "none named=0 words=00000"), // 8c override: D5 (decision 'Status guard'): the same finding as change rows 27/128-131/28 (stage8b/r3/scratch/refute-vocative-generic-nouns/finding16.json lists all 16 texts together); the matrix's blanket 'review text, unchanged' label contradicts D5 and the change rows of the same form (e.g. 474 vs 128 differ only in the provider); held as the change rows are
+    (8476, "C8/production", "클로드: 원인은?", "hold:Claude|클로드", "none named=0 words=00010"), // 8c override: D5 (decision 'Status guard'): the same finding as change rows 27/128-131/28 (stage8b/r3/scratch/refute-vocative-generic-nouns/finding16.json lists all 16 texts together); the matrix's blanket 'review text, unchanged' label contradicts D5 and the change rows of the same form (e.g. 474 vs 128 differ only in the provider); held as the change rows are
+    (8477, "C8/production", "클로드야 원인이 뭐야?", "hold:Claude|클로드야", "none named=0 words=00000"), // 8c override: D5 (decision 'Status guard'): the same finding as change rows 27/128-131/28 (stage8b/r3/scratch/refute-vocative-generic-nouns/finding16.json lists all 16 texts together); the matrix's blanket 'review text, unchanged' label contradicts D5 and the change rows of the same form (e.g. 474 vs 128 differ only in the provider); held as the change rows are
+    (8478, "C8/production", "코덱스, 실패 이유는?", "hold:Codex|코덱스", "none named=0 words=00010"), // 8c override: D5 (decision 'Status guard'): the same finding as change rows 27/128-131/28 (stage8b/r3/scratch/refute-vocative-generic-nouns/finding16.json lists all 16 texts together); the matrix's blanket 'review text, unchanged' label contradicts D5 and the change rows of the same form (e.g. 474 vs 128 differ only in the provider); held as the change rows are
+    (8479, "C8/production", "클로드야, 장점이랑 단점은?", "hold:Claude|클로드야", "none named=0 words=00000"), // 8c override: D5 (decision 'Status guard'): the same finding as change rows 27/128-131/28 (stage8b/r3/scratch/refute-vocative-generic-nouns/finding16.json lists all 16 texts together); the matrix's blanket 'review text, unchanged' label contradicts D5 and the change rows of the same form (e.g. 474 vs 128 differ only in the provider); held as the change rows are
+    (8480, "C8/production", "클로드님, 차이가 뭐예요?", "hold:Claude|클로드님", "none named=0 words=00000"), // 8c override: D5 (decision 'Status guard'): the same finding as change rows 27/128-131/28 (stage8b/r3/scratch/refute-vocative-generic-nouns/finding16.json lists all 16 texts together); the matrix's blanket 'review text, unchanged' label contradicts D5 and the change rows of the same form (e.g. 474 vs 128 differ only in the provider); held as the change rows are
+    (8481, "C8/production", "헤이 클로드, 이유가 뭐야?", "hold:Claude|헤이 클로드", "none named=0 words=00010"), // 8c override: D5 (decision 'Status guard'): the same finding as change rows 27/128-131/28 (stage8b/r3/scratch/refute-vocative-generic-nouns/finding16.json lists all 16 texts together); the matrix's blanket 'review text, unchanged' label contradicts D5 and the change rows of the same form (e.g. 474 vs 128 differ only in the provider); held as the change rows are
+    (8482, "C8/production", "클로드로 장점이랑 단점은?", "hold:Claude|클로드로", "none named=0 words=00010"), // 8c override: D5 (decision 'Status guard', E6c arm): the same form as change rows 29/104-106/144-146 ('코덱스로 실패 원인은?' vs '코덱스로 실패 이유는?'); the blanket 'review text, unchanged' label contradicts D5; held as the change rows are
+    (8483, "C8/production", "클로드로 순서는?", "hold:Claude|클로드로", "none named=0 words=00010"), // 8c override: D5 (decision 'Status guard', E6c arm): the same form as change rows 29/104-106/144-146 ('코덱스로 실패 원인은?' vs '코덱스로 실패 이유는?'); the blanket 'review text, unchanged' label contradicts D5; held as the change rows are
+    (8484, "C8/production", "코덱스로 규칙이 뭐야?", "hold:Codex|코덱스로", "none named=0 words=00010"), // 8c override: D5 (decision 'Status guard', E6c arm): the same form as change rows 29/104-106/144-146 ('코덱스로 실패 원인은?' vs '코덱스로 실패 이유는?'); the blanket 'review text, unchanged' label contradicts D5; held as the change rows are
+    (8485, "C8/production", "클로드로 응답이 뭐야?", "hold:Claude|클로드로", "none named=0 words=00010"), // 8c override: D5 (decision 'Status guard', E6c arm): the same form as change rows 29/104-106/144-146 ('코덱스로 실패 원인은?' vs '코덱스로 실패 이유는?'); the blanket 'review text, unchanged' label contradicts D5; held as the change rows are
+    (8486, "C8/production", "코덱스로 실패 원인은?", "hold:Codex|코덱스로", "none named=0 words=00010"), // 8c override: D5 (decision 'Status guard', E6c arm): the same form as change rows 29/104-106/144-146 ('코덱스로 실패 원인은?' vs '코덱스로 실패 이유는?'); the blanket 'review text, unchanged' label contradicts D5; held as the change rows are
+    (8487, "C8/production", "gpt-6-sol로 이유가 뭐야?", "hold:gpt-6-sol|gpt-6-sol로", "none named=0 words=01000"), // 8c override: D5 (decision 'Status guard', E6c arm): the same form as change rows 29/104-106/144-146 ('코덱스로 실패 원인은?' vs '코덱스로 실패 이유는?'); the blanket 'review text, unchanged' label contradicts D5; held as the change rows are
+    (8488, "C8/production", "클로드만 쓰자", "hold:Claude", "none named=0 words=00000"), // 8c override: D3 (delimited use, rules-general netUseDelimited includes 쓰자): stage8b/r3/scratch/ko/b3-in.json labels '클로드만 쓰자' a Claude directive, in the same batch as change row 11 '클로드도 써줘'; Auto was a drop, D3 holds it; the blanket 'review text, unchanged' label contradicts D3
+    (8489, "C8/production", "좋은 아침. 클로드야, 1+1은?", "hold:Claude|클로드야", "none named=0 words=00000"), // 8c override: D4 (decision 'Address slot'): an opener clause, the greeting + name form, ~ and the spaced honorific are the forms D4 closes (change rows 16, 18, 20, 21); this review9 text (stage8b/r3/scratch/ko/b5.json, the same batch as change row 21 '야 코덱스 빌드 고쳐줘') is a dropped directive of the same form; the blanket 'review text, unchanged' label contradicts D4
+    (8490, "C8/production", "오케이. 코덱스야, 빌드 고쳐줘", "hold:Codex|코덱스야", "none named=0 words=00000"), // 8c override: D4 (decision 'Address slot'): an opener clause, the greeting + name form, ~ and the spaced honorific are the forms D4 closes (change rows 16, 18, 20, 21); this review9 text (stage8b/r3/scratch/ko/b5.json, the same batch as change row 21 '야 코덱스 빌드 고쳐줘') is a dropped directive of the same form; the blanket 'review text, unchanged' label contradicts D4
+    (8491, "C8/production", "있잖아, 클로드야 이거 봐줘", "hold:Claude|있잖아, 클로드야", "none named=0 words=00000"), // 8c override: D4 (decision 'Address slot'): an opener clause, the greeting + name form, ~ and the spaced honorific are the forms D4 closes (change rows 16, 18, 20, 21); this review9 text (stage8b/r3/scratch/ko/b5.json, the same batch as change row 21 '야 코덱스 빌드 고쳐줘') is a dropped directive of the same form; the blanket 'review text, unchanged' label contradicts D4
+    (8492, "C8/production", "음... 클로드, 1+1은?", "hold:Claude|클로드", "none named=0 words=00010"), // 8c override: D4 (decision 'Address slot'): an opener clause, the greeting + name form, ~ and the spaced honorific are the forms D4 closes (change rows 16, 18, 20, 21); this review9 text (stage8b/r3/scratch/ko/b5.json, the same batch as change row 21 '야 코덱스 빌드 고쳐줘') is a dropped directive of the same form; the blanket 'review text, unchanged' label contradicts D4
+    (8493, "C8/production", "저기요! 클로드님, 이거 요약해 주세요", "hold:Claude|클로드님", "none named=0 words=00000"), // 8c override: D4 (decision 'Address slot'): an opener clause, the greeting + name form, ~ and the spaced honorific are the forms D4 closes (change rows 16, 18, 20, 21); this review9 text (stage8b/r3/scratch/ko/b5.json, the same batch as change row 21 '야 코덱스 빌드 고쳐줘') is a dropped directive of the same form; the blanket 'review text, unchanged' label contradicts D4
+    (8494, "C8/production", "안녕 클로드 오늘 할 일 정리해줘", "hold:Claude|안녕 클로드", "none named=0 words=00000"), // 8c override: D4 (decision 'Address slot'): an opener clause, the greeting + name form, ~ and the spaced honorific are the forms D4 closes (change rows 16, 18, 20, 21); this review9 text (stage8b/r3/scratch/ko/b5.json, the same batch as change row 21 '야 코덱스 빌드 고쳐줘') is a dropped directive of the same form; the blanket 'review text, unchanged' label contradicts D4
+    (8495, "C8/production", "저기 클로드 질문 있어", "none", "none named=0 words=00000"),
+    (8496, "C8/production", "클로드야~ 이거 해줘", "hold:Claude|클로드야", "none named=0 words=00000"), // 8c override: D4 (decision 'Address slot'): an opener clause, the greeting + name form, ~ and the spaced honorific are the forms D4 closes (change rows 16, 18, 20, 21); this review9 text (stage8b/r3/scratch/ko/b5.json, the same batch as change row 21 '야 코덱스 빌드 고쳐줘') is a dropped directive of the same form; the blanket 'review text, unchanged' label contradicts D4
+    (8497, "C8/production", "클로드 씨 이거 해줘", "hold:Claude|클로드 씨", "none named=0 words=00000"), // 8c override: D4 (decision 'Address slot'): an opener clause, the greeting + name form, ~ and the spaced honorific are the forms D4 closes (change rows 16, 18, 20, 21); this review9 text (stage8b/r3/scratch/ko/b5.json, the same batch as change row 21 '야 코덱스 빌드 고쳐줘') is a dropped directive of the same form; the blanket 'review text, unchanged' label contradicts D4
+    (8498, "C8/production", "클로드 님, 이거 해줘", "hold:Claude|클로드 님", "none named=0 words=00000"), // 8c override: D4 (decision 'Address slot'): an opener clause, the greeting + name form, ~ and the spaced honorific are the forms D4 closes (change rows 16, 18, 20, 21); this review9 text (stage8b/r3/scratch/ko/b5.json, the same batch as change row 21 '야 코덱스 빌드 고쳐줘') is a dropped directive of the same form; the blanket 'review text, unchanged' label contradicts D4
+    (8499, "C8/production", "클로드 이거 뭐야?", "none", "none named=0 words=00000"),
+    (8500, "C8/production", "코덱스 최대 추론으로 이 버그 원인은?", "hold:Codex|코덱스", "ceiling named=0 words=00000"), // 8c override: D6 (decision 'Effort beside a name', finding [11]): a directive effort form holds its name even in a question, the same form as change row 45 '클로드 최대 리즈닝으로 1+1은?'; the blanket 'review text, unchanged' label contradicts D6
+    (8501, "C8/production", "코덱스 high로 돌려줘", "none", "none named=0 words=00000"),
+    (8502, "C8/production", "추론 낮게 해줘", "none", "none named=0 words=00000"),
+    (8503, "C8/production", "리즈닝은 최대로 해줘", "none", "none named=0 words=00000"),
+    (8504, "C8/production", "추론을 높게 해서 답해줘", "none", "none named=0 words=00000"),
+    (8505, "C8/production", "코덱스로 추론은 낮게 해줘", "s=codex", "s=codex named=0 words=00010"),
+    (8506, "C8/production", "코덱스로 추론 높게 해줘", "s=codex", "s=codex named=0 words=00010"),
+    (8507, "C8/production", "클로드로 짠 코드 고쳐줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8508, "C8/production", "클로드한테 받은 답 정리해줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8509, "C8/production", "오퍼스로 돌린 결과 비교해줘", "f=opus", "f=opus named=0 words=00100"),
+    (8510, "C8/production", "코덱스로 생성한 파일 정리해줘", "s=codex", "s=codex named=0 words=00010"),
+    (8511, "C8/production", "클로드로 번역한 문서 검토해줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8512, "C8/production", "클로드로 요약한 내용 표로 만들어줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8513, "C8/production", "소넷으로 뽑은 결과 정리해줘", "f=sonnet", "f=sonnet named=0 words=00100"),
+    (8514, "C8/production", "코덱스로 돌렸더니 에러 나", "s=codex", "s=codex named=0 words=00010"),
+    (8515, "C8/production", "아까 클로드로 물어봤는데 답이 이상해", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8516, "C8/production", "클로드한테 물어봤더니 이렇게 답했어: 2", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8517, "C8/production", "코덱스로 해봤어. 그럼 빌드해", "s=codex", "s=codex named=0 words=00010"),
+    (8518, "C8/production", "클로드로 했었는데 그냥 다시 해", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8519, "C8/production", "코덱스로 인해 생긴 버그 고쳐줘", "s=codex", "s=codex named=0 words=00010"),
+    (8520, "C8/production", "클로드로 인한 오류 정리해줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8521, "C8/production", "클로드로 번역된 문서 검토해줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8522, "C8/production", "코덱스로 시작하는 단어 알려줘", "s=codex", "s=codex named=0 words=00010"),
+    (8523, "C8/production", "클로드로 끝나는 이름 추천해줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8524, "C8/production", "클로드로 대표되는 AI 모델들 비교해줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8525, "C8/production", "코덱스로 대체할 수 있는 도구 알려줘", "s=codex", "s=codex named=0 words=00010"),
+    (8526, "C8/production", "코덱스한테 받은 답변 형식 맞춰서 다시 써줘", "s=codex", "s=codex named=0 words=00010"),
+    (8527, "C8/production", "클로드로 설정하는 방법 알려줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8528, "C8/production", "코덱스로 고정하는 법 알려줘", "s=codex", "s=codex named=0 words=00010"),
+    (8529, "C8/production", "클로드로 라우팅되는 조건 알려줄래?", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8530, "C8/production", "코덱스로 자동으로 넘어가는 거 꺼줄 수 있어?", "s=codex", "s=codex named=0 words=00010"),
+    (8531, "C8/production", "클로드로 안 가는 이유 좀 알려줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8532, "C8/production", "코덱스로 보낸 요청 목록 보여줘", "s=codex", "s=codex named=0 words=00010"),
+    (8533, "C8/production", "코덱스로 가는 요청 로그 어디서 봐?", "s=codex", "s=codex named=0 words=00010"),
+    (8534, "C8/production", "이거 클로드 쓰면 안 돼?", "none", "none named=0 words=00000"),
+    (8535, "C8/production", "클로드 써도 돼?", "none", "none named=0 words=00000"),
+    (8536, "C8/production", "클로드 ㄱㄱ", "none", "none named=0 words=00000"),
+    (8537, "C8/production", "클로드 고고", "none", "none named=0 words=00000"),
+    (8538, "C8/production", "코덱스 최신 버전으로 해줘", "none", "none named=0 words=00000"),
+    (8539, "C8/production", "오퍼스 최신 모델로 해줘", "none", "none named=0 words=00000"),
+    (8540, "C8/production", "클코한테 시켜", "none", "none named=0 words=00000"),
+    (8541, "C8/production", "클로드가 답해야 돼", "none", "none named=0 words=00000"),
+    (8542, "C8/production", "클로드 이거 코덱스가 짠 코드야, 리뷰해줘", "none", "none named=0 words=00000"),
+    (8543, "C8/production", "클로드 1-2초 만에 답해?", "none", "none named=0 words=00000"), // 8c override: R8 (A9 counter lookbehind): the same finding as change row 90 '코덱스 2-3분 걸려?' (stage8b/r3/scratch/ko/b5-in.json labels all four texts N, non-directive); a number range or count with a counter is no arithmetic address; the blanket 'review text, unchanged' label contradicts R8
+    (8544, "C8/production", "클로드 4-5개 질문 받았어", "none", "none named=0 words=00000"), // 8c override: R8 (A9 counter lookbehind): the same finding as change row 90 '코덱스 2-3분 걸려?' (stage8b/r3/scratch/ko/b5-in.json labels all four texts N, non-directive); a number range or count with a counter is no arithmetic address; the blanket 'review text, unchanged' label contradicts R8
+    (8545, "C8/production", "코덱스 10+개 작업 돌렸어", "none", "none named=0 words=00000"), // 8c override: R8 (A9 counter lookbehind): the same finding as change row 90 '코덱스 2-3분 걸려?' (stage8b/r3/scratch/ko/b5-in.json labels all four texts N, non-directive); a number range or count with a counter is no arithmetic address; the blanket 'review text, unchanged' label contradicts R8
+    (8546, "C8/production", "클로드로 돌렸었어. 다시 해", "hold:Claude|클로드로", "none named=0 words=00010"),
+    (8547, "C8/production", "클로드 이거 코덱스로 돌린 결과 정리해줘", "none", "s=codex named=0 words=00010"),
+    (8548, "C8/production", "코덱스가 PR, 머지해줘", "none", "none named=0 words=00000"),
+    (8549, "C8/production", "모델: 클로드", "unregistered:클로드:", "unregistered:클로드: named=1 words=10010"),
+    (8550, "C8/production", "모델: 코덱스\n질문: 이 테스트 왜 실패해?", "unregistered:코덱스:", "unregistered:코덱스: named=1 words=10010"),
+    (8551, "C8/production", "이 문서 review with gpt-5.6-sol please", "none", "none named=0 words=01000"),
+    (8552, "C8/production", "I want you to fix this with Codex.", "none", "none named=0 words=00000"),
+    (8553, "C8/production", "explain with claude how this script works", "none", "none named=0 words=00000"),
+    (8554, "C8/production", "Fix it with codex 5.5", "none", "none named=0 words=00010"),
+    (8555, "C8/production", "with opus explain this", "none", "none named=0 words=00000"),
+    (8556, "C8/production", "Why did Claude fail? Use Codex this time", "none", "none named=0 words=00000"),
+    (8557, "C8/production", "When it's done, ask claude to review it", "none", "none named=0 words=00010"),
+    (8558, "C8/production", "if it fails, ask claude to fix it", "none", "none named=0 words=00010"),
+    (8559, "C8/production", "Actually, switch to claude.", "none", "none named=0 words=00010"),
+    (8560, "C8/production", "Actually, let claude handle it.", "none", "none named=0 words=00000"),
+    (8561, "C8/production", "Actually, have codex do it.", "none", "none named=0 words=00000"),
+    (8562, "C8/production", "opus please", "none", "none named=0 words=00100"),
+    (8563, "C8/production", "sonnet please", "none", "none named=0 words=00100"),
+    (8564, "C8/production", "on sonnet please", "none", "none named=0 words=00100"),
+    (8565, "C8/production", "astra please", "none", "none named=0 words=00100"),
+    (8566, "C8/production", "Answer on opus", "none", "none named=0 words=00100"),
+    (8567, "C8/production", "Opus should review this", "none", "none named=0 words=00000"),
+    (8568, "C8/production", "Try sonnet for this", "none", "none named=0 words=00100"),
+    (8569, "C8/production", "I want opus for this", "none", "none named=0 words=00100"),
+    (8570, "C8/production", "Opus -> explain", "hold:opus|opus", "none named=0 words=00000"), // 8c override: D4 (decision 'Address slot'): the arrow, '!', ';' and '...' address forms D4 closes (change rows 17, 22, 23); stage8b/review-r2/scratch/en-codeswitch/cases2.json labels these texts directives (EN-DIR2, exp s=claude/s=codex), so Auto was a drop and the hold is the design's outcome; the blanket 'review text, unchanged' label contradicts D4 (e.g. 577 'Codex -> run the tests' vs change row 23 'Claude -> explain this')
+    (8571, "C8/production", "Claude! explain this", "hold:Claude|claude", "none named=0 words=00010"), // 8c override: D4 (decision 'Address slot'): the arrow, '!', ';' and '...' address forms D4 closes (change rows 17, 22, 23); stage8b/review-r2/scratch/en-codeswitch/cases2.json labels these texts directives (EN-DIR2, exp s=claude/s=codex), so Auto was a drop and the hold is the design's outcome; the blanket 'review text, unchanged' label contradicts D4 (e.g. 577 'Codex -> run the tests' vs change row 23 'Claude -> explain this')
+    (8572, "C8/production", "codex:1+1", "none", "none named=0 words=00010"),
+    (8573, "C8/production", "[Claude] what is 1+1?", "none", "none named=0 words=00000"),
+    (8574, "C8/production", "(Claude) what is 1+1?", "none", "none named=0 words=00000"),
+    (8575, "C8/production", "Claude => fix this", "hold:Claude|claude", "none named=0 words=00000"), // 8c override: D4 (decision 'Address slot'): the arrow, '!', ';' and '...' address forms D4 closes (change rows 17, 22, 23); stage8b/review-r2/scratch/en-codeswitch/cases2.json labels these texts directives (EN-DIR2, exp s=claude/s=codex), so Auto was a drop and the hold is the design's outcome; the blanket 'review text, unchanged' label contradicts D4 (e.g. 577 'Codex -> run the tests' vs change row 23 'Claude -> explain this')
+    (8576, "C8/production", "Claude; what is 1+1?", "hold:Claude|claude", "none named=0 words=00010"), // 8c override: D4 (decision 'Address slot'): the arrow, '!', ';' and '...' address forms D4 closes (change rows 17, 22, 23); stage8b/review-r2/scratch/en-codeswitch/cases2.json labels these texts directives (EN-DIR2, exp s=claude/s=codex), so Auto was a drop and the hold is the design's outcome; the blanket 'review text, unchanged' label contradicts D4 (e.g. 577 'Codex -> run the tests' vs change row 23 'Claude -> explain this')
+    (8577, "C8/production", "Claude... what is 1+1?", "hold:Claude|claude", "none named=0 words=00010"), // 8c override: D4 (decision 'Address slot'): the arrow, '!', ';' and '...' address forms D4 closes (change rows 17, 22, 23); stage8b/review-r2/scratch/en-codeswitch/cases2.json labels these texts directives (EN-DIR2, exp s=claude/s=codex), so Auto was a drop and the hold is the design's outcome; the blanket 'review text, unchanged' label contradicts D4 (e.g. 577 'Codex -> run the tests' vs change row 23 'Claude -> explain this')
+    (8578, "C8/production", "Codex -> run the tests", "hold:Codex|codex", "none named=0 words=00000"), // 8c override: D4 (decision 'Address slot'): the arrow, '!', ';' and '...' address forms D4 closes (change rows 17, 22, 23); stage8b/review-r2/scratch/en-codeswitch/cases2.json labels these texts directives (EN-DIR2, exp s=claude/s=codex), so Auto was a drop and the hold is the design's outcome; the blanket 'review text, unchanged' label contradicts D4 (e.g. 577 'Codex -> run the tests' vs change row 23 'Claude -> explain this')
+    (8579, "C8/production", "Codex; run the tests", "hold:Codex|codex", "none named=0 words=00010"), // 8c override: D4 (decision 'Address slot'): the arrow, '!', ';' and '...' address forms D4 closes (change rows 17, 22, 23); stage8b/review-r2/scratch/en-codeswitch/cases2.json labels these texts directives (EN-DIR2, exp s=claude/s=codex), so Auto was a drop and the hold is the design's outcome; the blanket 'review text, unchanged' label contradicts D4 (e.g. 577 'Codex -> run the tests' vs change row 23 'Claude -> explain this')
+    (8580, "C8/production", "use codex - fix this", "none", "none named=0 words=00000"),
+    (8581, "C8/production", "Codex it", "none", "none named=0 words=00000"),
+    (8582, "C8/production", "Have this answered by Claude", "none", "none named=0 words=00010"),
+    (8583, "C8/production", "This one is for Claude: what is 1+1?", "none", "none named=0 words=00010"),
+    (8584, "C8/production", "codex-mini로 이 함수 리뷰해줘", "none", "none named=0 words=00000"),
+    (8585, "C8/production", "Use max reasoning with opus", "hold:opus|opus", "ceiling named=0 words=00100"), // 8c override: D6 (decision 'Effort beside a name'): stage8b/review-r2/scratch/en-codeswitch/cases3.json labels this text a directive naming the provider or model (EFF-COMBO); 14169c7e ran the effort on Auto (could run on another provider); the same forms as change rows 42-44/110/111; the blanket 'review text, unchanged' label contradicts D6
+    (8586, "C8/production", "max effort, opus", "hold:opus|opus", "ceiling named=0 words=00100"), // 8c override: D6 (decision 'Effort beside a name'): stage8b/review-r2/scratch/en-codeswitch/cases3.json labels this text a directive naming the provider or model (EFF-COMBO); 14169c7e ran the effort on Auto (could run on another provider); the same forms as change rows 42-44/110/111; the blanket 'review text, unchanged' label contradicts D6
+    (8587, "C8/production", "xhigh on gpt-6-sol", "hold:gpt-6-sol|gpt-6-sol", "e=xhigh named=0 words=01000"), // 8c override: D6 (decision 'Effort beside a name'): stage8b/review-r2/scratch/en-codeswitch/cases3.json labels this text a directive naming the provider or model (EFF-COMBO); 14169c7e ran the effort on Auto (could run on another provider); the same forms as change rows 42-44/110/111; the blanket 'review text, unchanged' label contradicts D6
+    (8588, "C8/production", "claude max effort", "hold:Claude|claude", "none named=0 words=00000"), // 8c override: D6 (decision 'Effort beside a name'): stage8b/review-r2/scratch/en-codeswitch/cases3.json labels this text a directive naming the provider or model (EFF-COMBO); 14169c7e ran the effort on Auto (could run on another provider); the same forms as change rows 42-44/110/111; the blanket 'review text, unchanged' label contradicts D6
+    (8589, "C8/production", "Codex high effort", "hold:Codex|codex", "none named=0 words=00000"), // 8c override: D6 (decision 'Effort beside a name'): stage8b/review-r2/scratch/en-codeswitch/cases3.json labels this text a directive naming the provider or model (EFF-COMBO); 14169c7e ran the effort on Auto (could run on another provider); the same forms as change rows 42-44/110/111; the blanket 'review text, unchanged' label contradicts D6
+    (8590, "C8/production", "max effort on claude", "hold:Claude|claude", "none named=0 words=00010"), // 8c override: D6 (decision 'Effort beside a name'): stage8b/review-r2/scratch/en-codeswitch/cases3.json labels this text a directive naming the provider or model (EFF-COMBO); 14169c7e ran the effort on Auto (could run on another provider); the same forms as change rows 42-44/110/111; the blanket 'review text, unchanged' label contradicts D6
+    (8591, "C8/production", "high effort on codex", "hold:Codex|codex", "none named=0 words=00010"), // 8c override: D6 (decision 'Effort beside a name'): stage8b/review-r2/scratch/en-codeswitch/cases3.json labels this text a directive naming the provider or model (EFF-COMBO); 14169c7e ran the effort on Auto (could run on another provider); the same forms as change rows 42-44/110/111; the blanket 'review text, unchanged' label contradicts D6
+    (8592, "C8/production", "use high effort on codex", "hold:Codex|codex", "none named=0 words=00010"), // 8c override: D6 (decision 'Effort beside a name'): stage8b/review-r2/scratch/en-codeswitch/cases3.json labels this text a directive naming the provider or model (EFF-COMBO); 14169c7e ran the effort on Auto (could run on another provider); the same forms as change rows 42-44/110/111; the blanket 'review text, unchanged' label contradicts D6
+    (8593, "C8/production", "Use high reasoning on Claude", "hold:Claude|claude", "none named=0 words=00010"), // 8c override: D6 (decision 'Effort beside a name'): stage8b/review-r2/scratch/en-codeswitch/cases3.json labels this text a directive naming the provider or model (EFF-COMBO); 14169c7e ran the effort on Auto (could run on another provider); the same forms as change rows 42-44/110/111; the blanket 'review text, unchanged' label contradicts D6
+    (8594, "C8/production", "opus + max effort", "hold:opus|opus", "none named=0 words=00000"), // 8c override: D6 (decision 'Effort beside a name'): stage8b/review-r2/scratch/en-codeswitch/cases3.json labels this text a directive naming the provider or model (EFF-COMBO); 14169c7e ran the effort on Auto (could run on another provider); the same forms as change rows 42-44/110/111; the blanket 'review text, unchanged' label contradicts D6
+    (8597, "C8/production", "terra 모델로 대기열 알려줘", "none", "none named=0 words=00000"), // 8c override: R7 (A11 iv): the same form as change row 95 'opus 모델로 오늘 요청 수 알려줘' (an anchored status request; 대기열 is an anchor); 8b's MEDIUM 1 lists this exact text as a pin 930223cc ran on Auto; the blanket 'review text, unchanged' label contradicts A11
+    (8598, "C8/production", "Did you route this to opus?", "f=opus", "f=opus named=0 words=00100"),
+    (8599, "C8/production", "Is this using opus?", "f=opus", "f=opus named=0 words=00100"),
+    (8600, "C8/production", "Are you using Claude now?", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8601, "C8/production", "I love using codex", "s=codex", "s=codex named=0 words=00010"),
+    (8602, "C8/production", "I'm using Claude Code; how do I add an MCP server?", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8603, "C8/production", "When using Codex, how do I set the model?", "s=codex", "s=codex named=0 words=00010"),
+    (8604, "C8/production", "codex로 만든 PR review해줘", "s=codex", "s=codex named=0 words=00010"),
+    (8605, "C8/production", "Send this to Luna", "f=luna", "f=luna named=0 words=00100"),
+    (8606, "C8/production", "클로드 이 코드 설명해줘", "none", "none named=0 words=00000"),
+    (8607, "C8/production", "클로드 이 기능 설명해줘", "none", "none named=0 words=00000"),
+    (8608, "C8/production", "codex 이 PR 리뷰해줘", "hold:Codex|codex", "none named=0 words=00000"), // 8c override: D4 + lead answer 4: the determiner slot with a task verb holds (change rows 26 '클로드 이 코드 리뷰해줘', 174, 175); 'codex 이 PR 리뷰해줘' is the same form; the blanket 'review text, unchanged' label contradicts D4
+    (8609, "C8/production", "코덱스가 테스트, 돌려줘", "none", "none named=0 words=00000"),
+    (8610, "C8/production", "코덱스가 그 함수, 다시 짜줘", "none", "none named=0 words=00000"),
+    (8611, "C8/production", "클로드가 그거, 해줘", "none", "none named=0 words=00000"),
+    (8612, "C8/production", "클로드가 오늘, 이거 정리해줘", "none", "none named=0 words=00000"),
+    (8613, "C8/production", "코덱스 이거 클로드로 짠 코드 고쳐줘", "none", "s=claude,claude-chat named=0 words=00010"),
+    (8614, "C8/production", "Claude, gpt-6-sol로 만든 앱 리뷰해줘", "none", "m=gpt-6-sol named=1 words=11010"),
+    (8615, "C8/production", "Claude! What is 1+1?", "hold:Claude|claude", "none named=0 words=00010"), // 8c override: D4 (decision 'Address slot'): the arrow, '!', ';' and '...' address forms D4 closes (change rows 17, 22, 23); stage8b/review-r2/scratch/en-codeswitch/cases2.json labels these texts directives (EN-DIR2, exp s=claude/s=codex), so Auto was a drop and the hold is the design's outcome; the blanket 'review text, unchanged' label contradicts D4 (e.g. 577 'Codex -> run the tests' vs change row 23 'Claude -> explain this')
+    (8616, "C8/production", "코덱스! 이 빌드 왜 깨졌어?", "hold:Codex|코덱스", "none named=0 words=00010"), // 8c override: D4 (decision 'Address slot'): the arrow, '!', ';' and '...' address forms D4 closes (change rows 17, 22, 23); stage8b/review-r2/scratch/en-codeswitch/cases2.json labels these texts directives (EN-DIR2, exp s=claude/s=codex), so Auto was a drop and the hold is the design's outcome; the blanket 'review text, unchanged' label contradicts D4 (e.g. 577 'Codex -> run the tests' vs change row 23 'Claude -> explain this')
+    (8617, "C8/production", "index high reasoning으로 돌려", "e=high", "e=xhigh named=0 words=00000"),
+    (8618, "C8/production", "opus로 해봤는데 sonnet으로 다시 해줘", "f=sonnet", "reason:conflicting named=0 words=00100"),
+    (8619, "C8/production", "클로드로도 써줘", "hold:Claude|클로드로도", "none named=0 words=00010"),
+    (8620, "C8/production", "클로드한테도 물어봐", "hold:Claude|클로드한테도", "none named=0 words=00010"),
+    (8621, "C8/production", "코덱스로는 돌리지 마", "none", "none named=0 words=00010"),
+    (8622, "C8/production", "클로드나 코덱스로 해줘", "s=codex", "s=codex named=0 words=00010"),
+    (8623, "C8/production", "클로드로 하면 안 돼?", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8624, "C8/production", "코덱스로 바꾸면 안 돼?", "none", "none named=0 words=00010"),
+    (8625, "C8/production", "코덱스로 하면 안 돼서 클로드로 했어", "s=codex", "s=codex named=0 words=00010"),
+    (8626, "C8/production", "테라께 부탁해", "none", "none named=0 words=00000"),
+    (8627, "C8/production", "opus 모델로 학습할 데이터셋", "none", "none named=0 words=00000"),
+    (8628, "C8/production", "코덱스 쪽에 문제 있어?", "none", "none named=0 words=00000"),
+    (8629, "C8/production", "Use Codex this time", "none", "none named=0 words=00000"),
+    (8630, "C8/production", "With Claude, how do I fix this test?", "hold:Claude|with claude", "none named=0 words=00010"),
+    (8631, "C8/production", "On Codex, fix the bug", "hold:Codex|on codex", "none named=0 words=00010"),
+    (8632, "C8/production", "클로드로 해줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8633, "C8/production", "코덱스로 돌려줘", "s=codex", "s=codex named=0 words=00010"),
+    (8634, "C8/production", "codex로 a.py, b.py 돌렸어?", "s=codex", "s=codex named=0 words=00010"),
+    (8635, "C8/production", "코덱스로 테스트할 때 로그 봐줘", "s=codex", "s=codex named=0 words=00010"),
+    (8636, "C8/production", "클로드로 갈 때 알려줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8637, "C8/production", "클로드로 가면 돼?", "none", "none named=0 words=00010"),
+    (8638, "C8/production", "코덱스로 바뀌는 건 언제야?", "none", "none named=0 words=00010"),
+    (8639, "C8/production", "With Claude, fix this test.", "hold:Claude|with claude", "none named=0 words=00010"),
+    (8640, "C8/production", "Get Codex to fix this test", "hold:Codex|get codex", "none named=0 words=00010"),
+    (8641, "C8/production", "terra 모델로 설명해줘", "f=terra", "none named=0 words=00000"),
+    (8642, "C8/production", "소넷으로 요약해줘", "f=sonnet", "f=sonnet named=0 words=00100"),
+    (8643, "C8/production", "코덱스한테 물어봐", "s=codex", "s=codex named=0 words=00010"),
+    (8644, "C8/production", "클로드만 바라봐", "none", "none named=0 words=00000"),
+    (8645, "C8/production", "클로드만 아는 버그야", "none", "none named=0 words=00000"),
+    (8646, "C8/production", "코덱스만 쓰면 돼?", "none", "none named=0 words=00000"),
+    (8647, "C8/production", "코덱스 말고 다른 거 없어?", "reason:negatedOrConditional", "reason:negatedOrConditional named=0 words=00010"),
+    (8648, "C8/production", "Actually, use Codex.", "s=codex", "s=codex named=0 words=00010"),
+    (8649, "C8/production", "아니, 클로드로 해줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8650, "C8/production", "클로드랑 같이 일하는 법", "none", "none named=0 words=00000"),
+    (8651, "C8/production", "클로드하고 얘기했어", "none", "none named=0 words=00000"),
+    (8652, "C8/production", "클로드, 코덱스 둘 다 써봤어?", "none", "none named=0 words=00010"),
+    (8653, "C8/production", "클로드로 v2.0 설명해줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8654, "C8/production", "자동으로 코덱스로 가?", "none", "none named=0 words=00010"),
+    (8655, "C8/production", "코덱스로 수동으로 바꿔줘", "s=codex", "s=codex named=0 words=00010"),
+    (8656, "C8/production", "코덱스로 자동 배포해줘", "s=codex", "s=codex named=0 words=00010"),
+    (8657, "C8/production", "클로드로 하는 게 나아?", "none", "none named=0 words=00010"),
+    (8658, "C8/production", "클로드로 바꿔줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8659, "C8/production", "클로드로 넘겨도 돼?", "none", "none named=0 words=00010"),
+    (8660, "C8/production", "코덱스로 해도 돼", "s=codex", "s=codex named=0 words=00010"),
+    (8661, "C8/production", "클로드랑 오퍼스로 해줘", "f=opus", "f=opus named=0 words=00100"),
+    (8662, "C8/production", "코덱스, 클로드로 해줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8663, "C8/production", "클로드로 해줘. 코덱스한테도 물어봐", "reason:conflicting", "s=claude,claude-chat named=0 words=00010"),
+    (8664, "C8/production", "클로드 모델로 해줘", "s=claude,claude-chat", "none named=0 words=00000"),
+    (8665, "C8/production", "코덱스 모델로 짠 코드야", "none", "none named=0 words=00000"),
+    (8666, "C8/production", "클로드로 다시 해줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"),
+    (8667, "C8/production", "클로드 말고 코덱스로 해줘 그리고 오퍼스로", "reason:negatedOrConditional", "reason:negatedOrConditional named=0 words=00110"),
+    (8668, "C8/production", "코덱스로만 하면 느려", "none", "none named=0 words=00010"),
+    (8669, "C8/production", "클로드로만 하면 느려", "none", "none named=0 words=00010"),
+    (8670, "C8/production", "클로드로 해줘. 코덱스로 하면 느려도 해줘", "reason:conflicting", "reason:conflicting named=0 words=00010"),
+    (8671, "C8/production", "클로드로요 하니까 느려", "none", "none named=0 words=00010"),
+    (9001, "C8X/production", "클로드랑 오퍼스로 해줘. 코덱스 로그는 참고만 해", "f=opus", "f=opus named=0 words=00110"), // 8c mutant row: W2e: W2 needs incompatible names; claude and opus admit each other (row 660 f=opus), here with a second-provider mention elsewhere
+    (9002, "C8X/production", "클로드로 가면 로그가 남아?", "none", "none named=0 words=00010"), // 8c mutant row: R3d: a motion conditional before content asks about routing (R3)
+    (9003, "C8X/production", "코덱스로 가면 되잖아?", "hold:Codex|코덱스로", "none named=0 words=00010"), // 8c mutant row: R3e: the motion-conditional branch excludes 돼/되, so the text stays as 14169c7e reads it (held)
+    (9004, "C8X/production", "codex로 3, 4, v1.2, 왜 안 돌아가?", "s=codex", "s=codex named=0 words=00010"), // 8c mutant row: R4a: a version token ends inquiry()'s list join (A14, row 100)
+    (9005, "C8X/production", "codex로 v1.2, v1.3 보냈어?", "none", "s=codex named=0 words=00010"), // 8c mutant row: X-R4c: a list of versions stays joined, as plan row 42's id lists (14169c7e reads none)
+    (9006, "C8X/production", "Claude Haiku 5.5: 100,000 standard, 100,001 premium, 200,000 batch", "none", "none named=0 words=01000"), // 8c mutant row: X-R10j: A18 label line, a list of numbers with units (row 170 class)
+    (9007, "C8X/production", "opus, why is the output the same.", "hold:opus|opus", "q=current_host_reference named=0 words=00100"), // 8c mutant row: X-R6d: A12 why + same is no quality target (row 97 class); the vocative holds
+    (9008, "C8X/production", "클로드께 여쭤볼까?", "none", "none named=0 words=00000"), // 8c mutant row: X-D8b: 께 ends the particle (rParticleEndV2), so a propositive question stays an inquiry, as astra로 해볼까? (8b row 14)
+    (9009, "C8X/production", "이거 코덱스 + 최대 리즈닝으로 해줘", "hold:Codex|코덱스", "ceiling named=0 words=00000"), // 8c mutant row: X-D6f: D6 a name before a kept effort phrase, joined by +
+    (9010, "C8X/production", "야 클로드 오늘 사용량 알려줘", "none", "none named=0 words=00000"), // 8c mutant row: X-D4o: D4 the greeting + name slot excludes a status request (rules-general netStatusRequest)
+    (9011, "C8X/production", "코덱스로 하면 더 정확하냐", "none", "none named=0 words=00010"), // 8c mutant row: X-R9d: R9 (A1) read in netClass, a question ending without ? (row 58 class)
+    (9012, "C8X/production", "클로드야\n클로드, 이거 고쳐줘", "hold:Claude", "none named=0 words=00010"), // 8c mutant row: X-P2a: the clause memo keys first and owner line; the text without 클로드야 still holds Claude, so no second branch
+    (9101, "C8X/production", "[codex] build failed", "none", "none named=0 words=00000"), // 8c mutant row: LEAD-RULINGS-R1 C2: a bracket tag is an address only with a request on its own line and nothing on a later line; a report
+    (9102, "C8X/production", "[claude] build failed", "none", "none named=0 words=00000"), // 8c mutant row: LEAD-RULINGS-R1 C2: a bracket tag is an address only with a request on its own line and nothing on a later line; a report
+    (9103, "C8X/production", "[codex] build failed at step 3\n이 로그 왜 실패했는지 봐줘", "none", "none named=0 words=00000"), // 8c mutant row: LEAD-RULINGS-R1 C2: a bracket tag is an address only with a request on its own line and nothing on a later line; a pasted log line, the request on a later line
+    (9104, "C8X/production", "[claude] build failed at step 3\n이 로그 봐줘", "none", "none named=0 words=00000"), // 8c mutant row: LEAD-RULINGS-R1 C2: a bracket tag is an address only with a request on its own line and nothing on a later line; a pasted log line, the request on a later line
+    (9105, "C8X/production", "[Codex] tests passed", "none", "none named=0 words=00000"), // 8c mutant row: LEAD-RULINGS-R1 C2: a bracket tag is an address only with a request on its own line and nothing on a later line; a report
+    (9106, "C8X/production", "[codex] error: rate limit", "none", "none named=0 words=00000"), // 8c mutant row: LEAD-RULINGS-R1 C2: a bracket tag is an address only with a request on its own line and nothing on a later line; a report
+    (9107, "C8X/production", "[클로드] 이 함수 설명해줘", "hold:Claude|클로드", "none named=0 words=00000"), // 8c mutant row: LEAD-RULINGS-R1 C2: a bracket tag is an address only with a request on its own line and nothing on a later line; an information verb with a request ending: lead-approved extension of matrix row 24 (8b row 3170)
+    (9108, "C8X/production", "[코덱스] 이 에러 설명해줘", "hold:Codex|코덱스", "none named=0 words=00000"), // 8c mutant row: LEAD-RULINGS-R1 C2: a bracket tag is an address only with a request on its own line and nothing on a later line; a request ending (the report word is the object)
+    (9109, "C8X/production", "[Claude Code] summarize this file", "hold:Claude|claude code", "none named=0 words=00000"), // 8c mutant row: LEAD-RULINGS-R1 C2: a bracket tag is an address only with a request on its own line and nothing on a later line; an imperative on the tag line
+    (9110, "C8X/production", "[Codex] fix the build error", "hold:Codex|codex", "none named=0 words=00000"), // 8c mutant row: LEAD-RULINGS-R1 C2: a bracket tag is an address only with a request on its own line and nothing on a later line; an imperative with an object (the report word is the object)
+    (9111, "C8X/production", "[Claude] what is 1+1?", "none", "none named=0 words=00000"), // 8c mutant row: LEAD-RULINGS-R1 C2: a bracket tag is an address only with a request on its own line and nothing on a later line; a question (matrix row 572)
+    (9121, "C8X/production", "opus로 이 출력이 이상한 이유가 뭐야, 코덱스로 답해줘", "reason:conflicting", "reason:qualityWithSetting named=0 words=00110"), // 8c mutant row: LEAD-RULINGS-R1 C3: a v2 reading never carries a surface of one provider with a family or model of the other (WP1, union pool row 5230)
+    (9122, "C8X/production", "opus로 이 출력이 이상한 이유가 뭐야? 코덱스로 답해줘", "reason:conflicting", "s=codex;q=current_host_reference named=0 words=00110"), // 8c mutant row: LEAD-RULINGS-R1 C3: a v2 reading never carries a surface of one provider with a family or model of the other (the ? twin of WP1)
+    (9123, "C8X/production", "소넷으로 해줘. 아니다, 코덱스로 해줘", "reason:conflicting", "s=codex;f=sonnet named=0 words=00110"), // 8c mutant row: LEAD-RULINGS-R1 C3: a v2 reading never carries a surface of one provider with a family or model of the other (wpg-1)
+    (9124, "C8X/production", "claude로 terra 써줘", "reason:conflicting", "s=claude,claude-chat;f=terra named=0 words=00110"), // 8c mutant row: LEAD-RULINGS-R1 C3: a v2 reading never carries a surface of one provider with a family or model of the other (wpg-1)
+    (9125, "C8X/production", "opus로 해줘. 아니, codex로 해줘", "reason:conflicting", "s=codex;f=opus named=0 words=00110"), // 8c mutant row: LEAD-RULINGS-R1 C3: a v2 reading never carries a surface of one provider with a family or model of the other (wpg-1)
+    (9126, "C8X/production", "코덱스로 opus 4.5 릴리즈 노트 요약해줘", "s=codex", "s=codex named=0 words=00010"), // 8c mutant row: LEAD-RULINGS-R1 C3: a v2 reading never carries a surface of one provider with a family or model of the other; a family word that is content stays unmerged
+    (9127, "C8X/production", "opus로 해줘", "f=opus", "f=opus named=0 words=00100"), // 8c mutant row: LEAD-RULINGS-R1 C3: a v2 reading never carries a surface of one provider with a family or model of the other; one provider
+    (9128, "C8X/production", "claude로 opus 써줘", "s=claude,claude-chat;f=opus", "s=claude,claude-chat;f=opus named=0 words=00110"), // 8c mutant row: LEAD-RULINGS-R1 C3: a v2 reading never carries a surface of one provider with a family or model of the other; same provider, unchanged
+    (9112, "C8X/production", "[Codex] run the tests\n로그는 아래에 있어", "none", "none named=0 words=00000"), // 8c mutant row: LEAD-RULINGS-R1 C2: a bracket tag is an address only with a request on its own line and nothing on a later line; content on a later line (mutant X-C2-later-line)
+    (9113, "C8X/production", "[클로드] 이 함수 설명해줄래?", "none", "none named=0 words=00000"), // 8c mutant row: LEAD-RULINGS-R1 C2: a bracket tag is an address only with a request on its own line and nothing on a later line; a question (mutant X-C2-question)
+    (9114, "C8X/production", "[Codex] can you run the tests?", "none", "none named=0 words=00000"), // 8c mutant row: LEAD-RULINGS-R1 C2: a bracket tag is an address only with a request on its own line and nothing on a later line; a question (mutant X-C2-question)
 ]
 
 /// The generated grid (result.final code_plan 4e): routing questions right after the name, one per verb form and
@@ -1353,6 +2059,30 @@ let stage8bGrid: [String] = {
         adverbs.flatMap { ["astra로 \($0) 가?", "codex로 \($0) 해?"] }
 }()
 
+/// Release 8c review round 1 (stage8c/review/LEAD-RULINGS-R1.md C1): every address form the reader knows, times bodies of
+/// the three guarded classes (a provider-state why question, a status request, social talk: the guard reads them `none`
+/// under every form) and of a task and a question (held after the forms D4 defines; the space honorifics 씨/님 hold only a
+/// Korean request, D4's addressSpace; "?!" is no address form of D4 and the bracket tag has its own C2 rows, so only their guarded bodies are checked). The
+/// expectations come from the ruling, never from the build.
+let stage8cAddressForms: [(form: String, task: Bool)] = [
+    ("{N}, ", true), ("{N}: ", true), ("{N}야 ", true), ("{N}! ", true), ("{N}!! ", true), ("{N}?! ", false), ("{N}; ", true), ("{N}... ", true),
+    ("{N}… ", true), ("{N}~ ", true), ("{N} 씨, ", true), ("{N} 씨 ", true), ("{N}님 ", true), ("{N} 님, ", true), ("Hey {N} ", true),
+    ("Hi {N}, ", true), ("안녕 {N}, ", true), ("@{N} ", true), ("{N} -> ", true), ("{N} => ", true), ("{N} - ", true), ("{N} — ", true), ("[{N}] ", false),
+]
+let stage8cAddressNames = ["Claude", "클로드", "Codex", "코덱스"]
+let stage8cGuardedBodies: [(cls: String, body: String)] = [
+    ("why", "why is the latency so high today?"), ("why", "why are you so slow today?"), ("why", "오늘 왜 이렇게 느려?"), ("why", "왜 이렇게 느려요?"),
+    ("status", "오늘 사용량 알려줘"), ("status", "한도 얼마나 남았어?"), ("status", "what is my usage today?"), ("status", "지금 어떤 모델 돌고 있어?"), ("status", "사용량 알려줘"), ("status", "한도 확인해줘"),
+    ("social", "good morning"), ("social", "good night"), ("social", "잘 자"), ("social", "잘 자요"), ("social", "고생했어"),
+    ("social", "고생 많았어"), ("social", "고생하셨어요"), ("social", "수고했어"), ("social", "수고하셨어요"), ("social", "고마워"),
+    ("social", "thanks"), ("social", "오늘도 고생 많았어"),
+]
+/// (body, a Korean request: held after the space honorifics too)
+let stage8cHeldBodies: [(body: String, korean: Bool)] = [
+    ("이 코드 리뷰해줘", true), ("이거 요약해줘", true), ("fix this test", false), ("1+1은?", false), ("what is 1+1?", false),
+    ("How do I enable extended thinking?", false),
+]
+
 /// Round 3 (R1, the plan's perf_check): pasted texts built here, read with the production ids: (input, text, its UTF-8
 /// bytes as the plan's RECIPE gives them, the planned code). Each read must finish in 2 s (a bound that holds under load;
 /// the idle times, all under 200 ms, are in stage8b/impl/WORK-NOTES-R3.md); 930223cc took about 6.4 s on T1.
@@ -1363,6 +2093,7 @@ let stage8bPerf: [(name: String, text: String, bytes: Int, expect: String)] = [
     ("T3", "codex로 " + String(repeating: "a, ", count: 10000), 30009, "s=codex"),
     ("T7", String(repeating: "codex로 이거 해, ", count: 3000), 63000, "none"),
     ("T8", (1...1202).map { "codex로 \($0)번 했고 클로드로 \($0)번 했어. " }.joined(), 61492, "none"),
+    ("C594", "클로드로 1+1은? 숫자만 답해줘 " + String(repeating: "a", count: 63900 - "클로드로 1+1은? 숫자만 답해줘 ".utf8.count), 63900, "hold:Claude|클로드로"),  // 8c matrix row 594 (override: the row's text is a description of review-r2/scratch/fv-lows...)
 ]
 
 /// The design's sentence instances, byte for byte (result.final sentences), and round 3's particle, repeated-word and
@@ -1390,11 +2121,11 @@ let stage8bSentences: [(text: String, known: String, korean: Bool, sentence: Str
     ("코덱스로 1+1은? 숫자만 답해줘", "v2", true,
      "Codex로 실행하라는 말인지 확실하지 않아서 아무것도 실행하지 않았어: Codex로 실행하려면 맨 앞에 「Codex로 해줘:」를 붙이고, 모델을 정하지 않으려면 「코덱스로」를 빼고 다시 보내 줘."),
     ("opus로 이 출력이 이상한 이유가 뭐야?", "v2", true,
-     "품질 목표와 실행 설정을 한 문장에서 같이 정할 수는 없어. 둘 중 하나만 말해 줘."),
+     "opus로 실행하라는 말인지 확실하지 않아서 아무것도 실행하지 않았어: opus로 실행하려면 맨 앞에 「opus로 해줘:」를 붙이고, 모델을 정하지 않으려면 「opus로」를 빼고 다시 보내 줘."),
     ("opus로 이 출력이 이상한 이유가 뭐야?", "v2", false,
-     "A quality target and an execution setting in the same sentence cannot both be applied. Please name one."),
+     "It is not clear whether opus should run this request, so nothing was run; to run it on opus, send it again starting with 「Use opus for this:」, or, to let OS-1 choose the model, send it again without 「opus로」."),
     ("gpt-6-astra로 결과가 이상한지 확인해?", "shipped", true,
-     "품질 목표와 실행 설정을 한 문장에서 같이 정할 수는 없어. 둘 중 하나만 말해 줘."),
+     "gpt-6-astra로 실행하라는 말인지 확실하지 않아서 아무것도 실행하지 않았어: gpt-6-astra로 실행하려면 맨 앞에 「gpt-6-astra로 해줘:」를 붙이고, 모델을 정하지 않으려면 「gpt-6-astra로」를 빼고 다시 보내 줘."),
     ("6.2 아스트라로 이 코드 뭐 하는지 설명해줘", "shipped", true,
      "gpt-6.2-astra로 실행하라는 말인지 확실하지 않아서 아무것도 실행하지 않았어: gpt-6.2-astra로 실행하려면 맨 앞에 「gpt-6.2-astra로 해줘:」를 붙여 다시 보내 줘."),
     ("6.2 아스트라로 이 코드 뭐 하는지 설명해줘", "shipped", false,
@@ -1422,7 +2153,7 @@ let stage8bSentences: [(text: String, known: String, korean: Bool, sentence: Str
     ("With sol: 이 코드 설명해줘", "production", false,
      "It is not clear whether sol should run this request, so nothing was run; to run it on sol, send it again starting with 「Use sol for this:」, or, to let OS-1 choose the model, send it again without 「with sol」."),
     ("클로드로만 답해줘", "production", true,
-     "Claude로 실행하라는 말인지 확실하지 않아서 아무것도 실행하지 않았어: Claude로 실행하려면 맨 앞에 「Claude로 해줘:」를 붙이고, 모델을 정하지 않으려면 「클로드로만」을 빼고 다시 보내 줘."),
+     "요청의 모델 설정을 확정할 수 없어. 모델이나 리즈닝을 다시 말해 줘."),
     ("sol로 1+1은? 숫자만 답해줘", "v2", true,
      "sol로 실행하라는 말인지 확실하지 않아서 아무것도 실행하지 않았어: sol로 실행하려면 맨 앞에 「sol로 해줘:」를 붙이고, 모델을 정하지 않으려면 「sol로」를 빼고 다시 보내 줘."),
     ("gpt-7-sol로 1+1은?", "production", true,
@@ -1471,6 +2202,22 @@ let stage8bSentences: [(text: String, known: String, korean: Bool, sentence: Str
      "서로 다른 모델, 제공자 또는 리즈닝이 함께 지정돼서 하나를 고를 수 없어. 하나만 말해 줘."),
     ("opus로 해주고 fable로 1+1은?", "v2", false,
      "Two different models, providers or reasoning levels were named, so none was chosen. Please name one."),
+    ("클로드! 1+1은?", "production", true,
+     "Claude로 실행하라는 말인지 확실하지 않아서 아무것도 실행하지 않았어: Claude로 실행하려면 맨 앞에 「Claude로 해줘:」를 붙이고, 모델을 정하지 않으려면 「클로드」를 빼고 다시 보내 줘."),
+    ("클로드! 1+1은?", "production", false,
+     "It is not clear whether Claude should run this request, so nothing was run; to run it on Claude, send it again starting with 「Use Claude for this:」, or, to let OS-1 choose the model, send it again without 「클로드」."),
+    ("야 코덱스 빌드 고쳐줘", "production", true,
+     "Codex로 실행하라는 말인지 확실하지 않아서 아무것도 실행하지 않았어: Codex로 실행하려면 맨 앞에 「Codex로 해줘:」를 붙이고, 모델을 정하지 않으려면 「야 코덱스」를 빼고 다시 보내 줘."),
+    ("Claude -> explain this", "production", false,
+     "It is not clear whether Claude should run this request, so nothing was run; to run it on Claude, send it again starting with 「Use Claude for this:」, or, to let OS-1 choose the model, send it again without 「claude」."),
+    ("opus max effort", "production", false,
+     "It is not clear whether opus should run this request, so nothing was run; to run it on opus, send it again starting with 「Use opus for this:」, or, to let OS-1 choose the model, send it again without 「opus」."),
+    ("클로드 최대 리즈닝으로 1+1은?", "production", true,
+     "Claude로 실행하라는 말인지 확실하지 않아서 아무것도 실행하지 않았어: Claude로 실행하려면 맨 앞에 「Claude로 해줘:」를 붙이고, 모델을 정하지 않으려면 「클로드」를 빼고 다시 보내 줘."),
+    ("클로드로 1+1은? 숫자만 답해줘", "production", false,
+     "It is not clear whether Claude should run this request, so nothing was run; to run it on Claude, send it again starting with 「Use Claude for this:」, or, to let OS-1 choose the model, send it again without 「클로드로」."),
+    ("코덱스로 1+1은? 숫자만 답해줘", "production", false,
+     "It is not clear whether Codex should run this request, so nothing was run; to run it on Codex, send it again starting with 「Use Codex for this:」, or, to let OS-1 choose the model, send it again without 「코덱스로」."),
 ]
 
 func runStage8bReadingChecks(knownV2: Set<String>, shipped: Set<String>, _ check: (Bool, String) throws -> Void) throws {
@@ -1483,7 +2230,9 @@ func runStage8bReadingChecks(knownV2: Set<String>, shipped: Set<String>, _ check
     // still read it as 930223cc did (review 1.5).
     for entry in stage8bMatrix {
         let reading = code(entry.text, known(entry.group))
-        try check(reading == entry.expect, "8b \(entry.group) row \(entry.row): \(entry.text) -> \(reading) " +
+        // Release 8c: a C8-PREFIX row's code starts with its expectation (the design's "<code>*").
+        let prefix = entry.group.hasPrefix("C8-PREFIX")
+        try check(prefix ? reading.hasPrefix(entry.expect) : reading == entry.expect, "8b \(entry.group) row \(entry.row): \(entry.text) -> \(reading) " +
                   "(expected \(entry.expect); 930223cc: \(entry.base))")
         let legacy = stage8bLegacy(entry.text, known(entry.group))
         try check(legacy == entry.base, "8b LEGACY row \(entry.row): the net-off readers keep 930223cc's reading: " +
@@ -1493,7 +2242,7 @@ func runStage8bReadingChecks(knownV2: Set<String>, shipped: Set<String>, _ check
         try check(modelWordsReading == entry.base.components(separatedBy: " named=")[0],
                   "8b LEGACY row \(entry.row): parseV2ModelWords keeps 930223cc's reading too: \(entry.text) -> \(modelWordsReading)")
     }
-    try check(stage8bMatrix.count == 1283, "8b: the matrix table has its 1283 texts (\(stage8bMatrix.count))")
+    try check(stage8bMatrix.count == 1986, "8b: the matrix table has its 1986 texts (\(stage8bMatrix.count))")
     // GRID: routing questions right after the name stay inquiries.
     for text in stage8bGrid {
         let reading = code(text, knownV2), legacy = stage8bLegacy(text, knownV2)
@@ -1511,7 +2260,7 @@ func runStage8bReadingChecks(knownV2: Set<String>, shipped: Set<String>, _ check
                   "8b PERF \(input.name): \(input.text.utf8.count) bytes (planned \(input.bytes)) -> \(reading) in " +
                   "\(Int(seconds * 1000)) ms (expected \(input.expect), at most 2,000 ms)")
     }
-    try check(stage8bPerf.count == 6, "8b PERF: \(stage8bPerf.count) inputs")
+    try check(stage8bPerf.count == 7, "8b PERF: \(stage8bPerf.count) inputs")
     // EXAMPLES: for every held text, the example of its sentence in both languages and five typed variants bind the
     // named provider alone; a copy in ASCII quotes is quoted data, so it is held again (never run silently); the
     // text without the owner's words lets OS-1 choose (the sentence's second branch), and a held text with no words gets
@@ -1531,9 +2280,13 @@ func runStage8bReadingChecks(knownV2: Set<String>, shipped: Set<String>, _ check
     // The model part of a reading: a quality target the text itself names ("이 출력이 이상한 이유", q=, as on 930223cc),
     // an effort and the ceiling (round 3) are no model constraint, so the example still binds the name alone and the
     // second branch still lets OS-1 choose.
-    func model(_ reading: String) -> String {
+    // Release 8c: a surface of the name's own provider beside its family or model (the text's own route, e.g. "클로드로 답해줘"
+    // beside a held opus) binds nothing of another provider either, as the net's own check (bound, not foreign) reads it.
+    func model(_ reading: String, _ binding: String = "") -> String {
+        let own = binding.hasPrefix("f=") || binding.hasPrefix("m=") ?
+            (["opus", "sonnet", "haiku", "fable"].contains(String(binding.dropFirst(2))) || binding.hasPrefix("m=claude-") ? "s=claude,claude-chat" : "s=codex") : ""
         let parts = reading.split(separator: ";").map(String.init)
-            .filter { $0 != "q=current_host_reference" && $0 != "ceiling" && !$0.hasPrefix("e=") }
+            .filter { $0 != "q=current_host_reference" && $0 != "ceiling" && !$0.hasPrefix("e=") && $0 != own }
         return parts.isEmpty ? "none" : parts.joined(separator: ";")
     }
     // Whether a text is material to the net (NetScope, E2): more than 4 non-empty lines or 1,000 bytes, or a transcript
@@ -1542,7 +2295,7 @@ func runStage8bReadingChecks(knownV2: Set<String>, shipped: Set<String>, _ check
         text.utf8.count > 1_000 || text.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count > 4
     }
     var held = 0, scopeCrossing = 0
-    for entry in stage8bMatrix where entry.expect.hasPrefix("hold:") {
+    for entry in stage8bMatrix where entry.expect.hasPrefix("hold:") && !entry.group.hasPrefix("C8-PREFIX") {
         let parts = entry.expect.dropFirst(5).split(separator: "|", omittingEmptySubsequences: false).map(String.init)
         let name = parts[0], words = Array(parts.dropFirst()), to = name + particle(name), ids = known(entry.group)
         let binding = name == "Claude" ? "s=claude,claude-chat" : name == "Codex" ? "s=codex" :
@@ -1554,7 +2307,7 @@ func runStage8bReadingChecks(knownV2: Set<String>, shipped: Set<String>, _ check
         for sent in [korean + " " + entry.text, english + " " + entry.text, to + " 해줘: " + entry.text, to + "해줘: " + entry.text,
                      korean + "\n" + entry.text, to + " 해줘 " + entry.text, "Use " + name + " for this " + entry.text] {
             let reading = code(sent, ids)
-            try check(model(reading) == binding, "8b EXAMPLES row \(entry.row): the example binds \(name) alone: \(sent) -> \(reading)")
+            try check(model(reading, binding) == binding, "8b EXAMPLES row \(entry.row): the example binds \(name) alone: \(sent) -> \(reading)")
         }
         let quoted = code("'" + to + " 해줘:' " + entry.text, ids)
         try check(quoted.hasPrefix("hold:"), "8b EXAMPLES row \(entry.row): a copy in ASCII quotes is held again: \(entry.text) -> \(quoted)")
@@ -1586,14 +2339,70 @@ func runStage8bReadingChecks(knownV2: Set<String>, shipped: Set<String>, _ check
         }
         held += 1
     }
-    try check(held == 461 && scopeCrossing == 1, "8b EXAMPLES: every held row was checked (\(held); scope-crossing \(scopeCrossing))")
+    try check(held == 631 && scopeCrossing == 1, "8b EXAMPLES: every held row was checked (\(held); scope-crossing \(scopeCrossing))")
+    // Release 8c review round 1 (LEAD-RULINGS-R1 C1): the address grid, and the property: a guarded body reads the same
+    // (`none`) under every address form.
+    var addressChecks = 0
+    for body in stage8cGuardedBodies {
+        var readings = Set<String>()
+        for name in stage8cAddressNames {
+            for form in stage8cAddressForms {
+                let text = form.form.replacingOccurrences(of: "{N}", with: name) + body.body
+                let reading = code(text, stage8bProduction)
+                readings.insert(reading)
+                try check(reading == "none", "8c C1 GRID: a \(body.cls) body after an address stays Auto: \(text) -> \(reading)")
+                addressChecks += 1
+            }
+        }
+        try check(readings == ["none"], "8c C1 PROPERTY: one reading of '\(body.body)' under every address form: \(readings.sorted())")
+    }
+    for body in stage8cHeldBodies {
+        for name in stage8cAddressNames {
+            for form in stage8cAddressForms where form.task && (body.korean || !form.form.hasSuffix(" 씨 ") && !form.form.hasSuffix("님 ")) {
+                let text = form.form.replacingOccurrences(of: "{N}", with: name) + body.body
+                let reading = code(text, stage8bProduction)
+                try check(reading.hasPrefix("hold:"), "8c C1 GRID: a task or question after an address is held (D4, D5): \(text) -> \(reading)")
+                addressChecks += 1
+            }
+        }
+    }
+    try check(addressChecks == 2496, "8c C1 GRID: \(addressChecks) checks")
+    // Release 8c review round 1 (LEAD-RULINGS-R1 C3): no v2 reading of a fixture text carries a surface of one provider
+    // with a family or exact model of the other.
+    func providerOf(family: String) -> String { ["sol", "luna", "terra", "astra", "daybreak"].contains(family) ? "codex" : "claude" }
+    func crossProvider(_ intent: RCCRuntimeContract.RoutingIntentV2) -> Bool {
+        let named = Set(intent.allowedSurfaces.compactMap { $0 == "codex" ? "codex" : $0.hasPrefix("claude") ? "claude" : nil })
+        let pinned = [intent.modelFamily.map(providerOf(family:)), intent.exactModel.map { $0.lowercased().hasPrefix("gpt-") ? "codex" : "claude" }]
+            .compactMap { $0 }
+        return pinned.contains { pin in named.contains { $0 != pin } }
+    }
+    var crossChecked = 0
+    for entry in stage8bMatrix {
+        let intent = RoutingIntent.parseV2Explained(entry.text, knownModelIDs: known(entry.group)).intent
+        try check(intent.state != "resolved" || !crossProvider(intent),
+                  "8c C3 PROPERTY row \(entry.row): one provider per reading: \(entry.text) -> \(code(entry.text, known(entry.group)))")
+        crossChecked += 1
+    }
+    try check(crossChecked == stage8bMatrix.count, "8c C3 PROPERTY: \(crossChecked) readings")
+    // Release 8c review round 1 (LEAD-RULINGS-R1 C4): an over-limit or NUL text is refused as invalidText and never enters
+    // the reading memo (no memo key is built for it).
+    RoutingIntent.stage8cClearReadingMemo()
+    let memoBefore = RoutingIntent.stage8cComputedReadings()
+    for text in ["클로드로 1+1은? " + String(repeating: "a", count: 64_001), "codex로 해줘\u{0}", String(repeating: "b", count: 70_000)] {
+        for _ in 0..<2 {
+            let reading = code(text, stage8bProduction)
+            try check(reading == "reason:invalidText", "8c C4: an over-limit or NUL text is refused: \(text.utf8.count) bytes -> \(reading)")
+        }
+    }
+    try check(RoutingIntent.stage8cComputedReadings() == memoBefore, "8c C4: an over-limit or NUL text never enters the reading memo " +
+              "(\(RoutingIntent.stage8cComputedReadings() - memoBefore) memo readings computed)")
     // SENTENCE: the instances byte for byte, and both no-words forms.
     for instance in stage8bSentences {
         let ids = instance.known == "shipped" ? shipped : instance.known == "production" ? stage8bProduction : knownV2
         let sentence = RoutingIntent.unresolvedMessage(instance.text, knownModelIDs: ids, korean: instance.korean)
         try check(sentence == instance.sentence, "8b SENTENCE: \(instance.text) -> \(sentence)")
     }
-    try check(stage8bSentences.count == 51, "8b SENTENCE: \(stage8bSentences.count) instances")
+    try check(stage8bSentences.count == 59, "8b SENTENCE: \(stage8bSentences.count) instances")
     let noWords = RoutingIntent.UnresolvedReason.unconfirmedTarget(name: "Claude", words: [])
     try check(RoutingIntent.message(for: noWords, knownModelIDs: knownV2, korean: true) ==
               "Claude로 실행하라는 말인지 확실하지 않아서 아무것도 실행하지 않았어: Claude로 실행하려면 맨 앞에 「Claude로 해줘:」를 붙여 다시 보내 줘." &&

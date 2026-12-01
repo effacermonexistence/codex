@@ -2454,11 +2454,16 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     try check(v2("use gpt-6-sol reasoning:high without changing authentication").exactModel == "gpt-6-sol" &&
               v2("use gpt-6-sol reasoning:high without changing authentication").effort == "high",
               "exact model/effort pins preserve their meaning beside task constraints")
-    for text in ["not max reasoning", "Don't use Codex today", "Do not use high reasoning mode", "no max reasoning", "최대 리즈닝 필요 없어", "코덱스 사용하지 마", "클로드로 실행하지 마", "don't use Codex", "never use Claude", "do not run tests on Claude", "don't pick Codex", "Codex 말고 Claude로 설명해줘",
+    for text in ["not max reasoning", "Don't use Codex today", "Do not use high reasoning mode", "no max reasoning", "최대 리즈닝 필요 없어", "코덱스 사용하지 마", "클로드로 실행하지 마", "don't use Codex", "never use Claude", "do not run tests on Claude", "don't pick Codex",
                  "if Codex unavailable use Claude", "I could use Codex", "I would use Claude", "Use Codex if possible to explain this function",
                  "if possible use gpt-6-sol reasoning:high", "reasoning: high if possible"] {
         try check(v2(text).state == "unresolved", "actual negative/conditional routing needs unsupported exclusion/branch semantics: \(text)")
     }
+    // Release 8c (stage8c/DESIGN-8C.json W6, the exclusion waiver; matrix rows 205/206): an excluded provider beside the one
+    // to use runs the named one ("Codex 말고 Claude로 설명해줘"); the exclusion alone is still refused.
+    try check(v2("Codex 말고 Claude로 설명해줘").state == "resolved" && v2("Codex 말고 Claude로 설명해줘").allowedSurfaces == ["claude", "claude-chat"] &&
+              v2("Codex 말고").state == "unresolved",
+              "8c W6: the exclusion waiver pins the named provider; an exclusion alone is refused")
     // Matched positive/negative examples protect explicit constraints while
     // the ordinary cases above prevent fixing only the observed sentence.
     try check(v2("use reasoning: high").effort == "high" &&
@@ -2559,7 +2564,12 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     }
     try check(v2("use `gpt-6-sol` reasoning:high").exactModel == "gpt-6-sol", "quoted exact ID in execution directive stays pinned")
     try check(v2("use gpt-6-sol and match highest output quality").state == "unresolved", "mixed same-clause quality/execution cannot erase exact model")
-    try check(v2("Codex 말고 Claude로 설명해줘").state == "unresolved", "negative provider cannot become unrestricted route")
+    // Release 8c (DESIGN-8C.json W6 and decision 'Exclusion waiver'; matrix rows 205/206/246): the waiver pins the named
+    // positive target, never an unrestricted route; with nothing pinned the exclusion is still refused (row 309 '코덱스 말고').
+    let waiver = v2("Codex 말고 Claude로 설명해줘")
+    try check(waiver.state == "resolved" && !waiver.allowedSurfaces.isEmpty && Set(waiver.allowedSurfaces) == ["claude", "claude-chat"],
+              "negative provider cannot become unrestricted route: the waiver keeps Claude's surfaces only")
+    try check(v2("Codex 말고 설명해줘").state == "unresolved", "negative provider cannot become unrestricted route: an exclusion alone is refused")
     for unknown in ["use model: not-in-inventory", "use reasoning: hyper", "use the strongest model"] {
         try check(v2(unknown).state == "unresolved", "unknown/ambiguous explicit execution pin holds: \(unknown)")
     }

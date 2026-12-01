@@ -228,6 +228,36 @@ func runStage8bFixtures() throws {
             try check(!route.contains("「Claude로 해줘:」") && !route.contains("「Use Claude for this:」"),
                       "E10: a route's sentence is its net-off reader's: \(route)")
         }),
+        // Release 8c (DESIGN-8C.json P1, G7 d): the builder reads one request once: its four intentV2 sites (build and
+        // providersToProbe) and both unresolvedIntentMessage languages share one computed v2 reading.
+        ("E11 one v2 reading per request (8c)", {
+            for (text, canRun) in [(e8bL2, false), ("코덱스로 이 테스트 고쳐줘 8c-E11", true), ("Claude! What is 1+1? 8c-E11", true)] {
+                RoutingIntent.stage8cClearReadingMemo()
+                let input = stage8bInput(text, claudeCanRun: canRun)
+                let before = RoutingIntent.stage8cComputedReadings()
+                _ = try? EB.build(input)
+                _ = EB.providersToProbe(input)
+                _ = EB.unresolvedIntentMessage(input, outputLanguage: "auto")
+                _ = EB.unresolvedIntentMessage(input, outputLanguage: "en")
+                _ = try? EB.build(input)
+                let computed = RoutingIntent.stage8cComputedReadings() - before
+                try check(computed == 1, "E11: \(text): \(computed) v2 readings computed for build, providersToProbe and both sentences (expected 1)")
+            }
+        }),
+        // Release 8c (P1a, P1b): the memo's key holds the full text, the known ids and the net flag: one text read with two id
+        // sets, and with the net on and off, keeps each reading.
+        ("E12 the reading memo keeps ids and the net apart (8c)", {
+            RoutingIntent.stage8cClearReadingMemo()
+            let text = "gpt-6-sol로 해줘"
+            let without = RoutingIntent.parseV2Explained(text, knownModelIDs: ["claude-opus-5-5"])
+            let with = RoutingIntent.parseV2Explained(text, knownModelIDs: ["gpt-6-sol"])
+            try check(without.intent.exactModel == nil && without.intent.state == "unresolved" && with.intent.exactModel == "gpt-6-sol",
+                      "E12: the same text under two id sets: \(without.intent.state) / \(with.intent.exactModel ?? "none")")
+            let held = RoutingIntent.unresolvedMessage(e8bHeld, knownModelIDs: [], korean: true)
+            let off = RoutingIntent.unresolvedMessage(e8bHeld, knownModelIDs: [], korean: true, safetyNet: false)
+            try check(held != off && off == RoutingIntent.message(for: nil, knownModelIDs: [], korean: true),
+                      "E12: the net-on and net-off sentences of one text stay apart: \(off)")
+        }),
     ]
     var ran: [String] = []
     for (name, body) in groups where only == nil || name.hasPrefix(only! + " ") {
