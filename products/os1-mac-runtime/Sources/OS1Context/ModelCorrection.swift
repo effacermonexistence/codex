@@ -658,13 +658,17 @@ public enum ModelCorrection {
             : "\(subjectEN) contains \(list), so it is not certain which model it asks for\(route ? ", and this route was not run" : ""). To choose the model, \(route ? "write" : "send") only the one to use, for example 'use <model>'; if they are only text, put them in quotes."
     }
 
-    /// S6-L68: an effort-only correction (or route) with a cue.
+    /// S6-L68: an effort-only correction (or route) with a cue. Lead decision S6D-L4d (fix design T3, S6-L83's marker
+    /// rule): a correction's example carries the correction marker, so that sent as written it amends the task
+    /// (`ExecutionSteering.isDirectCorrection`); a route's example does not.
     static func effortSentence(_ efforts: [String], cue: String, korean: Bool, route: Bool, prefixed: Bool = false) -> String {
         let short = prefixed && !route
+        let exampleKO = route ? "리즈닝 high로 해줘" : "그게 아니라 리즈닝 high로 해줘"
+        let exampleEN = route ? "reasoning: high" : "Actually, reasoning: high"
         let list = listed(efforts.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }, korean: korean)
         return korean
-            ? "\(route ? "이 경로의 지시" : "고쳐 말한 문장")에 \(list)과(와) '\(shown(cue))'이(가) 함께 있어서 리즈닝을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없\(short ? "어" : "어서 " + (route ? "이 경로는 실행하지 않았어" : "아무것도 실행하지 않았어")). 리즈닝을 바꾸려면 '리즈닝 high로 해줘'처럼 쓸 값 하나만 \(route ? "적어" : "보내") 줘 (low, medium, high, xhigh, max, ultra)."
-            : "\(route ? "This route's instruction" : "The correction") mentions \(list) together with '\(shown(cue))', which reads as excluding a reasoning level or setting a condition. That cannot be applied yet\(short ? "" : ", so " + (route ? "this route was not run" : "nothing was run")). To change the reasoning, \(route ? "write" : "send") only the level to use, for example 'reasoning: high' (low, medium, high, xhigh, max or ultra)."
+            ? "\(route ? "이 경로의 지시" : "고쳐 말한 문장")에 \(list)과(와) '\(shown(cue))'이(가) 함께 있어서 리즈닝을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없\(short ? "어" : "어서 " + (route ? "이 경로는 실행하지 않았어" : "아무것도 실행하지 않았어")). 리즈닝을 바꾸려면 '\(exampleKO)'처럼 쓸 값 하나만 \(route ? "적어" : "보내") 줘 (low, medium, high, xhigh, max, ultra)."
+            : "\(route ? "This route's instruction" : "The correction") mentions \(list) together with '\(shown(cue))', which reads as excluding a reasoning level or setting a condition. That cannot be applied yet\(short ? "" : ", so " + (route ? "this route was not run" : "nothing was run")). To change the reasoning, \(route ? "write" : "send") only the level to use, for example '\(exampleEN)' (low, medium, high, xhigh, max or ultra)."
     }
 
     /// An id this host does not have: v2's own sentence (it names the registered ids of its family), and how to

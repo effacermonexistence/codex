@@ -691,7 +691,7 @@ private func runFix3cEffort(check: (Bool, String) throws -> Void) throws {
     // (round 3d's C3D-3 read them with the original's max and checked that, alone, a bare value was no effort talk).
     let known = try S3.knownModelIDs()
     try check(MC.readCorrection("그게 아니라 max 말고 해줘", knownModelIDs: known) ==
-              .refused("고쳐 말한 문장에 'max'과(와) '말고'이(가) 함께 있어서 리즈닝을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없어서 아무것도 실행하지 않았어. 리즈닝을 바꾸려면 '리즈닝 high로 해줘'처럼 쓸 값 하나만 보내 줘 (low, medium, high, xhigh, max, ultra)."),
+              .refused("고쳐 말한 문장에 'max'과(와) '말고'이(가) 함께 있어서 리즈닝을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없어서 아무것도 실행하지 않았어. 리즈닝을 바꾸려면 '그게 아니라 리즈닝 high로 해줘'처럼 쓸 값 하나만 보내 줘 (low, medium, high, xhigh, max, ultra)."),
               "S6-L68: the sentence (\(MC.readCorrection("그게 아니라 max 말고 해줘", knownModelIDs: known)))")
     try check({ if case .refused = MC.readCorrection("그게 아니라 \"max\" 말고 해줘", knownModelIDs: known) { return true }; return false }() &&
               MC.readCorrection("그게 아니라 \"max\" 문구를 고쳐줘", knownModelIDs: known) == .none,

@@ -456,7 +456,7 @@ private func runFix3dEffort(check: (Bool, String) throws -> Void) throws {
     try check(bare.outcome.refusal != nil, "S6-L75: \"Actually, not max\" after an effort-free task is refused (\(bare))")
     // The sentences still name the effort words and the cue.
     try check(D3MC.readCorrection("그게 아니라 리즈닝 max는 안돼", knownModelIDs: known) ==
-              .refused("고쳐 말한 문장에 '리즈닝', 'max'과(와) '안돼'이(가) 함께 있어서 리즈닝을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없어서 아무것도 실행하지 않았어. 리즈닝을 바꾸려면 '리즈닝 high로 해줘'처럼 쓸 값 하나만 보내 줘 (low, medium, high, xhigh, max, ultra)."),
+              .refused("고쳐 말한 문장에 '리즈닝', 'max'과(와) '안돼'이(가) 함께 있어서 리즈닝을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없어서 아무것도 실행하지 않았어. 리즈닝을 바꾸려면 '그게 아니라 리즈닝 high로 해줘'처럼 쓸 값 하나만 보내 줘 (low, medium, high, xhigh, max, ultra)."),
               "S6-L68: the effort sentence (\(D3MC.readCorrection("그게 아니라 리즈닝 max는 안돼", knownModelIDs: known)))")
 }
 

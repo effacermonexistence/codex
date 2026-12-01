@@ -32,6 +32,7 @@ func runStage6dCorrectionFixtures() throws {
         ("T1b C7, C12 (S6D-L1, S6D-L15): a named provider at 0% and the pin guard's re-plan", runFix6dNamedCapacity),
         ("T4-D2 (S6D-L13 as amended): the newest segment that names any effort decides", runFix6dNewestEffort),
         ("T4-D1 (S6D-L16): the answer gate judges the reading that would run", runFix6dAnswerGate),
+        ("T3 (S6D-L4a-e) with T4-D3: the hold, its carry, its order and its sentence", runFix6dHold),
     ]
     for (name, body) in groups {
         group = name
@@ -391,8 +392,8 @@ private func runFix6dSuperseded(_ check: (Bool, String) throws -> Void) throws {
               ModelCorrection.earlierPrefix(korean: false) == "An earlier correction is still unanswered, so nothing was run. ", "S6D-L2: the prefix texts")
     // V6 in full: the inner effort sentence without its outcome clause.
     let v6 = try d6Thread([opus, r1, "그게 아니라 더 짧게 해줘"])
-    try check(v6.outcome == .refused("앞서 고쳐 말한 문장에 아직 답이 없어서 아무것도 실행하지 않았어. 고쳐 말한 문장에 'max', 'high'과(와) '말고'이(가) 함께 있어서 리즈닝을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없어. 리즈닝을 바꾸려면 '리즈닝 high로 해줘'처럼 쓸 값 하나만 보내 줘 (low, medium, high, xhigh, max, ultra)."),
-              "S6D-L3: V6's sentence (\(v6.outcome))")
+    try check(v6.outcome == .refused("앞서 고쳐 말한 문장에 아직 답이 없어서 아무것도 실행하지 않았어. 고쳐 말한 문장에 'max', 'high'과(와) '말고'이(가) 함께 있어서 리즈닝을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없어. 리즈닝을 바꾸려면 '그게 아니라 리즈닝 high로 해줘'처럼 쓸 값 하나만 보내 줘 (low, medium, high, xhigh, max, ultra)."),
+              "S6D-L3/L4d: V6's sentence (\(v6.outcome))")
     // R5: a newer template supersedes a model refusal (unchanged).
     try check((try d6Thread([opus, "그게 아니라 다른 모델로 해줘", "그게 아니라 sonnet으로 해줘"])).outcome == .family("sonnet"), "R5: a newer template supersedes")
     // R8, R9 (S6D-L4): an older effort refusal, then a model template without an effort: held with the prefixed effort
@@ -401,14 +402,16 @@ private func runFix6dSuperseded(_ check: (Bool, String) throws -> Void) throws {
                                               (r1, "그게 아니라 opus로 해줘", "그게 아니라 opus high로 해줘", "그게 아니라 리즈닝 high로 해줘"),
                                               (r1, "그게 아니라 claude-opus-4-8로 해줘", "그게 아니라 claude-opus-4-8 high로 해줘", "그게 아니라 리즈닝 high로 해줘")] {
         let held = try d6Thread([opus, refusal, template])
-        try check(d6Prefixed(held.outcome, latest: template), "S6D-L4: \(refusal) then \(template) holds with the prefixed effort sentence (\(held.outcome))")
+        try check(held.outcome == d6Hold(refusal == r1 ? "'max', 'high'" : "'max'", refusal == r1 ? "말고" : "not", korean: d6Hangul(template)),
+                  "S6D-L4: \(refusal) then \(template) holds with the exact hold sentence (S6D-L4d) (\(held.outcome))")
         let ownRead = try d6Thread([opus, refusal, own])
         try check(ownRead.outcome.runs && ownRead.effort == "high", "S6D-L4: \(own) answers the effort and runs (\(ownRead.outcome), \(ownRead.effort ?? "none"))")
         let next = try d6Thread([opus, refusal, template, example])
         try check(next.outcome.runs && next.effort == "high", "S6D-L4: the example \(example) sent next binds at high (\(next.outcome))")
         // An effort named between them answers the refusal: the template runs as before 6d.
-        let answered = try d6Thread([opus, refusal, "그게 아니라 리즈닝 high로 해줘", template])
-        try check(answered.outcome.runs, "S6D-L4: an effort named between the refusal and the template answers it (\(answered.outcome))")
+        let answered = try d6Thread([opus, refusal, "그게 아니라 리즈닝 high로 해줘", template]), alone = try d6Thread([opus, template])
+        try check(answered.outcome == alone.outcome && answered.effort == "high",
+                  "S6D-L4a: an effort named between the refusal and the template answers it, and its level carries (\(answered.outcome), \(answered.effort ?? "none"))")
     }
     // The grid: {effort refusal, model refusal} x {effort-only, neutral, template without / with an effort} on every tile.
     let originals = [opus, "gpt-6.1-sol로 이 함수 리뷰해줘", "이 함수 리뷰해줘", "Review this function"]
@@ -650,7 +653,7 @@ private func runFix6dThreadLanguage(_ check: (Bool, String) throws -> Void) thro
         // K2: an older correction's refusal takes the thread's language, prefix and inner sentence; its example binds.
         let k2: [([String], Bool, String?)] = [
             ([opus, "Actually, not max", "Actually, keep the 테스트 as they are"], false,
-             "An earlier correction is still unanswered, so nothing was run. The correction mentions 'max' together with 'not', which reads as excluding a reasoning level or setting a condition. That cannot be applied yet. To change the reasoning, send only the level to use, for example 'reasoning: high' (low, medium, high, xhigh, max or ultra)."),
+             "An earlier correction is still unanswered, so nothing was run. The correction mentions 'max' together with 'not', which reads as excluding a reasoning level or setting a condition. That cannot be applied yet. To change the reasoning, send only the level to use, for example 'Actually, reasoning: high' (low, medium, high, xhigh, max or ultra)."),
             ([opus, mixed, "Actually, also check the 테스트 file"], false, nil),
             ([opus, mixed, "그게 아니라 표로 정리해 줘"], true,
              "앞서 고쳐 말한 문장에 아직 답이 없어서 아무것도 실행하지 않았어. 고쳐 말한 문장의 'another model'은(는) 어떤 모델인지 정하지 않았어. 쓸 모델을 '모델 이름으로 해줘'처럼 말해 줘."),
@@ -971,6 +974,163 @@ private func runFix6dAnswerGate(_ check: (Bool, String) throws -> Void) throws {
                 let got = try read(thread, tile, latest(thread, answer))
                 try check(got.outcome == .refused(CorrectionCheck.refusal(korean: korean(thread), codex: tile == "codex")),
                           "T4 C12 on \(tile) (\(thread.last!), \(answer)): the 6c refusal (\(got.outcome))")
+            }
+        }
+    }
+}
+
+// MARK: Fix design T3 (S6D-L4a-e) with T4-D3 and critic conflict 3: the hold, its carry, its order and its sentence
+
+/// S6D-L4d: the hold's exact text (the earlier-correction prefix and the exclusion's effort sentence without its outcome
+/// clause, the example with the correction marker), in the thread's language. `words`: the listed effort words.
+private func d6Hold(_ words: String, _ cue: String, korean: Bool) -> D6Outcome {
+    .refused(korean
+        ? "앞서 고쳐 말한 문장에 아직 답이 없어서 아무것도 실행하지 않았어. 고쳐 말한 문장에 \(words)과(와) '\(cue)'이(가) 함께 있어서 리즈닝을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없어. 리즈닝을 바꾸려면 '그게 아니라 리즈닝 high로 해줘'처럼 쓸 값 하나만 보내 줘 (low, medium, high, xhigh, max, ultra)."
+        : "An earlier correction is still unanswered, so nothing was run. The correction mentions \(words) together with '\(cue)', which reads as excluding a reasoning level or setting a condition. That cannot be applied yet. To change the reasoning, send only the level to use, for example 'Actually, reasoning: high' (low, medium, high, xhigh, max or ultra).")
+}
+/// The example an effort sentence quotes: EN between "for example '" and "' (low", KO between "리즈닝을 바꾸려면 '" and "'처럼".
+private func d6Example(_ sentence: String) -> String? {
+    for (start, end) in [("for example '", "' (low"), ("리즈닝을 바꾸려면 '", "'처럼")] {
+        guard let a = sentence.range(of: start), let b = sentence.range(of: end, range: a.upperBound..<sentence.endIndex) else { continue }
+        return String(sentence[a.upperBound..<b.lowerBound])
+    }
+    return nil
+}
+
+private func runFix6dHold(_ check: (Bool, String) throws -> Void) throws {
+    let opus = "claude-opus-4-8로 이 함수 리뷰해줘", sol = "gpt-6.1-sol로 이 함수 리뷰해줘"
+    let notMax = "Actually, not max", r1 = "그게 아니라 max 말고 high로 해줘"
+    let holdNotMaxEN = d6Hold("'max'", "not", korean: false), holdNotMaxKO = d6Hold("'max'", "not", korean: true),
+        holdR1KO = d6Hold("'max', 'high'", "말고", korean: true)
+    func read(_ thread: [String], _ tile: String = "auto", _ answers: [String: CorrectionCheck.Answer]? = nil) throws -> (outcome: D6Outcome, effort: String?) {
+        try d6Thread(thread, provider: tile == "auto" ? d6AppProvider(thread) : tile, answers: answers)
+    }
+    func expect(_ thread: [String], _ tiles: [String], _ outcome: D6Outcome, _ effort: String?, _ label: String) throws {
+        for tile in tiles {
+            let got = try read(thread, tile)
+            try check(got.outcome == outcome && (got.outcome.isRefused || got.effort == effort),
+                      "\(label) on \(tile): \(thread.dropFirst()) -> \(outcome) at \(effort ?? "none") (\(got.outcome), \(got.effort ?? "none"))")
+        }
+    }
+    // 1-4 (S6D-L4a): the newest level named between the exclusion and the template carries.
+    try expect([opus, r1, "그게 아니라 리즈닝 high로 해줘", "그게 아니라 claude-opus-4-8로 해줘"], ["auto", "claude"], .exact("claude-opus-4-8"), "high", "T3 check 1")
+    try expect([opus, notMax, "Actually, reasoning: low", "Actually, use opus"], ["auto"], .family("opus"), "low", "T3 check 2")
+    try expect([opus, notMax, "Actually, reasoning: low", "Actually, reasoning: high", "Actually, use opus"], ["auto"], .family("opus"), "high", "T3 check 2")
+    try expect([sol, r1, "그게 아니라 리즈닝 low로 해줘", "그게 아니라 sol로 해줘"], ["auto", "codex"], .family("sol"), "low", "T3 check 3")
+    try expect([opus, notMax, "Actually, use sonnet at high", "Actually, use opus"], ["auto"], .family("opus"), "high", "T3 check 4")
+    // 5: the 6c sentence's model example after an answered exclusion.
+    for (thread, template, korean) in [([opus, notMax, "Actually, reasoning: high", "Actually, keep the tests."], "Actually, use opus", false),
+                                       ([opus, r1, "그게 아니라 리즈닝 high로 해줘", "그게 아니라 더 짧게 해줘"], "그게 아니라 opus로 해줘", true)] {
+        let asked = try read(thread, "auto", [thread.last!: .yes])
+        try check(asked.outcome == .refused(CorrectionCheck.refusal(korean: korean, codex: false)), "T3 check 5: the 6c refusal (\(asked.outcome))")
+        try expect(thread + [template], ["auto"], .family("opus"), "high", "T3 check 5")
+    }
+    // 6-9: several levels, an effort word with no legacy level, or a refused model correction with an effort word: hold.
+    try expect([opus, notMax, "Actually, reasoning: low", "Actually, high reasoning or xhigh", "Actually, use opus"], ["auto"], holdNotMaxEN, nil, "T3 check 6")
+    try expect([opus, notMax, "Actually, reasoning: low", "Actually, use opus", "Actually, high reasoning or xhigh"], ["auto"], holdNotMaxEN, nil, "T3 check 7")
+    try expect([opus, notMax, "Actually, reasoning: low", "그게 아니라 high로 해줘", "Actually, use opus"], ["auto"], holdNotMaxEN, nil, "T3 check 8")
+    try expect([opus, notMax, "Actually, reasoning: high", "Actually, lower the reasoning", "Actually, use opus"], ["auto"], holdNotMaxEN, nil, "T3 check 8")
+    try expect([opus, notMax, "Actually, reasoning: low", "Actually, use opus", "그게 아니라 high로 해줘"], ["auto"], holdNotMaxKO, nil, "T3 check 8")
+    try expect([opus, notMax, "그게 아니라 다른 모델로 리즈닝 high로 해줘", "그게 아니라 opus로 해줘"], ["auto"], holdNotMaxKO, nil, "T3 check 9")
+    // 10-12 (S6D-L4b): provider templates count.
+    try expect([opus, notMax, "Actually, use claude"], ["claude", "auto"], holdNotMaxEN, nil, "T3 check 10")
+    try expect([opus, notMax, "Actually, use claude", "Actually, reasoning: high"], ["claude", "auto"], .noConstraint, "high", "T3 check 10")
+    try expect([opus, notMax, "Actually, use claude at high"], ["claude", "auto"], .noConstraint, "high", "T3 check 10")
+    try expect([sol, r1, "그게 아니라 코덱스로 해줘"], ["codex", "auto"], holdR1KO, nil, "T3 check 11")
+    try expect([sol, r1, "그게 아니라 코덱스로 해줘", "그게 아니라 리즈닝 high로 해줘"], ["codex", "auto"], .noConstraint, "high", "T3 check 11")
+    let a12 = ["이 함수 리뷰해줘", notMax, "그게 아니라 코덱스로 해줘", "그게 아니라 더 짧게 해줘"]
+    try check(d6AppProvider(a12) == "codex" && d6AppProvider(a12 + ["그게 아니라 리즈닝 high로 해줘"]) == "codex", "T3 check 12: the App carries codex")
+    try expect(a12, ["auto"], holdNotMaxKO, nil, "T3 check 12")
+    try expect(a12 + ["그게 아니라 리즈닝 high로 해줘"], ["auto"], .noConstraint, "high", "T3 check 12")
+    try expect(["이 함수 리뷰해줘", notMax, "그게 아니라 리즈닝 high로 해줘", "그게 아니라 코덱스로 해줘", "그게 아니라 더 짧게 해줘"], ["auto"], .noConstraint, "high", "T3 check 12")
+    // 13-15 (S6D-L4c): the hold comes before the template's own outcome on a tile; the level carries afterwards.
+    for (original, template, step3) in [("이 함수 리뷰해줘", "Actually, use luna", D6Outcome.family("luna")),
+                                        ("이 함수 리뷰해줘", "Actually, use codex", D6Outcome.noConstraint),
+                                        (opus, "Actually, use gpt-6.1-sol", D6Outcome.exact("gpt-6.1-sol"))] as [(String, String, D6Outcome)] {
+        try expect([original, notMax, template], ["claude"], holdNotMaxEN, nil, "T3 check 13-15 step 1")
+        let step2 = try read([original, notMax, template, "Actually, reasoning: high"], "claude")
+        let step2OK: Bool
+        if case .refused(let sentence) = step2.outcome {
+            step2OK = sentence.hasPrefix(ModelCorrection.earlierPrefix(korean: false)) && step2.outcome != holdNotMaxEN && step2.effort == "high"
+        } else { step2OK = step2.outcome == .outOfScope("gpt-6.1-sol") && step2.effort == "high" }
+        try check(step2OK, "T3 check 13-15 step 2 (\(template)): the tile's own sentence or hold, at high (\(step2.outcome), \(step2.effort ?? "none"))")
+        try expect([original, notMax, template, "Actually, reasoning: high", template], ["codex", "auto"], step3, "high", "T3 check 13-15 step 3")
+    }
+    // 16, 17 (S6D-L4d): the hold's exact sentence; its example is a direct correction and binds when sent as written.
+    for (thread, hold) in [([opus, notMax, "Actually, use opus"], holdNotMaxEN), ([opus, r1, "그게 아니라 opus로 해줘"], holdR1KO)] {
+        let got = try read(thread)
+        try check(got.outcome == hold, "T3 check 16: the hold's exact sentence (\(got.outcome))")
+        guard case .refused(let sentence) = got.outcome, let example = d6Example(sentence) else { try check(false, "T3 check 16: an example"); continue }
+        try check(["Actually, reasoning: high", "그게 아니라 리즈닝 high로 해줘"].contains(example) && ExecutionSteering.isDirectCorrection(example),
+                  "T3 check 16: the example \(example) carries the correction marker")
+        try expect(thread + [example], ["auto"], .family("opus"), "high", "T3 check 16")
+    }
+    let latestEN = try read([opus, notMax])
+    try check(latestEN.outcome == .refused("The correction mentions 'max' together with 'not', which reads as excluding a reasoning level or setting a condition. That cannot be applied yet, so nothing was run. To change the reasoning, send only the level to use, for example 'Actually, reasoning: high' (low, medium, high, xhigh, max or ultra)."),
+              "T3 check 17: the latest effort refusal (\(latestEN.outcome))")
+    try expect([opus, r1, "그게 아니라 더 짧게 해줘"], ["auto"], holdR1KO, nil, "T3 check 17 (V6)")
+    if case .refused(let sentence) = latestEN.outcome, let example = d6Example(sentence) {
+        try check(ExecutionSteering.isDirectCorrection(example), "T3 check 17: the example is a direct correction")
+        try expect([opus, notMax, example], ["auto"], .exact("claude-opus-4-8"), "high", "T3 check 17 (R7)")
+    } else { try check(false, "T3 check 17: an example") }
+    // 18 (S6D-L4e): a refused model correction that excludes a level; 19, 21: no exclusion, no carry (S6-L66).
+    try expect([opus, "Actually, not opus at max", "Actually, use sonnet"], ["auto"], holdNotMaxEN, nil, "T3 check 18")
+    try expect([opus, "그게 아니라 opus max 말고", "그게 아니라 sonnet으로 해줘"], ["auto"], d6Hold("'max'", "말고", korean: true), nil, "T3 check 18")
+    try expect([opus, "Actually, not opus at max", "Actually, use sonnet", "Actually, reasoning: high"], ["auto"], .family("sonnet"), "high", "T3 check 18")
+    try expect([opus, "Actually, not opus at max", "Actually, reasoning: low", "Actually, use sonnet"], ["auto"], .family("sonnet"), "low", "T3 check 18")
+    try expect([opus, "Actually, use the best model at high", "Actually, use opus"], ["auto"], .family("opus"), nil, "T3 check 19")
+    try expect([opus, "Actually, reasoning: high", "Actually, use opus"], ["auto"], .family("opus"), nil, "T3 check 21")
+    // 20 (S6D-L11a, with S6D-L16): item 3 over a provider-template hold.
+    let c20 = ["이 함수 리뷰해줘", notMax, "그게 아니라 코덱스로 해줘", "그게 아니라 리즈닝은 high로 하고 더 짧게 해줘"]
+    for tile in ["codex", "auto"] {
+        for answer in [CorrectionCheck.Answer.yes, .unsure] {
+            let got = try read(c20, tile, [c20.last!: answer])
+            try check(got.outcome == .refused(CorrectionCheck.effortRefusal(korean: true, codex: true)), "T3 check 20 on \(tile) (\(answer)): effortRefusal, sol (\(got.outcome))")
+        }
+        for answers in [[c20.last!: CorrectionCheck.Answer.no], nil] as [[String: CorrectionCheck.Answer]?] {
+            let got = try read(c20, tile, answers)
+            try check(got.outcome == .noConstraint && got.effort == "high", "T3 check 20 on \(tile): no constraint at high (\(got.outcome), \(got.effort ?? "none"))")
+        }
+    }
+    // T4 C13 (T4-D3, critic conflict 3): an unclear newest effort statement never supersedes an effort refusal; C14: a
+    // single newest effort still supersedes.
+    try expect([opus, notMax, "Actually, reasoning: low", "Actually, high reasoning or xhigh"], ["auto", "claude"], holdNotMaxEN, nil, "T4 C13")
+    try expect([opus, r1, "그게 아니라 리즈닝 low로 해줘", "그게 아니라 리즈닝 high나 xhigh로 해줘"], ["auto", "claude"], holdR1KO, nil, "T4 C13")
+    try expect([sol, notMax, "Actually, reasoning: low", "Actually, high reasoning or xhigh"], ["codex"], holdNotMaxEN, nil, "T4 C13")
+    try expect([opus, notMax, "Actually, reasoning: low", "그게 아니라 high로 해줘"], ["auto"], holdNotMaxKO, nil, "T4 C13 (conflict 3)")
+    try expect([opus, notMax, "Actually, reasoning: low", "Actually, lower the reasoning"], ["auto"], holdNotMaxEN, nil, "T4 C13 (conflict 3)")
+    try expect([opus, notMax, "Actually, high reasoning or xhigh", "Actually, reasoning: low"], ["auto"], .exact("claude-opus-4-8"), "low", "T4 C14")
+    // 22: the grid: provider and family templates, answered rows and the example sent next, on every tile.
+    let originals = [opus, sol, "이 함수 리뷰해줘", "Review this function"]
+    for tile in ["auto", "claude", "codex"] {
+        let families = tile == "codex" ? ["sol"] : tile == "claude" ? ["opus"] : ["opus", "sol"]
+        let providers = tile == "codex" ? [("코덱스", "codex")] : tile == "claude" ? [("클로드", "claude")] : [("코덱스", "codex"), ("클로드", "claude")]
+        var bare: [String] = [], withLevel: [String] = []
+        for f in families { bare += ["그게 아니라 \(f)로 해줘", "Actually, use \(f)"]; withLevel += ["그게 아니라 \(f) high로 해줘", "Actually, use \(f) at high"] }
+        for (ko, en) in providers { bare += ["그게 아니라 \(ko)로 해줘", "Actually, use \(en)"]; withLevel += ["Actually, use \(en) at high"]; _ = ko }
+        for original in originals {
+            for refusal in [r1, notMax] {
+                for template in bare {
+                    let ko = d6Hangul(template)
+                    let hold = try read([opus, refusal, ko ? "그게 아니라 더 짧게 해줘" : "Actually, keep the tests."], "auto")  // V6's form: the hold's text
+                    let got = try read([original, refusal, template], tile)
+                    try check(got.outcome == hold.outcome, "T3 check 22 on \(tile) (\(original.prefix(10)), \(refusal), \(template)): holds (\(got.outcome))")
+                    let alone = try read([original, template], tile)
+                    for (effort, level) in [("그게 아니라 리즈닝 high로 해줘", "high"), ("Actually, reasoning: low", "low")] {
+                        let carried = try read([original, refusal, effort, template], tile)
+                        try check(carried.outcome == alone.outcome && (alone.outcome.isRefused || carried.effort == level),
+                                  "T3 check 22 on \(tile) (\(original.prefix(10)), \(refusal), \(effort), \(template)): as [original, template] at \(level) (\(carried.outcome), \(carried.effort ?? "none"))")
+                    }
+                    let example = ko ? "그게 아니라 리즈닝 high로 해줘" : "Actually, reasoning: high"
+                    let next = try read([original, refusal, template, example], tile)
+                    try check(next.outcome == alone.outcome && (alone.outcome.isRefused || next.effort == "high"),
+                              "T3 check 22 on \(tile) (\(original.prefix(10)), \(refusal), \(template)): the example sent next, at high (\(next.outcome), \(next.effort ?? "none"))")
+                }
+                for template in withLevel {
+                    let got = try read([original, refusal, template], tile), alone = try read([original, template], tile)
+                    try check(got.outcome == alone.outcome && got.effort == alone.effort && (alone.outcome.isRefused || got.effort == "high"),
+                              "T3 check 22 on \(tile) (\(original.prefix(10)), \(refusal), \(template)): as [original, template] at high (\(got.outcome))")
+                }
             }
         }
     }

@@ -146,16 +146,46 @@ public enum CorrectionReading {
             guard case .refused(let text) = ModelCorrection.readCorrection(segment, knownModelIDs: known, korean: korean, prefixed: prefixed) else { return "" }
             return refusalSentence(segment, text, korean: korean, prefixed: prefixed)
         }
-        /// S6D-L4: the newest correction older than `index` that is an effort refusal no newer older segment answered
-        /// (by naming an effort): a model template without an effort of its own would run at the native ceiling the
-        /// owner may have excluded.
-        func unansweredEffortRefusal(olderThan index: Int) -> (segment: String, index: Int)? {
-            for older in segments.indices where older > index && older < segments.endIndex - 1 {
-                let segment = segments[older]
-                if ModelCorrection.refusalField(segment, knownModelIDs: known) == .effort { return (segment, older) }
-                if RoutingIntent.parse(segment).effort != nil { return nil }
+        /// Fix design T3 (S6D-L4a) with critic conflict 3: what a correction says about the effort, the one classifier of
+        /// S6D-L2's supersede and S6D-L4's answer. It speaks about the effort when the legacy reading finds an effort
+        /// intent in it or it holds one of ModelCorrection's effort words (S6-L77's count: 'reasoning', '리즈닝', '최대');
+        /// it names exactly one level when 6b reads it as none and the legacy reading has exactly one effort intent, or it
+        /// is a template with its own level; any other effort talk is unclear (several levels, an effort word with no
+        /// legacy level, a refused correction with an effort word). The reading here only classifies (a fixed language).
+        enum Said: Equatable { case nothing, unclear, named(String) }
+        func look(_ segment: String) -> (reading: ModelCorrection.Reading, analysis: ModelCorrection.Analysis) {
+            (ModelCorrection.readCorrection(segment, knownModelIDs: known, korean: false, prefixed: false), ModelCorrection.analyze(segment, knownModelIDs: known))
+        }
+        func said(_ segment: String) -> Said {
+            let (reading, analysis) = look(segment), intents = RoutingIntent.effortIntents(segment)
+            switch reading {
+            case .template(_, let own): if let level = own ?? RoutingIntent.parse(segment).effort { return .named(level) }
+            case .none: if intents.count == 1, let level = intents.first { return .named(level) }
+            case .refused: break
             }
-            return nil
+            return !intents.isEmpty || !analysis.efforts.isEmpty ? .unclear : .nothing
+        }
+        /// T4-D3 with critic conflict 3: what the newest segment of `range` (latest first) that speaks about the effort says.
+        func newestSaid(_ range: Range<Int>) -> Said {
+            for index in range { let s = said(segments[index]); if s != .nothing { return s } }
+            return .nothing
+        }
+        /// S6D-L4a and S6D-L4e: for a template (at `index`) without a level of its own and no newer level, the newest effort
+        /// exclusion older than it (a refused correction with an effort word and a cue, routing words allowed) and whether
+        /// it is answered: the newest correction between them that speaks about the effort names exactly one level, and
+        /// nothing newer than the template speaks about the effort. Nil when no exclusion is older (S6-L66).
+        enum EffortAnswer { case answered(String), unanswered(index: Int, efforts: [String], cue: String) }
+        func effortAnswer(template index: Int) -> EffortAnswer? {
+            var newest: Said = segments[segments.startIndex..<index].contains(where: { said($0) != .nothing }) ? .unclear : .nothing
+            for older in segments.indices where older > index && older < segments.endIndex - 1 {
+                let segment = segments[older], (reading, analysis) = look(segment)
+                if case .refused = reading, !analysis.efforts.isEmpty, let cue = analysis.cues.first {
+                    if case .named(let level) = newest { return .answered(level) }
+                    return .unanswered(index: older, efforts: analysis.efforts, cue: cue)
+                }
+                if newest == .nothing { newest = said(segment) }
+            }
+            return nil  // no effort exclusion older than the template: S6-L66
         }
         for index in segments.indices {
             let segment = segments[index]
@@ -183,18 +213,24 @@ public enum CorrectionReading {
             switch ModelCorrection.readCorrection(segment, knownModelIDs: known, korean: korean, prefixed: false) {
             case .none: continue
             case .refused:
-                // S6D-L2: an effort refusal is superseded by a newer segment that names an effort: the older segments
-                // decide the model, and the effort is the newer one. A model refusal is superseded only by a newer
+                // S6D-L2 as amended (T4-D3, critic conflict 3): an effort refusal is superseded when the newest newer segment
+                // that speaks about the effort names exactly one level (`said`): the older segments decide the model, and the
+                // effort is the newer one. An unclear newest effort statement (several levels, an effort word with no legacy
+                // level) does not supersede it: the refusal stands, prefixed. A model refusal is superseded only by a newer
                 // template (which decides before this segment is read).
-                if newer != nil, ModelCorrection.refusalField(segment, knownModelIDs: known) == .effort { continue }
+                if case .named = newestSaid(segments.startIndex..<index), ModelCorrection.refusalField(segment, knownModelIDs: known) == .effort { continue }
                 return (.refused(say(index, segment) { sixB(segment, korean: $0, prefixed: $1) }), RoutingIntent(effort: newer))
             case .template(let target, let own):
-                let effort = newer ?? own ?? RoutingIntent.parse(segment).effort
-                // S6D-L4: a model template without an effort over an older effort refusal nothing answered holds with that
-                // refusal's sentence; a template that names its own effort answers it and runs.
-                if effort == nil, target != .provider("codex"), target != .provider("claude"),
-                   let refused = unansweredEffortRefusal(olderThan: index) {
-                    return (.refused(say(refused.index, refused.segment) { sixB(refused.segment, korean: $0, prefixed: $1) }), RoutingIntent())
+                var effort = newer ?? own ?? RoutingIntent.parse(segment).effort
+                // S6D-L4 as amended (S6D-L4a, L4b, L4c, L4e): every target alike, before its own outcome. A template without a
+                // level of its own and no newer level, over an older effort exclusion, runs at the level that answered it, else
+                // holds with that exclusion's effort sentence, prefixed (S6D-L4d: its example carries the correction marker).
+                if effort == nil, let answer = effortAnswer(template: index) {
+                    switch answer {
+                    case .answered(let level): effort = level
+                    case .unanswered(let at, let efforts, let cue):
+                        return (.refused(say(at, segments[at]) { ModelCorrection.effortSentence(efforts, cue: cue, korean: $0, route: false, prefixed: $1) }), RoutingIntent())
+                    }
                 }
                 switch target {
                 case .id(let model):
