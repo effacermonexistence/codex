@@ -108,6 +108,23 @@ func runStage9aOwnerScopeFixtures() throws {
         let a = printed(variant(base, .law9a)), b = printed(variant(base, .law447))
         try check(scope(a) as? String == "law" && scope(b) == nil, "\(text): law_9a states the scope, law_447 does not")
         try check(withoutScope(a) == withoutScope(b), "\(text): the scope is the only difference")
+        // Fix 1 (found by the live check of 2026-12-01: every scoped request was held as catalog_failed): the host's own
+        // check of the bytes it prints (`os1 rcc-catalog` ends with decodeCatalog) accepts the scoped catalog and reads
+        // the scope back, and the decoded catalog re-encodes with it (the local-effects boundary path re-encodes).
+        var wireError = ""
+        func hostCheck(_ value: NB.Input, _ bytes: String) -> NC.Catalog? {
+            do { return try stage8aHostCheck(value, Data(bytes.utf8)) } catch { wireError = "\(error)"; return nil }
+        }
+        let wireA = hostCheck(variant(base, .law9a), a), wireB = hostCheck(variant(base, .law447), b)
+        try check(wireA?.routingLaw?.ownerScope == "law" && wireB != nil && wireB?.routingLaw?.ownerScope == nil,
+                  "\(text): the host's own check reads the printed catalog (law_9a: scope law; law_447: none) \(wireError)")
+        let reencoded = try wireA.flatMap { hostCheck(variant(base, .law9a), String(decoding: try NC.encode($0), as: UTF8.self)) }
+        try check(reencoded?.routingLaw?.ownerScope == "law", "\(text): the decoded catalog re-encodes with its scope \(wireError)")
+        for preference in ["codex", "claude"] {   // under a tile: the same check passes, no scope
+            let tiled = variant(base, .law9a, preference: preference)
+            let wire = hostCheck(tiled, printed(tiled))
+            try check(wire != nil && wire?.routingLaw?.ownerScope == nil, "\(text): the \(preference) tile's catalog passes the host's own check, no scope \(wireError)")
+        }
         // A tile, a direct correction (no v2 stamp) and an explicit route test of the same text: 8c's bytes.
         for preference in ["codex", "claude"] {
             try check(printed(variant(base, .law9a, preference: preference, v2: false)) == printed(variant(base, .law447, preference: preference, v2: false)),
@@ -137,6 +154,14 @@ func runStage9aOwnerScopeFixtures() throws {
         try check(intent?.lawOwnerScope != true, "\(text): no owner scope")
         let a = printed(variant(base, .law9a)), b = printed(variant(base, .law447))
         try check(a == b && scope(a) == nil, "\(text): law_9a's bytes are law_447's")
+        if object(a)?["candidates"] != nil {   // a catalog, not a hold the host explains (fix 1)
+            var wireError = ""
+            let wire: NC.Catalog? = { do { return try stage8aHostCheck(variant(base, .law9a), Data(a.utf8)) } catch { wireError = "\(error)"; return nil } }()
+            try check(wire != nil && wire?.routingLaw?.ownerScope == nil,
+                      "\(text): the printed catalog passes the host's own check and states no scope \(wireError)")
+        } else {
+            try check(expected.hasPrefix("hold:"), "\(text): only a held request prints no catalog (\(a.prefix(80)))")
+        }
         try check(printed(variant(base, .law9a, preference: "codex", v2: false)) == printed(variant(base, .law447, preference: "codex", v2: false)),
                   "\(text): the codex tile keeps 8c's bytes")
     }
@@ -179,6 +204,12 @@ func runStage9aOwnerScopeFixtures() throws {
         try check(run.executes >= 1 && snapshot.contains(token) && snapshot.contains("gpt-6-astra") && !snapshot.contains("claude-fable"),
                   "\(policy.rawValue): Core binds a Codex row with \(token): \(run.summary)")
         if policy == .law9a { try check(!snapshot.contains("route_explicit"), "law_9a: not the explicit path: \(run.summary)") }
+        // Fix 1: the App reads a task's snapshot with the contract's strict decoder; the bound task's snapshot passes it.
+        var decodeError = "no snapshot"
+        let decoded: NC.Snapshot? = run.snapshot.flatMap { bytes in
+            do { return try NC.decodeSnapshot(bytes) } catch { decodeError = "\(error)"; return nil }
+        }
+        try check(decoded != nil, "\(policy.rawValue): the bound task's snapshot passes the host's snapshot decoder (\(decodeError))")
     }
 
     if failed > 0 { throw NSError(domain: "Stage9aOwnerScopeFixture", code: 1, userInfo: [NSLocalizedDescriptionKey: "\(failed) failed checks"]) }

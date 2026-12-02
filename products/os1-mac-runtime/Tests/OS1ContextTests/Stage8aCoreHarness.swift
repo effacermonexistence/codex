@@ -73,6 +73,21 @@ func stage8aHostBytes(_ input: RCCNativeCatalogBuilder.Input) throws -> (data: D
     }
 }
 
+/// Release 9a fix 1: the host's own check of the bytes it prints. main.swift `rccNativeCatalog` ends with
+/// `RCCRuntimeContract.decodeCatalog(bytes, request:)`: the wire shape (every key listed), then the catalog against its
+/// task. `stage8aHostBytes` stops before it, so a catalog field the wire shape did not list passed every fixture and
+/// failed in the installed `os1 rcc-catalog` (unsupportedField, release 9a's `routing_law.owner_scope`). For an Auto
+/// request (no explicit route test): the request is the task of `input` as the host submits it.
+func stage8aHostCheck(_ input: RCCNativeCatalogBuilder.Input, _ data: Data) throws -> RCCRuntimeContract.Catalog {
+    typealias C = RCCRuntimeContract
+    let request = C.Request(taskID: input.taskID, request: input.request, requestSHA256: input.requestSHA256,
+        objective: input.request, policySHA256: C.digest(Data("p".utf8)), sourceFingerprint: C.digest(Data("s".utf8)),
+        mode: .auto, materialRefs: input.hasMaterialRefs ? ["material-1"] : [],
+        budget: .init(maxAttempts: 2, maxParallel: 4, maxCostUnits: nil, maxDurationMS: 60_000),
+        providerPreference: input.providerPreference, routingIntentPolicyVersion: input.routingIntentPolicyVersion)
+    return try C.decodeCatalog(data, request: request)
+}
+
 /// A Core task's end as the checks read it.
 struct Stage8aRun {
     var state = "", error: String? = nil, output: String? = nil, refusalKind: String? = nil, refusalMessage: String? = nil
