@@ -4546,7 +4546,7 @@ test('stage 6a S6-6b: a price alias prices at its target row and is validated ag
   assert.deepEqual(priceRow(prices.models, policy, 'gpt-5.6-terra'), prices.models['gpt-5.6-terra']);
   assert.equal(priceRow(prices.models, policy, 'gpt-5.2'), undefined);
   assert.equal(priceRow(prices.models, {}, 'gpt-daybreak-blue-latest'), undefined, 'no alias without the policy');
-  for (const [model, row] of [['gpt-5.6-sol', [5, 0.4, 4, 20]], ['gpt-5.6-terra', [2.5, 0.2, 2, 12]], ['gpt-5.6-luna', [0.25, 0.02, 0.2, 1.2]]])
+  for (const [model, row] of [['gpt-5.6-sol', [6.25, 0.5, 5, 30]], ['gpt-5.6-terra', [2.5, 0.2, 2, 12]], ['gpt-5.6-luna', [0.25, 0.02, 0.2, 1.2]]])
     assert.deepEqual([prices.models[model].cache_write, prices.models[model].cached_input, prices.models[model].input, prices.models[model].output], row, model);
   assert.equal(compileTable(input).price_aliases['gpt-daybreak-blue-latest'], 'gpt-5.6-sol', 'the compiled table records the alias');
   const bad = (aliases, models = prices.models, extra = {}) => () => checkPriceAliases(models, {...policy, ...extra, price_aliases: aliases});
@@ -4636,8 +4636,18 @@ test('stage 6a section 4.3: a proxy-priced quota cell never calibrates and never
 // profiles without the 33 Claude legacy actions. Its compile is the shipped 6a table (3afc06ad...) byte for byte.
 const CLAUDE_LEGACY_6B = ['claude-fable-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6', 'claude-sonnet-5',
   'claude-sonnet-4-6'];
+// Release 8p (2026-12-02): the release 6b (shipped, e944225d...) compile inputs, rebuilt from the committed files by
+// taking out exactly what 8p changed: gpt-5.6-sol's promotional row (cache write 5, cached input 0.40, input 4, output
+// 20), retrieved_on 2026-11-23, and the 20261122 quota snapshot. Its price bytes are the 6b file's (eb5ac41d...).
+const PRICE_ROW_6B = {cache_write: 5, cached_input: 0.4, input: 4, output: 20};
+function inputs6b() {
+  const input = readInputs(), prices = JSON.parse(input.prices);
+  prices.models['gpt-5.6-sol'] = {...prices.models['gpt-5.6-sol'], ...PRICE_ROW_6B};
+  prices.retrieved_on = '2026-11-23';
+  return {...input, prices: Buffer.from(canonical(prices)), quota: readFileSync(join(ROOT, 'scripts/routing-law-quota-20261122.json'))};
+}
 function inputs6a() {
-  const input = readInputs();
+  const input = inputs6b(); // release 8p: from 6b's inputs, not the current ones
   const prices = JSON.parse(input.prices), policy = JSON.parse(input.policy), profiles = JSON.parse(input.profiles);
   for (const model of CLAUDE_LEGACY_6B) delete prices.models[model];
   prices.retrieved_on = '2026-11-22';
@@ -4780,7 +4790,7 @@ test('stage 6b: the rebuilt 6a inputs compile the shipped 6a table (all but the 
 });
 
 test('stage 6b I-1 (LEAD-DECISIONS-6 S6-L6): the 116 shipped quota cells, calibration, kappa and anchors are unchanged; 66 cells are added for the Claude legacy models', () => {
-  const base = compileTable(inputs6a()), now = compileTable(readInputs());
+  const base = compileTable(inputs6a()), now = compileTable(inputs6b()); // release 8p: 6b's own inputs
   assert.deepEqual([...new Set([...Object.keys(base), ...Object.keys(now)])].filter(key => canonical(base[key]) !== canonical(now[key])).sort(),
     ['admission', 'capability', 'inputs', 'model_groups', 'quota']);
   assert.equal(Object.keys(base.quota).length, 116);
@@ -4804,7 +4814,7 @@ test('stage 6b I-1 (LEAD-DECISIONS-6 S6-L6): the 116 shipped quota cells, calibr
 });
 
 test('stage 6b I-2 (S6-L7): the 466 shipped admission cells, tau, references, families, skills and every tolerance are unchanged; 54 legacy cells, one passing', () => {
-  const base = compileTable(inputs6a()), now = compileTable(readInputs());
+  const base = compileTable(inputs6a()), now = compileTable(inputs6b()); // release 8p: 6b's own inputs
   const cells = t => Object.fromEntries(Object.entries(t.admission).flatMap(([tier, pools]) => Object.entries(pools)
     .flatMap(([pool, p]) => Object.entries(p.cells ?? {}).map(([key, cell]) => [tier + '|' + pool + '|' + key, cell]))));
   const A = cells(base), B = cells(now);
@@ -4833,7 +4843,7 @@ test('stage 6b I-2 (S6-L7): the 466 shipped admission cells, tau, references, fa
 });
 
 test('stage 6b I-2 (S6-L16): the capability section is 6a\'s byte for byte for every non-legacy cell, the 186 legacy cells only added, imputed with 6a\'s relations', () => {
-  const base = compileTable(inputs6a()), now = compileTable(readInputs());
+  const base = compileTable(inputs6a()), now = compileTable(inputs6b()); // release 8p: 6b's own inputs
   const legacy = new Set(CLAUDE_LEGACY_6B), modelOf = key => key.slice(0, key.lastIndexOf('@'));
   const withoutLegacy = t => {
     const copy = structuredClone(t.capability);
@@ -4910,4 +4920,66 @@ test('stage 6b S6-L16: a Claude legacy model never calibrates the quota, priced 
   assert.equal(open.quota_calibration.anthropic.answer.n_cells, shipped.quota_calibration.anthropic.answer.n_cells + 1);
   // Kappa is per (plan, group, class) from its dated input: the six legacy ids in the standard group change nothing.
   assert.equal(canonical(compileTable(inputs6a()).quota_kappa), canonical(shipped.quota_kappa));
+});
+
+// ---- Release 8p (2026-12-02): gpt-5.6-sol's list price after its promotion ------------------------------------
+test('release 8p: the rebuilt 6b inputs compile the shipped 6b table byte for byte', () => {
+  const input = inputs6b(), bytes = canonical(compileTable(input));
+  assert.equal(sha(bytes), 'e944225de0a22917b7aaf00bc56c84ccfd856866f23af3d5c75d1f69a57f8377');
+  assert.equal(sha(input.prices), 'eb5ac41d1b80ec4d86f39751f78bc43df3a6358a16e3238b7f69ce7e5df29b84');
+  const table = JSON.parse(bytes);
+  assert.deepEqual([table.inputs.prices, table.inputs.quota], ['eb5ac41d1b80ec4d86f39751f78bc43df3a6358a16e3238b7f69ce7e5df29b84',
+    '39292329598349b9eb98eb30d0072f7786022898697b6f5014c4bf150823f173']);
+});
+
+test('release 8p: only the twelve gpt-5.6-sol and Daybreak cells move, only their usd, by the list-row ratios', () => {
+  const base = compileTable(inputs6b()), now = compileTable(readInputs());
+  const differs = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(key => canonical(a[key]) !== canonical(b[key])).sort();
+  assert.deepEqual(differs(base, now), ['inputs', 'quota']);
+  assert.deepEqual(differs(base.inputs, now.inputs), ['prices', 'quota']);
+  const moved = differs(base.quota, now.quota);
+  assert.deepEqual(moved, ['gpt-5.6-sol', 'gpt-daybreak-blue-latest'].flatMap(model =>
+    ['high', 'low', 'max', 'medium', 'ultra', 'xhigh'].map(effort => `codex:${model}@${effort}`)).sort());
+  const leaves = (value, path = '') => value !== null && typeof value === 'object'
+    ? Object.entries(value).flatMap(([k, v]) => leaves(v, path + '/' + k)) : [[path, value]];
+  let usd = 0;
+  for (const key of moved) {
+    const was = new Map(leaves(base.quota[key])), is = new Map(leaves(now.quota[key]));
+    assert.deepEqual([...was.keys()], [...is.keys()], key);
+    for (const [path, value] of was) {
+      if (canonical(value) === canonical(is.get(path))) continue;
+      assert.ok(path.endsWith('/usd'), `${key}${path}: only usd moves`);
+      const ratio = is.get(path) / value;
+      assert.ok(ratio >= 1.25 && ratio <= 1.5, `${key}${path}: ratio ${ratio} within the row's input (1.25) and output (1.5) ratios`);
+      usd++;
+    }
+  }
+  assert.ok(usd > 0);
+});
+
+test('release 8p: the 20261202 quota snapshot differs from 20261122 only in the two models\' costs and the Claude legacy diagnostics', () => {
+  const q22 = JSON.parse(readFileSync(join(ROOT, 'scripts/routing-law-quota-20261122.json'), 'utf8'));
+  const q02 = JSON.parse(readFileSync(join(ROOT, 'scripts/routing-law-quota-20261202.json'), 'utf8'));
+  const identity = cell => canonical([cell.provider, cell.model, cell.effort, cell.shape, cell.n, cell.price_basis ?? null]);
+  assert.equal(q02.cells.length, q22.cells.length);
+  q22.cells.forEach((cell, i) => assert.equal(identity(q02.cells[i]), identity(cell), `cell ${i}`));
+  const ours = cell => cell.model === 'gpt-5.6-sol' || cell.model === 'gpt-daybreak-blue-latest';
+  const COST = /(usd|cost|pct|percent|dollar)/i;
+  const LEGACY = new Set(CLAUDE_LEGACY_6B);
+  let ownMoves = 0, diagnostics = new Set();
+  q22.cells.forEach((was, i) => {
+    const is = q02.cells[i];
+    for (const field of new Set([...Object.keys(was), ...Object.keys(is)])) {
+      if (canonical(was[field] ?? null) === canonical(is[field] ?? null)) continue;
+      if (ours(was) && COST.test(field)) { ownMoves++; continue; }
+      assert.ok(LEGACY.has(was.model) && was[field] === null && typeof is[field] === 'number',
+        `cell ${i} ${was.model}@${was.effort} ${was.shape}: ${field} (only a Claude legacy diagnostic that was null may move)`);
+      diagnostics.add(field);
+    }
+  });
+  assert.ok(ownMoves > 0, 'the two models\' measured cells are re-priced');
+  assert.ok(diagnostics.size <= 4, [...diagnostics].join(','));
+  for (const key of new Set([...Object.keys(q22), ...Object.keys(q02)]))
+    if (key !== 'cells') assert.ok(canonical(q22[key]) === canonical(q02[key]) || key === 'sources', key);
+  assert.notEqual(canonical(q22.sources), canonical(q02.sources));
 });

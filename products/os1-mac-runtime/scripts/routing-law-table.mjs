@@ -94,7 +94,11 @@ export const INPUTS = Object.freeze({
   // Stage 6 (STAGE6-PLAN section 4.3): the 2026-10-29 quota build with every
   // proxy-priced Codex legacy turn re-priced at its own list row (Daybreak at
   // its price alias's), every other cell as in 20261117-fix1.
-  quota: 'scripts/routing-law-quota-20261122.json',
+  // Release 8p (lead decision 2026-12-02, S6-L3 applied fully): the same build
+  // re-snapshot at the 2026-12-02 price table (gpt-5.6-sol's list price after its
+  // promotion): its measured cells (and Daybreak's, its price alias) re-priced at
+  // the model's own list row like the token-model ones; every other cell as in 20261122.
+  quota: 'scripts/routing-law-quota-20261202.json',
   kappa: 'scripts/routing-law-kappa-20261117.json',
   // Round 3 of the 448 review: schema 4 (the structural screen counts beside
   // the judged outcomes, Core lawScreenOutcome).

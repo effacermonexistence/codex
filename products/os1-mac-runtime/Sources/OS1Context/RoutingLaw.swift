@@ -26,7 +26,7 @@ import Foundation
 /// catalog then carries no `routing_law` and Core keeps build 446's routes.
 public enum RoutingLaw {
     /// SHA-256 of `Resources/routing-law-table.json` (the compiled table).
-    public static let tableSHA256 = "e944225de0a22917b7aaf00bc56c84ccfd856866f23af3d5c75d1f69a57f8377"
+    public static let tableSHA256 = "6164cf2f17aa85ff3ff3fb62c3d64725e7850d5fca7dc3f20b46c25d776da410"
 
     /// R9 (LEAD-DECISION-3B decisions 17, 17a-17c, 18): each pool's reference
     /// id and its ordered successors, as compiled into the table
