@@ -2447,7 +2447,7 @@ check("case .ask(let segment):" in run_body and "let receipt = await check([segm
 # calls it for every continuation and reads no answer itself.
 READER = (ROOT / "Sources/OS1Context/CorrectionReading.swift").read_text()
 reading_body = section(READER, "static func readSegments(_ segments: ArraySlice<String>, input: B.Input, known: Set<String>, korean: Bool) -> Reading? {",
-                       "\n        return nil\n    }\n}")
+                       "\n        return answer(walk())\n    }\n}")  # fix design T7 (critic conflict 25): the walk and answer()
 check(BUILDER.count("input.correctionCheck") == 0 and READER.count("input.correctionCheck") == 1 and
       "return CorrectionReading.read(input, segments: continuationSegments(input.request), known: known, legacy: legacy,\n"
       "                                      outputLanguage: outputLanguage)" in BUILDER and

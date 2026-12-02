@@ -255,20 +255,70 @@ public enum ModelCorrection {
             ? "이 작업은 \(current)에서 실행하도록 정해져 있어서 \(asked)\(instrumental(asked)) 바꾸지 않\(prefixed ? "았어" : "았고 아무것도 실행하지 않았어"). \(asked)에서 실행하려면 제공자를 \(asked)나 Auto로 골라서 다시 보내 줘."
             : "This task is set to run on \(current), so it was not moved to \(asked)\(prefixed ? "" : " and nothing was run"). To run on \(asked), choose \(asked) or Auto and send it again."
     }
-    /// Release 6d (lead decision S6D-L5, item 4): on a tile task (`task`: "codex", "claude", "claude-chat"), a
-    /// refused correction that names the other provider (`word`, as the owner wrote it). The quote advice only
-    /// when the correction has no cue (a quoted routing word still counts beside a cue, so quoting would not help).
-    static func providerWordMismatchSentence(_ word: String, provider: String, task: String, quoteAdvice: Bool, korean: Bool, prefixed: Bool = false) -> String {
-        let asked = providerLabel(provider), current = providerLabel(task), text = shown(word)
-        return korean
-            ? "이 작업은 \(current)에서 실행하도록 정해져 있는데 고쳐 말한 문장에 '\(text)'이(가) 있어서 \(asked)\(instrumental(asked)) 옮기지 않\(prefixed ? "았어" : "았고 아무것도 실행하지 않았어"). \(asked)에서 실행하려면 제공자를 \(asked)나 Auto로 골라서 다시 보내 \(quoteAdvice ? "주고, 내용일 뿐이면 '\(text)'를 따옴표로 감싸 줘." : "줘.")"
-            : "This task is set to run on \(current) and the correction contains '\(text)', so it was not moved to \(asked)\(prefixed ? "" : " and nothing was run"). To run on \(asked), choose \(asked) or Auto and send it again\(quoteAdvice ? "; if it is only text, put '\(text)' in quotes." : ".")"
+    /// Fix designs T7-D2 and T7-D4 (lead decision S6D-L5, item 4, as amended): what makes a refused correction segment on the
+    /// owner's tile (`tile`) an item-4 segment. W, its routing words without the generic 모델/model (S6-L74), is not empty,
+    /// holds no quoted word, and the segment names no effort. `provider`: every word of W is a Codex or Claude provider
+    /// word and one names the other provider (a cue allowed: the sentence assumes no direction). `model`: no cue, and W is
+    /// one word, a family of the other provider or a registered id of it. Nil otherwise (6b's own sentence stands).
+    enum OtherProviderWords: Equatable { case provider([RoutingWord], cue: String?); case model(RoutingWord, Target) }
+    static func otherProviderWords(_ segment: String, tile: String, knownModelIDs: Set<String>, modelProvider: (String) -> String?) -> OtherProviderWords? {
+        let analysis = analyze(segment, knownModelIDs: knownModelIDs)
+        let words = distinct(analysis.words.filter { $0.kind != .model })
+        guard !words.isEmpty, !words.contains(where: \.quoted), analysis.efforts.isEmpty, RoutingIntent.parse(segment).effort == nil else { return nil }
+        let other = tile == "codex" ? "claude" : "codex"
+        if words.allSatisfy({ $0.kind == .provider && ["codex", "claude"].contains($0.value ?? "") }), words.contains(where: { $0.value == other }) {
+            return .provider(words, cue: analysis.cues.first)
+        }
+        guard analysis.cues.isEmpty, words.count == 1, let word = words.first, let value = word.value else { return nil }
+        if word.kind == .family, familyProvider(value) == other { return .model(word, .family(value)) }
+        if word.kind == .id, let id = knownModelIDs.first(where: { $0.lowercased() == value.lowercased() }), modelProvider(id) == other { return .model(word, .id(id)) }
+        return nil
     }
-    /// S6D-L5: on a tile task, a family template whose family belongs only to the other provider.
+    /// The model a target names (a family word, or an id in its registered spelling); the provider's label for a provider.
+    static func name(of target: Target) -> String {
+        switch target { case .id(let model), .family(let model): return model; case .provider(let provider): return providerLabel(provider) }
+    }
+    /// Fix design T7-D3 (S6D-L10, S6-L83): an example that, sent as the next correction, is a direct correction and one
+    /// template: the model (`target`, an id or a family) or else the provider, with the effort. Korean: '그게 아니라 코덱스로
+    /// 해줘', '그게 아니라 <m> 모델로 해줘', with an effort ' 리즈닝 <E>로 해줘' (으로 only after medium); English: 'Actually,
+    /// use codex' or 'Actually, use <m>', with ' at <E>'.
+    static func correctionExample(_ target: Target?, provider: String, effort: String?, korean: Bool) -> String {
+        let word: String
+        switch target {
+        case .id(let model)?, .family(let model)?: word = korean ? model + " 모델" : model
+        default: word = korean ? (provider == "codex" ? "코덱스" : "클로드") : provider
+        }
+        guard korean else { return "Actually, use " + word + (effort.map { " at " + $0 } ?? "") }
+        guard let effort else { return "그게 아니라 " + word + "로 해줘" }
+        return "그게 아니라 " + word + "로 리즈닝 " + effort + (effort == "medium" ? "으로" : "로") + " 해줘"
+    }
+    /// Fix design T7-D3 (S6D-L5, item 4): on the owner's tile (`task`), a correction whose provider words name the other
+    /// provider (`provider`). It assumes no direction, offers the tile's own option first and an example for each
+    /// (`stay`, `move`; they restate the thread's model and effort), and carries no quote advice (T7-D5). Korean
+    /// particles never follow the owner's word but the neutral 이(가) or 과(와) (T7-D6); after `earlierPrefix` the outcome
+    /// clause is dropped in 6b's shortening pattern (critic conflict 26).
+    static func providerWordMismatchSentence(_ words: [RoutingWord], cue: String?, provider: String, task: String, stay: String, move: String,
+                                             korean: Bool, prefixed: Bool = false) -> String {
+        let asked = providerLabel(provider), current = providerLabel(task), list = listed(words.map(\.text), korean: korean)
+        return korean
+            ? "이 작업은 \(current)에서 실행하도록 정해져 있는데 고쳐 말한 문장에 \(list)\(cue.map { "과(와) '\(shown($0))'이(가) 함께" } ?? "이(가)") 있어서 \(current)와 \(asked) 중 어디서 실행할지 확실하지 않\(prefixed ? "았어" : "아서 아무것도 실행하지 않았어"). \(current)에서 실행하려면 '\(stay)'처럼, \(asked)에서 실행하려면 제공자를 \(asked)나 Auto로 고른 뒤 '\(move)'처럼 보내 줘."
+            : "This task is set to run on \(current) and the correction contains \(list)\(cue.map { " together with '\(shown($0))'" } ?? ""), so it is not certain whether to run on \(current) or \(asked)\(prefixed ? "" : ", and nothing was run"). To run on \(current), send '\(stay)'; to run on \(asked), choose \(asked) or Auto and send '\(move)'."
+    }
+    /// Fix design T7-D4 (A-45): on the owner's tile, a correction whose one word (no cue) is a family or a registered id of
+    /// the other provider (`provider`; `model`: that family or id).
+    static func modelWordMismatchSentence(_ word: RoutingWord, model: String, provider: String, task: String, stay: String, move: String,
+                                          korean: Bool, prefixed: Bool = false) -> String {
+        let asked = providerLabel(provider), current = providerLabel(task), text = shown(word.text)
+        return korean
+            ? "이 작업은 \(current)에서 실행하도록 정해져 있는데 고쳐 말한 문장에 '\(text)'이(가) 있어서 \(asked)의 \(model) 모델로 바꾸라는 말인지 확실하지 않\(prefixed ? "았어" : "아서 아무것도 실행하지 않았어"). \(current)에서 실행하려면 '\(stay)'처럼, \(model) 모델을 쓰려면 제공자를 \(asked)나 Auto로 고른 뒤 '\(move)'처럼 보내 줘."
+            : "This task is set to run on \(current) and the correction contains '\(text)', so it is not certain whether to switch to \(model), a \(asked) model\(prefixed ? "" : ", and nothing was run"). To run on \(current), send '\(stay)'; to run \(model), choose \(asked) or Auto and send '\(move)'."
+    }
+    /// S6D-L5: on the owner's tile (T7-D1), a family template whose family belongs only to the other provider. Its Korean
+    /// writes '{provider}의 {family} 모델로', so no particle depends on the family's reading (T7-D6).
     static func familyMismatchSentence(_ family: String, provider: String, task: String, korean: Bool, prefixed: Bool = false) -> String {
         let asked = providerLabel(provider), current = providerLabel(task)
         return korean
-            ? "이 작업은 \(current)에서 실행하도록 정해져 있어서 \(asked) 모델인 \(family)\(instrumental(family)) 바꾸지 않\(prefixed ? "았어" : "았고 아무것도 실행하지 않았어"). \(family)\(instrumental(family)) 실행하려면 제공자를 \(asked)나 Auto로 골라서 다시 보내 줘."
+            ? "이 작업은 \(current)에서 실행하도록 정해져 있어서 \(asked)의 \(family) 모델로 바꾸지 않\(prefixed ? "았어" : "았고 아무것도 실행하지 않았어"). \(family) 모델로 실행하려면 제공자를 \(asked)나 Auto로 골라서 다시 보내 줘."
             : "This task is set to run on \(current), so it was not moved to \(family), a \(asked) model\(prefixed ? "" : ", and nothing was run"). To run \(family), choose \(asked) or Auto and send it again."
     }
     /// S6D-L5: the provider whose models a family word names: Claude's families (`ClaudeCLI.families`), else Codex.

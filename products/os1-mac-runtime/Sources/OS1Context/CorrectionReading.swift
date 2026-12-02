@@ -120,34 +120,54 @@ public enum CorrectionReading {
         return false
     }
 
+    /// Fix design T7-D3 (with critic conflict 4): what an item-4 sentence's examples restate, from the reading of the rest
+    /// of the thread (`reading`, the walk past the item-4 segments): the model (an id of the tile's provider, an id of the
+    /// `other` provider held out of scope on the tile, a family) with its provider, and the effort (`newestEffort`'s when
+    /// no other segment speaks about the model). Nil for a refused or unresolved rest, or an id out of scope on the tile's
+    /// own provider (6b's sentence then stands).
+    static func kept(_ reading: Reading?, segments: ArraySlice<String>, other: String, input: B.Input)
+        -> (model: ModelCorrection.Target?, provider: String?, effort: String?)? {
+        guard let reading else { return (nil, nil, newestEffort(segments).effort) }
+        switch reading.exact {
+        case .refused, .unresolved: return nil
+        case .exact(let model): return (.id(model), B.modelProvider(model, input), reading.intent.effort)
+        case .outOfScope(let model):
+            guard B.modelProvider(model, input) == other else { return nil }
+            return (.id(model), other, reading.intent.effort)
+        case .none:
+            guard let family = reading.intent.modelFamily else { return (nil, nil, reading.intent.effort) }
+            return (.family(family), ModelCorrection.familyProvider(family), reading.intent.effort)
+        }
+    }
+
     /// The segments, latest first (the last one the original), as S6-L45 reads them (6b's reading: no answer of
     /// the local reader is read here); nil when no segment speaks about the model (the whole text's legacy
     /// reading then stands). The answer gate (S6D-L16) judges this reading of the whole continuation.
     static func readSegments(_ segments: ArraySlice<String>, input: B.Input, known: Set<String>, korean: Bool) -> Reading? {
         let task = B.normalizedPreference(input.providerPreference)
-        // Lead decision S6D-L5 (release 6d, item 4): the provider of a tile task ("codex", "claude"; nil on Auto).
-        let tile: String? = task == "codex" ? "codex" : ["claude", "claude-chat"].contains(task) ? "claude" : nil
-        /// The sentence of a refused correction segment: on a tile, when its routing words (outside closed quotes and
-        /// code) name the other provider, the sentence that names that provider (S6D-L5); else 6b's own.
-        func refusalSentence(_ segment: String, _ sixB: String, korean: Bool, prefixed: Bool) -> String {
-            guard let tile else { return sixB }
-            let analysis = ModelCorrection.analyze(segment, knownModelIDs: known)
-            guard let word = analysis.words.first(where: { !$0.quoted && $0.kind == .provider && ["codex", "claude"].contains($0.value ?? "") && $0.value != tile }),
-                  let provider = word.value else { return sixB }
-            return ModelCorrection.providerWordMismatchSentence(word.text, provider: provider, task: task, quoteAdvice: analysis.cues.isEmpty,
-                                                                korean: korean, prefixed: prefixed)
-        }
+        // Lead decision S6D-L5 (release 6d, item 4) as fix design T7-D1 amends it: the owner's tile ("codex", "claude"; nil
+        // on Auto). A provider the App derives from the words on the Auto tile is never a tile: the builder recognises the
+        // tile by the App's own Auto rule (critic conflict 19, `ProviderRequest.autoProvider` over the whole continuation).
+        let taskProvider: String? = task == "codex" ? "codex" : ["claude", "claude-chat"].contains(task) ? "claude" : nil
+        let tile: String? = taskProvider.flatMap { ProviderRequest.autoProvider(forExecutionRequest: input.request, latest: B.continuationSegments(input.request).first ?? input.request) == $0 ? nil : $0 }
+        // Fix design T6-2, lead decision 3 (T6 OQ4, critic conflict 16): on Claude chat with no chat row, every correction
+        // sentence 6d shows ends with the full lane's label.
+        let chatClosed = task == "claude-chat" && !B.chatRowsAllowed(input)
         // Lead decisions S6D-L2 and S6D-L3 (release 6d, item 2): a refusal that is not the latest segment's says so first
         // (`ModelCorrection.earlierPrefix`) and is rendered in the thread's language (fix design T5-D1), without its own "nothing
         // was run" clause. `sentence(korean, prefixed)` renders the refusal.
         func say(_ index: Int, _ segment: String, _ sentence: (_ korean: Bool, _ prefixed: Bool) -> String) -> String {
-            guard index != segments.startIndex else { return sentence(korean, false) }
-            return ModelCorrection.earlierPrefix(korean: korean) + sentence(korean, true)
+            let advice = CorrectionCheck.chatLaneAdvice(korean: korean, closed: chatClosed)
+            guard index != segments.startIndex else { return sentence(korean, false) + advice }
+            return ModelCorrection.earlierPrefix(korean: korean) + sentence(korean, true) + advice
         }
         func sixB(_ segment: String, korean: Bool, prefixed: Bool) -> String {
             guard case .refused(let text) = ModelCorrection.readCorrection(segment, knownModelIDs: known, korean: korean, prefixed: prefixed) else { return "" }
-            return refusalSentence(segment, text, korean: korean, prefixed: prefixed)
+            return text
         }
+        // Fix design T7-D2: the newest item-4 segment the walk went past (a correction on the owner's tile that 6b refuses
+        // for words that name the other provider or one of its models), and the effort of the segments newer than it.
+        var pending: (index: Int, segment: String, words: ModelCorrection.OtherProviderWords, newer: String?, tile: String)? = nil
         /// Fix design T3 (S6D-L4a) with critic conflict 3: what a correction says about the effort, the one classifier of
         /// S6D-L2's supersede and S6D-L4's answer. It speaks about the effort when the legacy reading finds an effort
         /// intent in it or it holds one of ModelCorrection's effort words (S6-L77's count: 'reasoning', '리즈닝', '최대');
@@ -189,6 +209,7 @@ public enum CorrectionReading {
             }
             return nil  // no effort exclusion older than the template: S6-L66
         }
+        func walk() -> Reading? {
         for index in segments.indices {
             let segment = segments[index]
             // The original request (the oldest segment): S6-L45's reading. Fresh words keep S6-L27 and the
@@ -221,6 +242,12 @@ public enum CorrectionReading {
                 // level) does not supersede it: the refusal stands, prefixed. A model refusal is superseded only by a newer
                 // template (which decides before this segment is read).
                 if case .named = newestSaid(segments.startIndex..<index), ModelCorrection.refusalField(segment, knownModelIDs: known) == .effort { continue }
+                // Fix design T7-D2: an item-4 segment never answers by itself; the walk goes on past it (and past every older
+                // one) as if it read nothing, and `answer` decides from the rest.
+                if let tile, let words = ModelCorrection.otherProviderWords(segment, tile: tile, knownModelIDs: known, modelProvider: { B.modelProvider($0, input) }) {
+                    if pending == nil { pending = (index, segment, words, newer, tile) }
+                    continue
+                }
                 return (.refused(say(index, segment) { sixB(segment, korean: $0, prefixed: $1) }), RoutingIntent(effort: newer))
             case .template(let target, let own):
                 var effort = newer ?? own ?? RoutingIntent.parse(segment).effort
@@ -259,5 +286,30 @@ public enum CorrectionReading {
             }
         }
         return nil
+        }
+        /// Fix design T7-D2 and T7-D3 (T7-D4 for the model class): with an item-4 segment, a refused or unresolved rest answers
+        /// with its own sentence (no example is offered over a pending refusal); a rest that binds refuses the newest item-4
+        /// segment with the item-4 sentence, whose two examples restate the rest's model and effort (`kept`).
+        func answer(_ rest: Reading?) -> Reading? {
+            guard let pending else { return rest }
+            if let rest { switch rest.exact { case .refused, .unresolved: return rest; default: break } }
+            let other = pending.tile == "codex" ? "claude" : "codex"
+            guard let keep = CorrectionReading.kept(rest, segments: segments, other: other, input: input) else {
+                return (.refused(say(pending.index, pending.segment) { sixB(pending.segment, korean: $0, prefixed: $1) }), RoutingIntent(effort: pending.newer))
+            }
+            return (.refused(say(pending.index, pending.segment) { korean, prefixed in
+                let stay = ModelCorrection.correctionExample(keep.provider == pending.tile ? keep.model : nil, provider: pending.tile, effort: keep.effort, korean: korean)
+                switch pending.words {
+                case .provider(let words, let cue):
+                    let move = ModelCorrection.correctionExample(keep.provider == other ? keep.model : nil, provider: other, effort: keep.effort, korean: korean)
+                    return ModelCorrection.providerWordMismatchSentence(words, cue: cue, provider: other, task: task, stay: stay, move: move, korean: korean, prefixed: prefixed)
+                case .model(let word, let target):
+                    let move = ModelCorrection.correctionExample(target, provider: other, effort: keep.effort, korean: korean)
+                    return ModelCorrection.modelWordMismatchSentence(word, model: ModelCorrection.name(of: target), provider: other, task: task,
+                                                                     stay: stay, move: move, korean: korean, prefixed: prefixed)
+                }
+            }), RoutingIntent(effort: pending.newer))
+        }
+        return answer(walk())
     }
 }
