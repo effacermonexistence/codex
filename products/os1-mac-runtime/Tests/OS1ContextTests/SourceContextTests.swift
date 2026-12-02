@@ -73,6 +73,7 @@ final class SourceContextTests {
         if CommandLine.arguments.contains("--r9-reference-succession-only") { try runR9ReferenceSuccessionFixtures(); return }
         if CommandLine.arguments.contains("--stage8a-only") { try runStage8aFixtures(); return }
         if CommandLine.arguments.contains("--stage8b-only") { try runStage8bFixtures(); return }
+        if CommandLine.arguments.contains("--stage9a-only") { try runStage9aOwnerScopeFixtures(); return }
         if CommandLine.arguments.contains("--rcc-routing-intent-ingress-only") { try runRCCRoutingIntentIngressFixtures(); return }
         if CommandLine.arguments.contains("--rcc-admission-facts-only") { try runRCCAdmissionFactsFixtures(); return }
         if CommandLine.arguments.contains("--request-profile-only") { try runRequestProfileFixtures(); return }
@@ -141,6 +142,7 @@ final class SourceContextTests {
         try runR9ReferenceSuccessionFixtures()
         try runStage8aFixtures()
         try runStage8bFixtures()
+        try runStage9aOwnerScopeFixtures()
         try runRCCRoutingIntentIngressFixtures()
         try runRequestProfileFixtures()
         try runLocalRequestClassifierFixtures()

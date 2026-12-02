@@ -1112,8 +1112,11 @@ public enum RCCNativeCatalogBuilder {
     /// once in `build`): by its D4 measurement artifact, or, for the build-440
     /// `chat_explanatory` certificate only, by the compiled owner decision
     /// (`RCCClassOwnerDecision`); a caller passing none never gets a certificate.
+    /// Release 9a: `catalogIntentV2` is the v2 reading the catalog states (`build` passes it, the D-C relaxation
+    /// included); omitted, this input's own reading (`intentV2`).
     public static func admissionFacts(_ input: Input,
-                                      references: [String: RCCClassMeasurement.Reference] = [:]) -> AdmissionFacts? {
+                                      references: [String: RCCClassMeasurement.Reference] = [:],
+                                      catalogIntentV2: RCCRuntimeContract.RoutingIntentV2?? = nil) -> AdmissionFacts? {
         guard input.ownerScope != nil else { return nil }
         // Emit the same final envelope used to construct candidate rows. A
         // stale broad hint narrowed by a hard fence must not survive as a
@@ -1156,6 +1159,17 @@ public enum RCCNativeCatalogBuilder {
                              var law = law
                              law.referenceRequest = RequestProfile.ownerAsksForReference(input.request,
                                                                                         profile: input.requestProfile)
+                             // Release 9a: the owner scope (routing policy law_9a) only beside a v2 reading Core runs
+                             // the law inside; every other catalog (no words, a tile, a correction, a quality target,
+                             // the ceiling, a model with an effort) keeps release 8c's bytes.
+                             // Review round 1: F2, no scope when the catalog dropped a model the request's own
+                             // reading names (the D-C relaxation); F3, none under a tile (Core's lawOwnerScope).
+                             let own = intentV2(input), stated = catalogIntentV2 ?? own
+                             let droppedModel = (own?.modelFamily != nil || own?.exactModel != nil) &&
+                                 (stated?.modelFamily != own?.modelFamily || stated?.exactModel != own?.exactModel)
+                             if stated?.lawOwnerScope != true || droppedModel || normalizedPreference(input.providerPreference) != "auto" {
+                                 law.ownerScope = nil
+                             }
                              // Lead correction 2: the pools' rate-limit state for
                              // Core's derived exchange.
                              let labels = Dictionary(BackendAccounts.load().accounts
@@ -2079,7 +2093,7 @@ public enum RCCNativeCatalogBuilder {
                       modelTiers: tiers, quotaScores: quotaScores, nativeReferenceEfforts: nativeReferenceEfforts,
                       explicitRouteIntents: routeIntents,
                       explicitRouteUnavailable: routeIntents == nil ? nil : routeUnavailable,
-                      admission: admissionFacts(input, references: references),
+                      admission: admissionFacts(input, references: references, catalogIntentV2: .some(v2)),
                       referenceSuccession: ["codex", "claude"].compactMap { successions[$0] },
                       claudeSessionAccountID: multiClaude ? input.claudeSessionAccountID : nil,
                       referenceModels: referenceModels, familyWordExcludedModels: familyWordExcluded.sorted(),

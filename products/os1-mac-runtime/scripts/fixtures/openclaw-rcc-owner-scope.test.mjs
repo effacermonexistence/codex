@@ -1,0 +1,348 @@
+// Release 9a (DESIGN-9A, lead decisions 2026-12-01): the owner's routing words fix what they state and the routing
+// law chooses the rest. Under routing policy law_9a the host states `routing_law.owner_scope: 'law'` on the catalog
+// of a v2 request (Auto) whose words constrain; Core then runs the law inside those words (lawOwnerScope).
+//
+// The catalogs are the 30 recorded owner catalogs (routing-law-owner-questions.json) filtered for each intent
+// shape as RCCNativeCatalogBuilder.staticAdmission filters them (surfaces, exact model, family, effort), with the
+// S6-L20 reference names. They are routed through Core's own hostPlan and resolveRoutePlan, in three pool regimes
+// (as recorded, Codex priced exhausted, Claude priced exhausted, both). The routes Core a54e3b22 (release 8c) bound for
+// the same catalogs (without owner_scope, as 8c's host sends them) are in owner-scope-a54e3b22-routes.json: the
+// route and the SHA-256 of the full reason per case. That file was written by this test in its writing mode
+// (OS1_OWNER_SCOPE_BASE_CORE=<a54e3b22's rcc-runtime.mjs> OS1_OWNER_SCOPE_WRITE=<file>), with 8c's Core.
+// Pure: no model, no network, no real HOME.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {chmod, mkdtemp, readFile, readdir, rm} from 'node:fs/promises';
+import {readFileSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {dirname, join} from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {lawCatalog} from '../routing-law-replay.mjs';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const GOLDEN = join(ROOT, 'scripts/fixtures/owner-scope-a54e3b22-routes.json');
+// Review round 1 (F1): the 9a routes of the scoped shapes, pinned (written by this test's 9a writing mode,
+// OS1_OWNER_SCOPE_WRITE_9A=<file>, with this tree's Core), so any change of a scoped route is seen.
+const GOLDEN_9A = join(ROOT, 'scripts/fixtures/owner-scope-9a-routes.json');
+const BASE = process.env.OS1_OWNER_SCOPE_BASE_CORE ?? null;
+const WRITE_9A = process.env.OS1_OWNER_SCOPE_WRITE_9A ?? null;
+const core = await import(BASE ? pathToFileURL(BASE).href : pathToFileURL(join(ROOT, 'Resources/openclaw-os1-bridge/rcc-runtime.mjs')).href);
+core.configureLocalModel('qwen3.5:9b');
+const {hostPlan, resolveRoutePlan, hostContextFingerprint, lawAskBack, lawCheckIn, createRCCRuntime, routingLawTable} = core;
+const sha = text => createHash('sha256').update(text).digest('hex');
+const OWNER = JSON.parse(readFileSync(join(ROOT, 'scripts/fixtures/routing-law-owner-questions.json'), 'utf8'));
+const NS = OWNER.questions.map(q => q.n);
+const FAM = (model, fam) => model.toLowerCase().split(/[^\p{L}\p{N}]+/u).includes(fam);
+const TILES = {auto: ['codex', 'claude', 'claude-chat'], codex: ['codex'], claude: ['claude', 'claude-chat'], 'claude-chat': ['claude-chat']};
+const V2 = (patch = {}) => ({version: 'r10_joint_selection_v2', allowed_surfaces: [], exact_model: null, model_family: null,
+  effort: null, require_native_ceiling: false, quality_target: null, state: 'resolved', ...patch});
+const constrains = v2 => v2.allowed_surfaces.length > 0 || v2.exact_model != null || v2.model_family != null ||
+  v2.effort != null || v2.quality_target != null || v2.require_native_ceiling === true;
+
+// The shapes the law now chooses inside (DESIGN-9A section 2), and the shapes that keep a54e3b22's route.
+const SCOPED = [['surface codex', V2({allowed_surfaces: ['codex']})], ['surface claude', V2({allowed_surfaces: ['claude', 'claude-chat']})],
+  ['family astra', V2({model_family: 'astra'})], ['family sol', V2({model_family: 'sol'})], ['family luna', V2({model_family: 'luna'})],
+  ['family opus', V2({model_family: 'opus'})], ['family sonnet', V2({model_family: 'sonnet'})], ['family fable', V2({model_family: 'fable'})],
+  ['exact 6.1-sol', V2({exact_model: 'gpt-6.1-sol'})], ['exact opus-5-5', V2({exact_model: 'claude-opus-5-5'})],
+  ['effort low', V2({effort: 'low'})], ['effort medium', V2({effort: 'medium'})], ['effort high', V2({effort: 'high'})],
+  ['effort xhigh', V2({effort: 'xhigh'})], ['effort max', V2({effort: 'max'})], ['effort ultra', V2({effort: 'ultra'})],
+  ['codex+low', V2({allowed_surfaces: ['codex'], effort: 'low'})], ['claude+high', V2({allowed_surfaces: ['claude', 'claude-chat'], effort: 'high'})],
+  ['codex+max', V2({allowed_surfaces: ['codex'], effort: 'max'})], ['codex+sol', V2({allowed_surfaces: ['codex'], model_family: 'sol'})]];
+const UNCHANGED = [['none', V2()], ['quality', V2({quality_target: 'current_host_reference'})], ['ceiling', V2({require_native_ceiling: true})],
+  ['codex+ceiling', V2({allowed_surfaces: ['codex'], require_native_ceiling: true})], ['claude+quality', V2({allowed_surfaces: ['claude', 'claude-chat'], quality_target: 'current_host_reference'})],
+  ['sol+high', V2({model_family: 'sol', effort: 'high'})], ['6.1-sol+low', V2({exact_model: 'gpt-6.1-sol', effort: 'low'})],
+  ['opus+max', V2({model_family: 'opus', effort: 'max'})]];
+// Legacy (v1) readings: a tile, a direct correction or a run without the v2 marker (no owner scope, 8c's routing).
+const V1 = [['none', null], ['family sol', {model_family: 'sol'}], ['effort high', {effort: 'high'}], ['exact 6.1-sol', {exact_model: 'gpt-6.1-sol'}],
+  ['family opus', {model_family: 'opus'}]];
+const exhaust = (...pools) => c => {
+  const at = Math.max(...c.candidates.map(x => x.availability_observed_at_ms ?? 0));
+  c.routing_law.pools = Object.fromEntries(pools.map(pool => [pool, {observed_at_ms: at, valid_until_ms: at + 600000,
+    windows: [{used_percent: 100, resets_at_ms: at + 3600000, window_minutes: 10080}]}]));
+  return c;
+};
+// Both pools exhausted: the law has no admissible priced row anywhere (its fallback; 8c withholds unpriced rows).
+const REGIMES = [['recorded', c => c], ['codex exhausted', exhaust('openai_codex')], ['claude exhausted', exhaust('anthropic_shared')],
+  ['both exhausted', exhaust('openai_codex', 'anthropic_shared')]];
+
+/** Owner question n's catalog for a reading and tile, filtered as the Swift builder filters it. `ownerScope`:
+ * 'host' states owner_scope as law_9a's host does (a resolved v2 intent that constrains), 'force' on every
+ * catalog (what Core must ignore), 'none' never (law_447's host and a54e3b22's). */
+function catalogFor(n, {v2 = null, v1 = null, tile = 'auto', ownerScope = 'none', mutate = c => c} = {}) {
+  const q = OWNER.questions.find(x => x.n === n);
+  const c = lawCatalog(q, q.intent);
+  const f = v2 ?? V2(v1 ?? {});
+  if (v2) c.routing_intent_v2 = v2; else delete c.routing_intent_v2;
+  if (v1) c.routing_intent = {effort: v1.effort ?? null, model_family: v1.model_family ?? null, ...(v1.exact_model ? {exact_model: v1.exact_model} : {})};
+  c.candidates = c.candidates.filter(r => r.surface === 'local' || (TILES[tile].includes(r.surface) &&
+    (!f.allowed_surfaces.length || f.allowed_surfaces.includes(r.surface)) &&
+    (f.exact_model == null || r.model === f.exact_model) && (f.model_family == null || FAM(r.model, f.model_family)) &&
+    (f.effort == null || r.effort === f.effort)));
+  const names = {openai_codex: ['gpt-6-astra'], anthropic_shared: ['claude-fable-5-1', 'fable']};
+  c.reference_models = {};
+  for (const pool of new Set(c.candidates.filter(r => r.quota_pool !== 'none').map(r => r.quota_pool)))
+    c.reference_models[pool] = names[pool].filter(m => c.candidates.some(r => r.quota_pool === pool && r.model === m));
+  if (ownerScope === 'force' || (ownerScope === 'host' && v2 && v2.state === 'resolved' && constrains(v2))) c.routing_law.owner_scope = 'law';
+  return {q, catalog: mutate(c)};
+}
+function taskFor(q, catalog, {tile = 'auto', v2 = true, explicit = false} = {}) {
+  const policyText = 'fixture policy';
+  const host = {workspace: '/tmp/rcc-cls-run', context: null, provider_preference: tile,
+    codex_session_id: null, claude_session_id: null, require_read_only: false, owner_policy: null,
+    ...(explicit ? {explicit_routes: [{surface: catalog.candidates.find(r => r.surface !== 'local')?.surface ?? 'codex', instruction: q.request}]} : {})};
+  return {schema: 1, task_id: catalog.task_id, request: q.request, request_sha256: catalog.request_sha256, objective: q.request,
+    policy_sha256: sha(policyText), source_fingerprint: hostContextFingerprint(host), mode: explicit ? 'explicit_routing_test' : 'auto',
+    material_refs: [], budget: {max_attempts: 2, max_parallel: 4, max_cost_units: null, max_duration_ms: 60000, max_native_dispatches: 16},
+    host_context: host, policy: {source_sha256: sha('fixture source'), projection_sha256: sha(policyText), text: policyText},
+    ...(v2 && catalog.routing_intent_v2 ? {routing_intent_policy_version: catalog.routing_intent_v2.version} : {})};
+}
+/** The route Core binds for one case: candidate and full reason, or the hold. */
+function routeOf(n, opts = {}) {
+  const {q, catalog} = catalogFor(n, opts);
+  if (!catalog.candidates.some(r => r.quota_pool !== 'none')) return {route: 'HELD(explicit_constraint_unavailable)', catalog};
+  const task = taskFor(q, catalog, {tile: opts.tile ?? 'auto', v2: opts.v2 != null, explicit: opts.explicit === true});
+  const at = Math.max(...catalog.candidates.map(c => c.availability_observed_at_ms ?? 0)) + 1;
+  try {
+    if (lawAskBack(task, catalog)) return {route: 'local:ask_back', catalog};
+    if (lawCheckIn(task, catalog)) return {route: 'local:check_in', catalog};
+    const plan = hostPlan(task, catalog);
+    const {decisions, routes} = resolveRoutePlan(plan, task, catalog, at);
+    const id = plan.final_node_id ?? plan.nodes[0].id;
+    const d = decisions[id], r = routes[id];
+    const candidate = catalog.candidates.find(c => c.id === d.resolved_candidate_id);
+    return {route: `${candidate.surface}:${candidate.model}@${candidate.effort}`, reason: d.reason, candidate,
+      tokens: d.reason.split(';'), ladder: r.ladder ?? null, law: r.law ?? null, kind: r.kind, catalog};
+  } catch (e) { return {route: 'HELD(' + String(e.message).slice(0, 120) + ')', catalog}; }
+}
+const held = r => r.route.startsWith('HELD');
+const print = r => [r.route, r.reason === undefined ? null : sha(r.reason).slice(0, 16)];
+const key = (...parts) => parts.join('|');
+
+// The cases whose a54e3b22 route is recorded, each with its options (without owner_scope: 8c's host).
+function* baseCases() {
+  for (const [regime, mutate] of REGIMES) for (const n of NS) for (const [name, v2] of [...SCOPED, ...UNCHANGED])
+    yield [key('v2', regime, n, name), n, {v2, mutate}];
+  for (const tile of ['auto', 'codex', 'claude', 'claude-chat']) for (const n of NS) for (const [name, v1] of V1)
+    yield [key('v1', tile, n, name), n, {v1, tile}];
+  for (const n of NS) for (const [name, v2] of [['none', null], ['surface codex', SCOPED[0][1]], ['family sol', SCOPED[3][1]]])
+    yield [key('explicit', n, name), n, {v2, explicit: true}];
+  // Review round 1 (F3): a v2-stamped request under a tile.
+  for (const tile of ['codex', 'claude']) for (const n of NS) for (const [name, v2] of SCOPED)
+    yield [key('v2tile', tile, n, name), n, {v2, tile}];
+}
+/** The scoped cases whose 9a route is pinned (law_9a host). */
+function* scopedCases() {
+  for (const [regime, mutate] of REGIMES) for (const n of NS) for (const [name, v2] of SCOPED)
+    yield [key('v2', regime, n, name), n, {v2, mutate, ownerScope: 'host'}];
+}
+function writeRoutes(file, note, cases) {
+  const lines = [...cases].map(([k, n, opts]) => '  ' + JSON.stringify(k) + ': ' + JSON.stringify(print(routeOf(n, opts))));
+  writeFileSync(file, '{"schema": 1, "note": ' + JSON.stringify(note) + ', "routes": {\n' + lines.join(',\n') + '\n}}\n');
+}
+
+if (BASE) {
+  test('writing mode: record the base Core\'s routes', () => writeRoutes(process.env.OS1_OWNER_SCOPE_WRITE,
+    'Routes of Core a54e3b22 (release 8c) on the recorded owner catalogs, per case: [candidate surface:model@effort or ' +
+    'HELD(...), first 16 hex of SHA-256 of the full reason]. Written by openclaw-rcc-owner-scope.test.mjs in its writing mode.',
+    baseCases()));
+} else if (WRITE_9A) {
+  test('9a writing mode: record this Core\'s routes of the scoped shapes', () => writeRoutes(WRITE_9A,
+    'Release 9a routes of the scoped shapes (law_9a host) on the recorded owner catalogs, per case: [candidate ' +
+    'surface:model@effort or HELD(...), first 16 hex of SHA-256 of the full reason]. Written by ' +
+    'openclaw-rcc-owner-scope.test.mjs in its 9a writing mode.', scopedCases()));
+} else {
+  const golden = JSON.parse(readFileSync(GOLDEN, 'utf8')).routes;
+  const today = (...parts) => { const g = golden[key(...parts)]; assert.ok(g, 'no a54e3b22 route for ' + key(...parts)); return g; };
+
+  test('9a: every recorded case has its a54e3b22 route', () => {
+    const keys = [...baseCases()].map(([k]) => k);
+    assert.deepEqual(Object.keys(golden).sort(), [...keys].sort());
+    assert.equal(keys.length, REGIMES.length * 30 * (SCOPED.length + UNCHANGED.length) + 4 * 30 * V1.length + 30 * 3 +
+      2 * 30 * SCOPED.length);
+  });
+
+  test('9a (review round 1, F1): every scoped route equals its pinned 9a route', () => {
+    const pinned = JSON.parse(readFileSync(GOLDEN_9A, 'utf8')).routes;
+    const cases = [...scopedCases()];
+    assert.deepEqual(Object.keys(pinned).sort(), cases.map(([k]) => k).sort());
+    assert.equal(cases.length, REGIMES.length * 30 * SCOPED.length);
+    for (const [k, n, opts] of cases) assert.deepEqual(print(routeOf(n, opts)), pinned[k], k);
+  });
+
+  test('9a byte-identity: no words, a quality target, the native ceiling and a model with an effort route as a54e3b22 (law_9a host)', () => {
+    let n = 0;
+    for (const [regime, mutate] of REGIMES) for (const q of NS) for (const [name, v2] of UNCHANGED) {
+      const r = routeOf(q, {v2, mutate, ownerScope: 'host'});
+      assert.deepEqual(print(r), today('v2', regime, q, name), `${regime} Q${q} ${name}`); n++;
+    }
+    assert.equal(n, REGIMES.length * 30 * UNCHANGED.length);
+  });
+
+  test('9a switch off (law_447: no owner_scope): every shape routes as a54e3b22', () => {
+    for (const [regime, mutate] of REGIMES) for (const q of NS) for (const [name, v2] of [...SCOPED, ...UNCHANGED])
+      assert.deepEqual(print(routeOf(q, {v2, mutate, ownerScope: 'none'})), today('v2', regime, q, name), `${regime} Q${q} ${name}`);
+  });
+
+  test('9a byte-identity: a tile, a direct correction (v1 reading, no marker) and an explicit route test ignore owner_scope', () => {
+    for (const tile of ['auto', 'codex', 'claude', 'claude-chat']) for (const q of NS) for (const [name, v1] of V1)
+      assert.deepEqual(print(routeOf(q, {v1, tile, ownerScope: 'force'})), today('v1', tile, q, name), `${tile} Q${q} ${name}`);
+    for (const q of NS) for (const [name, v2] of [['none', null], ['surface codex', SCOPED[0][1]], ['family sol', SCOPED[3][1]]])
+      assert.deepEqual(print(routeOf(q, {v2, explicit: true, ownerScope: 'force'})), today('explicit', q, name), `explicit Q${q} ${name}`);
+    // Review round 1 (F3): the v2 marker under a tile with owner_scope: 8c's route (no scope under a tile in 9a).
+    for (const tile of ['codex', 'claude']) for (const q of NS) for (const [name, v2] of SCOPED)
+      assert.deepEqual(print(routeOf(q, {v2, tile, ownerScope: 'force'})), today('v2tile', tile, q, name), `v2 ${tile} tile Q${q} ${name}`);
+  });
+
+  test('9a: an unresolved v2 intent with owner_scope keeps a54e3b22\'s route', () => {
+    for (const q of NS) for (const [name, v2] of SCOPED.slice(0, 4)) {
+      const unresolved = {...v2, state: 'unresolved'};
+      const a = routeOf(q, {v2: unresolved, ownerScope: 'none'}), b = routeOf(q, {v2: unresolved, ownerScope: 'force'});
+      assert.deepEqual(print(b), print(a), `Q${q} ${name}`);
+    }
+  });
+
+  const rows = [];
+  test('9a properties: inside the owner\'s words on every shape, question and pool regime', () => {
+    const references = Object.values(routingLawTable().references);
+    let scopedLaw = 0, fallback = 0, belowMax = 0;
+    for (const [regime, mutate] of REGIMES) for (const q of NS) for (const [name, v2] of SCOPED) {
+      const was = today('v2', regime, q, name), b = routeOf(q, {v2, mutate, ownerScope: 'host'});
+      if (regime === 'recorded') rows.push([q, name, was[0], b.route, b.tokens?.find(t => t.startsWith('route_')) ?? '',
+        b.tokens?.find(t => t.startsWith('admitted_')) ?? '']);
+      const where = `${regime} Q${q} ${name}`;
+      // Held iff held today: a request that is held stays held, one that runs still runs.
+      assert.equal(held(b), was[0].startsWith('HELD'), `${where}: held iff held today (${was[0]} / ${b.route})`);
+      if (held(b)) continue;
+      if (!b.candidate) { assert.equal(b.route, was[0], `${where}: zero-model path unchanged`); continue; }
+      const inScope = (model, effort, surface) => (!v2.allowed_surfaces.length || v2.allowed_surfaces.includes(surface)) &&
+        (!v2.model_family || FAM(model, v2.model_family)) && (!v2.exact_model || model === v2.exact_model) && (!v2.effort || effort === v2.effort);
+      const c = b.candidate;
+      assert.ok(inScope(c.model, c.effort, c.surface), `${where}: bound ${b.route} inside the owner's words`);
+      assert.notEqual(c.surface, 'local', `${where}: no local row under owner words`);
+      if (v2.effort) assert.equal(c.effort, v2.effort, `${where}: the effort word runs exactly`);
+      if (b.ladder?.reference_candidate_id) {
+        const target = b.catalog.candidates.find(x => x.id === b.ladder.reference_candidate_id);
+        assert.ok(target && inScope(target.model, target.effort, target.surface),
+          `${where}: escalation ${b.ladder.reference_model}@${b.ladder.reference_effort} inside the owner's words`);
+      }
+      const routeTok = b.tokens.find(t => t.startsWith('route_'));
+      const scopeTok = b.tokens.filter(t => t.startsWith('law_owner_scope_'));
+      assert.equal(scopeTok.length, 1, `${where}: one owner-scope token (${b.reason})`);
+      assert.ok(b.law && Array.isArray(b.law.candidates) && b.law.candidates.length > 0, `${where}: the law receipt travels with the route`);
+      if (routeTok === 'route_explicit') { fallback++; assert.ok(b.tokens.some(t => t.endsWith('_no_admissible_priced_row')), `${where}: fallback note`); continue; }
+      // Review round 1 (F4): a scoped law route never holds on a failure where a54e3b22 ran (it held only if 8c held).
+      assert.ok(!b.tokens.includes('escalation_none_hold_on_fail') || was[0].startsWith('HELD'), `${where}: hold on fail (${b.reason})`);
+      scopedLaw++;
+      assert.ok(b.tokens.some(t => t.startsWith('admitted_law_')), `${where}: a law admission`);
+      // Review round 1 (F1): an effort word below max, with no reference words and no quality signal, is never family P.
+      if (['low', 'medium', 'high', 'xhigh'].includes(v2.effort) && b.catalog.routing_law.reference_request !== true &&
+          !b.catalog.request_profile?.signals?.includes('quality_request')) {
+        belowMax++;
+        assert.ok(!b.tokens.includes('admitted_law_P'), `${where}: an effort below max is not family P (${b.reason})`);
+      }
+      // max or ultra alone keep the references (family P, lead decision 2).
+      if (['max', 'ultra'].includes(v2.effort)) {
+        assert.ok(b.tokens.includes('admitted_law_P'), `${where}: family P (${b.reason})`);
+        assert.ok(references.includes(c.model), `${where}: a reference model (${b.route})`);
+      }
+      // Never dearer than today's row: today's row is admissible inside the filter.
+      const was1 = b.law.candidates.find(x => x[0] === was[0]);
+      if (was1 && was1[3] !== null) assert.ok(b.law.eq <= was1[3] + 1e-9, `${where}: law eq ${b.law.eq} <= today's ${was[0]} ${was1[3]}`);
+    }
+    assert.ok(scopedLaw > 1000, `scoped law routes ${scopedLaw}`);
+    assert.ok(fallback > 0, `fallback routes ${fallback}`);
+    assert.ok(belowMax > 300, `below-max effort routes checked ${belowMax}`);
+  });
+
+  test('9a (review round 1, F4): a small-talk reading with an effort-low scope keeps an escalation or the 8c route', () => {
+    const smallTalk = c => { c.routing_law.reading = {task_type: 'chat', difficulty: 'light', needs_tools: 'none', domain: 'general'}; return c; };
+    let laws = 0;
+    for (const q of NS) for (const [regime, mutate] of REGIMES) {
+      const b = routeOf(q, {v2: V2({effort: 'low'}), ownerScope: 'host', mutate: c => mutate(smallTalk(c))});
+      const a = routeOf(q, {v2: V2({effort: 'low'}), ownerScope: 'none', mutate: c => mutate(smallTalk(c))});
+      assert.equal(held(b), held(a), `Q${q} ${regime}: held iff held`);
+      if (held(b) || !b.candidate) continue;
+      assert.equal(b.candidate.effort, 'low', `Q${q} ${regime}: effort low`);
+      assert.notEqual(b.candidate.surface, 'local', `Q${q} ${regime}: no local row`);
+      if (b.tokens.includes('route_explicit')) continue;
+      laws++;
+      assert.ok(!b.tokens.includes('escalation_none_hold_on_fail') || held(a), `Q${q} ${regime}: ${b.reason}`);
+    }
+    assert.ok(laws > 0, 'small-talk scoped law routes ' + laws);
+  });
+
+  test('9a: the owner-scope token names the words', () => {
+    const tok = (q, v2) => routeOf(q, {v2, ownerScope: 'host'}).tokens.find(t => t.startsWith('law_owner_scope_'));
+    assert.equal(tok(11, V2({allowed_surfaces: ['codex']})), 'law_owner_scope_surface_codex');
+    assert.equal(tok(11, V2({allowed_surfaces: ['claude', 'claude-chat']})), 'law_owner_scope_surface_claude+claude-chat');
+    assert.equal(tok(7, V2({model_family: 'sol'})), 'law_owner_scope_family_sol');
+    assert.equal(tok(7, V2({exact_model: 'gpt-6.1-sol'})), 'law_owner_scope_model_gpt-6.1-sol');
+    assert.equal(tok(25, V2({effort: 'low'})), 'law_owner_scope_effort_low');
+    assert.equal(tok(25, V2({allowed_surfaces: ['codex'], effort: 'low'})), 'law_owner_scope_surface_codex_effort_low');
+  });
+
+  test('9a: routing_law.owner_scope other than "law" makes the routing law invalid (8c\'s fallback without the law)', () => {
+    const lawRoute = routeOf(1, {v2: V2(), ownerScope: 'none'});
+    assert.ok(lawRoute.tokens.includes('route_law'), lawRoute.reason);
+    const bad = routeOf(1, {v2: V2(), mutate: c => { c.routing_law.owner_scope = 'yes'; return c; }});
+    assert.ok(!bad.tokens?.some(t => t.startsWith('admitted_law_')), bad.reason);
+    const empty = routeOf(1, {v2: V2(), mutate: c => { c.routing_law.owner_scope = null; return c; }});
+    assert.ok(!empty.tokens?.some(t => t.startsWith('admitted_law_')), empty.reason);
+    const good = routeOf(1, {v2: V2(), mutate: c => { c.routing_law.owner_scope = 'law'; return c; }});
+    assert.deepEqual(print(good), print(lawRoute));
+  });
+
+  test('9a: a scoped law route runs, and its ledger record carries the law receipt and basis like any law route', async t => {
+    const q = OWNER.questions.find(x => x.n === 11);
+    const {catalog} = catalogFor(11, {v2: SCOPED[0][1], ownerScope: 'host'});
+    const expected = routeOf(11, {v2: SCOPED[0][1], ownerScope: 'host'});
+    assert.ok(expected.tokens.includes('route_law'), expected.reason);
+    const dir = await mkdtemp(join(tmpdir(), 'os1-9a-')); await chmod(dir, 0o700);
+    const workspace = await mkdtemp(join(tmpdir(), 'os1-9a-workspace-')); await chmod(workspace, 0o700);
+    // The durable Core validates the catalog: the model maps name offered models only, as the builder states them.
+    const offered = new Set(catalog.candidates.map(r => r.model));
+    const only = map => Object.fromEntries(Object.entries(map).filter(([model]) => offered.has(model)));
+    catalog.model_tiers = only(catalog.model_tiers);
+    catalog.quota_scores = only(catalog.quota_scores);
+    catalog.native_reference_efforts = Object.fromEntries(Object.entries(catalog.native_reference_efforts)
+      .map(([provider, models]) => [provider, only(models)]).filter(([, models]) => Object.keys(models).length > 0));
+    const now = Date.now();
+    const fresh = {...catalog, candidates: catalog.candidates.map(row => ({...row,
+      ...(row.availability_observed_at_ms === null ? {} : {availability_observed_at_ms: now, availability_valid_until_ms: now + 600000}),
+      ...(row.quota_observed_at_ms === null ? {} : {quota_observed_at_ms: now, quota_valid_until_ms: now + 600000})}))};
+    const task = taskFor(q, fresh);
+    task.host_context = {...task.host_context, workspace};
+    task.source_fingerprint = hostContextFingerprint(task.host_context);
+    const tickets = [];
+    const runtime = await createRCCRuntime({stateDir: dir, hostAutoPlan: true, catalog: async () => fresh,
+      execute: async ticket => { tickets.push(ticket); return {schema: 1, task_id: ticket.task_id, node_id: ticket.node_id,
+        attempt_id: ticket.attempt_id, candidate_id: ticket.candidate_id, configuration_sha256: ticket.configuration_sha256,
+        selected_config: ticket.selected_config, acknowledged_config: ticket.selected_config, observed_config: null,
+        status: 'succeeded', dispatch_stage: 'dispatched', side_effects: 'none', execution_verified: true, task_verified: false,
+        task_quality: 'execution_only', parity_state: 'unverified', output: 'fixture answer',
+        native_receipt: '/private/fixture/' + ticket.attempt_id, native_summary: null, native_turn_terminated: true}; }});
+    t.after(async () => { await runtime.close(); await rm(dir, {recursive: true, force: true}); await rm(workspace, {recursive: true, force: true}); });
+    await runtime.submit(task);
+    const done = await runtime.wait({schema: 1, task_id: task.task_id}, {timeoutMs: 6000});
+    assert.ok(tickets.length >= 1, JSON.stringify(done.error ?? null));
+    const first = tickets[0].selected_config;
+    assert.equal(first.surface, 'codex');
+    assert.equal(`${first.surface}:${first.model}@${first.effort}`, expected.route);
+    const text = await readFile(join(dir, 'routing-ledger', 'routing-ledger.jsonl'), 'utf8');
+    const [record] = text.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+    assert.equal(record.delivery_basis, 'law:' + expected.law.family);
+    assert.equal(record.law.argmin, expected.route);
+    assert.equal(record.law.family, expected.law.family);
+    assert.equal(record.route_kind, 'law');
+    // The scope token is in the bound decision's reason (the ledger keeps the route kind and the law receipt).
+    assert.ok(done.children.some(child => child.routing_decision?.reason?.split(';').includes('law_owner_scope_surface_codex')),
+      'the scope token in the routing decision');
+    assert.ok(Array.isArray(record.law.candidates) || record.law.candidates_digest?.side_file?.status === 'stored');
+    if (!Array.isArray(record.law.candidates)) assert.ok((await readdir(join(dir, 'law-candidates'))).length >= 1);
+  });
+
+  test.after(() => {
+    if (process.env.OS1_OWNER_SCOPE_ROWS) writeFileSync(process.env.OS1_OWNER_SCOPE_ROWS, rows.map(r => r.join('\t')).join('\n') + '\n');
+  });
+}

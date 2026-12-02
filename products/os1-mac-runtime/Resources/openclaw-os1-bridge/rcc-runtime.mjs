@@ -1601,7 +1601,9 @@ function deepFreeze(value) {
  * floor). Owner words win (DESIGN-6 P). */
 function validRoutingLaw(value) {
   const base = ['schema', 'policy', 'table_sha256', 'reader', 'reading', 'reference_request'];
-  if (!(keys(value, base) || keys(value, [...base, 'pools'])) || value.schema !== 1 ||
+  if (!(keys(value, base) || keys(value, [...base, 'pools']) || keys(value, [...base, 'owner_scope']) ||
+      keys(value, [...base, 'pools', 'owner_scope'])) || value.schema !== 1 ||
+      (Object.hasOwn(value, 'owner_scope') && value.owner_scope !== 'law') ||
       value.policy !== ROUTING_LAW_POLICY || typeof value.reference_request !== 'boolean' ||
       !HASH.test(value.table_sha256 ?? '') || !LAW_READER.test(value.reader ?? '') ||
       (Object.hasOwn(value, 'pools') && !validLawPools(value.pools)))
@@ -3874,14 +3876,36 @@ function lawTiledZeroModelRequest(task) {
     withoutConversation(task, {bareEnvelopeIsFirstTurn: true}) && Array.isArray(lawTile(task)) &&
     (exactLocalGreeting(task.request) !== null || zeroModelArithmetic(task.request) !== null);
 }
+/** Release 9a: the owner's routing words the law runs inside, or null. Only when the host stated
+ * `routing_law.owner_scope: 'law'` (routing policy law_9a) for a v2 request on Auto (no tile). A provider word filters the
+ * pools; a family or exact model word fixes the model and the law picks its effort; an effort word fixes the effort
+ * and the law picks the model, except max or ultra, which keep the references (family P, lead decision 2). A quality
+ * target, the native ceiling, and a model named with an effort keep the explicit path. */
+function lawOwnerScope(task, catalog) {
+  const intent = catalog?.routing_intent_v2;
+  if (catalog?.routing_law?.owner_scope !== 'law' || !activeIntentV2(task, catalog) || !intentConstrains(intent)) return null;
+  // A tile keeps 8c's routing in 9a (lead decision 1; review round 1, F3).
+  if (lawTile(task) !== null) return null;
+  if (intent.quality_target != null || intent.require_native_ceiling === true) return null;
+  if ((intent.exact_model != null || intent.model_family != null) && intent.effort != null) return null;
+  return {surfaces: [...intent.allowed_surfaces], family: intent.model_family, model: intent.exact_model, effort: intent.effort,
+    reference: ['max', 'ultra'].includes(intent.effort)};
+}
+function lawOwnerScopeToken(scope) {
+  return 'law_owner_scope_' + [...(scope.surfaces.length ? ['surface_' + scope.surfaces.join('+')] : []),
+    ...(scope.model ? ['model_' + scope.model] : scope.family ? ['family_' + scope.family] : []),
+    ...(scope.effort ? ['effort_' + scope.effort] : [])].join('_').replace(/[^A-Za-z0-9_.+-]/g, '_');
+}
 function lawAdmission(node, task, catalog) {
   const law = catalog?.routing_law, table = routingLawTable();
   if (!validRoutingLaw(law) || table === null || law.table_sha256 !== ROUTING_LAW_TABLE_SHA256) return null;
   if (!(node?.kind === 'agent' && node.instruction === task?.request && task.mode === 'auto' &&
-      task.objective === task.request && catalog.task_contract == null && !intentConstrains(routingIntent(catalog)) &&
+      task.objective === task.request && catalog.task_contract == null &&
+      (!intentConstrains(routingIntent(catalog)) || lawOwnerScope(task, catalog) !== null) &&
       ['read_only', 'workspace_write'].includes(node.scope) && lawTile(task) !== undefined))
     return null;
-  const ownerReference = catalog.request_profile?.signals?.includes('quality_request') === true || law.reference_request === true;
+  const ownerReference = catalog.request_profile?.signals?.includes('quality_request') === true || law.reference_request === true ||
+    lawOwnerScope(task, catalog)?.reference === true;
   return {class: 'law', source: LAW_SOURCE, certificate_id: null, family: ownerReference ? 'P' : lawFamily(law.reading, table),
     reading: law.reading, reader: law.reader};
 }
@@ -3904,7 +3928,7 @@ function lawAdmission(node, task, catalog) {
  * local node under exactly this predicate. Pure. */
 function lawAnswersLocally(node, task, catalog, learned = null) {
   const admission = lawAdmission(node, task, catalog);
-  if (admission === null || node.scope !== 'read_only') return false;
+  if (admission === null || node.scope !== 'read_only' || lawOwnerScope(task, catalog) !== null) return false;
   const table = routingLawTable();
   const fam = table?.families?.[admission.family];
   const reading = admission.reading ?? null;
@@ -4580,8 +4604,10 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
       toolDeficit > 1 + 1e-9;
     // Review of round 3 (D3): a provider tile filters the pool, never pins.
     const tile = lawTile(task);
+    const ownerScope = lawOwnerScope(task, catalog);
     const surfaceAllowed = row => (!agentOnly || surfaceKind(row.candidate.surface) === 'agent') &&
-      (tile == null || tile.includes(row.candidate.surface));
+      (tile == null || tile.includes(row.candidate.surface)) &&
+      (ownerScope === null || intentAdmits(row.candidate, catalog.routing_intent_v2));
     // Correction 2: each pool's derived exchange, from the host's rate-limit
     // observation (routing_law.pools) or, conservatively, the smallest
     // remaining share of the pool's dispatchable rows with the whole window
@@ -5056,7 +5082,8 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
       ...(pick?.evidence.form === 'o' ? {owner: {judge: 'owner', p_owner: round6(pick.evidence.p_owner ?? 0),
         priced_on: 'structural_screen'}} : {})};
 
-    const lawTokens = ['law_policy_447', 'law_design_9', 'law_family_' + family, 'law_band_' + (band ?? 'none'),
+    const lawTokens = ['law_policy_447', 'law_design_9', ...(ownerScope ? [lawOwnerScopeToken(ownerScope)] : []),
+      'law_family_' + family, 'law_band_' + (band ?? 'none'),
       'law_skills_' + (skills.length ? skills.map(({skill}) => skill).join('+') : 'none'),
       'law_tiers_' + (tiers.length ? tiers.join('+') : 'none'),
       ...(hypotheses !== null ? ['law_hypotheses_' + hypotheses.bands.join('+') + '_skills_' + hypotheses.skills.length] : []),
@@ -5135,7 +5162,9 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
     }
     // Nothing admissible is priced and runnable: the reference serve below
     // binds (the reference is the law's fallback), with the law's receipt.
-    for (const c of catalog.candidates) {
+    // Release 9a: inside the owner's words the fallback is the explicit path as before (its rows are not
+    // withheld for the law's pricing).
+    if (ownerScope === null) for (const c of catalog.candidates) {
       const rate = rateOf(c);
       // Build 450 could reference-serve ungrouped aliases/new models. A missing
       // group is not D6 plan exclusion; preserve that legacy fallback only.

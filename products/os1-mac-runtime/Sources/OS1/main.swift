@@ -21895,7 +21895,8 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // catalog's routing_law, Core's rollback path bound the class certificate
     // owner-chat-fast-20261027). The combined profile (permissions) is
     // unchanged: it still adopts the reading only when build 446 would.
-    let lawReads = request.mode == .auto && lawSelection.policy == .law447
+    // Release 9a: law_9a (the default) and law_447 both run the law; law_446 is the rollback.
+    let lawReads = request.mode == .auto && lawSelection.policy != .law446
     // Round 6 of the 448 review: under --forbid-model-generation (the task's
     // hard zero) the host reads nothing with a model: no local reading, and
     // the law's catalog carries its switch with reader "none" (below). Core

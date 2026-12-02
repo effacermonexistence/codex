@@ -786,7 +786,7 @@ check("RCCClassMeasurement.verified(signed, requestClass: requestClass," in admi
       "admissionFacts carries a table certificate only after its measurement artifact verifies (K11)")
 # Release 3c Part C: the Output call now also carries referenceSuccession (R9),
 # and an active succession keys the K11 reference to the OUTGOING model (17c).
-check("admission: admissionFacts(input, references: references)," in BUILDER and
+check("admission: admissionFacts(input, references: references, catalogIntentV2: .some(v2))," in BUILDER and
       "references[provider] = .init(provider: provider, model: succession.outgoing, effort: succession.ceiling," in BUILDER and
       'excluded[provider]?["reference_unavailable"] == nil' in BUILDER and
       "references[provider] = .init(provider: provider, model: frontier.model, effort: ceiling)" in BUILDER,
@@ -1641,7 +1641,7 @@ check("export const ROUTING_POLICIES = Object.freeze(['law_446', 'law_447']);" i
       "const familyListedReferenceOf = pool => listedReferenceOf(pool) ??\n      pools.filter(entry => entry.pool !== pool && poolFamily(entry.pool) === poolFamily(pool))\n        .map(entry => listedReferenceOf(entry.pool)).find(row => row !== null) ?? null;" in RUNTIME and
       "headroom_threshold" not in RUNTIME.replace(section(RUNTIME, "const ROUTING_LAW_TABLE_TEXT = ", "export const ROUTING_LAW_TABLE_SHA256"), "") and
       "|| lawAnswersLocally(node, task, catalog, learned)), 'local_agent_node_not_explicit');" in RUNTIME and
-      "law.reference_request === true;" in RUNTIME and
+      "law.reference_request === true ||\n    lawOwnerScope(task, catalog)?.reference === true;" in RUNTIME and
       "snapshot.plan_provenance = askBack ? 'local_reading_' + step1 : 'deterministic_no_model';" in RUNTIME and
       # DESIGN-9 section 4.6: a tie goes to the lower effort.
       "const ranked = [...admissible].sort((a, b) => (Math.abs(a.eq - b.eq) > 1e-12 ? a.eq - b.eq : 0) ||\n      (effortRank(a) - effortRank(b)) ||" in RUNTIME and
@@ -1811,7 +1811,7 @@ check("withoutConversation(task) && (!scoped || lawSmallTalkScope(task, catalog)
       '"horizon_days"' not in (ROOT / "scripts/routing-law-policy.json").read_text() and
       (ROOT / "scripts/routing-law-f1-checklist-20261101.json").is_file() and
       (ROOT / "scripts/routing-law-catalog-history-20261101.json").is_file() and
-      "let lawReads = request.mode == .auto && lawSelection.policy == .law447" in MAIN and
+      "let lawReads = request.mode == .auto && lawSelection.policy != .law446" in MAIN and
       "return input.routingLaw != nil && lawMayAnswerLocally(input)" in (ROOT / "Sources/OS1Context/RCCNativeCatalogBuilder.swift").read_text(),
       "448 round 4: first-turn local start (1), F1 form (c) by a checklist parity audit with a measured tau and lifetime (3), a tile is a pool filter (4)")
 # Round 5 of the 448 review (2026-11-01): a form (c) checklist audit admits only
@@ -1888,7 +1888,7 @@ check("let forbidsModel = request.budget.forbidModelGeneration == true" in MAIN_
 # decides inside it, the certificate is retired under the law, a verified
 # start prices its structural screen event, the cheaper det step, the
 # routed-population validation and a no-drawable-pool regime is N/A.
-check("const LAW_TILES = new Map([" in RUNTIME and "(tile == null || tile.includes(row.candidate.surface));" in RUNTIME and
+check("const LAW_TILES = new Map([" in RUNTIME and "(tile == null || tile.includes(row.candidate.surface)) &&\n      (ownerScope === null || intentAdmits(row.candidate, catalog.routing_intent_v2));" in RUNTIME and
       "const pScreen = Math.min(1, lawScreenPFail(table, item.candidate, null, learned));" in RUNTIME and
       "const LAW_STATUS_SIGNALS = ['status_check_in', 'status_question'];" in RUNTIME and
       "reason: answerMode ? 'answer_cheaper' : !fits ? 'draft_too_large' : 'no_finding'})};" in RUNTIME and
@@ -1916,9 +1916,9 @@ check((ROOT / "scripts/routing-law-audit.mjs").is_file() and (ROOT / "scripts/ro
       "447 lead correction 3: value of information and the paired-audit harness (paid runs need explicit confirmation); release-gated")
 check('public static let environmentKey = "OS1_ROUTING_POLICY"' in law_swift and
       'home.appendingPathComponent(".os1/routing-policy.json")' in law_swift and
-      "guard policy == .law447 else { return nil }" in law_swift and
-      # Round 4 (lead decision 4): the law reads under a provider tile too.
-      "let lawReads = request.mode == .auto && lawSelection.policy == .law447" in MAIN and
+      "guard policy != .law446 else { return nil }" in law_swift and
+      # Round 4 (lead decision 4): the law reads under a provider tile too. Release 9a: under law_9a and law_447.
+      "let lawReads = request.mode == .auto && lawSelection.policy != .law446" in MAIN and
       "let consultLocal = (profileConsults || lawReads) && !forbidsModel" in MAIN and
       "if lawReads { input.routingLaw = RoutingLaw.catalogLaw(policy: lawSelection.policy, receipt: reading) }" in MAIN and
       "capabilityRoutes: input.routingLaw == nil ? capabilityRoutes(input) : nil" in BUILDER and
@@ -1927,10 +1927,27 @@ check('public static let environmentKey = "OS1_ROUTING_POLICY"' in law_swift and
       "LAW_BASIS" in (ROOT / "scripts/route-replay.mjs").read_text(),
       "447: the host reads every Auto request locally under law_447, carries the raw reading and the owner's reference words, and law_446 rolls back")
 plugin_text = (ROOT / "Resources/openclaw-os1-bridge/rcc-plugin.mjs").read_text()
-check("if (operation === 'rcc-catalog' && ['law_446', 'law_447'].includes(process.env.OS1_ROUTING_POLICY))" in plugin_text and
+check("if (operation === 'rcc-catalog' && ['law_446', 'law_447', 'law_9a'].includes(process.env.OS1_ROUTING_POLICY))" in plugin_text and
       "env.OS1_ROUTING_POLICY = process.env.OS1_ROUTING_POLICY;" in plugin_text and
       "['PATH', 'USER', 'LOGNAME', 'TMPDIR', 'LANG'].includes(key) || key.startsWith('LC_')" in plugin_text,
-      "447 review: the OS1_ROUTING_POLICY override reaches the catalog builder (its two exact values only)")
+      "447 review: the OS1_ROUTING_POLICY override reaches the catalog builder (its exact values only; 9a: law_9a)")
+# Release 9a (DESIGN-9A, lead decisions 2026-12-01): the owner's routing words fix what they state and the law
+# chooses the rest, behind routing_policy law_9a (the default); law_447 is release 8c's routing.
+builder_text = (ROOT / "Sources/OS1Context/RCCNativeCatalogBuilder.swift").read_text()
+contract_text = (ROOT / "Sources/OS1Context/RCCRuntimeContract.swift").read_text()
+check('case law446 = "law_446", law447 = "law_447", law9a = "law_9a"' in law_swift and
+      "public static let defaultPolicy: Policy = .law9a" in law_swift and
+      'let ownerScope = policy == .law9a ? "law" : nil' in law_swift and
+      'case ownerScope = "owner_scope"' in contract_text and "public var lawOwnerScope: Bool {" in contract_text and
+      "if stated?.lawOwnerScope != true || droppedModel || normalizedPreference(input.providerPreference) != \"auto\" {" in builder_text and
+      "if (lawTile(task) !== null) return null;" in RUNTIME and
+      "function lawOwnerScope(task, catalog) {" in RUNTIME and
+      "(!intentConstrains(routingIntent(catalog)) || lawOwnerScope(task, catalog) !== null)" in RUNTIME and
+      "if (admission === null || node.scope !== 'read_only' || lawOwnerScope(task, catalog) !== null) return false;" in RUNTIME and
+      "(ownerScope === null || intentAdmits(row.candidate, catalog.routing_intent_v2))" in RUNTIME and
+      "if (ownerScope === null) for (const c of catalog.candidates) {" in RUNTIME and
+      'node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-owner-scope.test.mjs"' in RELEASE,
+      "9a: the law runs inside the owner's v2 routing words under law_9a (default); law_447 is 8c's routing; release-gated")
 
 # Build 449 (DESIGN-9, owner approved 2026-11-02): the objective function and
 # the inductive routing law. Skills map to tiers by skill and band (never
@@ -1951,7 +1968,7 @@ check("export function lawSkills(spec, reading, {agentic = false, subjective = f
       "export function lawOwnerPFail(table, candidate, family, learned = null) {" in RUNTIME and
       # Round 5 of 449 (D2): form o holds while the owner-judged and misread expectation is within tau.
       "return {form: 'o', judge: 'owner', tiers: [], p_owner: own, p_non: pNon, expected: Math.round(expected / tau * 1000) / 1000};" in RUNTIME and
-      "'law_design_9', 'law_family_' + family, 'law_band_' + (band ?? 'none')," in RUNTIME and
+      "'law_design_9', ...(ownerScope ? [lawOwnerScopeToken(ownerScope)] : []),\n      'law_family_' + family, 'law_band_' + (band ?? 'none')," in RUNTIME and
       "export function compileTau(evidence, policy = null) {" in TABLE_COMPILER and
       "export function compileCapability(evidence, tau, policy, profiles) {" in TABLE_COMPILER and
       "export function compileSkills(policy, evidence, capability) {" in TABLE_COMPILER and

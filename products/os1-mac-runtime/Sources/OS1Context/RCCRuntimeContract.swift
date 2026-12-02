@@ -492,6 +492,14 @@ public enum RCCRuntimeContract {
             !(requireNativeCeiling && effort != nil) &&
             (qualityTarget == nil || qualityTarget == "current_host_reference")
         }
+        /// Release 9a: the routing law runs inside these words (Core `lawOwnerScope`): a resolved reading that names
+        /// a provider, a family or exact model, or an effort, without a quality target, the native ceiling, or a
+        /// model together with an effort (those keep the explicit path).
+        public var lawOwnerScope: Bool {
+            state == "resolved" && qualityTarget == nil && !requireNativeCeiling &&
+                (!allowedSurfaces.isEmpty || exactModel != nil || modelFamily != nil || effort != nil) &&
+                !((exactModel != nil || modelFamily != nil) && effort != nil)
+        }
         enum CodingKeys: String, CodingKey {
             case version, effort, state
             case allowedSurfaces = "allowed_surfaces", exactModel = "exact_model", modelFamily = "model_family"
@@ -674,13 +682,18 @@ public enum RCCRuntimeContract {
         /// Each pool's rate-limit observation (`RoutingLaw.poolStates`); a pool
         /// with none is absent (Core then falls back conservatively).
         public var pools: [String: PoolState]?
+        /// Release 9a (routing policy law_9a): `"law"` lets Core run the law inside the owner's v2 routing words
+        /// (Core `lawOwnerScope`); absent under law_447 and for every request whose words keep 8c's route.
+        public var ownerScope: String?
         public init(schema: Int = 1, policy: String = RoutingLaw.currentPolicy, tableSHA256: String, reader: String,
-                    reading: Reading?, referenceRequest: Bool = false, pools: [String: PoolState]? = nil) {
+                    reading: Reading?, referenceRequest: Bool = false, pools: [String: PoolState]? = nil,
+                    ownerScope: String? = nil) {
             self.schema = schema; self.policy = policy; self.tableSHA256 = tableSHA256; self.reader = reader
-            self.reading = reading; self.referenceRequest = referenceRequest; self.pools = pools
+            self.reading = reading; self.referenceRequest = referenceRequest; self.pools = pools; self.ownerScope = ownerScope
         }
         enum CodingKeys: String, CodingKey {
             case schema, policy, reader, reading, pools, tableSHA256 = "table_sha256", referenceRequest = "reference_request"
+            case ownerScope = "owner_scope"
         }
         public func encode(to encoder: Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
@@ -690,9 +703,10 @@ public enum RCCRuntimeContract {
             try c.encode(reading, forKey: .reading)
             try c.encode(referenceRequest, forKey: .referenceRequest)
             try c.encodeIfPresent(pools, forKey: .pools)
+            try c.encodeIfPresent(ownerScope, forKey: .ownerScope)
         }
         public var valid: Bool {
-            guard schema == 1, policy == Self.currentPolicy,
+            guard schema == 1, policy == Self.currentPolicy, ownerScope == nil || ownerScope == "law",
                   tableSHA256.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil,
                   reader.range(of: #"^(?:none|local_llm:[a-z0-9][a-z0-9._:-]{0,63})$"#, options: .regularExpression) != nil,
                   // Stage 5: a pool is its family or one account's instance of it.

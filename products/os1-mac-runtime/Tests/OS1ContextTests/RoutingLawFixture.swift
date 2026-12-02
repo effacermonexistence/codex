@@ -42,7 +42,13 @@ func runRoutingLawFixtures() throws {
     let home = FileManager.default.temporaryDirectory.appendingPathComponent("os1-routing-law-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: home.appendingPathComponent(".os1"), withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: home) }
-    try check(RoutingLaw.policy(home: home, environment: [:]) == .init(policy: .law447, source: "default"), "default law_447")
+    // Release 9a (lead decision 7): the default is law_9a; law_447 (release 8c's law) and law_446 are files or environment values.
+    try check(RoutingLaw.policy(home: home, environment: [:]) == .init(policy: .law9a, source: "default"), "default law_9a")
+    try check(RoutingLaw.Policy.allCases.map(\.rawValue) == ["law_446", "law_447", "law_9a"], "three policies")
+    try Data(#"{"routing_policy":"law_447"}"#.utf8).write(to: RoutingLaw.policyFile(home: home))
+    try check(RoutingLaw.policy(home: home, environment: [:]) == .init(policy: .law447, source: "file"), "the 8c file")
+    try check(RoutingLaw.policy(home: home, environment: ["OS1_ROUTING_POLICY": "law_9a"]) == .init(policy: .law9a, source: "environment"),
+              "law_9a from the environment")
     let file = RoutingLaw.policyFile(home: home)
     try Data(#"{"routing_policy":"law_446"}"#.utf8).write(to: file)
     try check(RoutingLaw.policy(home: home, environment: [:]) == .init(policy: .law446, source: "file"), "the rollback file")
@@ -52,7 +58,7 @@ func runRoutingLawFixtures() throws {
               "an unknown environment value is ignored")
     for bad in [#"{"routing_policy":"law_445"}"#, #"{"routing_policy":"law_446","x":1}"#, "not json"] {
         try Data(bad.utf8).write(to: file)
-        try check(RoutingLaw.policy(home: home, environment: [:]) == .init(policy: .law447, source: "default_invalid_file"),
+        try check(RoutingLaw.policy(home: home, environment: [:]) == .init(policy: .law9a, source: "default_invalid_file"),
                   "an invalid switch file runs the default: \(bad)")
     }
 

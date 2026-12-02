@@ -106,14 +106,18 @@ public enum RoutingLaw {
         return nil
     }
 
+    /// Release 9a (lead decision 7): `law_9a`, the default, runs the law and lets it choose inside the owner's
+    /// routing words (the catalog's `routing_law.owner_scope`); `law_447` is the law without the owner scope
+    /// (release 8c's routing); `law_446` is build 446's routes (no routing law).
     public enum Policy: String, Codable, Sendable, CaseIterable {
-        case law446 = "law_446", law447 = "law_447"
+        case law446 = "law_446", law447 = "law_447", law9a = "law_9a"
     }
-    public static let defaultPolicy: Policy = .law447
+    public static let defaultPolicy: Policy = .law9a
     /// One-shot override for a process (tests, a rollback drill).
     public static let environmentKey = "OS1_ROUTING_POLICY"
-    /// The persistent switch: `{"routing_policy":"law_446"}` rolls back,
-    /// `{"routing_policy":"law_447"}` (or no file) runs the law.
+    /// The persistent switch: `{"routing_policy":"law_446"}` rolls back to build 446,
+    /// `{"routing_policy":"law_447"}` to release 8c's law, `{"routing_policy":"law_9a"}` (or no file) runs the
+    /// law with the owner scope.
     public static func policyFile(home: URL) -> URL { home.appendingPathComponent(".os1/routing-policy.json") }
 
     public struct Selection: Equatable, Sendable {
@@ -216,15 +220,18 @@ public enum RoutingLaw {
     /// that names DESIGN-9's skills; the domain is not read under the law), or
     /// `reader: none` with no reading when the local model gave none (Core's
     /// family U: only evidence across the broad tiers, or the reference).
+    /// Release 9a: under law_9a the law also carries `owner_scope: "law"`; the catalog builder keeps it only for a
+    /// request whose v2 words Core runs the law inside (`RoutingIntentV2.lawOwnerScope`) and clears it otherwise.
     public static func catalogLaw(policy: Policy, receipt: LocalRequestClassifier.Receipt?) -> RCCRuntimeContract.RoutingLaw? {
-        guard policy == .law447 else { return nil }
+        guard policy != .law446 else { return nil }
+        let ownerScope = policy == .law9a ? "law" : nil
         guard let adopted = receipt?.adopted, LocalRequestClassifier.validModelName(adopted.model) else {
-            return RCCRuntimeContract.RoutingLaw(tableSHA256: tableSHA256, reader: "none", reading: nil)
+            return RCCRuntimeContract.RoutingLaw(tableSHA256: tableSHA256, reader: "none", reading: nil, ownerScope: ownerScope)
         }
         let answer = adopted.answer
         return RCCRuntimeContract.RoutingLaw(tableSHA256: tableSHA256, reader: "local_llm:" + adopted.model,
             reading: .init(taskType: answer.taskType.rawValue, difficulty: answer.difficulty.rawValue,
                            needsTools: answer.needsTools.rawValue, domain: answer.domain.rawValue,
-                           intent: answer.intent?.rawValue, skills: answer.skills?.map(\.rawValue)))
+                           intent: answer.intent?.rawValue, skills: answer.skills?.map(\.rawValue)), ownerScope: ownerScope)
     }
 }

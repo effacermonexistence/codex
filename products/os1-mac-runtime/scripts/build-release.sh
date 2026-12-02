@@ -153,6 +153,9 @@ node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-fix-round-3
 # Release 8a: Core's part of the fixes left over from the stage 6 reviews (items B, D and I of BRIEF-8A), each
 # against the real durable runtime.
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-stage8a.test.mjs"
+# Release 9a: the routing law chooses inside the owner's routing words (routing_policy law_9a); every other request
+# routes as release 8c (the recorded a54e3b22 routes), and law_447 gives 8c's routing for every request.
+node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-owner-scope.test.mjs"
 # Part W (stage 5 fix round 1): a pre-execution write refusal over a discarded stage re-resolves.
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-staged-writer.test.mjs"
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-capacity-receipts.test.mjs"
