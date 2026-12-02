@@ -274,11 +274,20 @@ public enum CorrectionCheck {
     /// the older segments bind or a Codex provider they direct), else "opus".
     /// Fix design T6-2: on Claude chat, when the builder can offer no chat row (`chatLaneClosed`), it ends with
     /// `chatLaneAdvice`; T6-1: its examples bind on the lane the sentence sends them to.
-    public static func refusal(korean: Bool, codex: Bool, chatLaneClosed: Bool = false) -> String {
-        let model = codex ? "sol" : "opus"
+    /// Release 6d (lead decision S6D-L16): `leveled` shows the model example with a level ("그게 아니라 opus high로 해줘" /
+    /// "Actually, use opus at high", L7's form) instead of the plain one; the builder passes it only when the plain example,
+    /// sent as the next correction, would not run (`CorrectionReading.plainModelExampleRuns`). Default: the 6c text.
+    public static func refusal(korean: Bool, codex: Bool, chatLaneClosed: Bool = false, leveled: Bool = false) -> String {
+        let example = modelExample(codex ? "sol" : "opus", korean: korean, leveled: leveled)
         return korean
-            ? "고쳐 말한 문장이 모델이나 제공자, 리즈닝을 바꾸라는 말인지 확실하지 않아서 아무것도 실행하지 않았어. 바꾸려면 '그게 아니라 \(model)로 해줘'나 '그게 아니라 리즈닝 high로 해줘'처럼 보내 주고, 그런 뜻이 아니었다면 다른 말로 다시 보내 줘." + chatLaneAdvice(korean: true, closed: chatLaneClosed)
-            : "The correction may ask to change the model, the provider or the reasoning effort, so nothing was run. To change it, send 'Actually, use \(model)' or 'Actually, reasoning: high'; if you meant something else, send it again in other words." + chatLaneAdvice(korean: false, closed: chatLaneClosed)
+            ? "고쳐 말한 문장이 모델이나 제공자, 리즈닝을 바꾸라는 말인지 확실하지 않아서 아무것도 실행하지 않았어. 바꾸려면 '\(example)'나 '그게 아니라 리즈닝 high로 해줘'처럼 보내 주고, 그런 뜻이 아니었다면 다른 말로 다시 보내 줘." + chatLaneAdvice(korean: true, closed: chatLaneClosed)
+            : "The correction may ask to change the model, the provider or the reasoning effort, so nothing was run. To change it, send '\(example)' or 'Actually, reasoning: high'; if you meant something else, send it again in other words." + chatLaneAdvice(korean: false, closed: chatLaneClosed)
+    }
+
+    /// The model example `refusal` quotes (S6-L83, S6D-L16): plain ("그게 아니라 opus로 해줘" / "Actually, use opus") or with
+    /// a level ("그게 아니라 opus high로 해줘" / "Actually, use opus at high").
+    public static func modelExample(_ model: String, korean: Bool, leveled: Bool) -> String {
+        korean ? "그게 아니라 \(model)\(leveled ? " high" : "")로 해줘" : "Actually, use \(model)\(leveled ? " at high" : "")"
     }
 
     /// Release 6d (lead decision S6D-L7): the refusal for a correction 6b reads only an effort from that the reader

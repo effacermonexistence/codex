@@ -33,6 +33,7 @@ func runStage6dCorrectionFixtures() throws {
         ("T4-D2 (S6D-L13 as amended): the newest segment that names any effort decides", runFix6dNewestEffort),
         ("T4-D1 (S6D-L16): the answer gate judges the reading that would run", runFix6dAnswerGate),
         ("T3 (S6D-L4a-e) with T4-D3: the hold, its carry, its order and its sentence", runFix6dHold),
+        ("S6D-L16 (EXAMPLE-BINDS, option b): the 6c refusal's leveled model example", runFix6dLeveledExample),
         ("T6 (S6D-L10, T6-1, T6-2): the reader's sentences, their spans and Claude chat", runFix6dSentences),
         ("T6-3 (S6-L80): the effort question's receipts", runFix6dReceipts),
         ("T5-D3 (K8): a fenced code block is not the owner's words", runFix6dFencedBlocks),
@@ -1335,6 +1336,9 @@ let d6EffortKO = "고쳐 말한 문장이 리즈닝뿐 아니라 모델이나 �
 let d6EffortEN = "The correction may ask to change the model or the provider as well as the reasoning effort, so nothing was run. To change only the reasoning, send 'Actually, reasoning: high'; to change the model too, send 'Actually, use opus at high'; if you meant something else, send it again in other words."
 let d6RefusalKO = "고쳐 말한 문장이 모델이나 제공자, 리즈닝을 바꾸라는 말인지 확실하지 않아서 아무것도 실행하지 않았어. 바꾸려면 '그게 아니라 opus로 해줘'나 '그게 아니라 리즈닝 high로 해줘'처럼 보내 주고, 그런 뜻이 아니었다면 다른 말로 다시 보내 줘."
 let d6RefusalEN = "The correction may ask to change the model, the provider or the reasoning effort, so nothing was run. To change it, send 'Actually, use opus' or 'Actually, reasoning: high'; if you meant something else, send it again in other words."
+/// Lead decision S6D-L16 (option b): the 6c refusal with the leveled model example (L7's '{w} high' form), opus form.
+let d6RefusalLeveledKO = "고쳐 말한 문장이 모델이나 제공자, 리즈닝을 바꾸라는 말인지 확실하지 않아서 아무것도 실행하지 않았어. 바꾸려면 '그게 아니라 opus high로 해줘'나 '그게 아니라 리즈닝 high로 해줘'처럼 보내 주고, 그런 뜻이 아니었다면 다른 말로 다시 보내 줘."
+let d6RefusalLeveledEN = "The correction may ask to change the model, the provider or the reasoning effort, so nothing was run. To change it, send 'Actually, use opus at high' or 'Actually, reasoning: high'; if you meant something else, send it again in other words."
 let d6ChatKO = " Claude 채팅에서는 이 요청을 실행할 수 없으니, 보내기 전에 Claude 타일을 Claude Code로 바꿔 줘."
 let d6ChatEN = " Claude chat cannot run this request, so switch the Claude tile to Claude Code before you send it."
 func stage6dEffortSentence(korean: Bool, word: String, chatClosed: Bool) -> String {
@@ -1342,6 +1346,9 @@ func stage6dEffortSentence(korean: Bool, word: String, chatClosed: Bool) -> Stri
 }
 func stage6dRefusalSentence(korean: Bool, word: String, chatClosed: Bool) -> String {
     (korean ? d6RefusalKO : d6RefusalEN).replacingOccurrences(of: "opus", with: word) + (chatClosed ? (korean ? d6ChatKO : d6ChatEN) : "")
+}
+func stage6dLeveledRefusalSentence(korean: Bool, word: String, chatClosed: Bool) -> String {
+    (korean ? d6RefusalLeveledKO : d6RefusalLeveledEN).replacingOccurrences(of: "opus", with: word) + (chatClosed ? (korean ? d6ChatKO : d6ChatEN) : "")
 }
 /// The quoted spans of a sentence.
 private func d6Examples(_ sentence: String) -> [String] {
@@ -1597,4 +1604,81 @@ private func runFix6dFencedBlocks(_ check: (Bool, String) throws -> Void) throws
     try check(reading.exact == .outOfScope("claude-opus-4-8") &&
               D6BB.explicitConstraintMessage(input, model: "claude-opus-4-8", outputLanguage: "auto").hasPrefix("claude-opus-4-8은(는) 이 작업의 제공자(Codex)"),
               "K8 (j): on Codex the held id's sentence is in the owner's language (\(reading.exact))")
+}
+
+// MARK: Lead decision S6D-L16 (EXAMPLE-BINDS, option b)
+
+/// S6D-L16: when the 6c refusal (C6) is shown and its plain model example, sent as the next correction, would not run (here
+/// the S6D-L4 hold over an exclusion whose newest effort statement is unclear, critic conflict 3), the refusal shows the
+/// leveled model example; both shown examples bind; wherever the plain example binds, the 6c text stays. The four correction
+/// sequences (two exclusions x two unclear latest statements) in Korean and in English, on the Auto and the Claude tiles,
+/// under yes and unsure. Expected texts are the literals above (d6RefusalKO/EN, d6RefusalLeveledKO/EN), never the product.
+private func runFix6dLeveledExample(_ check: (Bool, String) throws -> Void) throws {
+    // (korean, originals, exclusions, the one level between, the template with its own level, unclear latest statements)
+    let sets: [(Bool, [String], [String], String, String, [String])] = [
+        (true, ["claude-opus-4-8로 이 함수 리뷰해줘", "이 함수 리뷰해줘"], ["그게 아니라 max 말고 high로 해줘", "그게 아니라 opus max 말고"],
+         "그게 아니라 리즈닝 low로 해줘", "그게 아니라 opus high로 해줘", ["그게 아니라 리즈닝 high나 xhigh로 해줘", "그게 아니라 high로 해줘"]),
+        (false, ["Review this function", "Review this function at max reasoning"], ["Actually, not max", "Actually, not opus at max"],
+         "Actually, reasoning: low", "Actually, use opus at high", ["Actually, high reasoning or xhigh", "Actually, lower the reasoning"]),
+    ]
+    func pref(_ thread: [String], _ tile: String) -> String { tile == "auto" ? d6AppProvider(thread) : tile }
+    var leveledRows = 0
+    for (korean, originals, exclusions, level, template, latests) in sets {
+        let plain = korean ? "그게 아니라 opus로 해줘" : "Actually, use opus"
+        let leveled = korean ? "그게 아니라 opus high로 해줘" : "Actually, use opus at high"
+        let effortExample = korean ? "그게 아니라 리즈닝 high로 해줘" : "Actually, reasoning: high"
+        for original in originals {
+            for exclusion in exclusions {
+                for latest in latests {
+                    let thread = [original, exclusion, level, template, latest]
+                    for tile in ["auto", "claude"] {
+                        // The condition: the plain model example, sent next, would not run (the S6D-L4 hold, prefixed).
+                        let plainNext = try d6Thread(thread + [plain], provider: pref(thread + [plain], tile))
+                        try check(plainNext.outcome.isRefused, "S6D-L16 check 0 on \(tile) (\(original.prefix(10)), \(exclusion), \(latest)): the plain example would not run (\(plainNext.outcome))")
+                        for answer in [CorrectionCheck.Answer.yes, .unsure] {
+                            let got = try d6Thread(thread, provider: pref(thread, tile), answers: [latest: answer])
+                            // S6D-L16 check 1 (kills the mutant "the leveled form never used").
+                            try check(got.outcome == .refused(stage6dLeveledRefusalSentence(korean: korean, word: "opus", chatClosed: false)),
+                                      "S6D-L16 check 1 on \(tile) (\(original.prefix(10)), \(exclusion), \(latest), \(answer)): C6 with the leveled example (\(got.outcome))")
+                            guard answer == .yes else { continue }
+                            leveledRows += 1
+                            // S6D-L16 check 2 (S6D-L10): both examples, taken from the produced sentence, bind when sent next.
+                            let examples = d6MarkerExamples(d6Text(got.outcome))
+                            try check(examples == [leveled, effortExample], "S6D-L16 check 2: the two marked examples \(examples)")
+                            for example in examples {
+                                let next = thread + [example]
+                                let read = try d6Thread(next, provider: pref(next, tile))
+                                let binds = example == leveled ? read.outcome == .family("opus") : read.outcome.runs
+                                try check(binds && read.effort == "high",
+                                          "S6D-L16 check 2 on \(tile) (\(original.prefix(10)), \(exclusion), \(latest)): \(example) sent next runs at high (\(read.outcome), \(read.effort ?? "none"))")
+                            }
+                        }
+                    }
+                }
+            }
+            // S6D-L16 check 3 (kills the mutant "the leveled form always used"): where the plain example binds (an answered
+            // exclusion, T3 check 5's form), the 6c text stays, and the plain example sent next runs.
+            let answered = [original, exclusions[0], korean ? "그게 아니라 리즈닝 high로 해줘" : "Actually, reasoning: high",
+                            korean ? "그게 아니라 더 짧게 해줘" : "Actually, keep the tests."]
+            for tile in ["auto", "claude"] {
+                let got = try d6Thread(answered, provider: pref(answered, tile), answers: [answered.last!: .yes])
+                try check(got.outcome == .refused(stage6dRefusalSentence(korean: korean, word: "opus", chatClosed: false)),
+                          "S6D-L16 check 3 on \(tile) (\(original.prefix(10))): the plain 6c text where the plain example binds (\(got.outcome))")
+                let next = answered + [plain]
+                let read = try d6Thread(next, provider: pref(next, tile))
+                try check(read.outcome == .family("opus") && read.effort == "high", "S6D-L16 check 3 on \(tile): \(plain) sent next runs (\(read.outcome))")
+            }
+        }
+    }
+    try check(leveledRows == 32, "S6D-L16: 32 leveled rows under yes (\(leveledRows))")
+    // The product's two forms (the 6c pins keep the plain one as the default).
+    for korean in [true, false] {
+        for codex in [false, true] {
+            let word = codex ? "sol" : "opus"
+            try check(CorrectionCheck.refusal(korean: korean, codex: codex) == stage6dRefusalSentence(korean: korean, word: word, chatClosed: false) &&
+                      CorrectionCheck.refusal(korean: korean, codex: codex, leveled: true) == stage6dLeveledRefusalSentence(korean: korean, word: word, chatClosed: false) &&
+                      CorrectionCheck.refusal(korean: korean, codex: codex, chatLaneClosed: true, leveled: true) == stage6dLeveledRefusalSentence(korean: korean, word: word, chatClosed: true),
+                      "S6D-L16: the two literal forms (\(korean ? "ko" : "en"), \(word))")
+        }
+    }
 }

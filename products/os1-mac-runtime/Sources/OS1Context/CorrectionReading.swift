@@ -52,7 +52,10 @@ public enum CorrectionReading {
                     let codex = exampleNamesCodex(older, basis, input: input)  // the thread's `korean` (T5-D1)
                     // Fix design T6-2: on Claude chat with no chat row, the sentence names the full lane.
                     let chatClosed = B.normalizedPreference(input.providerPreference) == "claude-chat" && !B.chatRowsAllowed(input)
-                    return (.refused(nothing ? CorrectionCheck.refusal(korean: korean, codex: codex, chatLaneClosed: chatClosed)
+                    // Lead decision S6D-L16 (option b): the 6c refusal's model example takes the leveled form when the plain one,
+                    // sent as the next correction, would not run; the check reads that thread by words only.
+                    let leveled = nothing && !plainModelExampleRuns(input, codex: codex, korean: korean, outputLanguage: outputLanguage)
+                    return (.refused(nothing ? CorrectionCheck.refusal(korean: korean, codex: codex, chatLaneClosed: chatClosed, leveled: leveled)
                                              : CorrectionCheck.effortRefusal(korean: korean, codex: codex, chatLaneClosed: chatClosed)), RoutingIntent())
                 }
             }
@@ -66,6 +69,29 @@ public enum CorrectionReading {
         let newest = newestEffort(segments)
         if newest.named { intent.effort = newest.effort }
         return (.none, intent)
+    }
+
+    /// Lead decision S6D-L16 (EXAMPLE-BINDS, option b): whether the 6c refusal's plain model example
+    /// (`CorrectionCheck.modelExample`, the thread's word and language), sent as the next correction, would run: the
+    /// hypothetical continuation `[example] + segments` is read by words only (the reader's answers are dropped, so no
+    /// answer is read and no question is asked; the example is a template 6b reads, so the answer gate never sees it). On
+    /// the Auto tile the provider is the one the App's Auto rule reads from that thread (`ProviderRequest.autoProvider`),
+    /// as when the owner sends it; a tile keeps its preference. Refused, unresolved or held out of scope: it would not run.
+    static func plainModelExampleRuns(_ input: B.Input, codex: Bool, korean: Bool, outputLanguage: String) -> Bool {
+        let example = CorrectionCheck.modelExample(codex ? "sol" : "opus", korean: korean, leveled: false)
+        var next = input
+        next.request = ExecutionSteering.continuation(original: input.request, correction: example)
+        next.correctionCheck = nil
+        let task = B.normalizedPreference(input.providerPreference)
+        let taskProvider: String? = task == "codex" ? "codex" : ["claude", "claude-chat"].contains(task) ? "claude" : nil
+        let latest = B.continuationSegments(input.request).first ?? input.request
+        if taskProvider == nil || ProviderRequest.autoProvider(forExecutionRequest: input.request, latest: latest) == taskProvider {
+            next.providerPreference = ProviderRequest.autoProvider(forExecutionRequest: next.request, latest: example) ?? "auto"
+        }
+        switch B.v1Reading(next, outputLanguage: outputLanguage).exact {
+        case .refused, .unresolved, .outOfScope: return false
+        case .none, .exact: return true
+        }
     }
 
     /// Fix design T4-D2 (S6D-L13 as amended, with S6D-L2): the effort of the newest segment (latest first) that names any
