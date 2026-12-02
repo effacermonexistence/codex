@@ -231,7 +231,10 @@ func runStage8bFixtures() throws {
         // Release 8c (DESIGN-8C.json P1, G7 d): the builder reads one request once: its four intentV2 sites (build and
         // providersToProbe) and both unresolvedIntentMessage languages share one computed v2 reading.
         ("E11 one v2 reading per request (8c)", {
-            for (text, canRun) in [(e8bL2, false), ("코덱스로 이 테스트 고쳐줘 8c-E11", true), ("Claude! What is 1+1? 8c-E11", true)] {
+            // Release 8d (R-H, EV-5): a multi-segment request (a continuation: original request and latest correction) is
+            // read once too.
+            let continued = ExecutionSteering.continuation(original: "클로드로 요약해줘 8d-E11", correction: "표로 정리해줘")
+            for (text, canRun) in [(e8bL2, false), ("코덱스로 이 테스트 고쳐줘 8c-E11", true), ("Claude! What is 1+1? 8c-E11", true), (continued, true)] {
                 RoutingIntent.stage8cClearReadingMemo()
                 let input = stage8bInput(text, claudeCanRun: canRun)
                 let before = RoutingIntent.stage8cComputedReadings()

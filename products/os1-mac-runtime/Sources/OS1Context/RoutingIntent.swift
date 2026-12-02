@@ -449,19 +449,24 @@ extension RoutingIntent {
     }
     typealias NetSettingSpan = (range: NSRange, valueRange: NSRange, value: String, kind: String)
     private static func readV2(_ text: String, knownModelIDs: Set<String>, safetyNet: Bool = false, verifyExample: Bool = true,
-                               scope inherited: NetScope? = nil, memo shared: ClauseMemo? = nil) -> V2Reading {
+                               scope inherited: NetScope? = nil, memo shared: ClauseMemo? = nil, a54Drops: Bool = false) -> V2Reading {
         // 8c review round 1 (LEAD-RULINGS-R1 C4): an over-limit or NUL text is refused before any memo key is built, and never
         // enters the memo (readV2Uncached refuses it at once, as at 14169c7e).
-        guard inherited == nil && verifyExample && shared == nil && text.utf8.count <= 64_000 && !text.contains("\0") else {
+        // 8d review round 1 (drop rule): a re-read with the installed drops (a54Drops) never enters the memo.
+        guard inherited == nil && verifyExample && shared == nil && !a54Drops && text.utf8.count <= 64_000 && !text.contains("\0") else {
             return readV2Uncached(text, knownModelIDs: knownModelIDs, safetyNet: safetyNet, verifyExample: verifyExample,
-                                  scope: inherited, memo: shared)
+                                  scope: inherited, memo: shared, a54Drops: a54Drops)
         }
         return readingMemo.value(readingKey(text, knownModelIDs, safetyNet: safetyNet), v2: safetyNet) {
             readV2Uncached(text, knownModelIDs: knownModelIDs, safetyNet: safetyNet, verifyExample: verifyExample, scope: nil, memo: nil)
         }
     }
+    /// 8d review round 1 (the drop rule): with `a54Drops` the reading takes only the drops of a54e3b22 (release 8c) and the
+    /// owner's release of a name (ruling R2); the drops 8d adds are off. A v2 reading that ends with no route after an 8d drop is
+    /// re-read so whenever an owner clause is not positively recognised as asking for nothing.
     private static func readV2Uncached(_ text: String, knownModelIDs: Set<String>, safetyNet: Bool, verifyExample: Bool,
-                                       scope inherited: NetScope?, memo shared: ClauseMemo?) -> V2Reading {
+                                       scope inherited: NetScope?, memo shared: ClauseMemo?, a54Drops: Bool = false,
+                                       keepAddress: Bool = false) -> V2Reading {
         let clauseMemo = safetyNet ? (shared ?? ClauseMemo()) : nil
         var result = RCCRuntimeContract.RoutingIntentV2()
         var reason: UnresolvedReason?
@@ -469,7 +474,11 @@ extension RoutingIntent {
         var words = ModelWords()
         var options: [String] = []
         func unresolve(_ why: UnresolvedReason) { result.state = "unresolved"; if reason == nil { reason = why } }
-        guard text.utf8.count <= 64_000, !text.contains("\0") else { unresolve(.invalidText); return (result, reason, false, words, []) }
+        // 8d (R-F): a self-check re-read (an inherited scope, no example check) adds the resend prefix to a text that passed the
+        // bound; it is allowed 1,024 bytes more.
+        guard text.utf8.count <= (inherited != nil && !verifyExample ? 65_024 : 64_000), !text.contains("\0") else {
+            unresolve(.invalidText); return (result, reason, false, words, [])
+        }
         func matches(_ value: String, _ pattern: RIPattern) -> Bool {
             safetyNet ? pattern.test(value) : value.range(of: pattern.source, options: .regularExpression) != nil
         }
@@ -568,8 +577,57 @@ extension RoutingIntent {
         }
         func lineOf(_ index: Int) -> Int { index < clauseLine.count ? clauseLine[index] : 0 }
         func owner(_ index: Int) -> Bool { safetyNet && scope.owns(lineOf(index)) }
+        // 8d (R-B1): whether any owner clause asks for something (computed once, on first use).
+        var ownerRequestsMemo: Bool?
+        func ownerRequests() -> Bool {
+            if let known = ownerRequestsMemo { return known }
+            // "…하면 안 돼서" (because it did not work) is no request.
+            let value = clauses.indices.contains { owner($0) && netRequests(netCausalNotOK.replace(clauses[$0], " "), asked: clauseAsked($0)) }
+            ownerRequestsMemo = value
+            return value
+        }
+        // 8d (ruling R1): whether any owner clause asks a question or asks for something (computed once, on first use).
+        var ownerAsksMemo: Bool?
+        func ownerAsksOrRequests() -> Bool {
+            if let known = ownerAsksMemo { return known }
+            let value = ownerRequests() || clauses.indices.contains { owner($0) && (clauseAsked($0) || netHas(clauses[$0], inquiryAsksByWord)) }
+            ownerAsksMemo = value
+            return value
+        }
+        // 8d review round 1 (the drop rule): the owner clauses where a drop 8d adds took a name, each with whether that drop
+        // recognised the clause itself (a status, product or permission question, a content compound, a pasted answer: true)
+        // or a report (false: the clause is then judged like any other).
+        var drops8d: [Int: Bool] = [:]
+        func dropped8d(_ index: Int, recognised: Bool) { drops8d[index] = (drops8d[index] ?? true) && recognised }
+        /// Whether every owner clause asks for nothing: each is a clause an 8d drop recognised, or is itself recognised by
+        /// `netAsksNothing`. Computed once per text (IP-1).
+        // Round 1b (ruling A): a name inside a status or capability question after an address was dropped (never a route).
+        var statusAddressDropped = false
+        var ownerQuietMemo: Bool?
+        func ownerQuiet() -> Bool {
+            if let known = ownerQuietMemo { return known }
+            let value = clauses.indices.allSatisfy { index in
+                !owner(index) || drops8d[index] == true || netAsksNothing(clauses[index], asked: clauseAsked(index))
+            }
+            ownerQuietMemo = value
+            return value
+        }
+        /// IP-1: whether an owner clause that does not ask holds a past report word, once per text.
+        var ownerPastMemo: Bool?
+        func ownerPastReport() -> Bool {
+            if let known = ownerPastMemo { return known }
+            // A text with no past syllable and no 더니 has none (one scan of the text first).
+            let value = netPastCue.test(body) && clauses.indices.contains(where: { owner($0) && !clauseAsked($0) &&
+                netWords(clauses[$0]).contains { word in word.last.map(netHangul) == true && ((netPast(word) && word.last != "면") || word.hasSuffix("더니")) } })
+            ownerPastMemo = value
+            return value
+        }
+        // 8d review round 1 (WP1): the owner's lines direct a generic provider word.
+        var ownerGeneric = false
         // Round 3 (E7a): whether the owner's words name two targets that do not admit each other.
         var multiTarget = false
+        // 8d (R-B1): how many distinct target words the owner's lines hold.
+        var ownerTargetCount = 0
         if safetyNet {
             var seenTokens = Set<String>(), seen: [NetTarget] = []
             for (line, content) in body.components(separatedBy: "\n").enumerated() where scope.owns(line) {
@@ -581,6 +639,11 @@ extension RoutingIntent {
                 }
             }
             multiTarget = seen.indices.contains { first in seen[(first + 1)...].contains { !seen[first].compatible($0) } }
+            // 8d (R-B1): the distinct target words of the owner's lines (a repeated word counts once).
+            ownerTargetCount = seenTokens.count
+            ownerGeneric = body.components(separatedBy: "\n").enumerated().contains { line, content in
+                scope.owns(line) && (netGenericRoute.test(content) || netGenericUseKo.test(content))
+            }
         }
         /// Release 8b (v2 path only): the names inquiry() dropped, the clauses that kept a route, the names in a no-span form,
         /// and (round 3) every route kept on an owner line; only owner-line clauses feed them (E2).
@@ -696,6 +759,36 @@ extension RoutingIntent {
             let legacyCommas = safetyNet ? [] : netCommaLocations(ns)
             var legacyPartMemo: [Int: (byWord: Bool, ending: Bool, observation: Bool)] = [:]
             var inquiryMemo: [NetSpanKey: Bool] = [:], baseMemo: [NetSpanKey: Bool] = [:], armMemo: [NetSpanKey: Bool] = [:]
+            // Review round 1 (WP2, IP-1): whether the clause is a status question about the model in use, once per clause.
+            // Round 1b (ruling A): where the body of an address that is a status question begins in this clause (0 when the
+            // address is alone in the previous clause), once per clause; nil when the clause is no such body.
+            var addressStatusMemo: (body: Int, target: NetTarget, added: Bool)??
+            func addressStatusHead() -> (body: Int, target: NetTarget, added: Bool)? {
+                if let known = addressStatusMemo { return known }
+                var value: (body: Int, target: NetTarget, added: Bool)?
+                if let head = netAddressStatusHead.regex.firstMatch(in: subject, range: NSRange(location: 0, length: ns.length)),
+                   let target = NetTarget(token: ns.substring(with: head.range(at: 1))) {
+                    let body = ns.substring(from: NSMaxRange(head.range))
+                    let noTask = netAddressNoTaskBody(body, asked: asked, provider: target.provider)
+                    if (noTask.installed || noTask.added) && netAddressStatusBody(body, asked: asked) {
+                        value = (NSMaxRange(head.range), target, noTask.added)
+                    }
+                } else if index > 0, owner(index - 1), index - 1 < enderMarks.count, enderMarks[index - 1] == "!" || enderMarks[index - 1] == ";",
+                          let alone = netAddressAloneHead.regex.firstMatch(in: clauses[index - 1], range: NSRange(location: 0, length: (clauses[index - 1] as NSString).length)),
+                          let target = NetTarget(token: (clauses[index - 1] as NSString).substring(with: alone.range(at: 1))) {
+                    let noTask = netAddressNoTaskBody(subject, asked: asked, provider: target.provider)
+                    if (noTask.installed || noTask.added) && netAddressStatusBody(subject, asked: asked) { value = (0, target, noTask.added) }
+                }
+                addressStatusMemo = .some(value)
+                return value
+            }
+            var usingClauseMemo: Bool?
+            func usingStatusClause() -> Bool {
+                if let known = usingClauseMemo { return known }
+                let value = netHas(clause, netUsingCue) && netHas(clause, netUsingStatusClause)
+                usingClauseMemo = value
+                return value
+            }
             func inquiry(_ span: SettingSpan) -> Bool {
                 let key = NetSpanKey(span.range, span.kind)
                 if let known = inquiryMemo[key] { return known }
@@ -707,6 +800,12 @@ extension RoutingIntent {
                     // Release 8b (v2 path only): a list comma in the name's own words does not end its segment.
                     (after, partCount) = netJoinedFirst(ns, commas, from: NSMaxRange(span.range))
                     let segment = (before + own + after).trimmingCharacters(in: .whitespaces)
+                    // 8d (R-D1): the question word stands only in an embedded clause before the name, and the name's own words are
+                    // a bare imperative: the segment does not ask.
+                    if !asked && netHas(before, netEmbeddedBefore) && !netHas(netEmbeddedBefore.replace(before, " "), inquiryAsksByWord) &&
+                        netHas(after, netBareImperativeAfter) && !netHas(after, inquiryAsksByWord) {
+                        inquiryMemo[key] = false; return false
+                    }
                     asksByWord = matches(segment, inquiryAsksByWord)
                     // An observation is no order either ("계속 astra로 가네", "opus로
                     // 답했어"): an exclamative or past-tense report ending.
@@ -756,6 +855,11 @@ extension RoutingIntent {
                 // -ㄹ래 (any syllable closed by ㄹ before 래: 할래, 볼래, 쓸래, 갈래,
                 // 돌릴래). A bare propositive question (해볼까?) stays the lead's
                 // inquiry.
+                // 8d (R-B2): on the v2 path a permission question ("클로드로 해도 돼?") is no request of its own.
+                if safetyNet && asked && !a54Drops && netPermissionAsk.test(head) {
+                    head = netPermissionAsk.replace(head, " ")
+                    dropped8d(index, recognised: true)
+                }
                 let requests = matches(head, inquiryRequestWords) ||
                     volitionalEnding(head) || (safetyNet && matches(head, rPermissionRequestV2))
                 let value = asks && !requests
@@ -791,20 +895,91 @@ extension RoutingIntent {
                 // this request's object ("클로드로 요약할 글: 코덱스 릴리스 노트"); a lone model-word span reads as before.
                 let modelWord = matches(own, rModelWordInSpan)
                 // 8c: a chain the plain particle does not end ("코덱스로만 하면 느려") is read through E7c in any text.
-                let chain = matches(own, rParticleEndV2) && !matches(own, rParticleEnd)
+                let particle = matches(own, rParticleEndV2)
+                let chain = particle && !matches(own, rParticleEnd)
                 // 8c (R9): a hypothetical question about the route that asks for nothing is no route and no drop, also when a
                 // comma makes it a postposed control ("Claude, codex로 바꾸면 비용이 얼마나 들어?").
                 let rest = ns.substring(from: NSMaxRange(span.range))
+                // 8d (R-B3, ruling R2): "X로 안 해도 돼", "X로 하지 않아도 돼": X is not needed, neither a route nor an exclusion.
+                // Review round 1 (PE-4): asked or not, the owner releases the name (drop rule, case 1).
+                // IP-1: one cue test for the release and content arms.
+                let armCue = matchesAfter(ns, NSMaxRange(span.range), netNotNeededCue)
+                if armCue, particle, !asked || !a54Drops,
+                   matchesAfter(ns, NSMaxRange(span.range), rNotNeededAfter) {
+                    if asked { dropped8d(index, recognised: true) }
+                    armMemo[key] = true
+                    return true
+                }
+                // 8d (ruling R4): a permission question about the target ("클로드 사용해서 해도 돼?") is no route and no drop.
+                if !a54Drops, asked, netHas(rest, netPermissionTail) {
+                    dropped8d(index, recognised: true)
+                    armMemo[key] = true
+                    return true
+                }
+                // Review round 1 (WP7): "X로 시작하는 …", "X로 끝나는 …": the name is content, not a route.
+                if !a54Drops, armCue, matchesAfter(ns, NSMaxRange(span.range), netContentStart), particle {
+                    dropped8d(index, recognised: true)
+                    armMemo[key] = true
+                    return true
+                }
+                // Review round 1 (WP2, PE-3): a status question about the model in use, with an address before or after
+                // ("Claude, are you using gpt-5.5?", "did you use opus for that, Claude?").
+                // Round 1b (ruling A): a name inside a status or capability question that the address guard recognises
+                // ("클로드, 코덱스로 돼?", "Claude, are you using gpt-5.5?") is never a route.
+                if !a54Drops, let head = addressStatusHead(), span.range.location >= head.body,
+                   head.added || NetTarget(token: span.value).map({ !$0.compatible(head.target) }) == true {
+                    dropped8d(index, recognised: true)
+                    // The address alone in the previous clause belongs to the question.
+                    if head.body == 0 { dropped8d(index - 1, recognised: true) }
+                    statusAddressDropped = true
+                    armMemo[key] = true
+                    return true
+                }
+                if asked, usingStatusClause(), !a54Drops || NetTarget(token: span.value).map({ named in
+                    netTargetPattern.regex.matches(in: ns as String, range: NSRange(location: 0, length: ns.length)).contains {
+                        NSIntersectionRange($0.range, span.range).length == 0 && NetTarget(token: ns.substring(with: $0.range)).map { !$0.compatible(named) } == true }
+                }) == true {
+                    if !a54Drops { dropped8d(index, recognised: true) }
+                    armMemo[key] = true
+                    return true
+                }
                 let part = netJoined(rest.components(separatedBy: netCommas)).first ?? ""
-                if matches(own, rParticleEndV2), asked || matches(part, inquiryAsksByWord), !matches(part, inquiryRequestWords),
+                // 8d (R-B7): a status request or a route-change question about the route is no route.
+                if !a54Drops, !multiTarget, particle, netStatusRequest(part) || (asked && netHas(part, netRouteChangeAsk)) ||
+                    netHas(part, netRouteChangeReason) {
+                    dropped8d(index, recognised: true)
+                    armMemo[key] = true
+                    return true
+                }
+                if particle, asked || matches(part, inquiryAsksByWord), !matches(part, inquiryRequestWords),
                    !volitionalEnding(part), netHypothetical(netWords(netNormalizeRouting(part)), multiTarget: multiTarget) {
                     armMemo[key] = true
                     return true
                 }
-                let value = matches(own, rParticleEndV2) && (multiTarget || modelWord || chain) &&
-                    netNotThisRequest(ns.substring(from: NSMaxRange(span.range)), stepAware: multiTarget, currentAdnominalIsRequest: true,
-                                      taskAdnominalOnly: modelWord, complaint: true) ||
-                    modelWord && matches(own, rParticleEndV2) && netModelWordMaterial(before: ns.substring(to: span.range.location), after: rest)
+                // 8d (R-B1w): a two-target text that asks for nothing and reports in the past ("코덱스로 하면 안 돼서 클로드로 했어").
+                // IP-1: the cheap per-text past-word scan first, then the request scan (both once per text).
+                if !a54Drops && multiTarget && !asked && ownerPastReport() && !ownerAsksOrRequests() {
+                    dropped8d(index, recognised: false)
+                    armMemo[key] = true
+                    return true
+                }
+                // 8d (R-B1, ruling R1): a text naming one target: a provenance, complaint or past report drops the name only when
+                // no owner clause of the text asks a question or asks for something.
+                // Review round 1: the installed arm (a two-target text, the model word, a chain) is kept; a text whose owner directs a
+                // generic provider word reads its other names as a two-target text does (WP1); a step ("X로 V-ㄴ 뒤 …") is never a
+                // report outside the installed arm (HD-2).
+                let installed = multiTarget || modelWord || chain
+                let single = !(installed || ownerGeneric) && ownerTargetCount == 1
+                let eligible = installed || (!a54Drops && (ownerGeneric || !single || !ownerAsksOrRequests()))
+                var after = rest
+                if ownerGeneric, let cut = netGenericWord.regex.firstMatch(in: after, range: NSRange(location: 0, length: (after as NSString).length)) {
+                    after = (after as NSString).substring(to: cut.range.location)
+                }
+                let value = particle && eligible &&
+                    netNotThisRequest(after, stepAware: multiTarget || !installed, stepKeeps: !installed, currentAdnominalIsRequest: true,
+                                      taskAdnominalOnly: modelWord, complaint: true, conditionKeeps: single) ||
+                    modelWord && particle && netModelWordMaterial(before: ns.substring(to: span.range.location), after: rest)
+                if value && !installed { dropped8d(index, recognised: false) }
                 armMemo[key] = value
                 return value
             }
@@ -858,7 +1033,64 @@ extension RoutingIntent {
                     let laterLine = noSpan.contains { $0.rule == .addressMark && !$0.matches.isEmpty } && contentAfterLine(index)
                     netItems += netNoSpanKeep(noSpan, clause: subject, index: index, asked: asked, next: next, bang: bang, following: following,
                                               laterLine: laterLine,
-                                              candidates: candidates.map(\.range), taskArgument: { taskArgument($0) })
+                                              candidates: candidates.map(\.range), drops8d: !a54Drops, keepStatus: keepAddress,
+                                              dropped8d: { dropped8d($0, recognised: $1) }, taskArgument: { taskArgument($0) })
+                    // 8d (R-D2): "코덱스를 쓰고 테스트 돌려줘", "클로드를 써서 요약해줘": the name, a use verb's connective, a task.
+                    // Review round 1 (IP-1): the object-use slot needs 을 or 를 in the clause.
+                    for match in (subject.contains("를") || subject.contains("을") ? netObjectUse.matches(subject) : []) where !taskArgument(match.range) && !candidates.contains(where: { NSIntersectionRange($0.range, match.range).length > 0 }) {
+                        let rest = ns.substring(from: NSMaxRange(match.range))
+                        // Review round 1 (PE-1): "클로드를 쓰고 해도 돼?" asks permission like its 써서 twin.
+                        guard netOwnRequest(rest, asked: asked, .use), !(asked && netHas(rest, netPermissionTail)),
+                              let target = NetTarget(token: ns.substring(with: match.range(at: 1))) else { continue }
+                        netItems.append(NetItem(target: target, word: ns.substring(with: match.range).trimmingCharacters(in: .whitespaces),
+                                                form: .use, clause: index, range: match.range, reportLabel: false))
+                    }
+                    // Review round 1 (IP-1): the generic slots run only on a clause holding a generic word.
+                    let hasGeneric = netGenericWord.test(subject)
+                    // Review round 1 (WP5): a generic word joined to a route's name ("gpt랑 클로드로 해줘") is a second target.
+                    for match in (hasGeneric ? netGenericJoined.matches(subject) : []) where !taskArgument(match.range) {
+                        guard netOwnRequest(ns.substring(from: NSMaxRange(match.range)), asked: asked, .use) else { continue }
+                        let name = ns.substring(with: match.range(at: 1))
+                        let target: NetTarget = netHas(name, netGenericAnthropic) ? .surface("claude") : .surface("codex")
+                        netItems.append(NetItem(target: target, word: name, form: .genericHeld, clause: index,
+                                                range: match.range(at: 1), reportLabel: false))
+                    }
+                    // 8d (R-A): a generic provider word in a directive slot ("gpt로 다시 해줘", "use openai for this") is held.
+                    for (pattern, korean) in [(netGenericRoute, true), (netGenericUseKo, nil), (netGenericUse, false)] as [(RIPattern, Bool?)]
+                        where hasGeneric && (korean != false || !asked) {
+                        for match in pattern.matches(subject) where !taskArgument(match.range) {
+                            let rest = ns.substring(from: NSMaxRange(match.range))
+                            // Korean: the name's own words ask for the task (not a permission question, not a provenance); English: the
+                            // clause does not ask and asks for a task.
+                            if netHas(ns.substring(to: match.range.location), netTwoNegated) || netHas(rest, rNegatedVerbAfter) ||
+                                netHas(rest, rProhibitedAfter) { continue }
+                            if korean == true {
+                                // Ruling R5: a step ("gpt로 요약한 다음 …") holds like the plain form.
+                                let words = netWords(rest)
+                                // Review round 1 (HD-4): a dative before an adnominal and its noun is content ("gpt에게 물어볼 질문").
+                                if netHas(ns.substring(with: match.range), netDative), words.count >= 2, let last = words[0].last,
+                                   netHangul(last), last == "는" || [4, 8].contains(netFinal(last)) { continue }
+                                // Review round 1 (WP6, WP7): a status request or a route-change reason, and content ("gpt로 시작하는").
+                                let part = netJoined(rest.components(separatedBy: netCommas)).first ?? ""
+                                if netStatusRequest(part) || netHas(part, netRouteChangeReason) || (asked && netHas(part, netRouteChangeAsk)) ||
+                                    netHas(rest, netContentStart) { continue }
+                                let step = words.count >= 3 && netHas(words[1], netSequenceNoun) && netRequestAny(rest)
+                                guard step || netOwnRequest(rest, asked: asked, .use), !(asked && netHas(rest, netGenericPermission)),
+                                      !netNotThisRequest(rest, stepAware: true, currentAdnominalIsRequest: true) else { continue }
+                            } else if korean == nil {
+                                // Ruling R5: "gpt 써서 요약해줘", "gpt를 사용해서 요약해줘" hold like "클로드를 써서 요약해줘".
+                                guard netOwnRequest(rest, asked: asked, .use), !(asked && netHas(rest, netGenericPermission)) else { continue }
+                            } else if !netRequestAny(subject) { continue }
+                            let name = ns.substring(with: match.range(at: 1))
+                            let target: NetTarget = netHas(name, netGenericAnthropic) ? .surface("claude") : .surface("codex")
+                            // Review round 1 (WP1): in a correction clause after a kept route, the generic word is held even beside a
+                            // route of its own provider ("opus로 해줘. 아니다, anthropic으로 해줘").
+                            let correction = netHas(subject, netCorrectionStart) && netKept.contains { $0.clause < index }
+                            netItems.append(NetItem(target: target, word: ns.substring(with: match.range).trimmingCharacters(in: .whitespaces),
+                                                    form: correction ? .genericHeld : .generic, clause: index, range: match.range, reportLabel: false))
+
+                        }
+                    }
                 }
                 // Round 3 (F12): a two-word name after a negated or conditional use verb is refused as the one-word name
                 // is ("don't use claude opus for this", "if possible, use claude opus"), never held with an example.
@@ -1039,7 +1271,7 @@ extension RoutingIntent {
                 let without = others.reduce(lowered) { $0.replacingOccurrences(of: $1, with: " ") }
                 for korean in [true, false] {
                     let check = readV2(unconfirmedExample(name: target.displayName(knownModelIDs), korean: korean) + " " + without,
-                                       knownModelIDs: knownModelIDs, safetyNet: true, verifyExample: false, scope: scope, memo: clauseMemo).intent
+                                       knownModelIDs: knownModelIDs, safetyNet: true, verifyExample: false, scope: scope, memo: clauseMemo, a54Drops: a54Drops).intent
                     guard check.state == "resolved", target.bound(by: check), !target.foreign(in: check) else { return [] }
                 }
             }
@@ -1048,8 +1280,9 @@ extension RoutingIntent {
         /// The net's outcome (DESIGN-8B-R2 rule 4, steps a, b and d to h; step c, the N1 promotion, was dropped after
         /// the round-2 review: nothing is promoted).
         func netOutcome(_ heldItems: [NetItem]) {
-            // a. A name the reading already honours drops out.
-            let held = heldItems.filter { !$0.target.honours(surfaces: surfaces, families: families, models: models) }
+            // a. A name the reading already honours drops out (review round 1, WP1 and WP5: a generic word held beside a route of its
+            // own provider stays held; its example re-read reads it as a plain generic word).
+            let held = heldItems.filter { (verifyExample && $0.form == .genericHeld) || !$0.target.honours(surfaces: surfaces, families: families, models: models) }
             guard !held.isEmpty else { return }
             let targets = held.map(\.target)
             // b. ChatGPT and an unregistered id keep their own sentences.
@@ -1077,7 +1310,7 @@ extension RoutingIntent {
                 for korean in [true, false] {
                     let check = readV2(unconfirmedExample(name: display, korean: korean) + " " + text,
                                        knownModelIDs: knownModelIDs, safetyNet: true, verifyExample: false, scope: scope,
-                                       memo: clauseMemo)
+                                       memo: clauseMemo, a54Drops: a54Drops)
                     let example = check.intent
                     guard example.state == "resolved", name.bound(by: example), !name.foreign(in: example) else {
                         switch check.reason {
@@ -1096,7 +1329,7 @@ extension RoutingIntent {
                     $0.replacingOccurrences(of: $1, with: " ")
                 }
                 let reading = readV2(without, knownModelIDs: knownModelIDs, safetyNet: true, verifyExample: false, scope: scope,
-                                     memo: clauseMemo).intent
+                                     memo: clauseMemo, a54Drops: a54Drops).intent
                 if reading.state != "resolved" || !reading.allowedSurfaces.isEmpty || reading.modelFamily != nil ||
                     reading.exactModel != nil || !matches(without, rLetterOrDigit) { owned = [] }
             }
@@ -1182,6 +1415,12 @@ extension RoutingIntent {
             }
             let yielding: Set<NetForm> = [.vocative, .mention, .addressSpace, .greetingSpace, .with, .subject, .agentAddress]
             items.removeAll { item in
+                // 8d (R-B5): a name dropped from a question yields to a later clause's directive route of a target that admits it.
+                if item.form == .drop, clauseAsked(item.clause), netKept.contains(where: { kept in
+                    kept.clause > item.clause && (NetTarget(token: kept.span.value).map { $0.admits(item.target) } ?? false) && directive(kept, from: 0)
+                }) { return true }
+                // 8d (R-A): a generic provider word yields to a directive route kept in a later clause.
+                if item.form == .generic, netKept.contains(where: { $0.clause > item.clause && directive($0, from: 0) }) { return true }
                 if !item.target.honours(surfaces: surfaces, families: families, models: models),
                    netKept.contains(where: { $0.clause > item.clause && netHas(clauses[$0.clause], netCorrectionStart) && directive($0, from: 0) }) {
                     return true
@@ -1206,6 +1445,20 @@ extension RoutingIntent {
         if safetyNet, result.state == "resolved", netCrossProvider(surfaces: surfaces, family: families.count == 1 ? families.first : nil,
                                                                     model: models.count == 1 ? models.first : nil) {
             unresolve(.conflicting)
+        }
+        // Round 1b (ruling B): an address, a status question whose name was dropped and another owner clause that asks for
+        // something: the address holds (the re-read keeps it; a directive of another clause would have given a route).
+        if safetyNet && !a54Drops && !keepAddress && statusAddressDropped && result.state == "resolved" && surfaces.isEmpty &&
+            models.isEmpty && !ownerQuiet() && families.isEmpty {
+            return readV2Uncached(text, knownModelIDs: knownModelIDs, safetyNet: safetyNet, verifyExample: verifyExample,
+                                  scope: inherited, memo: clauseMemo, keepAddress: true)
+        }
+        // 8d review round 1 (the drop rule): a reading that ends with no route after a drop 8d adds stands only when every owner
+        // clause asks for nothing; otherwise the text is read with the installed drops.
+        if safetyNet && !a54Drops && !drops8d.isEmpty && result.state == "resolved" && surfaces.isEmpty && models.isEmpty &&
+            families.isEmpty && !ownerQuiet() {
+            return readV2Uncached(text, knownModelIDs: knownModelIDs, safetyNet: safetyNet, verifyExample: verifyExample,
+                                  scope: inherited, memo: clauseMemo, a54Drops: true)
         }
         result.allowedSurfaces = surfaces.sorted()
         result.exactModel = models.count == 1 ? models.first : nil
@@ -1283,6 +1536,8 @@ extension RoutingIntent {
         // 8c (D8): the honorific dative 께, after a provider or an exact id only ("클로드께 여쭤봐"; "테라께" is none).
         routes.append(RIPattern("(" + rvProviderToken + "|" + modelIDToken + #")(?:\s*[0-9]+(?:\.[0-9]+)*)?(?:\s*(?:model|모델))?\s*께(?:만)?(?:요)?"# +
                                 #"(?=\s|$|[,.!?~]|돌려|설명|실행|써|사용|해|보내|맡겨)"#))
+        // 8d (R-G): a provider word, a superlative model phrase and the particle.
+        routes.append(RIPattern("(" + rvProviderToken + #")(?:의)?\s+(?:(?:제일|가장)\s*(?:좋은|센|강한|강력한|똑똑한|뛰어난|높은|성능\s*좋은)|최고(?:의)?|최상위(?:의)?|최강(?:의)?)\s*(?:성능(?:의)?\s*)?(?:ai\s*)?(?:모델|model)\s*(?:으로|로)(?=\s|$|[,.!?~]|돌려|설명|실행|써|사용|해|보내|맡겨)"#))
         // 8c (P3): the 만 and 께 routes run only on a clause holding their particle (the matches are the same).
         return routes.enumerated().map { ($0.element, $0.offset == 4 ? "만" : $0.offset == 5 ? "께" : nil) }
     }()
@@ -1311,8 +1566,54 @@ extension RoutingIntent {
     static let rParticleEndV2 = RIPattern(#"(?:(?:으로|로|한테|에게)(?:다가)?(?:만)?(?:요)?|만(?:으로|로)(?:요)?)$|^(?:"# + rvProviderToken + "|" + modelIDToken +
                                           #")(?:\s*[0-9]+(?:\.[0-9]+)*)?(?:\s*(?:model|모델))?\s*께(?:만)?(?:요)?$"#)
     // 8c (D7): a permission request with a going verb ("클로드로 가면 안 돼?").
+    static let netPermissionAsk = RIPattern(#"(?<![가-힣])해도\s*(?:돼|되|될)[가-힣]*\s*$"#)
+    static let netPermissionTail = RIPattern(#"^\s*(?:\S+\s+)?해도\s*(?:돼|되|될)[가-힣]*[\s?？.!~]*$"#)
+    // 8d (ruling R6): the reason of a route change ("코덱스로 넘어간 이유 알려줘").
+    static let netRouteChangeReason = RIPattern(#"^\s*(?:(?:방금|아까|이번에|왜)\s+)?(?:바뀐|바뀌었던|넘어간|넘어갔던|돌아간|라우팅된|전환된|간)\s+(?:이유|원인|까닭|경위)\S*\s+(?:좀\s+)?(?:알려|설명해|말해|확인해)"#)
+    static let netRouteChangeAsk = RIPattern(#"^\s*(?:(?:방금|이미|벌써|진짜|정말|또|다시)\s+)*(?:바뀐|바뀌었|바뀐\s*거|넘어간|넘어갔|돌아간|돌아갔|라우팅된|라우팅됐|전환된|전환됐|간|갔)[가-힣]*(?:\s*(?:거|건|거야|건가|거냐|거예요|건가요|거지|건데|거니))?\s*$"#)
+    static let netEmbeddedBefore = RIPattern(#"(?<![가-힣])(?:왜|어째서|어떻게|뭐가|뭘|무엇이|무슨|어디|어디서|언제|누가|얼마나|몇)(?![가-힣])[^,.!?]*[가-힣](?:는지|은지|인지|던지|냐고|ㄴ지|을지|ㄹ지)\s*$"#)
+    static let netBareImperativeAfter = RIPattern(#"^\s*(?:(?:좀|한번|다시|빨리)\s+)?(?:돌려|해|실행해|써|맡겨|보내|돌려봐|해봐|실행해봐|확인해|봐|찾아|고쳐)(?:라|요)?\s*$"#)
+    /// 8d review round 1 (the drop rule): whether an owner clause asks for nothing: empty; thanks, a greeting or a laugh; a
+    /// status, product or route question or a status request; a permission question standing alone; or a report or complaint
+    /// (no question, no request, and a past, declarative or complaint ending, with an optional pasted value after a colon).
+    static func netAsksNothing(_ clause: String, asked: Bool) -> Bool {
+        let words = netWords(clause)
+        if words.isEmpty || words.allSatisfy({ netSocialWords.contains($0) || netOpenerWords.contains($0) || netHas($0, netLaughWord) }) { return true }
+        if netStatusAboutRoute(clause, asked: asked) || netStatusRequest(clause) || netProductQuestion(clause, asked: asked) ||
+            netStatusQuestion(clause, asked: asked) && (!netHas(clause, netHangulSyllable) || netHas(clause, netStatusAnchor) ||
+                                                        netHas(clause, netStatusWords)) { return true }
+        if asked && words.count <= 3 && netHas(clause, netPermissionAlone) { return true }
+        guard !asked, !netHas(clause, inquiryAsksByWord), !netRequests(netCausalNotOK.replace(clause, " "), asked: false) else { return false }
+        if netReportEnding(words) { return true }
+        if let colon = clause.lastIndex(where: { $0 == ":" || $0 == "：" }) {
+            let tail = String(clause[clause.index(after: colon)...])
+            return netReportEnding(netWords(String(clause[..<colon]))) && (netWords(tail).isEmpty || netLabelLine(tail, asked: false))
+        }
+        return false
+    }
+    static let netLaughWord = RIPattern(#"^(?:[ㅋㅎㅠㅜ]+|[.!…~]+|lol|haha+)$"#)
+    static let netPermissionAlone = RIPattern(#"^\s*(?:\S+\s+){0,2}해도\s*(?:돼|되|될)[가-힣]*\s*$"#)
+    static let netReportFinal: Set<Character> = ["어", "다", "요", "네", "음", "죠", "지", "아", "야"]
+    static let netCopulaEnd = RIPattern(#"(?:이야|[가-힣]야|이에요|예요|입니다|이었어|였어)$"#)
+    static let netBrokeFinal = RIPattern(#"^(?:나|남|났어|났음|났다|나네|떠|뜸|떴어|떴다|뜨네)$"#)
+    static let netNotOKFinal = RIPattern(#"^(?:안\s*)?(?:돼|됨|되네|된다|돼요|되요|됩니다|됐어|됐음)$"#)
+    /// A Korean clause's last words report or complain: a past form with a terminal ending, a declarative -다/-네, a complaint
+    /// word, an error that broke out (에러 나), or a failure (안 돼).
+    static func netReportEnding(_ words: [String]) -> Bool {
+        guard let last = words.last, let end = last.last, netHangul(end) else { return false }
+        if netHas(last, netComplaintWord) { return true }
+        if netPast(last) && netReportFinal.contains(end) { return true }
+        if end == "다" || end == "네" { return true }
+        // a copula after a noun ("클로드로 만든 코드야"): a declarative.
+        if words.count >= 2, last.count >= 2, netHas(last, netCopulaEnd) { return true }
+        let before = words.count >= 2 ? words[words.count - 2] : ""
+        if netHas(last, netBrokeFinal) && netHas(before, netComplaintWord) { return true }
+        if netHas(last, netNotOKFinal) && (last.hasPrefix("안") || before == "안" || before == "못") { return true }
+        return false
+    }
     static let rPermissionRequestV2 = RIPattern(#"(?<![가-힣])(?:가|넘어가|들어가)면\s*안\s*(?:돼|되|될)"#)
     // 8c (T): a prohibition without "?" excludes the name ("코덱스로 하면 안 돼", "코덱스로 넘어가면 안 돼").
+    static let rNotNeededAfter = RIPattern(#"^\s*(?:(?:은|는|도|만)\s*)?(?:(?:굳이|꼭|이제|이번엔|이번에는|더는)\s+)?(?:안\s*(?:해|돌려|써|시켜|넘겨|맡겨|보내)도|[가-힣]*지\s*않아도)\s*(?:(?:돼|되|됩니다|돼요|되요)(?![가-힣])|괜찮)"#)
     static let rProhibitedAfter = RIPattern(#"^\s*(?:(?:은|는|도|만)\s*)?(?:(?:절대|절대로|그냥|이제|다시는|더는|굳이|아예|이번엔|이번에는)\s+)?[가-힣]{0,6}면\s*(?:절대\s*)?안\s*(?:돼|되|된다|됩니다|돼요|되요)(?![가-힣])"#)
     // 8c (T): a provider list before a kept route.
     static let netListedBefore = RIPattern("(?:^|[\\s(])(" + rvTargetToken + #")\s*(이랑|랑|하고|와|과|및|[,，/&+])\s*$"#)
@@ -1323,7 +1624,8 @@ extension RoutingIntent {
     static let netTaskAdnominal = RIPattern(#"^(?:작성|생성|번역|정리|요약|분석|구현|수정|개발|리뷰|검토|테스트|빌드|배포|설계|작업|변환|추출|계산|편집|교정|코딩|커밋|확인|비교|조사|검색|추천|평가|제작|기획|디버깅|리팩터링|답변|설명|해결|처리)(?:할|하는)$"#)
     static let netOngoingAdnominal = RIPattern(#"^중(?:인|이던|이었던)$"#)
     static let netComplaintConnective = RIPattern(#"[가-힣](?:면|니까|니|더니|는데)$"#)
-    static let netComplaintWord = RIPattern(#"^(?:느려|느리|느림|이상해|이상하|이상함|별로|틀려|틀리|틀림|에러|오류|비싸|비쌈|답답|구려|엉망|늦어|늦게|오래)"#)
+    static let netCausalNotOK = RIPattern(#"(?:하|쓰|돌리)면\s*안\s*(?:돼|되)(?:서|가지고)"#)
+    static let netComplaintWord = RIPattern(#"^(?:돼서|되서|돼가지고|되어서|됐는데|됐어서|틀렸|틀린|느렸|이상했|별로였|안\s*됐|느려|느리|느림|이상해|이상하|이상함|별로|틀려|틀리|틀림|에러|오류|비싸|비쌈|답답|구려|엉망|늦어|늦게|오래)"#)
     static func rTuples(_ value: String) -> [RIPattern] {
         let tuple = "(?:" + rvFamilyToken + "|" + modelIDToken + #")(?:\s+[0-9]+(?:\.[0-9]+)*)?\s+"# + value
         return [RIPattern(#"^\s*("# + tuple + ")" + rvEnd), RIPattern(#"\b(?:use|using)\s+(?:the\s+)?("# + tuple + ")" + rvEnd)]
@@ -1432,7 +1734,7 @@ extension RoutingIntent {
     enum NetVerb: Equatable, Sendable { case motion, handover, doUse }
     /// Round 3: the forms an item of the net comes from (E8, E10).
     enum NetForm: Equatable, Hashable, Sendable {
-        case drop, vocative, mention, addressSpace, greetingSpace, ask, with, withEnd, glued, use, variant, subject, useTwo, select,
+        case drop, vocative, mention, addressSpace, greetingSpace, ask, with, withEnd, glued, use, variant, subject, useTwo, select, generic, genericHeld,
              agent, agentAddress, instrument
     }
     /// Round 3: one held name: its target, the owner's word (empty: no second branch), its form, clause and match.
@@ -1787,10 +2089,82 @@ extension RoutingIntent {
     /// the marks ! ; … ~, 야/아, 씨/님, the openers, @, the arrows and dash, the bracket tag): a status question or status
     /// request about OS-1 that names no other provider's target, or words that ask no task of the name (`netAddressNoTask`).
     /// Called once, in `netNoSpanKeep`, for every address rule.
-    static func netAddressNoTaskBody(_ body: String, asked: Bool, provider: String) -> Bool {
-        if netAddressNoTask(body, asked: asked) { return true }
-        return (netStatusQuestion(body, asked: asked) || netStatusRequest(body)) && !netNamesOther(body, provider: provider) && !netStatusGeneric(body)
+
+    // 8d (R-C): a question about the addressed product itself after an address: how to turn on or use one of its features, what
+    // it can do, or which model or route ran or runs (any tense). Not a task: no request ending, no deictic object.
+    static let netProductNoun = #"(?:extended\s+thinking|thinking(?:\s+mode)?|reasoning(?:\s+mode)?|memory|web\s+search|browsing|internet|file\s+uploads?|uploads?|files?|images?|photos?|pdfs?|vision|voice(?:\s+mode)?|projects?|artifacts?|plugins?|mcp|connectors?|tools?|api\s+keys?|the\s+api|plans?|subscriptions?|limits?|usage|quota|context(?:\s+window)?|dark\s+mode|settings?|notifications?|cli|agent\s+mode|sandbox|approvals?|models?|effort|code\s+execution|custom\s+instructions)"#
+    static let netProductNounKo = #"(?:확장\s*사고|사고\s*모드|생각\s*모드|추론\s*모드|메모리|기억|웹\s*검색|검색|인터넷|파일\s*업로드|업로드|파일|첨부|이미지|사진|그림|pdf|음성|프로젝트|아티팩트|플러그인|커넥터|도구|툴|api\s*키|요금제|플랜|구독|한도|사용량|모델|컨텍스트|설정|알림|다크\s*모드|샌드박스|코드\s*실행)"#
+    // 8d (ruling R3): a product question reads none only without a destination, scope or outside object: after the product noun
+    // (and more product nouns) only a product-internal tail; in Korean only particles and product words between noun and verb.
+    static let netProductTail = #"(?:\s+"# + netProductNoun + #"(?![a-z]))*(?:\s+(?:here|in\s+(?:the\s+)?settings|in\s+(?:the|this)\s+app|in\s+this\s+chat))?"#
+    static let netProductParticleKo = #"(?:들)?(?:은|는|이|가|을|를|도|만)?"#
+    static let netProductMidKo = #"(?:"# + netProductNounKo + netProductParticleKo + #"|기능|모드|설정에서|앱에서|여기서|지금|이제|다시|좀)"#
+    static let netProductInKo = #"(?:설정에서|앱에서|여기서)"#
+    static let netProductActKo = #"(?:생성|인식|분석|첨부|업로드|검색|읽기|기능|사용|지원|연결)"#
+    static let netProductHowTo = RIPattern(#"^\s*(?:so\s+|and\s+|but\s+)?how\s+(?:do|can|should|would)\s+(?:i|we)\s+(?:enable|disable|turn\s+(?:on|off)|switch\s+(?:on|off|to)|use|set\s+up|setup|configure|connect|upload|attach|install|access|change|reset|get|add|remove|increase|raise|check|see)\s+(?:the\s+|your\s+|my\s+|a\s+)?"# + netProductNoun + #"(?![a-z])"# + netProductTail + #"\s*\?*\s*$"#)
+    static let netProductHowToKo = RIPattern(#"^\s*"# + netProductNounKo + netProductParticleKo + #"\s+(?:"# + netProductMidKo + #"\s+){0,2}(?:어떻게|어떡해|어케)\s*(?:켜|끄|써|쓰|사용|설정|연결|올려|올리|바꿔|바꾸|늘려|늘리|확인|봐|보|해|하)\S*\s*[?？]*\s*$|^\s*(?:어떻게|어케)\s+(?:하면\s+|해야\s+)?"# + netProductNounKo + netProductParticleKo + #"\s+(?:"# + netProductMidKo + #"\s+){0,1}(?:켜|끄|써|쓰|사용|설정|연결|올려|올리|바꿔|바꾸|늘려|늘리|확인|봐|보)\S*\s*[?？]*\s*$"#)
+    static let netProductCan = RIPattern(#"^\s*(?:can|could|do|does)\s+(?:you|it)\s+(?:also\s+|still\s+|even\s+)?(?:see|read|view|open|browse|access|search|remember|upload|handle|process|understand|use|run|accept|take)\s+(?:the\s+|your\s+|my\s+|a\s+|an\s+)?"# + netProductNoun + #"(?![a-z])"# + netProductTail + #"\s*\?*\s*$|^\s*(?:can|could)\s+(?:you|it)\s+(?:browse(?:\s+the\s+(?:web|internet))?|search\s+the\s+(?:web|internet)|remember|speak|see)\s*\?*\s*$|^\s*what\s+(?:else\s+)?(?:can|could)\s+(?:you|it)\s+do\s*\??\s*$|^\s*(?:do|does)\s+(?:you|it)\s+(?:support|have)\s+(?:the\s+|a\s+)?"# + netProductNoun + #"(?![a-z])"# + netProductTail + #"\s*\?*\s*$"#)
+    static let netProductCanKo = RIPattern(#"^\s*(?:너\s*|넌\s*|너는\s*)?(?:뭘|뭐|무엇을|어떤\s*걸|무슨\s*일을)\s*(?:다\s*)?할\s*수\s*(?:있|있어|있나|있니|있냐|있어요|있나요)\S*\s*[?？]*\s*$|^\s*"# + netProductNounKo + netProductParticleKo + #"\s+(?:(?:도|는|은)\s+)?(?:"# + netProductInKo + #"\s+)?(?:"# + netProductActKo + #"\s+)?(?:돼|되나|되니|되냐|돼요|되나요|됩니까|가능해|가능하니|가능한가|가능해요|가능한가요|지원돼|지원되나|지원해|지원하나)\s*[?？]*\s*$|^\s*"# + netProductNounKo + netProductParticleKo + #"\s+(?:"# + netProductInKo + #"\s+)?(?:읽을|볼|열|올릴|찾을|기억할|처리할|인식할)\s*수\s*(?:있|있어|있나|있니|있냐|있어요|있나요)\S*\s*[?？]*\s*$"#)
+    static let netProductStatus = RIPattern(#"^\s*(?:so\s+|and\s+)?(?:which|what)\s+(?:model|provider|version|engine|one)\s+(?:(?:just|actually)\s+)?(?:ran|answered|replied|handled|wrote|generated|responded|processed|did|was|is|are|were|will|does|do)(?:\s+(?:you|it|this|that|use|used|using|run|running|on|be|this\s+one|just\s+now|now|right\s+now|today|last\s+time))*\s*\?*\s*$|^\s*(?:are|were|is)\s+(?:you|it|this)\s+(?:running\s+on|using|on)\s+[a-z0-9.\-]+(?:\s+(?:now|right\s+now|today))?\s*\?*\s*$"#)
+    static let netProductStatusKo = RIPattern(#"^\s*(?:(?:방금|지금|아까|이번|이번엔|오늘|요즘)\s+)*(?:어떤|무슨|어느|뭔)\s*(?:모델|버전|엔진|거|걸)\s*(?:로|으로|이|가|를|을)?\s*(?:(?:방금|지금|아까|실제로)\s+)?(?:돌았|돌아갔|돌아가|돌렸|돌려|답했|답한|썼|쓰고|쓴|쓰는|됐|된|바뀌|바뀐|라우팅|실행|처리|했|한|하고|이야|야|이었|였|예요|이에요|인가|이지|이냐)\S*\s*[?？]*\s*$|^\s*(?:(?:방금|지금|아까|이번엔?)\s+)*\S*(?:으로|로)\s+(?:바뀐|바뀌었|넘어간|넘어갔|넘어가|돌아간|돌아갔|라우팅된|라우팅됐|전환된|전환됐)\S*\s*(?:거|건|거야|건가|거냐|거예요|건가요)?\s*[?？]*\s*$"#)
+    static func netProductQuestion(_ body: String, asked: Bool) -> Bool {
+        guard !netHas(body, inquiryRequestWords) || netHas(body, netProductHowTo) else { return false }
+        if netHas(body, netGuardDeictic) && !netHas(body, netProductStatus) && !netHas(body, netProductStatusKo) { return false }
+        // The English capability and status forms are questions only with the clause's own "?" (the reader cuts it off).
+        return netHas(body, netProductHowTo) || netHas(body, netProductHowToKo) || (asked && netHas(body, netProductCan)) ||
+            netHas(body, netProductCanKo) || (asked && netHas(body, netProductStatus)) || netHas(body, netProductStatusKo)
     }
+
+    // 8d (R-A): a generic provider word (OpenAI: gpt, 지피티, openai, 오픈AI, 오픈에이아이; Anthropic: anthropic, 앤트로픽) in a
+    // directive slot names that provider: it is held (never pinned), so a pin of the other provider cannot stand beside it.
+    static let netGenericName = #"(?<![a-z0-9가-힣])(gpt|gtp|지피티|쥐피티|open\s?ai|오픈\s?ai|오픈\s?에이아이|anthropic|앤트로픽)(?![a-z0-9\-])"#
+    /// Review round 1 (HD-4): the dative particles of the generic slot.
+    static let netGenericWord = RIPattern(netGenericName)
+    static let netDative = RIPattern(#"(?:한테|에게)(?:다가)?(?:만)?(?:요)?$"#)
+    /// Review round 1 (WP5): a generic word joined by 랑, 하고, 나 or and to a name with a route particle.
+    static let netGenericJoined = RIPattern(netGenericName + #"\s*(?:랑|이랑|하고|나|이나|와|과|\s+and|\s*&)\s*(?="# + netTargetToken + #"\s*(?:으로|로)(?:\s|$|[,.!?~]))"#)
+    static let netGenericRoute = RIPattern(netGenericName + #"(?:\s*(?:모델|model))?\s*(?:으로|로|한테|에게)(?:다가)?(?:만)?(?:요)?(?=\s|$|[,.!?~]|돌려|설명|실행|써|사용|해|보내|맡겨)"#)
+    static let netGenericUse = RIPattern(#"(?<![a-z])(?:use|using|ask|via|switch\s+to)\s+(?:the\s+)?"# + netGenericName + #"(?:\s+(?:model|models))?(?=\s+(?:for|to|instead|this|now|please)(?![a-z])|\s*[,;.!?]|\s*$)"#)
+    static let netGenericUseKo = RIPattern(netGenericName + #"\s*(?:을|를)?\s+(?:쓰고|써서|사용하고|사용해서|이용하고|이용해서|활용해서|시켜서)(?=\s)"#)
+    static let netGenericPermission = RIPattern(#"(?<![가-힣])해도\s*(?:돼|되|될)[가-힣]*\s*$"#)
+    static let netObjectUse = RIPattern(#"(?<![a-z0-9가-힣])("# + netNameToken + #")\s*(?:을|를)\s+(?:쓰고|써서|사용하고|사용해서|이용해서|활용해서|시켜서)(?=\s)"#)
+    static let netGenericAnthropic = RIPattern(#"^(?:anthropic|앤트로픽)$"#)
+    /// The no-task bodies of an address: `installed` (a54e3b22's: no task, or a status question or request naming no other
+    /// target) and `added` (8d's: a product question, a status question about the model in use, a status question or request
+    /// naming another target; the drop rule decides whether they stand). The status test runs once.
+    static func netAddressNoTaskBody(_ body: String, asked: Bool, provider: String) -> (installed: Bool, added: Bool) {
+        if netAddressNoTask(body, asked: asked) { return (true, false) }
+        let status = (netStatusQuestion(body, asked: asked) || netStatusRequest(body)) && !netStatusGeneric(body)
+        if status && !netNamesOther(body, provider: provider) { return (true, false) }
+        // 8d (R-C2): a status question or request names a target as its subject, never as this request's route.
+        if status { return (false, true) }
+        // 8d (R-C): a question about the product itself.
+        if netProductQuestion(body, asked: asked) && !netNamesOther(body, provider: provider) { return (false, true) }
+        // Review round 1 (WP2, PE-3): "are you using M", "is it on M", "did you use M for that".
+        return (false, asked && netHas(body, netUsingStatusBody))
+    }
+    /// Round 1b (rulings A, B): an address body that is a status question or request, or a question about the model in use.
+    static func netAddressStatusBody(_ body: String, asked: Bool) -> Bool {
+        ((netStatusRequest(body) || netStatusQuestion(body, asked: asked)) && !netStatusGeneric(body)) ||
+            (asked && netHas(body, netUsingStatusBody))
+    }
+    /// Round 1b: an address that opens a clause ("클로드,", "claude야:", "hey codex,"), and an address alone in its clause.
+    /// (The hold's example check reads the text after its 「…」 example: the head may follow it.)
+    static let netAddressStatusHead = RIPattern(#"^\s*(?:「[^」\n]*」\s*)?(?:"# + netGreeting + #")?@?("# + netAddressName + #")(?:야|아|\s?님)?\s*[,，:：]\s*(?=\S)"#)
+    static let netAddressAloneHead = RIPattern(#"^\s*(?:「[^」\n]*」\s*)?(?:"# + netGreeting + #")?@?("# + netAddressName + #")(?:야|아|\s?님)?\s*$"#)
+    /// Review round 1 (WP2): a status question about the model in use, after an address or before one.
+    static let netUsingStatusFrame = #"(?:(?:are|were|is)\s+(?:you|it|this|that)\s+(?:(?:still|actually|now)\s+)?(?:using|running\s+on|on|running)|you\s+using|(?:did|do|does)\s+(?:you|it|this|that)\s+(?:actually\s+)?use)\s+\S+(?:\s+\S+)?(?:\s+(?:for\s+(?:that|this|it)|now|right\s+now|today|here))?"#
+    /// IP-1: any Hangul syllable whose final is ㅆ (other than 있 and 겠), or 더니.
+    static let netPastCue = RIPattern("[" + String((0..<399).compactMap { index -> Character? in
+        let scalar = Unicode.Scalar(0xAC00 + UInt32(index) * 28 + 20)!
+        return scalar == "있" || scalar == "겠" ? nil : Character(scalar)
+    }) + "]|더니")
+    static let netNotNeededCue = RIPattern(#"[안않시끝]"#)
+    static let netUsingCue = RIPattern(#"(?<![a-z])(?:using|use|on|running)(?![a-z])"#)
+    static let netUsingStatusBody = RIPattern(#"^\s*"# + netUsingStatusFrame + #"\s*[,.]?\s*$"#)
+    static let netUsingStatusClause = RIPattern(#"^\s*(?:"# + netGreeting + #")?@?(?:"# + netAddressName + #")(?:야|아|\s?님)?\s*[,，:：]?\s+"# + netUsingStatusFrame + #"\s*[,.]?\s*$|^\s*"# + netUsingStatusFrame + #"\s*[,，]\s*(?:"# + netAddressName + #")\s*[.!]?\s*$"#)
+    /// Review round 1 (WP7): the name opens content ("클로드로 시작하는 파일").
+    static let netContentStart = RIPattern(#"^\s*(?:시작|끝)(?:하는|되는|나는|난|한|된|할|하고|나고)(?=\s)"#)
     /// 8c review round 1 (C2): a report word after a bracket tag ("[codex] build failed", "[Codex] tests passed").
     static let netBracketReport = RIPattern(#"(?<![a-z])(?:fail|failed|fails|failing|failure|pass|passed|passes|succeeded|success|finished|completed|done|crashed|crash|error|errors|exception|timeout|timed\s+out|warning|warn|exited|aborted|killed)(?![a-z])|실패|성공|완료|에러|오류|타임아웃|종료|경고|크래시"#)
     /// 8c review round 1 (C2): the rest of a bracket tag's line reports (a report word, no Korean request ending, no please,
@@ -1800,6 +2174,7 @@ extension RoutingIntent {
         guard netHas(rest, netBracketReport), !volitionalEnding(rest), !netHas(rest, inquiryRequestWords) else { return false }
         return !netHas(rest, netBracketImperative)
     }
+    static let netDeclarativeLine = RIPattern(#"^\s*\S+(?:\s+\S+)+?(?:니다|이다|였다|었다|았다|했다|한다|된다|이에요|예요|었어요|았어요|였어요|했어요)\s*$|^\s*(?:the\s+answer\s+is|it\s+is|it's|this\s+is|that\s+is|there\s+(?:is|are))\s"#)
     static let netBracketImperative = RIPattern(#"^\s*(?:please\s+)?"# + netEnglishTaskVerb + #"\s+(?:the|this|that|these|those|my|our|a|an|it|all)(?![a-z])"#)
     /// 8c (R10, A18): a label line after a colon: a few words with no question, request, task noun, arithmetic or deictic, or a
     /// list of numbers with their units.
@@ -2044,7 +2419,7 @@ extension RoutingIntent {
     /// its form's rule keeps; a use, variant, two-word or select match that overlaps an earlier item is listed once.
     static func netNoSpanKeep(_ found: [(rule: NetRule, matches: [NSTextCheckingResult])], clause: String, index: Int, asked: Bool,
                               next: (text: String, asked: Bool)?, bang: Bool = false, following: (text: String, asked: Bool)? = nil, laterLine: Bool = false,
-                              candidates: [NSRange],
+                              candidates: [NSRange], drops8d: Bool = true, keepStatus: Bool = false, dropped8d: ((Int, Bool) -> Void)? = nil,
                               taskArgument: (NSRange) -> Bool) -> [NetItem] {
         let ns = clause as NSString
         // The owner's word, without the comma, colon or dash that ends a vocative ("claude", "hey claude").
@@ -2062,6 +2437,8 @@ extension RoutingIntent {
                 let name = ns.substring(with: nameRange), rest = ns.substring(from: NSMaxRange(match.range))
                 guard let target = NetTarget(token: name) else { continue }
                 var report = false
+                // Round 1b (ruling B): the address before a status question, kept in the keepAddress re-read.
+                var keepForStatus = false
                 // A status question after an address drops it, unless its words name another provider's target (R3: then
                 // the address keeps its hold, and a route of that target does not run silently).
                 func status(_ words: String) -> Bool {
@@ -2071,13 +2448,30 @@ extension RoutingIntent {
                 // rest of the clause; for the name alone in its clause, the next clause).
                 if rule.address {
                     let body = rule == .addressAlone ? following : (text: rest, asked: asked)
-                    if let body, netAddressNoTaskBody(body.text, asked: body.asked, provider: target.provider) { continue }
+                    if let body {
+                        let noTask = netAddressNoTaskBody(body.text, asked: body.asked, provider: target.provider)
+                        keepForStatus = keepStatus && netAddressStatusBody(body.text, asked: body.asked) &&
+                            (noTask.added || netNamesOther(body.text, provider: target.provider))
+                        if noTask.installed && !keepForStatus { continue }
+                        // 8d: an address body 8d adds (the drop rule).
+                        // Round 1b (ruling B): in the keepAddress re-read the address before a status question stands (held).
+                        if drops8d && noTask.added && !keepForStatus {
+                            dropped8d?(index, true)
+                            if rule == .addressAlone { dropped8d?(index + 1, true) }
+                            continue
+                        }
+                    }
                 }
                 let keep: Bool
                 switch rule {
                 case .vocative:
                     if has(match, 2) && netHas(rest, netCSVField) { keep = false; break }
                     // 8c (R10, A18): a label line after the colon ("claude-cli: B note", "Claude Haiku 5.5: 100,000 standard, …").
+                    // 8d (R-E1): a pasted answer after the colon: a declarative sentence that asks nothing.
+                    if has(match, 3) && !asked && netHas(rest, netDeclarativeLine) && !netHas(rest, inquiryRequestWords) && !volitionalEnding(rest) &&
+                        !netHas(rest, netEnglishStart) && !netHas(rest, inquiryAsksByWord) {
+                        keep = false; break
+                    }
                     if has(match, 3) {
                         let blank = rest.trimmingCharacters(in: .whitespaces).isEmpty
                         if netLabelLine(blank ? (next?.text ?? "") : rest, asked: blank ? (next?.asked ?? false) : asked) { keep = false; break }
@@ -2119,7 +2513,12 @@ extension RoutingIntent {
                         !(bracket && (laterLine || asked || netBracketReportLine(rest)))
                 case .ask: keep = !(has(match, 2) && netHas(rest, netAskSettings)) && !netHas(rest, netAskConfig)
                 case .with: keep = !status(rest) && !netHas(rest, netWithList) && !(netHas(rest, netWithProduct) && !netHas(rest, netGuardDeictic))
-                case .use: keep = !taskArgument(match.range) && netOwnRequest(rest, asked: asked, .use)
+                // 8d (ruling R4): "클로드 써서 해도 돼?" asks permission: no request.
+                case .use:
+                    // Review round 1 (drop rule): the permission exemption is a drop 8d adds.
+                    let permission = drops8d && asked && netHas(rest, netPermissionTail)
+                    if permission { dropped8d?(index, true) }
+                    keep = !taskArgument(match.range) && netOwnRequest(rest, asked: asked, .use) && !permission
                 case .useBare, .useDelimited:
                     let before = netWords(ns.substring(to: match.range.location))
                     keep = !asked && !taskArgument(match.range) && !before.contains { netHas($0, netFirstPerson) } && !netStatementSubject(before)
@@ -2134,7 +2533,7 @@ extension RoutingIntent {
                     keep = !taskArgument(match.range) && !netHas(ns.substring(to: match.range.location), netFirstPersonUse)
                 default: keep = !taskArgument(match.range)
                 }
-                guard keep else { continue }
+                guard keep || keepForStatus else { continue }
                 let word = rule.groups.word.map { ns.substring(with: match.range(at: $0)).trimmingCharacters(in: trim) } ?? ""
                 items.append(NetItem(target: target, word: word, form: form, clause: index, range: match.range, reportLabel: report))
             }
@@ -2287,8 +2686,8 @@ extension RoutingIntent {
     /// Correction 1 (notThisRequest only; the E7e caller keeps the defaults): `stepAware`, an adnominal before a sequence
     /// noun is no provenance; `currentAdnominalIsRequest` (a target without the model word, in a text naming two targets),
     /// a present or future adnominal ("요약할", "리뷰하는") names this request's object unless a condition noun follows.
-    static func netNotThisRequest(_ after: String, stepAware: Bool = false, currentAdnominalIsRequest: Bool = false,
-                                  taskAdnominalOnly: Bool = false, complaint: Bool = false) -> Bool {
+    static func netNotThisRequest(_ after: String, stepAware: Bool = false, stepKeeps: Bool = false, currentAdnominalIsRequest: Bool = false,
+                                  taskAdnominalOnly: Bool = false, complaint: Bool = false, conditionKeeps: Bool = false) -> Bool {
         var part = netJoined(after.components(separatedBy: netCommas)).first ?? ""
         if part.count > 64 { part = String(part.prefix(64)) }
         var own: [String] = []
@@ -2300,8 +2699,12 @@ extension RoutingIntent {
         }
         if let index = own.firstIndex(where: { !netAdverbs.contains($0) }), let last = own[index].last, netHangul(last) {
             let first = own[index], next = index + 1 < own.count ? own[index + 1] : ""
+            // 8d (R-B1): in a text naming one target, a condition noun keeps the route ("코덱스로 테스트할 때 로그 봐줘").
+            if conditionKeeps && netHas(next, netConditionNoun) { return false }
             let step = stepAware && (netHas(next, netSequenceNoun) ||
                 (stoppedAtTarget && index + 2 == own.count && netHas(next, netConditionNoun)))
+            // Review round 1 (HD-2): a step of this request is never a report ("클로드로 번역한 뒤 끝났어").
+            if step && stepKeeps { return false }
             let request = currentAdnominalIsRequest && (last == "는" || netFinal(last) == 8) && !netHas(next, netConditionNoun) &&
                 (!taskAdnominalOnly || netHas(first, netTaskAdnominal))
             if !step && !request {
