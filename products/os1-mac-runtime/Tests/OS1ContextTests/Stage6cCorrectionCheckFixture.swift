@@ -24,7 +24,8 @@ import OS1Context
 ///   correction whose effort 6b reads is never checked.
 /// - The latest correction only (S6-L79): a refused correction no longer
 ///   decides for the next one; an older correction is read as in 6b whatever
-///   the reader would say; 6b's own refusal keeps its own sentence (S6C-T4).
+///   the reader would say; behind the later correction, 6b's own refusal of it is prefixed (S6D-L3) and in the later
+///   correction's language (S6D-L8), its examples and advice word for word (S6C-T4, fix design T8-D5).
 /// - The sentence (S6-L83): the lead's texts, and each example, sent as the
 ///   next correction after a refused one, binds as it says on its tile; the
 ///   example's model word follows the thread (S6-L90).
@@ -843,17 +844,21 @@ private func runFix6cLatest(check: (Bool, String) throws -> Void) throws {
                   "[original, C1, C3 (yes)] is refused in C3's language, whatever C1's answer (\(read.outcome))")
     }
     // S6C-T4: [original, a correction 6b itself refuses, C3 (yes)] keeps 6b's own sentence for that correction.
+    // The lead's literals (fix design T8, FIXES-6D sentence table; S6D-L4d's marked effort example).
+    let fix6cPrefixedEN: [String: String] = [
+        "그게 아니라 그 모델 말고": "The correction contains '모델' together with '말고', which reads as excluding a model or setting a condition. That cannot be applied yet. To choose the model, send only the one to use, for example 'use <model>'.",
+        "그게 아니라 max 말고 해줘": "The correction mentions 'max' together with '말고', which reads as excluding a reasoning level or setting a condition. That cannot be applied yet. To change the reasoning, send only the level to use, for example 'Actually, reasoning: high' (low, medium, high, xhigh, max or ultra).",
+        "Actually, not this model": "The correction contains 'model' together with 'not', which reads as excluding a model or setting a condition. That cannot be applied yet. To choose the model, send only the one to use, for example 'use <model>'.",
+        "그게 아니라 다른 모델로 해줘": "'다른 모델' in the correction does not say which model. Please name the model to use, for example 'use <model id>'."]
     for refusedBy6b in ["그게 아니라 그 모델 말고", "그게 아니라 max 말고 해줘", "Actually, not this model", "그게 아니라 다른 모델로 해줘"] {
         let alone = try fix6cThread([fix6cOpusTask, refusedBy6b], .none)
         let base = try fix6cThread([fix6cOpusTask, refusedBy6b, fix6cNeutralEN], .none)
         // Release 6d (lead decision S6D-L3): behind the later correction 6b's own refusal starts with the earlier-correction
         // prefix, in the later correction's language (here English), and drops its own "nothing was run" clause.
-        var prefixed = false
-        if case .refused(let sentence) = base.outcome {
-            prefixed = sentence.hasPrefix(ModelCorrection.earlierPrefix(korean: false)) && sentence.components(separatedBy: "nothing was run").count == 2
-        }
+        // Fix design T8-D5 (T8 C11): equality restored, against the lead's English prefixed literals.
+        let prefixed = base.outcome == .refused("An earlier correction is still unanswered, so nothing was run. " + fix6cPrefixedEN[refusedBy6b]!)
         try check(alone.outcome.isRefused && !fix6cIs6cRefusal(alone.outcome) && base.outcome.isRefused && !fix6cIs6cRefusal(base.outcome) && prefixed,
-                  "6b refuses \"\(refusedBy6b)\" with its own sentence, also behind a later unread correction, there prefixed (S6D-L3) (\(base.outcome))")
+                  "S6C-T4: behind the later correction, 6b's own refusal of \"\(refusedBy6b)\" is prefixed (S6D-L3) and in the later correction's language (S6D-L8), its examples and advice word for word (\(base.outcome))")
         for answers in [Fix6cAnswers.latest(.yes), .every(.yes), .latest(.unsure)] {
             let read = try fix6cThread([fix6cOpusTask, refusedBy6b, fix6cNeutralEN], answers)
             try check(read.outcome == base.outcome, "[original, 6b-refused C1, C3 (yes)] keeps 6b's own sentence for C1 (\(read.outcome); answers \(answers))")
@@ -872,10 +877,10 @@ private func runFix6cLatest(check: (Bool, String) throws -> Void) throws {
     try check(together.outcome == .exact("claude-opus-4-8"), "known limit: model talk in an older correction of one build reads as in 6b (\(together.outcome))")
     // Release 6d (lead decision S6D-L7; was the known limit S6-L85): a correction 6b reads only an effort from is checked
     // with the effort question when it is no bare effort form, and read as asking it is refused with the effort sentence.
-    for correction in ["Actually, use a different LLM at high reasoning", "그게 아니라 더 똑똑한 애한테 리즈닝 high로 시켜줘"] {
+    for (correction, korean) in [("Actually, use a different LLM at high reasoning", false), ("그게 아니라 더 똑똑한 애한테 리즈닝 high로 시켜줘", true)] {
         let read = try fix6cThread([fix6cOpusTask, correction], .latest(.yes))
-        // Fix design T6-K11: the lead's literal, never the function under test.
-        try check(read.outcome == .refused(stage6dEffortSentence(korean: correction.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) }, word: "opus", chatClosed: false)) &&
+        // Fix design T6-K11 and T8-D4: the lead's literal, the language written by hand, never the function under test.
+        try check(read.outcome == .refused(stage6dEffortSentence(korean: korean, word: "opus", chatClosed: false)) &&
                   C6CC.scope(request: fix6cFollow(fix6cOpusTask, [correction]), knownModelIDs: try fix6cHostIDs()) == .segment(correction),
                   "S6D-L7: an effort correction that also speaks of the model is checked and refused (\(read.outcome)): \(correction)")
     }

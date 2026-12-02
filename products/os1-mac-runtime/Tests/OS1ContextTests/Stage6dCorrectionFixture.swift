@@ -162,8 +162,11 @@ private func runFix6dEffortOnly(_ check: (Bool, String) throws -> Void) throws {
             let yes = try d6Thread(thread, provider: tile, answers: Dictionary(thread.dropFirst().map { ($0, CorrectionCheck.Answer.yes) }, uniquingKeysWith: { a, _ in a }))
             let latest = thread.last!
             if CorrectionCheck.readsNothing(latest, knownModelIDs: try D6S3.knownModelIDs()) {
-                try check(yes.outcome.isRefused == (read.effort != nil),
-                          "S6D-L13 on \(tile): a neutral latest correction asked yes refuses exactly when an older effort would run again (\(yes.outcome))")
+                // T8 C12b: every neutral latest correction here is Korean (written by hand); the word is opus on Auto and Claude,
+                // sol on Codex (S6-L90, S6-L95).
+                let expected: D6Outcome = read.effort != nil ? .refused(stage6dRefusalSentence(korean: true, word: tile == "codex" ? "sol" : "opus", chatClosed: false)) : read.outcome
+                try check(latest == "그게 아니라 더 짧게 해줘" && yes.outcome == expected,
+                          "S6D-L13 on \(tile): T8 C12b: a neutral latest correction asked yes refuses with the 6c sentence exactly when an older effort would run again (\(yes.outcome))")
             } else {
                 try check(yes.outcome == read.outcome && yes.effort == read.effort, "S6D-L13 on \(tile): the reader's answer changes nothing (\(yes.outcome))")
             }
@@ -172,6 +175,14 @@ private func runFix6dEffortOnly(_ check: (Bool, String) throws -> Void) throws {
     // A thread that speaks about the model keeps its own reading (the model segment's rules).
     let model = try d6Thread(["claude-opus-4-8 max로 리뷰해줘", "그게 아니라 리즈닝 high로 해줘"])
     try check(model.outcome == .exact("claude-opus-4-8") && model.effort == "high", "a model thread: unchanged (\(model.outcome), \(model.effort ?? "none"))")
+    // T8 C13, known limit (S6D-L13, open question 3): a quoted id gives the whole text's legacy family; open question 3's fix
+    // rewrites these rows. Not counted as the kill of any mutation.
+    for tile in ["auto", "claude", "codex"] {
+        let quoted = try d6Thread(["이 함수 리뷰해줘", "그게 아니라 \"claude-opus-4-8\" 문자열을 문서에서 지워줘"], provider: tile)
+        try check(quoted.outcome == .family("opus") && quoted.effort == nil, "known limit (S6D-L13, open question 3) on \(tile): T8 C13 (\(quoted.outcome), \(quoted.effort ?? "none"))")
+        let quotedHigh = try d6Thread(["리즈닝 max로 이 함수 리뷰해줘", "그게 아니라 \"claude-opus-4-7\" 문자열만 지워줘", "그게 아니라 리즈닝 high로 해줘"], provider: tile)
+        try check(quotedHigh.outcome == .family("opus") && quotedHigh.effort == "high", "known limit (S6D-L13, open question 3) on \(tile): T8 C13 at high (\(quotedHigh.outcome), \(quotedHigh.effort ?? "none"))")
+    }
     let effortRefused = try d6Thread(["리즈닝 max로 이 함수 리뷰해줘", "그게 아니라 max 말고 high로 해줘"])
     try check(effortRefused.outcome.isRefused, "an effort correction with a cue is still refused (\(effortRefused.outcome))")
 }
@@ -394,6 +405,22 @@ private func runFix6dOtherProvider(_ check: (Bool, String) throws -> Void) throw
     // T7-C9: the prefixed provider class (critic conflict 26: '확실하지 않았어').
     let c9 = try d6Thread([review, t2, "그게 아니라 더 짧게 해줘"], provider: "claude")
     try check(c9.outcome == .refused("앞서 고쳐 말한 문장에 아직 답이 없어서 아무것도 실행하지 않았어. 이 작업은 Claude에서 실행하도록 정해져 있는데 고쳐 말한 문장에 '코덱스'이(가) 있어서 Claude와 Codex 중 어디서 실행할지 확실하지 않았어. Claude에서 실행하려면 '그게 아니라 클로드로 해줘'처럼, Codex에서 실행하려면 제공자를 Codex나 Auto로 고른 뒤 '그게 아니라 코덱스로 해줘'처럼 보내 줘."), "T7-C9 (\(c9.outcome))")
+    // T8 C6, C8: a family of the other provider, and a provider template, behind a later correction on the Claude tile: the
+    // prefix and the shortened tile sentence (T8-D1; T7-D6's Korean), one outcome clause; the advice ('choose Codex or Auto
+    // and send it again') performed: the same thread on Codex and on Auto binds (T8-D3 (3)).
+    for (refused, bound) in [("그게 아니라 sol로 해줘", D6Outcome.family("sol")), ("그게 아니라 코덱스로 해줘", D6Outcome.noConstraint)] {
+        let name = bound == .noConstraint ? "C8" : "C6"
+        for (latest, korean) in [("그게 아니라 더 짧게 해줘", true), ("Actually, make it shorter", false)] {
+            let thread = [review, refused, latest]
+            let read = try d6Thread(thread, provider: "claude")
+            try check(read.outcome == d6Earlier(refused, korean: korean, tile: "claude") && d6Outcomes(d6Text(read.outcome)) == 1,
+                      "T8 \(name) on claude: \(refused) behind \(latest) (\(read.outcome))")
+            for target in ["codex", d6AppProvider(thread)] {
+                let again = try d6Thread(thread, provider: target)
+                try check(again.outcome == bound, "T8 \(name): sent again on \(target), \(thread.dropFirst()) binds (\(again.outcome))")
+            }
+        }
+    }
     // T7-C10 (d): a medium effort takes 으로.
     let c10d = try d6Thread(["리즈닝 max로 이 함수 리뷰해줘", "그게 아니라 리즈닝 medium으로 해줘", t2], provider: "claude")
     try check({ if case .refused(let s) = c10d.outcome { return d6Examples(s).filter { $0.hasSuffix("리즈닝 medium으로 해줘") }.count == 2 }; return false }(), "T7-C10 (d): both examples end '리즈닝 medium으로 해줘' (\(c10d.outcome))")
@@ -457,14 +484,59 @@ private func runFix6dOtherProvider(_ check: (Bool, String) throws -> Void) throw
 
 // MARK: Item 2, a refused correction and what supersedes it (S6D-L2, S6D-L3, S6D-L4)
 
-private func d6Hangul(_ text: String) -> Bool { text.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) } }
+// Fix design T8 (T8-D1, T8-D4; critic conflicts 2, 11, 28): the lead's literal sentence table (FIXES-6D "Sentence table"),
+// copied unchanged here and into gate/sentences.py. Expected sentences, example words and languages are these literals or
+// written by hand per row, never the product function that produces them; a literal that differs from the product is
+// reported to the lead, never edited to match.
+let d6PrefixKO = "앞서 고쳐 말한 문장에 아직 답이 없어서 아무것도 실행하지 않았어. "
+let d6PrefixEN = "An earlier correction is still unanswered, so nothing was run. "
+/// The prefixed inner sentences (outcome clause removed, S6D-L3) of the 6b refusals the item-2 rows use; the effort example
+/// carries the correction marker (S6D-L4d, critic conflict 2).
+let d6Inner: [String: (ko: String, en: String)] = [
+    "그게 아니라 max 말고 high로 해줘": (
+        "고쳐 말한 문장에 'max', 'high'과(와) '말고'이(가) 함께 있어서 리즈닝을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없어. 리즈닝을 바꾸려면 '그게 아니라 리즈닝 high로 해줘'처럼 쓸 값 하나만 보내 줘 (low, medium, high, xhigh, max, ultra).",
+        "The correction mentions 'max', 'high' together with '말고', which reads as excluding a reasoning level or setting a condition. That cannot be applied yet. To change the reasoning, send only the level to use, for example 'Actually, reasoning: high' (low, medium, high, xhigh, max or ultra)."),
+    "Actually, not max": (
+        "고쳐 말한 문장에 'max'과(와) 'not'이(가) 함께 있어서 리즈닝을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없어. 리즈닝을 바꾸려면 '그게 아니라 리즈닝 high로 해줘'처럼 쓸 값 하나만 보내 줘 (low, medium, high, xhigh, max, ultra).",
+        "The correction mentions 'max' together with 'not', which reads as excluding a reasoning level or setting a condition. That cannot be applied yet. To change the reasoning, send only the level to use, for example 'Actually, reasoning: high' (low, medium, high, xhigh, max or ultra)."),
+    "그게 아니라 다른 모델로 해줘": (
+        "고쳐 말한 문장의 '다른 모델'은(는) 어떤 모델인지 정하지 않았어. 쓸 모델을 '모델 이름으로 해줘'처럼 말해 줘.",
+        "'다른 모델' in the correction does not say which model. Please name the model to use, for example 'use <model id>'."),
+    "그게 아니라 opus 말고 다른 거": (
+        "고쳐 말한 문장에 'opus'과(와) '말고'이(가) 함께 있어서 모델을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없어. 모델을 정하려면 쓸 모델 하나만 '모델 이름으로 해줘'처럼 보내 줘.",
+        "The correction contains 'opus' together with '말고', which reads as excluding a model or setting a condition. That cannot be applied yet. To choose the model, send only the one to use, for example 'use <model>'."),
+    "Actually, use the best model": (
+        "고쳐 말한 문장의 'best model'은(는) 어떤 모델인지 정하지 않았어. 쓸 모델을 '모델 이름으로 해줘'처럼 말해 줘.",
+        "'best model' in the correction does not say which model. Please name the model to use, for example 'use <model id>'."),
+    "Actually, not opus": (
+        "고쳐 말한 문장에 'opus'과(와) 'not'이(가) 함께 있어서 모델을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없어. 모델을 정하려면 쓸 모델 하나만 '모델 이름으로 해줘'처럼 보내 줘.",
+        "The correction contains 'opus' together with 'not', which reads as excluding a model or setting a condition. That cannot be applied yet. To choose the model, send only the one to use, for example 'use <model>'."),
+]
+/// The prefixed S6D-L5 family and provider-template sentences on a tile (T7-D6's Korean), keyed tile|segment.
+let d6Tile: [String: (ko: String, en: String)] = [
+    "claude|그게 아니라 sol로 해줘": (
+        "이 작업은 Claude에서 실행하도록 정해져 있어서 Codex의 sol 모델로 바꾸지 않았어. sol 모델로 실행하려면 제공자를 Codex나 Auto로 골라서 다시 보내 줘.",
+        "This task is set to run on Claude, so it was not moved to sol, a Codex model. To run sol, choose Codex or Auto and send it again."),
+    "claude|그게 아니라 코덱스로 해줘": (
+        "이 작업은 Claude에서 실행하도록 정해져 있어서 Codex로 바꾸지 않았어. Codex에서 실행하려면 제공자를 Codex나 Auto로 골라서 다시 보내 줘.",
+        "This task is set to run on Claude, so it was not moved to Codex. To run on Codex, choose Codex or Auto and send it again."),
+]
+func d6Marker(korean: Bool) -> String { korean ? "그게 아니라 " : "Actually, " }
+/// T8-D1: the refusal of an earlier correction behind a later one, in the language written for the row.
+private func d6Earlier(_ refused: String, korean: Bool, tile: String = "*") -> D6Outcome {
+    guard let inner = d6Tile[tile + "|" + refused] ?? d6Inner[refused] else { return .refused("<no literal for \(refused)>") }
+    return .refused((korean ? d6PrefixKO : d6PrefixEN) + (korean ? inner.ko : inner.en))
+}
+/// T8-D3 (1): the whole-correction examples a sentence quotes, by their correction markers.
+func d6MarkerExamples(_ sentence: String) -> [String] {
+    let ns = sentence as NSString
+    return (try? NSRegularExpression(pattern: "'((?:그게 아니라|Actually,)[^']*)'"))?.matches(in: sentence, range: NSRange(location: 0, length: ns.length))
+        .map { ns.substring(with: $0.range(at: 1)) } ?? []
+}
+private func d6Text(_ outcome: D6Outcome) -> String { if case .refused(let s) = outcome { return s }; return "" }
 private func d6Count(_ text: String, _ part: String) -> Int { text.components(separatedBy: part).count - 1 }
-/// A prefixed refusal: the prefix in the latest correction's language, and the inner sentence without its own outcome.
-private func d6Prefixed(_ outcome: D6Outcome, latest: String) -> Bool {
-    guard case .refused(let sentence) = outcome else { return false }
-    let korean = d6Hangul(latest)
-    return sentence.hasPrefix(ModelCorrection.earlierPrefix(korean: korean)) &&
-        d6Count(sentence, korean ? "아무것도 실행하지 않았어" : "nothing was run") == 1
+private func d6Outcomes(_ text: String) -> Int {
+    ["아무것도 실행하지 않았어", "아무 모델도 실행하지 않았어", "nothing was run", "no model was run"].reduce(0) { $0 + d6Count(text, $1) }
 }
 private func runFix6dSuperseded(_ check: (Bool, String) throws -> Void) throws {
     let opus = "claude-opus-4-8로 이 함수 리뷰해줘"
@@ -475,74 +547,96 @@ private func runFix6dSuperseded(_ check: (Bool, String) throws -> Void) throws {
         let read = try d6Thread(thread)
         try check(read.outcome == .exact("claude-opus-4-8") && read.effort == "high", "S6D-L2: \(thread.dropFirst()) binds the id at high (\(read.outcome), \(read.effort ?? "none"))")
     }
-    // R3, R4, R6, V6: stay refused, with the prefix in the latest correction's language.
-    for thread in [[opus, "그게 아니라 다른 모델로 해줘", "그게 아니라 리즈닝 high로 해줘"], [opus, "그게 아니라 다른 모델로 해줘", "그게 아니라 더 짧게 해줘"],
-                   [opus, "그게 아니라 opus 말고 다른 거", "그게 아니라 더 짧게 해줘"], [opus, r1, "그게 아니라 더 짧게 해줘"],
-                   [opus, r1, "Actually, make it shorter"], [opus, "Actually, not opus", "그게 아니라 리즈닝 high로 해줘"]] {
+    // R3, R4, R6, V6 and T8 C1, C3b, C4, C5, C10: the whole prefixed sentence (T8-D1); the latest correction's language
+    // is written by hand (T8-D4).
+    let rows: [([String], String, Bool, String)] = [
+        ([opus, "그게 아니라 다른 모델로 해줘", "그게 아니라 리즈닝 high로 해줘"], "그게 아니라 다른 모델로 해줘", true, "C5"),
+        ([opus, "그게 아니라 다른 모델로 해줘", "그게 아니라 더 짧게 해줘"], "그게 아니라 다른 모델로 해줘", true, "C5"),
+        ([opus, "그게 아니라 다른 모델로 해줘", "Actually, make it shorter"], "그게 아니라 다른 모델로 해줘", false, "C5"),
+        ([opus, "그게 아니라 opus 말고 다른 거", "그게 아니라 더 짧게 해줘"], "그게 아니라 opus 말고 다른 거", true, "C5"),
+        ([opus, "Actually, not opus", "그게 아니라 리즈닝 high로 해줘"], "Actually, not opus", true, "C5"),
+        ([opus, "Actually, use the best model", "그게 아니라 더 짧게 해줘"], "Actually, use the best model", true, "C5"),
+        ([opus, r1, "그게 아니라 더 짧게 해줘"], r1, true, "V6"),
+        ([opus, r1, "Actually, make it shorter"], r1, false, "C1"),
+        ([opus, "Actually, not max", "그게 아니라 더 짧게 해줘"], "Actually, not max", true, "C4"),
+        ([opus, r1, "Actually, keep the 테스트 as they are"], r1, false, "C10"),
+        ([opus, r1, "Actually, not max", "Actually, use opus"], "Actually, not max", false, "C3b"),
+        ([opus, "Actually, not max", r1, "그게 아니라 opus로 해줘"], r1, true, "C3b"),
+    ]
+    for (thread, refused, korean, name) in rows {
         let read = try d6Thread(thread)
-        try check(d6Prefixed(read.outcome, latest: thread.last!), "S6D-L2/L3: \(thread.dropFirst()) stays refused with the prefix (\(read.outcome))")
+        try check(read.outcome == d6Earlier(refused, korean: korean) && d6Outcomes(d6Text(read.outcome)) == 1,
+                  "S6D-L2/L3: T8 \(name): \(thread.dropFirst()) stays refused with the prefix, naming \(refused) (\(read.outcome))")
     }
     // The lead's prefix texts.
-    try check(ModelCorrection.earlierPrefix(korean: true) == "앞서 고쳐 말한 문장에 아직 답이 없어서 아무것도 실행하지 않았어. " &&
-              ModelCorrection.earlierPrefix(korean: false) == "An earlier correction is still unanswered, so nothing was run. ", "S6D-L2: the prefix texts")
+    try check(ModelCorrection.earlierPrefix(korean: true) == d6PrefixKO && ModelCorrection.earlierPrefix(korean: false) == d6PrefixEN, "S6D-L2: the prefix texts")
     // V6 in full: the inner effort sentence without its outcome clause.
     let v6 = try d6Thread([opus, r1, "그게 아니라 더 짧게 해줘"])
     try check(v6.outcome == .refused("앞서 고쳐 말한 문장에 아직 답이 없어서 아무것도 실행하지 않았어. 고쳐 말한 문장에 'max', 'high'과(와) '말고'이(가) 함께 있어서 리즈닝을 빼거나 조건을 거는 말로 보여. 그런 지시는 아직 따를 수 없어. 리즈닝을 바꾸려면 '그게 아니라 리즈닝 high로 해줘'처럼 쓸 값 하나만 보내 줘 (low, medium, high, xhigh, max, ultra)."),
               "S6D-L3/L4d: V6's sentence (\(v6.outcome))")
     // R5: a newer template supersedes a model refusal (unchanged).
     try check((try d6Thread([opus, "그게 아니라 다른 모델로 해줘", "그게 아니라 sonnet으로 해줘"])).outcome == .family("sonnet"), "R5: a newer template supersedes")
-    // R8, R9 (S6D-L4): an older effort refusal, then a model template without an effort: held with the prefixed effort
-    // sentence; the template with its own effort runs; the effort example sent next binds.
-    for (refusal, template, own, example) in [("Actually, not max", "Actually, use opus", "Actually, use opus at high", "Actually, reasoning: high"),
-                                              (r1, "그게 아니라 opus로 해줘", "그게 아니라 opus high로 해줘", "그게 아니라 리즈닝 high로 해줘"),
-                                              (r1, "그게 아니라 claude-opus-4-8로 해줘", "그게 아니라 claude-opus-4-8 high로 해줘", "그게 아니라 리즈닝 high로 해줘")] {
+    // R8, R9 (S6D-L4; T8 C2, C3): an older effort refusal, then a model template without an effort: held with the prefixed
+    // effort sentence in the language written for the row; the template with its own effort runs; the example taken from
+    // the held sentence is a direct correction (S6D-L4d, critic conflict 2) and, sent as written, binds as written here.
+    for (refusal, template, own, korean, expected) in [("Actually, not max", "Actually, use opus", "Actually, use opus at high", false, D6Outcome.family("opus")),
+                                                       (r1, "그게 아니라 opus로 해줘", "그게 아니라 opus high로 해줘", true, D6Outcome.family("opus")),
+                                                       (r1, "그게 아니라 claude-opus-4-8로 해줘", "그게 아니라 claude-opus-4-8 high로 해줘", true, D6Outcome.exact("claude-opus-4-8"))] {
         let held = try d6Thread([opus, refusal, template])
-        try check(held.outcome == d6Hold(refusal == r1 ? "'max', 'high'" : "'max'", refusal == r1 ? "말고" : "not", korean: d6Hangul(template)),
-                  "S6D-L4: \(refusal) then \(template) holds with the exact hold sentence (S6D-L4d) (\(held.outcome))")
+        try check(held.outcome == d6Hold(refusal == r1 ? "'max', 'high'" : "'max'", refusal == r1 ? "말고" : "not", korean: korean) &&
+                  held.outcome == d6Earlier(refusal, korean: korean),
+                  "S6D-L4: T8 C2/C3: \(refusal) then \(template) holds with the exact hold sentence (S6D-L4d) (\(held.outcome))")
         let ownRead = try d6Thread([opus, refusal, own])
         try check(ownRead.outcome.runs && ownRead.effort == "high", "S6D-L4: \(own) answers the effort and runs (\(ownRead.outcome), \(ownRead.effort ?? "none"))")
-        let next = try d6Thread([opus, refusal, template, example])
-        try check(next.outcome.runs && next.effort == "high", "S6D-L4: the example \(example) sent next binds at high (\(next.outcome))")
+        let examples = d6MarkerExamples(d6Text(held.outcome))
+        try check(examples == [korean ? "그게 아니라 리즈닝 high로 해줘" : "Actually, reasoning: high"] && examples.allSatisfy(ExecutionSteering.isDirectCorrection),
+                  "S6D-L4d: T8 C2/C3: the hold quotes one marked effort example, a direct correction (\(examples))")
+        for example in examples {
+            let next = try d6Thread([opus, refusal, template, example])
+            try check(next.outcome == expected && next.effort == "high", "S6D-L4: T8 C2/C3: the example \(example) sent next binds \(expected) at high (\(next.outcome))")
+        }
         // An effort named between them answers the refusal: the template runs as before 6d.
         let answered = try d6Thread([opus, refusal, "그게 아니라 리즈닝 high로 해줘", template]), alone = try d6Thread([opus, template])
         try check(answered.outcome == alone.outcome && answered.effort == "high",
                   "S6D-L4a: an effort named between the refusal and the template answers it, and its level carries (\(answered.outcome), \(answered.effort ?? "none"))")
     }
-    // The grid: {effort refusal, model refusal} x {effort-only, neutral, template without / with an effort} on every tile.
+    // The grid (T8 C9): {effort refusal, model refusal} x {effort-only, neutral, template without / with an effort} on every
+    // tile; every cell that stays refused is compared whole, each latest correction with its language written by hand.
     let originals = [opus, "gpt-6.1-sol로 이 함수 리뷰해줘", "이 함수 리뷰해줘", "Review this function"]
     let effortRefusals = [r1, "Actually, not max"], modelRefusals = ["그게 아니라 다른 모델로 해줘", "그게 아니라 opus 말고 다른 거", "Actually, use the best model"]
-    let efforts = [("그게 아니라 리즈닝 high로 해줘", "high"), ("Actually, reasoning: low", "low")]
-    let neutrals = ["그게 아니라 더 짧게 해줘", "Actually, keep the tests."]
+    let efforts = [("그게 아니라 리즈닝 high로 해줘", "high", true), ("Actually, reasoning: low", "low", false)]
+    let neutrals = [("그게 아니라 더 짧게 해줘", true), ("Actually, keep the tests.", false)]
     for tile in ["auto", "claude", "codex"] {
         let family = tile == "codex" ? "sol" : "opus"
-        let bare = ["그게 아니라 \(family)로 해줘", "Actually, use \(family)"], withEffort = ["그게 아니라 \(family) high로 해줘", "Actually, use \(family) at high"]
+        let bare = [("그게 아니라 \(family)로 해줘", true), ("Actually, use \(family)", false)], withEffort = ["그게 아니라 \(family) high로 해줘", "Actually, use \(family) at high"]
         for original in originals {
             for refusal in effortRefusals + modelRefusals {
                 let isEffort = effortRefusals.contains(refusal)
-                for (effort, value) in efforts {
+                for (effort, value, korean) in efforts {
                     let read = try d6Thread([original, refusal, effort], provider: tile)
                     if isEffort {
                         let alone = try d6Thread([original, effort], provider: tile)
                         try check(read.outcome == alone.outcome && read.effort == value, "grid \(tile): effort refusal then \(effort) reads as [original, \(effort)] (\(read.outcome))")
                     } else {
-                        try check(d6Prefixed(read.outcome, latest: effort), "grid \(tile): model refusal then \(effort) stays refused, prefixed (\(read.outcome))")
+                        try check(read.outcome == d6Earlier(refusal, korean: korean, tile: tile), "grid \(tile): T8 C9: model refusal then \(effort) stays refused, prefixed (\(read.outcome))")
                     }
                 }
-                for neutral in neutrals {
+                for (neutral, korean) in neutrals {
                     let read = try d6Thread([original, refusal, neutral], provider: tile)
-                    try check(d6Prefixed(read.outcome, latest: neutral), "grid \(tile): \(refusal) then a neutral correction stays refused, prefixed (\(read.outcome))")
-                    // The sentence's example, sent next, binds as it says: the effort example reads as [original, example]
-                    // (the original's own model, held where it is out of the tile's scope), the model example binds the family.
-                    let next = isEffort ? (d6Hangul(neutral) ? "그게 아니라 리즈닝 high로 해줘" : "Actually, reasoning: high") : (d6Hangul(neutral) ? bare[0] : bare[1])
+                    try check(read.outcome == d6Earlier(refusal, korean: korean, tile: tile), "grid \(tile): T8 C9: \(refusal) then a neutral correction stays refused, prefixed (\(read.outcome))")
+                    // The sentence's example, sent next, binds as it says: the effort example (taken from the produced
+                    // sentence, T8-D3) reads as [original, example] (the original's own model, held where it is out of
+                    // the tile's scope); after a model refusal the tile's own family template binds the family.
+                    let next = isEffort ? (d6MarkerExamples(d6Text(read.outcome)).first ?? "<no example>") : (korean ? bare[0].0 : bare[1].0)
                     let answered = try d6Thread([original, refusal, neutral, next], provider: tile)
                     let expected = try isEffort ? d6Thread([original, next], provider: tile) : (outcome: D6Outcome.family(family), effort: nil as String?)
                     try check(answered.outcome == expected.outcome && (isEffort ? answered.effort == "high" : answered.outcome.runs),
-                              "grid \(tile): after \(refusal) and a neutral correction, \(next) binds as it says (\(answered.outcome), \(answered.effort ?? "none"))")
+                              "grid \(tile): T8 C9: after \(refusal) and a neutral correction, \(next) binds as it says (\(answered.outcome), \(answered.effort ?? "none"))")
                 }
-                for template in bare {
+                for (template, korean) in bare {
                     let read = try d6Thread([original, refusal, template], provider: tile)
                     if isEffort {
-                        try check(d6Prefixed(read.outcome, latest: template), "grid \(tile): effort refusal then \(template) holds (S6D-L4) (\(read.outcome))")
+                        try check(read.outcome == d6Earlier(refusal, korean: korean, tile: tile), "grid \(tile): T8 C9: effort refusal then \(template) holds (S6D-L4) (\(read.outcome))")
                     } else {
                         let alone = try d6Thread([original, template], provider: tile)
                         try check(read.outcome == alone.outcome && read.effort == alone.effort, "grid \(tile): model refusal then \(template) reads as [original, template] (\(read.outcome))")
@@ -599,14 +693,14 @@ private func runFix6dEffortQuestion(_ check: (Bool, String) throws -> Void) thro
     // no item 3 correction: 6b reads nothing from it, so 6c's question asks it as in 6c (the 6c sentence on yes, 6b's
     // reading on no); item 3 changes nothing for it.
     for unread in ["Actually, lower the reasoning.", "그게 아니라 high로 해줘"] {
-        let korean = unread.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) }
+        let korean = d6Stated(unread)
         let scoped = CorrectionCheck.scope(request: fix6dFollow(opus, [unread]), knownModelIDs: known)
         let askedAs6c: Bool = { if case .segment = scoped { return true }; return false }()
         try check(CorrectionCheck.effortOnlyForm(unread) && !CorrectionCheck.effortReading(unread, knownModelIDs: known) && askedAs6c,
                   "6b reads nothing from \(unread): asked as in 6c (\(scoped))")
         let yes = try d6Thread([opus, unread], answers: [unread: .yes]), no = try d6Thread([opus, unread], answers: [unread: .no])
-        try check(yes.outcome == .refused(CorrectionCheck.refusal(korean: korean, codex: false)) && no.outcome == .exact("claude-opus-4-8"),
-                  "\(unread): the 6c sentence on yes, 6b's reading on no (\(yes.outcome); \(no.outcome))")
+        try check(yes.outcome == .refused(stage6dRefusalSentence(korean: korean, word: "opus", chatClosed: false)) && no.outcome == .exact("claude-opus-4-8"),
+                  "T8 C12b: \(unread): the 6c sentence on yes, 6b's reading on no (\(yes.outcome); \(no.outcome))")
     }
     // Asked, with the effort question: an effort plus other words (L1, L2, L4, E9).
     let asked = ["Actually, use a different LLM at high reasoning", "그게 아니라 다른 엔진으로 리즈닝 high로 해줘", "Actually, at high reasoning and keep it short",
@@ -615,7 +709,7 @@ private func runFix6dEffortQuestion(_ check: (Bool, String) throws -> Void) thro
         try check(CorrectionCheck.effortReading(correction, knownModelIDs: known) && !CorrectionCheck.effortOnlyForm(correction),
                   "6b reads only an effort from: \(correction)")
         try check(CorrectionCheck.scope(request: fix6dFollow(opus, [correction]), knownModelIDs: known) == .segment(correction), "asked: \(correction)")
-        let korean = correction.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) }
+        let korean = d6Stated(correction)
         for answer in [CorrectionCheck.Answer.yes, .unsure] {
             let read = try d6Thread([opus, correction], answers: [correction: answer])
             try check(read.outcome == .refused(stage6dEffortSentence(korean: korean, word: "opus", chatClosed: false)), "\(answer): refused with the effort sentence (\(read.outcome))")
@@ -646,25 +740,28 @@ private func runFix6dEffortQuestion(_ check: (Bool, String) throws -> Void) thro
               !effortReceipt.publicLine.contains("짧게") && !effortReceipt.publicLine.contains("reasoning"),
               "the receipt line names the question, never the text: \(effortReceipt.publicLine)")
     // The sentence's examples bind as they say when sent next, on every tile they can appear on (S6-L83, S6D-L10).
-    let threads: [(String, String, Bool, D6Outcome)] = [(opus, "auto", false, .exact("claude-opus-4-8")), (opus, "claude", false, .exact("claude-opus-4-8")),
-                                                         (sol, "codex", true, .exact("gpt-6.1-sol")), ("코덱스로 이 함수 리뷰해줘", "auto", true, .noConstraint)]
-    for (original, tile, codex, kept) in threads {
+    let threads: [(String, String, String, D6Outcome)] = [(opus, "auto", "opus", .exact("claude-opus-4-8")), (opus, "claude", "opus", .exact("claude-opus-4-8")),
+                                                           (sol, "codex", "sol", .exact("gpt-6.1-sol")), ("코덱스로 이 함수 리뷰해줘", "auto", "sol", .noConstraint)]
+    for (original, tile, word, kept) in threads {
         for correction in [asked[1], asked[2]] {
-            let korean = correction.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) }
+            let korean = d6Stated(correction)
             let thread = [original, correction]
             let provider = tile == "auto" ? d6AppProvider(thread) : tile
             let refused = try d6Thread(thread, provider: provider, answers: [correction: .yes])
-            try check(refused.outcome == .refused(stage6dEffortSentence(korean: korean, word: codex ? "sol" : "opus", chatClosed: false)),
-                      "on \(tile) (\(original.prefix(10))): refused, the example word \(codex ? "sol" : "opus") (\(refused.outcome))")
-            let word = codex ? "sol" : "opus"
-            let effortOnly = korean ? "그게 아니라 리즈닝 high로 해줘" : "Actually, reasoning: high"
-            let modelToo = korean ? "그게 아니라 \(word) high로 해줘" : "Actually, use \(word) at high"
+            try check(refused.outcome == .refused(stage6dEffortSentence(korean: korean, word: word, chatClosed: false)),
+                      "T8 C12 on \(tile) (\(original.prefix(10))): refused, the example word \(word) (\(refused.outcome))")
+            // T8-D3 (1): the examples are taken from the produced sentence, never rebuilt from the fixture's word.
+            var sentence = ""
+            if case .refused(let s) = refused.outcome { sentence = s }
+            let examples = d6MarkerExamples(sentence)
+            try check(examples.count == 2 && examples.allSatisfy(ExecutionSteering.isDirectCorrection), "T8 C12 on \(tile): two direct examples \(examples)")
             // The effort-only example keeps the thread's model (or no constraint) at high; the other binds the family at high.
-            for (example, expected) in [(effortOnly, kept), (modelToo, D6Outcome.family(word))] {
+            for example in examples {
+                let expected = example.contains(word) ? D6Outcome.family(word) : kept
                 let next = thread + [example]
                 let read = try d6Thread(next, provider: tile == "auto" ? d6AppProvider(next) : tile, answers: [example: .yes])
                 try check(read.outcome == expected && read.effort == "high",
-                          "on \(tile): the example \(example) binds as it says (\(read.outcome), \(read.effort ?? "none"))")
+                          "T8 C12 on \(tile): the example \(example) binds as it says (\(read.outcome), \(read.effort ?? "none"))")
             }
         }
     }
@@ -773,10 +870,10 @@ private func runFix6dThreadLanguage(_ check: (Bool, String) throws -> Void) thro
         let k3 = try d6Thread([opus, "그게 아니라 max 말고 high로 해줘", "123", "그게 아니라 리즈닝 high로 해줘"])
         try check(k3.outcome == .exact("claude-opus-4-8") && k3.effort == "high", "K3 (\(interface)): its example binds (\(k3.outcome), \(k3.effort ?? "none"))")
         // K4: the 6c and item 3 refusals take the thread's language (8a's cross-release-2, in CorrectionReading).
-        let k4: [([String], String, Bool)] = [([opus, "??"], CorrectionCheck.refusal(korean: true, codex: false), true),
-            ([opusEN, "??"], CorrectionCheck.refusal(korean: false, codex: false), true),
-            ([opus, "Actually, use something stronger for the 보고서 summary"], CorrectionCheck.refusal(korean: false, codex: false), true),
-            ([opus, "Actually, use a different LLM for the 보고서 at high reasoning"], CorrectionCheck.effortRefusal(korean: false, codex: false), false)]
+        let k4: [([String], String, Bool)] = [([opus, "??"], stage6dRefusalSentence(korean: true, word: "opus", chatClosed: false), true),
+            ([opusEN, "??"], stage6dRefusalSentence(korean: false, word: "opus", chatClosed: false), true),
+            ([opus, "Actually, use something stronger for the 보고서 summary"], stage6dRefusalSentence(korean: false, word: "opus", chatClosed: false), true),
+            ([opus, "Actually, use a different LLM for the 보고서 at high reasoning"], stage6dEffortSentence(korean: false, word: "opus", chatClosed: false), false)]
         for (thread, sentence, sixC) in k4 {
             let latest = thread[1], answers: [String: CorrectionCheck.Answer] = [thread[1]: .yes]
             let premise = sixC ? CorrectionCheck.readsNothing(latest, knownModelIDs: known) : CorrectionCheck.effortReading(latest, knownModelIDs: known)
@@ -1117,7 +1214,7 @@ private func runFix6dHold(_ check: (Bool, String) throws -> Void) throws {
     for (thread, template, korean) in [([opus, notMax, "Actually, reasoning: high", "Actually, keep the tests."], "Actually, use opus", false),
                                        ([opus, r1, "그게 아니라 리즈닝 high로 해줘", "그게 아니라 더 짧게 해줘"], "그게 아니라 opus로 해줘", true)] {
         let asked = try read(thread, "auto", [thread.last!: .yes])
-        try check(asked.outcome == .refused(CorrectionCheck.refusal(korean: korean, codex: false)), "T3 check 5: the 6c refusal (\(asked.outcome))")
+        try check(asked.outcome == .refused(stage6dRefusalSentence(korean: korean, word: "opus", chatClosed: false)), "T3 check 5: the 6c refusal (\(asked.outcome))")
         try expect(thread + [template], ["auto"], .family("opus"), "high", "T3 check 5")
     }
     // 6-9: several levels, an effort word with no legacy level, or a refused model correction with an effort word: hold.
@@ -1206,7 +1303,7 @@ private func runFix6dHold(_ check: (Bool, String) throws -> Void) throws {
         for original in originals {
             for refusal in [r1, notMax] {
                 for template in bare {
-                    let ko = d6Hangul(template)
+                    let ko = template.hasPrefix("그게 아니라 ")  // T8-D4: stated by the template's own marker
                     let hold = try read([opus, refusal, ko ? "그게 아니라 더 짧게 해줘" : "Actually, keep the tests."], "auto")  // V6's form: the hold's text
                     let got = try read([original, refusal, template], tile)
                     try check(got.outcome == hold.outcome, "T3 check 22 on \(tile) (\(original.prefix(10)), \(refusal), \(template)): holds (\(got.outcome))")
@@ -1276,6 +1373,16 @@ private func d6Binds(_ offer: D6Offer, family: String? = nil, id: String? = nil,
             (family.map { row.model.lowercased().contains($0) } ?? true) && (id.map { row.model == $0 } ?? true)
     }
 }
+/// T8-D4: each latest correction's language, written by hand (never a Hangul test on the expected side).
+private let d6StatedTable: [String: Bool] = [
+    "그게 아니라 다른 엔진으로 리즈닝 high로 해줘": true, "Actually, at high reasoning and keep it short": false,
+    "그게 아니라 더 똑똑한 애한테 시켜줘": true, "Actually, use something stronger": false,
+    "Actually, use a different LLM at high reasoning": false, "그게 아니라 리즈닝은 high로 하고 더 짧게 해줘": true,
+    "Actually, lower the reasoning.": false, "그게 아니라 high로 해줘": true]
+private func d6Stated(_ text: String) -> Bool {
+    guard let korean = d6StatedTable[text] else { preconditionFailure("T8-D4: no language written for \(text)") }
+    return korean
+}
 private func d6Korean(_ text: String) -> Bool { text.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) } }
 
 private func runFix6dSentences(_ check: (Bool, String) throws -> Void) throws {
@@ -1306,7 +1413,7 @@ private func runFix6dSentences(_ check: (Bool, String) throws -> Void) throws {
         ("코덱스로 이 함수 리뷰해줘", "auto", "sol", "codex", nil), ("클로드한테 이 함수 리뷰 시켜줘", "auto", "opus", "claude", nil)]
     for (original, tile, word, provider, id) in rows {
         for latest in [asked1, asked2] {
-            let thread = [original, latest], korean = d6Korean(latest)
+            let thread = [original, latest], korean = d6Stated(latest)
             let pref = tile == "auto" ? d6AppProvider(thread) : tile
             for answer in [CorrectionCheck.Answer.yes, .unsure] {
                 let input = try d6Input(thread, provider: pref, answers: [latest: answer])
@@ -1362,7 +1469,7 @@ private func runFix6dSentences(_ check: (Bool, String) throws -> Void) throws {
               "T6-K5: 'Claude Code' is one surface and resolves to claude, not the chat lane (\(surfaces), \(lane ?? "nil"))")
     for original in [opusID, "클로드한테 이 함수 리뷰 시켜줘", solID] {
         for (latest, effort) in [(asked1, true), (asked2, true), ("그게 아니라 더 똑똑한 애한테 시켜줘", false), ("Actually, use something stronger", false)] {
-            let thread = [original, latest], korean = d6Korean(latest)
+            let thread = [original, latest], korean = d6Stated(latest)
             for answer in [CorrectionCheck.Answer.yes, .unsure] {
                 let input = try d6Input(thread, provider: "claude-chat", answers: [latest: answer])
                 let message = D6BB.unresolvedIntentMessage(input, outputLanguage: "auto")
