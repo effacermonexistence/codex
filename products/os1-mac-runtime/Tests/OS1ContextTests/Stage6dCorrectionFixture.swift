@@ -35,6 +35,7 @@ func runStage6dCorrectionFixtures() throws {
         ("T3 (S6D-L4a-e) with T4-D3: the hold, its carry, its order and its sentence", runFix6dHold),
         ("T6 (S6D-L10, T6-1, T6-2): the reader's sentences, their spans and Claude chat", runFix6dSentences),
         ("T6-3 (S6-L80): the effort question's receipts", runFix6dReceipts),
+        ("T5-D3 (K8): a fenced code block is not the owner's words", runFix6dFencedBlocks),
     ]
     for (name, body) in groups {
         group = name
@@ -1458,4 +1459,35 @@ private func runFix6dReceipts(_ check: (Bool, String) throws -> Void) throws {
         let exists = FileManager.default.fileExists(atPath: directory.appendingPathComponent(key + ".json").path)
         try check((CorrectionCheck.stored(key: key, directory: directory) != nil) == valid && exists == valid, "T6-K10: \(version) kept \(valid)")
     }
+}
+
+// MARK: Fix design T5-D3 (K8, review A-47): fenced code blocks
+
+private func runFix6dFencedBlocks(_ check: (Bool, String) throws -> Void) throws {
+    let original = "claude-opus-4-8로 이 함수 리뷰해줘"
+    let code = "let total = items.map(price).reduce(0, +)\nreturn total"
+    func lang(_ segments: [String]) -> String? {
+        OS1ReplyLanguage.forRequest(segments.count == 1 ? segments[0] : fix6dFollow(segments[0], Array(segments.dropFirst())), outputLanguage: "auto")
+    }
+    let rows: [(String, [String], String)] = [
+        ("a", [original, "이렇게 바꿔줘:\n```swift\n" + code + "\n```"], "ko"),
+        ("b", [original, "이렇게 바꿔줘:\n~~~swift\n" + code + "\n~~~"], "ko"),
+        ("c", [original, "```swift\n" + code + "\n```"], "ko"),
+        ("d", [original, "이렇게 바꿔줘:\n```swift\n" + code], "ko"),
+        ("e", ["Review this function with claude-opus-4-8", "Actually, change it like this:\n```swift\n// 합계를 여기서 바로 계산한다\nlet total = 0\n```"], "en"),
+        ("f", ["이거 고쳐줘:\n```\n" + code + "\n```"], "ko"),
+        ("g", ["Fix this:\n```\n// 합계를 여기서 바로 계산한다\n```"], "en"),
+        ("h", ["Review this function with claude-opus-4-8", "그게 아니라 ``` 블록은 지우고 다시 해줘"], "ko"),
+        ("i", [original, "그게 아니라 ```\nmodel: claude-opus-4-7\n``` 블록을 지워줘"], "ko"),
+    ]
+    for (name, segments, expected) in rows {
+        let got = lang(segments)
+        try check(got == expected, "K8 (\(name)): the owner's words decide \(expected) (\(got ?? "nil"))")
+    }
+    // (j) the builder on the Codex tile with (a)'s thread: the held id's sentence is Korean.
+    let input = try d6Input(rows[0].1, provider: "codex")
+    let reading = D6BB.v1Reading(input)
+    try check(reading.exact == .outOfScope("claude-opus-4-8") &&
+              D6BB.explicitConstraintMessage(input, model: "claude-opus-4-8", outputLanguage: "auto").hasPrefix("claude-opus-4-8은(는) 이 작업의 제공자(Codex)"),
+              "K8 (j): on Codex the held id's sentence is in the owner's language (\(reading.exact))")
 }

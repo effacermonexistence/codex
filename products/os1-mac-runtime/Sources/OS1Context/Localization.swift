@@ -491,7 +491,7 @@ public enum OS1ReplyLanguage {
            let end = request.range(of: "--- 이전 작업 목표 끝 ---", range: start.upperBound..<request.endIndex) {
             text = request[start.upperBound..<end.lowerBound]
         }
-        guard let marker = text.range(of: PromptAttachments.marker) else { return String(text) }
+        guard let marker = text.range(of: PromptAttachments.marker) else { return withoutFencedBlocks(String(text)) }
         let after = text[marker.lowerBound...].split(separator: "\n", omittingEmptySubsequences: false).filter { raw in
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line == PromptAttachments.marker { return false }
@@ -499,7 +499,22 @@ public enum OS1ReplyLanguage {
                   let path = try? JSONDecoder().decode(String.self, from: Data(line.utf8)) else { return true }
             return !(path.hasPrefix("/") && path.count <= 1_024)
         }
-        return String(text[..<marker.lowerBound]) + after.joined(separator: "\n")
+        return withoutFencedBlocks(String(text[..<marker.lowerBound]) + after.joined(separator: "\n"))
+    }
+
+    /// Release 6d, fix design T5-D3 (review A-47; lead decision 3: also for first requests, amending 8a's list): pasted code
+    /// is not the owner's words. A fenced block is left out, both fence lines included; it runs from a fence line to the
+    /// next one, or, unclosed, to the end of the text, as Markdown shows it. A fence line is up to three spaces, three or
+    /// more backticks or tildes, and at most one word ("```swift"); backticks inside a line are text. Only the words that
+    /// decide change, never the request's bytes.
+    private static func withoutFencedBlocks(_ text: String) -> String {
+        guard text.contains("```") || text.contains("~~~") else { return text }
+        var inside = false, kept: [Substring] = []
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.range(of: #"^ {0,3}(?:`{3,}|~{3,})[^\s`]*\s*$"#, options: .regularExpression) != nil { inside.toggle(); continue }
+            if !inside { kept.append(line) }
+        }
+        return kept.joined(separator: "\n")
     }
 
     /// The language OS-1's own words take in the reply to `request`: a response
