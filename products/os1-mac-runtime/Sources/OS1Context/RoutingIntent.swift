@@ -397,8 +397,10 @@ extension RoutingIntent {
     /// evaluated with NSRegularExpression over one NSString per clause; with the net off (the legacy readers) its source
     /// is evaluated with String.range, as at 930223cc. The net reads only the owner's words (`NetScope`), and its
     /// re-readings keep the outer read's scope. `options` are a conflicting reading's resend options (E11d), else empty.
+    /// Release 9b: `spans` are the owner's words a resolved reading with a constraint consumed for its directive (empty for
+    /// every other reading): each kept setting, route or effort phrase and each waived target (`DirectiveSpan`).
     typealias V2Reading = (intent: RCCRuntimeContract.RoutingIntentV2, reason: UnresolvedReason?, namedExactID: Bool, words: ModelWords,
-                           options: [String])
+                           options: [String], spans: [DirectiveSpan])
     /// Release 8c (P1): the last 8 top-level readings (text, known ids, net on or off), least recently used out, under a lock.
     /// The key is the full text and the full sorted id list, never a hash alone, so two texts never share a reading. The
     /// builder's four `intentV2` sites and `unresolvedMessage` read one request once.
@@ -461,6 +463,49 @@ extension RoutingIntent {
             readV2Uncached(text, knownModelIDs: knownModelIDs, safetyNet: safetyNet, verifyExample: verifyExample, scope: nil, memo: nil)
         }
     }
+    /// The v2 path's body before the unclosed-quote check and the version rewrite (moved from `readV2Uncached` unchanged in
+    /// release 9b): NFC and lowercase, stored as UTF-16 (round 3, R1), then the apostrophe, fence and quote rewrites.
+    static func netBody(_ text: String, knownModelIDs: Set<String>) -> String {
+        var body = text.precomposedStringWithCanonicalMapping.lowercased()
+        // Round 3 (R1): on the v2 path the text is stored as UTF-16 (`netUTF16`), so NSRegularExpression reads it directly.
+        body = netUTF16(body) as String
+        // Lead decision S6-L38 (release 6b fix round 2): an apostrophe inside a
+        // word (an ASCII ' or a curly ’ between a letter or digit and a letter:
+        // "os-1's", "gpt-5's", "don’t") is not a quote opener. A curly one is
+        // read as the ASCII apostrophe (so "don’t" is "don't" to every rule
+        // below, negation included); an ASCII one after a letter never opened
+        // a quote, and one between a digit and a letter no longer does (the
+        // two quote patterns below). Latin letters only (the text is
+        // lowercased): a Korean particle after a closing quote
+        // ('gpt-6.2-sol'로) keeps that quote a quote.
+        // Quoted/document examples are not owner execution directives. Do not
+        // normalize a quoted reference model into an actual execution pin.
+        body = rApostrophe.replace(body, "'")
+        body = rFence.replace(body, " ")
+        for pattern in rQuotes {
+            let ns = body as NSString
+            let found = pattern.regex.matches(in: body, range: NSRange(location: 0, length: ns.length))
+            guard !found.isEmpty else { continue }
+            // A quoted exact ID in an actual use directive is still an
+            // exact pin. A quoted command/example remains quoted data.
+            // E1c: one forward pass; literalPin's prefix and suffix are read only for a known id.
+            var out = "", cursor = 0
+            for match in found {
+                let content = ns.substring(with: match.range(at: 1))
+                let literalPin = knownModelIDs.contains(where: { $0.lowercased() == content }) &&
+                    (rLiteralPinBefore.test(ns, NSRange(location: 0, length: match.range.location)) ||
+                     rLiteralPinAfter.test(ns, NSRange(location: NSMaxRange(match.range), length: ns.length - NSMaxRange(match.range))))
+                out += ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor)) + (literalPin ? content : " ")
+                cursor = NSMaxRange(match.range)
+            }
+            body = out + ns.substring(from: cursor)
+        }
+        return body
+    }
+    /// Release 9b: the top-level v2 reading (net on, through the memo) with its directive spans (`parseV2Directive`).
+    static func readV2Directive(_ text: String, knownModelIDs: Set<String>) -> V2Reading {
+        readV2(text, knownModelIDs: knownModelIDs, safetyNet: true)
+    }
     /// 8d review round 1 (the drop rule): with `a54Drops` the reading takes only the drops of a54e3b22 (release 8c) and the
     /// owner's release of a name (ruling R2); the drops 8d adds are off. A v2 reading that ends with no route after an 8d drop is
     /// re-read so whenever an owner clause is not positively recognised as asking for nothing.
@@ -473,11 +518,13 @@ extension RoutingIntent {
         var namedExactID = false
         var words = ModelWords()
         var options: [String] = []
+        // Release 9b: the directive's spans, in clause coordinates (recorded on the v2 path only).
+        var directiveSpans: [DirectiveSpan] = []
         func unresolve(_ why: UnresolvedReason) { result.state = "unresolved"; if reason == nil { reason = why } }
         // 8d (R-F): a self-check re-read (an inherited scope, no example check) adds the resend prefix to a text that passed the
         // bound; it is allowed 1,024 bytes more.
         guard text.utf8.count <= (inherited != nil && !verifyExample ? 65_024 : 64_000), !text.contains("\0") else {
-            unresolve(.invalidText); return (result, reason, false, words, [])
+            unresolve(.invalidText); return (result, reason, false, words, [], [])
         }
         func matches(_ value: String, _ pattern: RIPattern) -> Bool {
             safetyNet ? pattern.test(value) : value.range(of: pattern.source, options: .regularExpression) != nil
@@ -492,44 +539,17 @@ extension RoutingIntent {
                 matches(ns.substring(from: location), pattern)
         }
         var body = text.precomposedStringWithCanonicalMapping.lowercased()
-        // Round 3 (R1): on the v2 path the text is stored as UTF-16 (`netUTF16`), so NSRegularExpression reads it directly.
-        if safetyNet { body = netUTF16(body) as String }
-        // Lead decision S6-L38 (release 6b fix round 2): an apostrophe inside a
-        // word (an ASCII ' or a curly ’ between a letter or digit and a letter:
-        // "os-1's", "gpt-5's", "don’t") is not a quote opener. A curly one is
-        // read as the ASCII apostrophe (so "don’t" is "don't" to every rule
-        // below, negation included); an ASCII one after a letter never opened
-        // a quote, and one between a digit and a letter no longer does (the
-        // two quote patterns below). Latin letters only (the text is
-        // lowercased): a Korean particle after a closing quote
-        // ('gpt-6.2-sol'로) keeps that quote a quote.
-        // Quoted/document examples are not owner execution directives. Do not
-        // normalize a quoted reference model into an actual execution pin.
+        // Release 9b: the v2 path's steps up to the quotes are `netBody` (moved there unchanged, so the source map replays
+        // exactly the body this reading reads).
         if safetyNet {
-            body = rApostrophe.replace(body, "'")
-            body = rFence.replace(body, " ")
+            body = netBody(text, knownModelIDs: knownModelIDs)
         } else {
             body = body.replacingOccurrences(of: rApostrophe.source, with: "'", options: .regularExpression)
             body = body.replacingOccurrences(of: rFence.source, with: " ", options: .regularExpression)
-        }
-        for pattern in rQuotes {
-            let ns = body as NSString
-            let found = pattern.regex.matches(in: body, range: NSRange(location: 0, length: ns.length))
-            guard !found.isEmpty else { continue }
-            // A quoted exact ID in an actual use directive is still an
-            // exact pin. A quoted command/example remains quoted data.
-            if safetyNet {
-                // E1c: one forward pass; literalPin's prefix and suffix are read only for a known id.
-                var out = "", cursor = 0
-                for match in found {
-                    let content = ns.substring(with: match.range(at: 1))
-                    let literalPin = knownModelIDs.contains(where: { $0.lowercased() == content }) &&
-                        (matchesBefore(ns, match.range.location, rLiteralPinBefore) || matchesAfter(ns, NSMaxRange(match.range), rLiteralPinAfter))
-                    out += ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor)) + (literalPin ? content : " ")
-                    cursor = NSMaxRange(match.range)
-                }
-                body = out + ns.substring(from: cursor)
-            } else {
+            for pattern in rQuotes {
+                let ns = body as NSString
+                let found = pattern.regex.matches(in: body, range: NSRange(location: 0, length: ns.length))
+                guard !found.isEmpty else { continue }
                 for match in found.reversed() {
                     let content = ns.substring(with: match.range(at: 1))
                     let prefix = ns.substring(to: match.range.location)
@@ -546,7 +566,7 @@ extension RoutingIntent {
             matches(body, rQuotedRouting) {
             unresolve(.quoted)
             words.exactIDSetting = matches(body, rModelID)
-            return (result, reason, words.exactIDSetting, words, [])
+            return (result, reason, words.exactIDSetting, words, [], [])
         }
         // Follow-up of stage 3a (2026-11-17): a family word named WITH its
         // version ("6.2 아스트라로", "astra 6.2", "gpt 6.2 sol", "fable 5.2",
@@ -1169,8 +1189,27 @@ extension RoutingIntent {
                 let waivable = ownerLine && refusing.allSatisfy { $0.kind == "target" && NetTarget(token: $0.value) != nil && negative($0) && !conditional($0) }
                 guard waivable else { unresolve(.negatedOrConditional); continue }
                 excludedTargets += refusing.compactMap { NetTarget(token: $0.value) }
+                // Release 9b (DESIGN-9B 1(b)): a waived target with the negation words that made it negative.
+                if safetyNet {
+                    for span in refusing {
+                        let waiver = DirectiveSpan(clause: index, range: waiverRange(ns, span.range, valueLocation: span.valueRange.location,
+                                                                                     ownerTarget: ownerLine && !asked), kind: "waiver")
+                        if !directiveSpans.contains(waiver) { directiveSpans.append(waiver) }
+                    }
+                }
                 settings.removeAll { setting in refusing.contains { $0.range == setting.range && $0.kind == setting.kind } }
                 clauseRoutes.removeAll { setting in refusing.contains { $0.range == setting.range && $0.kind == setting.kind } }
+            }
+            // Release 9b: the routes and settings this clause applies (DESIGN-9B 1(a), 1(c)).
+            if safetyNet {
+                for setting in clauseRoutes + settings {
+                    let kind = setting.kind == "target" || setting.kind == "tuple" ? "target" :
+                        setting.kind == "model" || setting.kind == "effort" ? "assignment" : setting.kind == "effort_phrase" ? "effort" : "ceiling"
+                    let range = setting.kind == "target" ? routeDirectiveRange(ns, setting.range, valueLocation: setting.valueRange.location) : setting.range
+                    let span = DirectiveSpan(clause: index, range: range, kind: kind)
+                    // `settings` starts as the clause's routes: each kept route is recorded once.
+                    if !directiveSpans.contains(span) { directiveSpans.append(span) }
+                }
             }
             for setting in clauseRoutes {
                 let token = setting.value
@@ -1465,7 +1504,10 @@ extension RoutingIntent {
         result.modelFamily = families.count == 1 ? families.first : nil
         result.effort = efforts.count == 1 ? efforts.first : nil
         result.requireNativeCeiling = ceiling
-        return (result, reason, namedExactID, words, options)
+        // Release 9b: spans only for a resolved reading that carries a constraint.
+        let constrained = result.state == "resolved" && (!result.allowedSurfaces.isEmpty || result.exactModel != nil ||
+            result.modelFamily != nil || result.effort != nil || result.requireNativeCeiling || result.qualityTarget != nil)
+        return (result, reason, namedExactID, words, options, constrained ? directiveSpans : [])
     }
 
     /// 8c review round 1 (C3): a Claude surface with an OpenAI family or model, or the Codex surface with a Claude one.
