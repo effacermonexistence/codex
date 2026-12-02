@@ -222,7 +222,9 @@ public enum RoutingLaw {
     /// family U: only evidence across the broad tiers, or the reference).
     /// Release 9a: under law_9a the law also carries `owner_scope: "law"`; the catalog builder keeps it only for a
     /// request whose v2 words Core runs the law inside (`RoutingIntentV2.lawOwnerScope`) and clears it otherwise.
-    public static func catalogLaw(policy: Policy, receipt: LocalRequestClassifier.Receipt?) -> RCCRuntimeContract.RoutingLaw? {
+    /// Release 9b: `readingText` ("task" or nil) states that the reading is of the task text; kept only beside a reading.
+    public static func catalogLaw(policy: Policy, receipt: LocalRequestClassifier.Receipt?,
+                                  readingText: String? = nil) -> RCCRuntimeContract.RoutingLaw? {
         guard policy != .law446 else { return nil }
         let ownerScope = policy == .law9a ? "law" : nil
         guard let adopted = receipt?.adopted, LocalRequestClassifier.validModelName(adopted.model) else {
@@ -232,6 +234,7 @@ public enum RoutingLaw {
         return RCCRuntimeContract.RoutingLaw(tableSHA256: tableSHA256, reader: "local_llm:" + adopted.model,
             reading: .init(taskType: answer.taskType.rawValue, difficulty: answer.difficulty.rawValue,
                            needsTools: answer.needsTools.rawValue, domain: answer.domain.rawValue,
-                           intent: answer.intent?.rawValue, skills: answer.skills?.map(\.rawValue)), ownerScope: ownerScope)
+                           intent: answer.intent?.rawValue, skills: answer.skills?.map(\.rawValue)), ownerScope: ownerScope,
+            readingText: readingText)
     }
 }

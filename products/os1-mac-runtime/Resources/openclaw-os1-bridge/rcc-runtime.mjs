@@ -1601,9 +1601,11 @@ function deepFreeze(value) {
  * floor). Owner words win (DESIGN-6 P). */
 function validRoutingLaw(value) {
   const base = ['schema', 'policy', 'table_sha256', 'reader', 'reading', 'reference_request'];
-  if (!(keys(value, base) || keys(value, [...base, 'pools']) || keys(value, [...base, 'owner_scope']) ||
-      keys(value, [...base, 'pools', 'owner_scope'])) || value.schema !== 1 ||
+  // Release 9b: the base keys plus any subset of pools, owner_scope and reading_text. reading_text 'task' states that the
+  // reading is of the task text (the request without the owner's routing directive); it stands only beside a reading.
+  if (!keysWithin(value, base, ['pools', 'owner_scope', 'reading_text']) || value.schema !== 1 ||
       (Object.hasOwn(value, 'owner_scope') && value.owner_scope !== 'law') ||
+      (Object.hasOwn(value, 'reading_text') && (value.reading_text !== 'task' || value.reading === null)) ||
       value.policy !== ROUTING_LAW_POLICY || typeof value.reference_request !== 'boolean' ||
       !HASH.test(value.table_sha256 ?? '') || !LAW_READER.test(value.reader ?? '') ||
       (Object.hasOwn(value, 'pools') && !validLawPools(value.pools)))
@@ -3906,8 +3908,15 @@ function lawAdmission(node, task, catalog) {
     return null;
   const ownerReference = catalog.request_profile?.signals?.includes('quality_request') === true || law.reference_request === true ||
     lawOwnerScope(task, catalog)?.reference === true;
-  return {class: 'law', source: LAW_SOURCE, certificate_id: null, family: ownerReference ? 'P' : lawFamily(law.reading, table),
-    reading: law.reading, reader: law.reader};
+  // Release 9b (R7-E): on the first-turn zero-model shape, a task-text reading inside an owner scope read as F10 or F15
+  // (families that only select the step-1 local answers, skipped there) is admitted as the reading without its intent.
+  // R7-E addendum: on every such admission, the owner's reference words included (P's work family is then that of the reading
+  // without its intent).
+  const setAside = law.reading_text === 'task' && plain(law.reading) &&
+    ['F10', 'F15'].includes(lawFamily(law.reading, table)) && lawZeroModelShape(task) && lawOwnerScope(task, catalog) !== null;
+  const reading = setAside ? Object.fromEntries(Object.entries(law.reading).filter(([key]) => key !== 'intent')) : law.reading;
+  return {class: 'law', source: LAW_SOURCE, certificate_id: null, family: ownerReference ? 'P' : lawFamily(reading, table),
+    reading, reader: law.reader, ...(setAside ? {intent_set_aside: 'owner_scope'} : {})};
 }
 /** Whether the local row is a CANDIDATE of this law node (build 448: a
  * capability floor, never an admission and never a family list): a tool-free
@@ -4120,6 +4129,14 @@ function lawHostNeedsTools(task, catalog) {
       profile.signals.includes('llm_subject_assistant_state') ||
       (profile.signals.some(signal => LAW_STATUS_SIGNALS.includes(signal)) && !profile.signals.includes('soft_cleared_status'))));
 }
+/** Release 9b (ruling R7-E): the first-turn shape on which Core may answer with no model (_answerZeroModel): Auto, the
+ * request its own objective, no explicit route, no material, no conversation or native session. The law's admission reads
+ * it too (a task-text reading's intent is set aside only on this shape). Pure. */
+function lawZeroModelShape(task) {
+  return task?.mode === 'auto' && task.objective.trim() === task.request.trim() &&
+    task.host_context.explicit_routes == null && task.material_refs.length === 0 &&
+    withoutConversation(task, {bareEnvelopeIsFirstTurn: true});
+}
 /** Build 447 (DESIGN-8 step 1 / O2): an Auto first-turn request the local
  * model read as a self-test with no task gets one free question back. It is
  * part of step 1 (the reading asks back), never an admission of the local row
@@ -4128,6 +4145,9 @@ export function lawAskBack(task, catalog) {
   const law = catalog?.routing_law, table = routingLawTable();
   if (!validRoutingLaw(law) || table === null || law.table_sha256 !== ROUTING_LAW_TABLE_SHA256) return null;
   if (task?.mode !== 'auto' || lawFamily(law.reading, table) !== 'F10') return null;
+  // Release 9b (R7-E): not for a task-text reading inside an owner scope (the owner named a route; a task is left beside
+  // the routing words). Without the scope (the 9a keep rule cleared it) the local answer stays, as without the key.
+  if (law.reading_text === 'task' && lawOwnerScope(task, catalog) !== null) return null;
   if (law.reference_request === true || catalog.request_profile?.signals?.includes('quality_request') === true) return null;
   return {output: /[가-힣]/u.test(task.request) ? table.ask_back.ko : table.ask_back.en,
     receipt: {schema: 1, policy: ROUTING_LAW_POLICY, table: ROUTING_LAW_TABLE_SHA256.slice(0, 16), family: 'F10',
@@ -4150,6 +4170,8 @@ export function lawCheckIn(task, catalog) {
   const law = catalog?.routing_law, table = routingLawTable();
   if (!validRoutingLaw(law) || table === null || law.table_sha256 !== ROUTING_LAW_TABLE_SHA256) return null;
   if (task?.mode !== 'auto' || lawFamily(law.reading, table) !== 'F15' || lawNamesFactDomain(table, law.reading)) return null;
+  // Release 9b (R7-E): not for a task-text reading (see lawAskBack).
+  if (law.reading_text === 'task' && lawOwnerScope(task, catalog) !== null) return null;
   if (law.reference_request === true || catalog.request_profile?.signals?.includes('quality_request') === true) return null;
   return {output: localResponsePathOutput(task.request),
     receipt: {schema: 1, policy: ROUTING_LAW_POLICY, table: ROUTING_LAW_TABLE_SHA256.slice(0, 16), family: 'F15',
@@ -4988,6 +5010,9 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
     const receipt = {schema: 2, policy: ROUTING_LAW_POLICY, table: ROUTING_LAW_TABLE_SHA256.slice(0, 16), family,
       band, skills: skills.map(({skill, variant}) => skill + ':' + variant), tiers: [...tiers], shape, reading,
       reader: admission.reader ?? 'none',
+      // Release 9b: the reading is of the task text (absent: of the request, every receipt before 9b).
+      ...(catalog.routing_law?.reading_text === 'task' ? {reading_text: 'task'} : {}),
+      ...(admission.intent_set_aside === 'owner_scope' ? {intent_set_aside: 'owner_scope'} : {}),
       // Inventory coverage is diagnostics only, never a delivery-review token.
       ...((catalog.exclusions ?? []).some(e => e.reason === 'unprofiled_native_model') ? {
         inventory_exclusions: immutable(catalog.exclusions.filter(e => e.reason === 'unprofiled_native_model'))} : {}),
@@ -5083,7 +5108,8 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
         priced_on: 'structural_screen'}} : {})};
 
     const lawTokens = ['law_policy_447', 'law_design_9', ...(ownerScope ? [lawOwnerScopeToken(ownerScope)] : []),
-      'law_family_' + family, 'law_band_' + (band ?? 'none'),
+      'law_family_' + family, ...(admission.intent_set_aside === 'owner_scope' ? ['law_intent_set_aside'] : []),
+      'law_band_' + (band ?? 'none'),
       'law_skills_' + (skills.length ? skills.map(({skill}) => skill).join('+') : 'none'),
       'law_tiers_' + (tiers.length ? tiers.join('+') : 'none'),
       ...(hypotheses !== null ? ['law_hypotheses_' + hypotheses.bands.join('+') + '_skills_' + hypotheses.skills.length] : []),
@@ -8502,9 +8528,7 @@ class RCCRuntime {
    * self-test with no task: one free question back, build 447) and check-in
    * (owner order 2026-11-04), neither on a reference or quality request. */
   _answerZeroModel(taskID, task, catalog) {
-    const zeroModelShape = task.mode === 'auto' && task.objective.trim() === task.request.trim() &&
-        task.host_context.explicit_routes == null && task.material_refs.length === 0 &&
-        withoutConversation(task, {bareEnvelopeIsFirstTurn: true});
+    const zeroModelShape = lawZeroModelShape(task);
     const autoPreference = task.host_context.provider_preference === 'auto' &&
         (task.provider_preference == null || task.provider_preference === 'auto');
     const tiled = zeroModelShape && !autoPreference && lawTileKeepsZeroModel(task, catalog);

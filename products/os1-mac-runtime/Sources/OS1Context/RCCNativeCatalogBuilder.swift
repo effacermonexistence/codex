@@ -555,10 +555,49 @@ public enum RCCNativeCatalogBuilder {
             input.claudeAccounts.flatMap(\.models).map(\.model))
     }
     static func intentV2(_ input: Input) -> RCCRuntimeContract.RoutingIntentV2? {
-        guard input.enableRoutingIntentV2,
-              input.routingIntentPolicyVersion == RCCRuntimeContract.RoutingIntentV2.version,
-              input.explicitRouteSurfaces == nil else { return nil }
+        guard v2PathActive(enable: input.enableRoutingIntentV2, version: input.routingIntentPolicyVersion,
+                           explicitRouteSurfaces: input.explicitRouteSurfaces) else { return nil }
         return RoutingIntent.parseV2(input.request, knownModelIDs: knownModelIDs(input))
+    }
+    /// Release 9b (ruling R1, shared with `lawReadingText`): the v2 path is on (the host's capability and the request's marker)
+    /// and the request is no explicit route test.
+    static func v2PathActive(enable: Bool, version: String?, explicitRouteSurfaces: [String]?) -> Bool {
+        enable && version == RCCRuntimeContract.RoutingIntentV2.version && explicitRouteSurfaces == nil
+    }
+    /// Release 9a's keep rule for `routing_law.owner_scope`, as far as it is known before the provider probes (ruling R1:
+    /// the builder and the reading start share it): a reading Core runs the law inside, on the Auto preference.
+    public static func lawOwnerScopeHolds(_ intent: RCCRuntimeContract.RoutingIntentV2?, providerPreference: String) -> Bool {
+        intent?.lawOwnerScope == true && normalizedPreference(providerPreference) == "auto"
+    }
+    /// Release 9b (stage9b/DESIGN-9B.md section 2.1): the text the local reader is given for this request, decided before
+    /// the reading starts: the task text (`RoutingIntent.taskText`) only under law_9a, on Auto, when the reading is
+    /// consulted, on the v2 path, and when the v2 reading (with the execution profiles' model ids, the only ids known before
+    /// the probes) is one the law runs inside; else the request itself (every byte as before 9b).
+    /// `explicitRouteSurfaces` is passed as nil because `mode == .auto` is checked first: main.swift sets the input's
+    /// `explicitRouteSurfaces` only in the explicit route test mode.
+    public static func lawReadingText(request: String, policy: RoutingLaw.Policy, mode: RCCRuntimeContract.Mode, forbidsModel: Bool,
+                                      providerPreference: String, routingIntentPolicyVersion: String?, enableRoutingIntentV2: Bool,
+                                      profileModelIDs: Set<String>) -> String {
+        guard policy == .law9a, mode == .auto, !forbidsModel,
+              v2PathActive(enable: enableRoutingIntentV2, version: routingIntentPolicyVersion, explicitRouteSurfaces: nil),
+              lawOwnerScopeHolds(RoutingIntent.parseV2(request, knownModelIDs: profileModelIDs), providerPreference: providerPreference),
+              let task = RoutingIntent.taskText(request, knownModelIDs: profileModelIDs) else { return request }
+        return task
+    }
+    /// Release 9b (ruling R6b): the receipt keys under which this task's catalog may have stored its local reading, in the
+    /// order the execute path looks them up. The task text's key first, then the request's, when the current policy is
+    /// law_9a, the task was Auto on the Auto preference and the request has a task text (with the execution profiles' ids, the
+    /// set the reading start uses); otherwise the request's key alone (the lookup before 9b, byte for byte). A receipt under
+    /// the task text's key exists only if a build of this task read the task text (the key holds the task id and the hash of
+    /// the text read), so the facts the execute path lacks (the v2 marker, the hard zero) need not be re-decided.
+    public static func lawReadingKeys(taskID: String, request: String, requestSHA256: String, policy: RoutingLaw.Policy,
+                                      originalMode: RCCRuntimeContract.Mode?, originalProviderPreference: String?,
+                                      profileModelIDs: Set<String>) -> [String] {
+        let requestKey = LocalRequestClassifier.cacheKey(taskID: taskID, requestSHA256: requestSHA256)
+        guard policy == .law9a, originalMode == .auto, normalizedPreference(originalProviderPreference ?? "") == "auto",
+              let task = RoutingIntent.taskText(request, knownModelIDs: profileModelIDs) else { return [requestKey] }
+        return [LocalRequestClassifier.readingKey(taskID: taskID, request: request, requestSHA256: requestSHA256, readingText: task),
+                requestKey]
     }
 
     /// Lead decision S6-L27 (release 6b fix round 2; REVIEW-6B L15-B-1, M1,
@@ -1167,7 +1206,7 @@ public enum RCCNativeCatalogBuilder {
                              let own = intentV2(input), stated = catalogIntentV2 ?? own
                              let droppedModel = (own?.modelFamily != nil || own?.exactModel != nil) &&
                                  (stated?.modelFamily != own?.modelFamily || stated?.exactModel != own?.exactModel)
-                             if stated?.lawOwnerScope != true || droppedModel || normalizedPreference(input.providerPreference) != "auto" {
+                             if !lawOwnerScopeHolds(stated, providerPreference: input.providerPreference) || droppedModel {
                                  law.ownerScope = nil
                              }
                              // Lead correction 2: the pools' rate-limit state for

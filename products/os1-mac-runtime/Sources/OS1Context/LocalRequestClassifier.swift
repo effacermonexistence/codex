@@ -1448,6 +1448,11 @@ public enum LocalRequestClassifier {
     /// receipt per task in a private directory: key = SHA-256 of the task id,
     /// the request hash and the prompt version; content = the receipt only
     /// (enums, model, outcome, latency; never the request text).
+    /// Release 9b: the key of the reading of `readingText` (the request, or its task text): the request's own key when the
+    /// request is read whole (today's key), else the key of the task text's hash, so no other text's reading is reused.
+    public static func readingKey(taskID: String, request: String, requestSHA256: String, readingText: String) -> String {
+        cacheKey(taskID: taskID, requestSHA256: readingText == request ? requestSHA256 : RCCRuntimeContract.digest(Data(readingText.utf8)))
+    }
     public static func cacheKey(taskID: String, requestSHA256: String) -> String {
         SHA256.hash(data: Data((taskID + "\n" + requestSHA256 + "\n" + promptVersion).utf8))
             .map { String(format: "%02x", $0) }.joined()

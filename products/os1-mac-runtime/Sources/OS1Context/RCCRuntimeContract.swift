@@ -685,15 +685,20 @@ public enum RCCRuntimeContract {
         /// Release 9a (routing policy law_9a): `"law"` lets Core run the law inside the owner's v2 routing words
         /// (Core `lawOwnerScope`); absent under law_447 and for every request whose words keep 8c's route.
         public var ownerScope: String?
+        /// Release 9b: `"task"` when the local reading is of the task text (the request without the owner's routing
+        /// directive, `RCCNativeCatalogBuilder.lawReadingText`); absent when the request itself was read (every other
+        /// catalog: today's bytes). Only beside a reading.
+        public var readingText: String?
         public init(schema: Int = 1, policy: String = RoutingLaw.currentPolicy, tableSHA256: String, reader: String,
                     reading: Reading?, referenceRequest: Bool = false, pools: [String: PoolState]? = nil,
-                    ownerScope: String? = nil) {
+                    ownerScope: String? = nil, readingText: String? = nil) {
             self.schema = schema; self.policy = policy; self.tableSHA256 = tableSHA256; self.reader = reader
             self.reading = reading; self.referenceRequest = referenceRequest; self.pools = pools; self.ownerScope = ownerScope
+            self.readingText = readingText
         }
         enum CodingKeys: String, CodingKey {
             case schema, policy, reader, reading, pools, tableSHA256 = "table_sha256", referenceRequest = "reference_request"
-            case ownerScope = "owner_scope"
+            case ownerScope = "owner_scope", readingText = "reading_text"
         }
         public func encode(to encoder: Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
@@ -704,9 +709,11 @@ public enum RCCRuntimeContract {
             try c.encode(referenceRequest, forKey: .referenceRequest)
             try c.encodeIfPresent(pools, forKey: .pools)
             try c.encodeIfPresent(ownerScope, forKey: .ownerScope)
+            try c.encodeIfPresent(readingText, forKey: .readingText)
         }
         public var valid: Bool {
             guard schema == 1, policy == Self.currentPolicy, ownerScope == nil || ownerScope == "law",
+                  readingText == nil || (readingText == "task" && reading != nil),
                   tableSHA256.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil,
                   reader.range(of: #"^(?:none|local_llm:[a-z0-9][a-z0-9._:-]{0,63})$"#, options: .regularExpression) != nil,
                   // Stage 5: a pool is its family or one account's instance of it.
@@ -3002,7 +3009,8 @@ public enum RCCRuntimeContract {
     private static let routingLawPoolShape = Shape.object(["observed_at_ms", "valid_until_ms", "windows", "plan", "plan_source", "plan_label", "account_label", "ordinary_usage_allowed"], ["windows": .array(.object(["used_percent", "resets_at_ms", "window_minutes", "bucket", "applies_to", "scope_label", "share_of_weekly"]))])
     // Release 9a fix 1: `owner_scope` is a routing_law key (RoutingLaw.ownerScope). Without it here the host's own
     // check of the catalog it prints (`os1 rcc-catalog`: decodeCatalog) refused every scoped catalog as unsupportedField.
-    private static let routingLawShape = Shape.object(["schema", "policy", "table_sha256", "reader", "reading", "reference_request", "pools", "owner_scope"], ["reading": .object(["task_type", "difficulty", "needs_tools", "domain", "intent", "skills"]), "pools": .map(routingLawPoolShape)])
+    // Release 9b: `reading_text` is a routing_law key too (RoutingLaw.readingText).
+    private static let routingLawShape = Shape.object(["schema", "policy", "table_sha256", "reader", "reading", "reference_request", "pools", "owner_scope", "reading_text"], ["reading": .object(["task_type", "difficulty", "needs_tools", "domain", "intent", "skills"]), "pools": .map(routingLawPoolShape)])
     private static let catalogShape = Shape.object(["schema", "task_id", "request_sha256", "candidates", "exclusions", "routing_intent", "routing_intent_v2", "model_tiers", "explicit_route_intents", "quota_scores", "native_reference_efforts", "owner_scope", "chat_lane_eligible", "request_class", "task_contract", "class_certificates", "class_provider_pins", "request_profile", "capability_routes", "routing_law", "reference_succession", "claude_session_account_id", "reference_models", "family_word_excluded_models"], ["reference_models": .map(.array(.leaf, maximum: 32)), "family_word_excluded_models": .array(.leaf, maximum: 64), "reference_succession": .array(referenceSuccessionShape), "routing_law": routingLawShape, "candidates": .array(candidateShape, maximum: 1024), "exclusions": .array(exclusionShape), "routing_intent": routingIntentShape, "routing_intent_v2": routingIntentV2Shape, "explicit_route_intents": .array(routeIntentShape), "task_contract": taskContractShape, "class_certificates": .map(classCertificateShape), "request_profile": requestProfileShape, "capability_routes": capabilityRoutesShape])
     private static let nodeShape = Shape.object(["id", "instruction", "dependencies", "kind", "candidate_id", "scope", "owned_paths", "context_refs"])
     private static let planShape = Shape.object(["schema", "task_id", "request_sha256", "nodes", "final_node_id"], ["nodes": .array(nodeShape)])

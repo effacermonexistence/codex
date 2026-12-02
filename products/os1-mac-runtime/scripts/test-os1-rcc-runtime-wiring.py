@@ -1034,7 +1034,8 @@ check("validRequestProfile(profile)" in graded_admission and "['none', 'current_
 # policy A for deep work. Release-gated.
 catalog_profile = section(MAIN, "private func rccNativeCatalog(", "/// A continuation inherits the SAME task's private executed receipt")
 check("!RequestProfile.railsDecide(keywordProfile, request: request.request)" in catalog_profile and
-      catalog_profile.index("let localReading = consultLocal ? Task.detached {") < catalog_profile.index("let config = try RuntimeConfig.load()") and
+      catalog_profile.index("let config = try RuntimeConfig.load()") < catalog_profile.index("let readingText = RCCNativeCatalogBuilder.lawReadingText(") <
+      catalog_profile.index("let localReading = consultLocal ? Task.detached {") and
       catalog_profile.index("let codexProbe = ") < catalog_profile.index("let reading = await localReading.value") and
       "RequestProfile.combine(keyword: keywordProfile, request: request.request,\n                                                    local: reading.adopted?.answer, model: reading.adopted?.model)" in catalog_profile and
       # Build 447 (DESIGN-8): the law reads every Auto request; the profile
@@ -1043,7 +1044,7 @@ check("!RequestProfile.railsDecide(keywordProfile, request: request.request)" in
       # Round 6 of the 448 review: nothing is read with a model under the
       # task's hard zero (--forbid-model-generation).
       "let consultLocal = (profileConsults || lawReads) && !forbidsModel" in catalog_profile and "if profileConsults {" in catalog_profile and
-      "if lawReads { input.routingLaw = RoutingLaw.catalogLaw(policy: lawSelection.policy, receipt: reading) }" in catalog_profile and
+      "if lawReads { input.routingLaw = RoutingLaw.catalogLaw(policy: lawSelection.policy, receipt: reading, readingText: readsTaskText ? \"task\" : nil) }" in catalog_profile and
       "input.ownerScope = RCCCatalogFacts.ownerScope(request, profile: requestProfile)" in catalog_profile and
       "if request.mode != .explicitRoutingTest && !contractBackedWrite {" in catalog_profile and
       "let activePrices = ModelPriceTable.currentWithDigest()" in catalog_profile and
@@ -1920,7 +1921,7 @@ check('public static let environmentKey = "OS1_ROUTING_POLICY"' in law_swift and
       # Round 4 (lead decision 4): the law reads under a provider tile too. Release 9a: under law_9a and law_447.
       "let lawReads = request.mode == .auto && lawSelection.policy != .law446" in MAIN and
       "let consultLocal = (profileConsults || lawReads) && !forbidsModel" in MAIN and
-      "if lawReads { input.routingLaw = RoutingLaw.catalogLaw(policy: lawSelection.policy, receipt: reading) }" in MAIN and
+      "if lawReads { input.routingLaw = RoutingLaw.catalogLaw(policy: lawSelection.policy, receipt: reading, readingText: readsTaskText ? \"task\" : nil) }" in MAIN and
       "capabilityRoutes: input.routingLaw == nil ? capabilityRoutes(input) : nil" in BUILDER and
       "law.referenceRequest = RequestProfile.ownerAsksForReference(input.request," in BUILDER and
       'return reading.needsTools == "none" && reading.difficulty == "light"\n' in BUILDER and
@@ -1939,7 +1940,9 @@ check('case law446 = "law_446", law447 = "law_447", law9a = "law_9a"' in law_swi
       "public static let defaultPolicy: Policy = .law9a" in law_swift and
       'let ownerScope = policy == .law9a ? "law" : nil' in law_swift and
       'case ownerScope = "owner_scope"' in contract_text and "public var lawOwnerScope: Bool {" in contract_text and
-      "if stated?.lawOwnerScope != true || droppedModel || normalizedPreference(input.providerPreference) != \"auto\" {" in builder_text and
+      # Release 9b (ruling R1): the keep rule's Auto-and-scope part is the predicate the reading start shares.
+      "if !lawOwnerScopeHolds(stated, providerPreference: input.providerPreference) || droppedModel {" in builder_text and
+      "intent?.lawOwnerScope == true && normalizedPreference(providerPreference) == \"auto\"" in builder_text and
       "if (lawTile(task) !== null) return null;" in RUNTIME and
       "function lawOwnerScope(task, catalog) {" in RUNTIME and
       "(!intentConstrains(routingIntent(catalog)) || lawOwnerScope(task, catalog) !== null)" in RUNTIME and
@@ -1968,7 +1971,8 @@ check("export function lawSkills(spec, reading, {agentic = false, subjective = f
       "export function lawOwnerPFail(table, candidate, family, learned = null) {" in RUNTIME and
       # Round 5 of 449 (D2): form o holds while the owner-judged and misread expectation is within tau.
       "return {form: 'o', judge: 'owner', tiers: [], p_owner: own, p_non: pNon, expected: Math.round(expected / tau * 1000) / 1000};" in RUNTIME and
-      "'law_design_9', ...(ownerScope ? [lawOwnerScopeToken(ownerScope)] : []),\n      'law_family_' + family, 'law_band_' + (band ?? 'none')," in RUNTIME and
+      # Release 9b (R7-E): the set-aside token sits between the family and the band, only on a set-aside admission.
+      "'law_design_9', ...(ownerScope ? [lawOwnerScopeToken(ownerScope)] : []),\n      'law_family_' + family, ...(admission.intent_set_aside === 'owner_scope' ? ['law_intent_set_aside'] : []),\n      'law_band_' + (band ?? 'none')," in RUNTIME and
       "export function compileTau(evidence, policy = null) {" in TABLE_COMPILER and
       "export function compileCapability(evidence, tau, policy, profiles) {" in TABLE_COMPILER and
       "export function compileSkills(policy, evidence, capability) {" in TABLE_COMPILER and
@@ -2372,11 +2376,11 @@ check(MAIN.count("CorrectionCheck.plan(") == 1 and
       "let (correctionRouteTest, correctionV2, correctionIDs) =\n"
       "        (request.mode == .explicitRoutingTest, input.routingIntentPolicyVersion != nil, Set(input.profiles.map(\\.model)))" in catalog_profile and
       "let plan = CorrectionCheck.plan(explicitRouteTest: correctionRouteTest, hardZero: forbidsModel, v2Intent: correctionV2,\n"
-      "            request: readingText, knownModelIDs: correctionIDs, lawReading: lawReading,\n"
+      "            request: correctionText, knownModelIDs: correctionIDs, lawReading: lawReading,\n"
       "            stored: CorrectionCheck.stored(key: correctionKey, directory: CorrectionCheck.storeDirectory()))" in catalog_profile and
       "let forbidsModel = request.budget.forbidModelGeneration == true" in catalog_profile and
-      "let (readingTaskID, readingSHA256, readingText) = (request.taskID, request.requestSHA256, request.request)" in catalog_profile and
-      "let correctionKey = CorrectionCheck.storeKey(taskID: readingTaskID, requestSHA256: readingSHA256)" in catalog_profile,
+      "let readingTaskID = request.taskID" in catalog_profile and "let correctionText = request.request" in catalog_profile and
+      "let correctionKey = CorrectionCheck.storeKey(taskID: readingTaskID, requestSHA256: request.requestSHA256)" in catalog_profile,
       "6c: the host's plan gets the build's facts: the explicit route test, the hard zero (forbidsModel), the v2 path, "
       "the request, the configured ids, the reading's state and the task's stored receipt")
 check("let readingStoredBefore = consultLocal &&\n"
@@ -2468,4 +2472,34 @@ check("!ModelCorrection.inspect(text, knownModelIDs: knownModelIDs).words.isEmpt
 check('if CommandLine.arguments.contains("--stage6c-correction-check-only") { try runStage6cCorrectionCheckFixtures(); return }' in CONTEXT_TESTS and
       CONTEXT_TESTS.count("try runStage6cCorrectionCheckFixtures()") == 2,
       "6c: the correction-check fixture runs on its own flag and in the full (release-gated) OS1ContextTests run")
+# Release 9b (stage9b/DESIGN-9B.md; lead item 8): main.swift's own wiring of the task text, which no fixture runs (the host
+# fixture restates it): the reading text is decided once, before the reading starts, by the pure builder function; the
+# reading gets that text and its hash; every cached-receipt lookup of the build uses the reading's key; both routing_law
+# sites state reading_text; the correction check keeps the request and its hash; the status card looks the receipt up
+# through the candidate-key function (ruling R6b).
+catalog_9b = section(MAIN, "private func rccNativeCatalog(", "\nfunc rccLocalClassification(")
+check('let readingText = RCCNativeCatalogBuilder.lawReadingText(request: request.request, policy: lawSelection.policy, mode: request.mode,' in catalog_9b and
+      "let readsTaskText = readingText != request.request" in catalog_9b and
+      "let readingSHA256 = readsTaskText ? RCCRuntimeContract.digest(Data(readingText.utf8)) : request.requestSHA256" in catalog_9b and
+      "await rccLocalClassification(taskID: readingTaskID, requestSHA256: readingSHA256, request: readingText," in catalog_9b and
+      catalog_9b.count("rccLocalClassification(") == 1,
+      "9b: the local reading is given the reading text (the task text or the request) and the hash of the text read")
+check("let readingKey = LocalRequestClassifier.readingKey(taskID: readingTaskID, request: request.request,\n"
+      "                                                       requestSHA256: request.requestSHA256, readingText: readingText)" in catalog_9b and
+      catalog_9b.count("LocalRequestClassifier.cachedReceipt(key: readingKey, directory: readingDirectory)") == 3 and
+      catalog_9b.count("LocalRequestClassifier.cachedReceipt(") == 3 and "LocalRequestClassifier.cacheKey(" not in catalog_9b,
+      "9b: the three cached-receipt lookups of a catalog build use the key of the text read")
+check(catalog_9b.count("RoutingLaw.catalogLaw(policy: lawSelection.policy, receipt: reading, readingText: readsTaskText ? \"task\" : nil)") == 2 and
+      catalog_9b.count("RoutingLaw.catalogLaw(") == 3 and
+      "RoutingLaw.catalogLaw(policy: lawSelection.policy, receipt: nil)" in catalog_9b,
+      "9b: both routing_law sites with a reading state reading_text when the task text was read (the hard zero's has no reading)")
+check("request: correctionText, knownModelIDs: correctionIDs" in catalog_9b and
+      "let correctionKey = CorrectionCheck.storeKey(taskID: readingTaskID, requestSHA256: request.requestSHA256)" in catalog_9b,
+      "9b: the correction check reads the request and keeps its key on the request's hash")
+status_lookup = section(MAIN, "func rccStatusClearedByLocalReading(", "\n}\n")
+check("RCCNativeCatalogBuilder.lawReadingKeys(taskID: taskID, request: request," in status_lookup and
+      "LocalRequestClassifier.cacheKey(" not in status_lookup and
+      "hasMaterial: !ownerAllowedSources.isEmpty, coreRouting: t.coreRouting," in MAIN and
+      "profileModelIDs: Set((config.executionProfiles ?? [:]).values.map(\\.model))))" in MAIN,
+      "9b (R6b): the status card looks the task's receipt up under the candidate keys of the catalog that stored it")
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

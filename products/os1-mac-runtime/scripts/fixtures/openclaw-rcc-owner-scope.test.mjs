@@ -348,6 +348,161 @@ if (BASE) {
     if (!Array.isArray(record.law.candidates)) assert.ok((await readdir(join(dir, 'law-candidates'))).length >= 1);
   });
 
+  // Release 9b (K8): the host states routing_law.reading_text 'task' when the local reading is of the task text (the request
+  // without the owner's routing directive). Core accepts it beside a reading, with any subset of pools and owner_scope,
+  // refuses any other value and a missing reading, routes exactly as without it (no decision reads it), and the law
+  // receipt states it.
+  test('9b (K8): reading_text task changes no route (no decision reads the key except the R7-E set-aside); the law receipt states it', () => {
+    let n = 0, receipts = 0, r7e = 0;
+    for (const [regime, mutate] of REGIMES) for (const q of NS) for (const [name, v2] of SCOPED) {
+      const plainRoute = routeOf(q, {v2, mutate, ownerScope: 'host'});
+      const taskRoute = routeOf(q, {v2, mutate: c => { const d = mutate(c); d.routing_law.reading_text = 'task'; return d; }, ownerScope: 'host'});
+      // A recorded reading in F10 or F15 (answered locally without the key) is the R7-E case, pinned by its own tests.
+      if (plainRoute.route.startsWith('local:')) {
+        assert.ok(!taskRoute.route.startsWith('local:'), `${regime} Q${q} ${name}: R7-E, no local answer`);
+        // The route of the plain reading without its intent and without reading_text (R7-E's rule).
+        const plainNoIntent = routeOf(q, {v2, ownerScope: 'host', mutate: c => { const d = mutate(c);
+          d.routing_law.reading = Object.fromEntries(Object.entries(d.routing_law.reading).filter(([key]) => key !== 'intent')); return d; }});
+        assert.equal(taskRoute.route, plainNoIntent.route, `${regime} Q${q} ${name}: R7-E, the plain reading's route`);
+        r7e++; continue;
+      }
+      assert.deepEqual(print(taskRoute), print(plainRoute), `${regime} Q${q} ${name}`);
+      if (plainRoute.law) {
+        const {reading_text: stated, ...rest} = taskRoute.law;
+        assert.equal(stated, 'task', `${regime} Q${q} ${name}: the receipt states reading_text`);
+        assert.deepEqual(rest, plainRoute.law, `${regime} Q${q} ${name}: the receipt is otherwise the same`);
+        assert.equal(Object.hasOwn(plainRoute.law, 'reading_text'), false);
+        receipts++;
+      }
+      n++;
+    }
+    assert.equal(n + r7e, REGIMES.length * 30 * SCOPED.length);
+    assert.ok(receipts > 0 && n > r7e, 'law receipts compared (' + n + ' cases, ' + r7e + ' R7-E cases)');
+    console.log(`9b K8 cases: ${n} compared, ${r7e} R7-E cases (recorded F10/F15 reading), ${receipts} receipts`);
+  });
+
+  test('9b (K8): reading_text is accepted only as task beside a reading, in every key subset', () => {
+    // Core's validRoutingLaw is read through its effect: a valid routing_law gives the law's admission (a law receipt), an
+    // invalid one none (the catalog falls back to the pre-law routes). A v2 reading that constrains nothing (the law admits
+    // it with or without owner_scope) on question 1.
+    const q = NS[0], v2 = V2(), at = 1_800_000_000_000;
+    const lawOf = patch => routeOf(q, {v2, ownerScope: 'host', mutate: c => { patch(c.routing_law); return c; }}).law;
+    assert.notEqual(lawOf(() => {}), null, 'the law admits the catalog as built');
+    for (const keep of [[], ['pools'], ['owner_scope'], ['pools', 'owner_scope']]) {
+      const law = lawOf(value => {
+        if (!keep.includes('owner_scope')) delete value.owner_scope; else value.owner_scope = 'law';
+        if (keep.includes('pools')) value.pools = {openai_codex: {observed_at_ms: at, valid_until_ms: at + 600000,
+          windows: [{used_percent: 10, resets_at_ms: at + 3600000, window_minutes: 10080}]}}; else delete value.pools;
+        value.reading_text = 'task';
+      });
+      assert.notEqual(law, null, 'accepted with ' + JSON.stringify(keep));
+      assert.equal(law.reading_text, 'task', 'the receipt states it with ' + JSON.stringify(keep));
+    }
+    for (const [label, patch] of [['request', value => { value.reading_text = 'request'; }], ['empty', value => { value.reading_text = ''; }],
+      ['null', value => { value.reading_text = null; }], ['no reading', value => { value.reading_text = 'task'; value.reading = null; value.reader = 'none'; }]])
+      assert.equal(lawOf(patch), null, 'refused: ' + label);
+    assert.notEqual(lawOf(value => { value.reading = null; value.reader = 'none'; }), null, 'no reading and no reading_text: accepted as before');
+  });
+
+  // Release 9b, ruling R7-E: inside an owner scope, on the first-turn zero-model shape, a task-text reading read as F10
+  // (self_test) or F15 (check_in) gets no local ask-back or check-in, and the law admits the reading without its intent
+  // (F10 and F15 only select the step-1 answers). Without reading_text, and on a later turn, nothing changes.
+  const R7_READINGS = [['self_test', {task_type: 'chat', difficulty: 'light', needs_tools: 'none', domain: 'general', intent: 'self_test'}],
+    ['check_in', {task_type: 'chat', difficulty: 'light', needs_tools: 'none', domain: 'general', intent: 'check_in'}],
+    ['self_test action', {task_type: 'action', difficulty: 'standard', needs_tools: 'workspace', domain: 'general', intent: 'self_test'}]];
+  const withReading = (reading, readingText) => c => {
+    c.routing_law.reading = reading; c.routing_law.reader = 'local_llm:qwen3.5:9b';
+    if (readingText) c.routing_law.reading_text = 'task'; else delete c.routing_law.reading_text;
+    return c;
+  };
+  const withoutIntent = reading => Object.fromEntries(Object.entries(reading).filter(([key]) => key !== 'intent'));
+  const unmarked = reason => reason?.split(';').filter(token => token !== 'law_intent_set_aside').join(';');
+  /** The route Core's planning path binds (what runs when no zero-model answer is given), with an optional later turn. */
+  function planRoute(n, opts, laterTurn = false) {
+    const {q, catalog} = catalogFor(n, opts);
+    const task = taskFor(q, catalog, {v2: true});
+    if (laterTurn) { task.host_context.context = 'An earlier conversation turn.'; task.source_fingerprint = hostContextFingerprint(task.host_context); }
+    const at = Math.max(...catalog.candidates.map(c => c.availability_observed_at_ms ?? 0)) + 1;
+    const plan = hostPlan(task, catalog);
+    const {decisions, routes} = resolveRoutePlan(plan, task, catalog, at);
+    const id = plan.final_node_id ?? plan.nodes[0].id;
+    const d = decisions[id], c = catalog.candidates.find(x => x.id === d.resolved_candidate_id);
+    return {route: `${c.surface}:${c.model}@${c.effort}`, reason: d.reason, law: routes[id].law ?? null};
+  }
+  const R7_SCOPED = SCOPED.filter(([name]) => !['effort max', 'effort ultra', 'codex+max'].includes(name));
+
+  test('9b (R7-E): a task-text check-in or self-test inside an owner scope is not answered locally and binds the row of the reading without its intent', () => {
+    let n = 0;
+    for (const q of NS) for (const [name, v2] of R7_SCOPED) for (const [label, reading] of R7_READINGS) {
+      const task = routeOf(q, {v2, ownerScope: 'host', mutate: withReading(reading, true)});
+      assert.ok(!task.route.startsWith('local:'), `Q${q} ${name} ${label}: no local answer (${task.route})`);
+      if (held(task)) continue;
+      // The core assertion (lead, R7-E): the route of a plain reading of that family (no intent, no reading_text).
+      const plainRoute = routeOf(q, {v2, ownerScope: 'host', mutate: withReading(withoutIntent(reading), false)});
+      assert.equal(task.route, plainRoute.route, `Q${q} ${name} ${label}: the row of the plain reading without its intent`);
+      assert.equal(unmarked(task.reason), plainRoute.reason, `Q${q} ${name} ${label}: the same reason but the set-aside token`);
+      assert.ok(task.tokens.includes('law_intent_set_aside') && task.law?.intent_set_aside === 'owner_scope',
+        `Q${q} ${name} ${label}: the reason and the receipt state the set-aside`);
+      assert.ok(!plainRoute.tokens.includes('law_intent_set_aside') && plainRoute.law?.intent_set_aside === undefined);
+      n++;
+    }
+    assert.ok(n >= 30 * R7_SCOPED.length, `cases ${n}`);
+  });
+
+  test('9b (R7-E): without reading_text the local ask-back and check-in answer as today', () => {
+    for (const q of NS) for (const [name, v2] of R7_SCOPED) for (const [label, reading] of R7_READINGS)
+      if (label !== 'self_test action') assert.equal(routeOf(q, {v2, ownerScope: 'host', mutate: withReading(reading, false)}).route,
+        label === 'self_test' ? 'local:ask_back' : 'local:check_in', `Q${q} ${name} ${label}`);
+  });
+
+  test('9b (R7-E): on a later turn a task-text reading keeps its own family (no set-aside)', () => {
+    for (const q of NS) for (const [name, v2] of R7_SCOPED) for (const [label, reading] of R7_READINGS.slice(0, 2)) {
+      const later = planRoute(q, {v2, ownerScope: 'host', mutate: withReading(reading, true)}, true);
+      const today = planRoute(q, {v2, ownerScope: 'host', mutate: withReading(reading, false)}, true);
+      assert.equal(later.route, today.route, `Q${q} ${name} ${label}: the later turn's route`);
+      assert.equal(later.reason, today.reason, `Q${q} ${name} ${label}: no set-aside token on a later turn`);
+      assert.equal(later.law?.family, today.law?.family, `Q${q} ${name} ${label}: the reading's own family`);
+    }
+  });
+
+  test('9b (R7-E, lead finding 1): reading_text task without an owner scope answers locally as without the key, and sets nothing aside', () => {
+    let n = 0;
+    for (const q of NS) for (const [name, v2] of R7_SCOPED) for (const [label, reading] of R7_READINGS.slice(0, 2)) {
+      const answer = readingText => {
+        const {q: question, catalog} = catalogFor(q, {v2, ownerScope: 'none', mutate: withReading(reading, readingText)});
+        assert.equal(catalog.routing_law.owner_scope, undefined);
+        const task = taskFor(question, catalog, {v2: true});
+        return {askBack: lawAskBack(task, catalog), checkIn: lawCheckIn(task, catalog)};
+      };
+      const withKey = answer(true), without = answer(false);
+      assert.deepEqual(withKey, without, `Q${q} ${name} ${label}: the same local answer and receipt`);
+      assert.ok(label === 'self_test' ? withKey.askBack !== null : withKey.checkIn !== null, `Q${q} ${name} ${label}: answered locally`);
+      const planned = planRoute(q, {v2, ownerScope: 'none', mutate: withReading(reading, true)});
+      assert.ok(!planned.reason.split(';').includes('law_intent_set_aside') && planned.law?.intent_set_aside === undefined,
+        `Q${q} ${name} ${label}: nothing set aside without the scope`);
+      n++;
+    }
+    assert.equal(n, 30 * R7_SCOPED.length * 2);
+  });
+
+  test('9b (R7-E, lead finding 2 and addendum): inside a reference scope (effort max, ultra, codex+max) a task-text check-in or self-test gets no local answer, is admitted as family P on the reading without its intent, and binds the plain reading\'s route', () => {
+    let n = 0;
+    for (const q of NS) for (const [name, v2] of SCOPED.filter(([scope]) => ['effort max', 'effort ultra', 'codex+max'].includes(scope)))
+      for (const [label, reading] of R7_READINGS) {
+        const task = routeOf(q, {v2, ownerScope: 'host', mutate: withReading(reading, true)});
+        assert.ok(!task.route.startsWith('local:') && !held(task), `Q${q} ${name} ${label}: no local answer, bound (${task.route})`);
+        const plainRoute = routeOf(q, {v2, ownerScope: 'host', mutate: withReading(withoutIntent(reading), false)});
+        assert.equal(task.route, plainRoute.route, `Q${q} ${name} ${label}: the plain reading's route`);
+        assert.equal(unmarked(task.reason), plainRoute.reason, `Q${q} ${name} ${label}: the plain reading's reason (shape, usd, q)`);
+        assert.ok(task.tokens.includes('law_intent_set_aside') && task.law?.intent_set_aside === 'owner_scope' && task.law?.family === 'P',
+          `Q${q} ${name} ${label}: family P, the set-aside stated`);
+        assert.ok(!plainRoute.tokens.includes('law_intent_set_aside') && plainRoute.law?.intent_set_aside === undefined,
+          `Q${q} ${name} ${label}: the plain route states none`);
+        n++;
+      }
+    assert.equal(n, 30 * 3 * R7_READINGS.length);
+  });
+
   test.after(() => {
     if (process.env.OS1_OWNER_SCOPE_ROWS) writeFileSync(process.env.OS1_OWNER_SCOPE_ROWS, rows.map(r => r.join('\t')).join('\n') + '\n');
   });

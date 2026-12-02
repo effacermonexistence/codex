@@ -1999,11 +1999,18 @@ func rccStatusCheckInHint(ownerRequest: String, card: () -> String, clearedByLoc
 /// status question: the subject reading said `other`, so the install card
 /// does not attach ("제트엔진은 어떻게 작동하냐?"). Read-only; no model call.
 /// Without a stored adopted reading the card attaches exactly as in build 445.
+/// Release 9b (ruling R6b): the receipt is looked up under the keys the task's catalog may have used
+/// (`RCCNativeCatalogBuilder.lawReadingKeys`: the task text's key first under law_9a), the first adopted one wins.
 func rccStatusClearedByLocalReading(taskID: String, request: String, hasMaterial: Bool,
+                                    coreRouting: RCCRuntimeContract.CoreRouting? = nil, profileModelIDs: Set<String> = [],
+                                    policy: RoutingLaw.Policy = RoutingLaw.policy().policy,
                                     home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
-    let key = LocalRequestClassifier.cacheKey(taskID: taskID, requestSHA256: RCCRuntimeContract.digest(Data(request.utf8)))
-    guard let adopted = LocalRequestClassifier.cachedReceipt(key: key, directory: LocalRequestClassifier.cacheDirectory(home: home))?
-        .adopted else { return false }
+    let directory = LocalRequestClassifier.cacheDirectory(home: home)
+    let keys = RCCNativeCatalogBuilder.lawReadingKeys(taskID: taskID, request: request,
+        requestSHA256: RCCRuntimeContract.digest(Data(request.utf8)), policy: policy, originalMode: coreRouting?.originalMode,
+        originalProviderPreference: coreRouting?.originalProviderPreference, profileModelIDs: profileModelIDs)
+    guard let adopted = keys.lazy.compactMap({ LocalRequestClassifier.cachedReceipt(key: $0, directory: directory)?.adopted }).first
+    else { return false }
     let keyword = RequestProfile.classify(request, shellNeed: promptRequiresShellCapability(request), hasMaterial: hasMaterial,
                                           shellFloor: promptShellFloor(request))
     return RequestProfile.combine(keyword: keyword, request: request, local: adopted.answer, model: adopted.model).cleared("status")
@@ -21906,7 +21913,17 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     let forbidsModel = request.budget.forbidModelGeneration == true
     let consultLocal = (profileConsults || lawReads) && !forbidsModel
     FileHandle.standardError.write(Data(("os1 rcc-catalog: " + lawSelection.receiptLine + "\n").utf8))
-    let (readingTaskID, readingSHA256, readingText) = (request.taskID, request.requestSHA256, request.request)
+    // Release 9b (stage9b/DESIGN-9B.md section 2.1): under law_9a, on Auto, a request whose v2 words resolve a directive the
+    // law runs inside is read without those words (`RCCNativeCatalogBuilder.lawReadingText`, with the execution profiles'
+    // model ids: the probes have not run yet); every other request is read whole, from today's bytes, under today's key.
+    let config = try RuntimeConfig.load()
+    let readingText = RCCNativeCatalogBuilder.lawReadingText(request: request.request, policy: lawSelection.policy, mode: request.mode,
+        forbidsModel: forbidsModel, providerPreference: host.providerPreference,
+        routingIntentPolicyVersion: request.routingIntentPolicyVersion, enableRoutingIntentV2: RCCRoutingIntentIngress.enableRoutingIntentV2,
+        profileModelIDs: Set((config.executionProfiles ?? [:]).values.map(\.model)))
+    let readsTaskText = readingText != request.request
+    let readingTaskID = request.taskID
+    let readingSHA256 = readsTaskText ? RCCRuntimeContract.digest(Data(readingText.utf8)) : request.requestSHA256
     // Build 446 (DESIGN-5 §A.5): a status question the reading may clear
     // also asks the local model what it is about.
     let statusHeard = keywordProfile.signals.contains("soft_status")
@@ -21914,7 +21931,8 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // reading (none stored yet); only that build may bind without its provider
     // probes (RCCNativeCatalogBuilder.defersProviderProbes), and every later
     // build of the task reuses the reading and waits for them.
-    let readingKey = LocalRequestClassifier.cacheKey(taskID: readingTaskID, requestSHA256: readingSHA256)
+    let readingKey = LocalRequestClassifier.readingKey(taskID: readingTaskID, request: request.request,
+                                                       requestSHA256: request.requestSHA256, readingText: readingText)
     let readingDirectory = LocalRequestClassifier.cacheDirectory()
     let readsFirst = consultLocal && lawReads &&
         LocalRequestClassifier.cachedReceipt(key: readingKey, directory: readingDirectory) == nil
@@ -21955,7 +21973,6 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         if await readingDeadline.waitForCutoff() { reading.cancel() }
     } } : nil
     defer { readingWatchdog?.cancel(); localReading?.cancel() }
-    let config = try RuntimeConfig.load()
     let now = Date()
     // Without a local reading: the keyword profile, a keyword unknown with no
     // rail reading as an answer at standard (never the reference for that alone).
@@ -21989,7 +22006,9 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // not when its own reading just failed; a build that consults no local reading asks nothing (S6-L86). It runs
     // after the task's reading (which takes Ollama's one slot first and loads a cold model, and whose outcome the
     // plan reads); the answer reaches the builder before it builds.
-    let correctionKey = CorrectionCheck.storeKey(taskID: readingTaskID, requestSHA256: readingSHA256)
+    // Release 9b: the correction check reads the request and keeps its key on the request's hash (DESIGN-9B 4.4).
+    let correctionKey = CorrectionCheck.storeKey(taskID: readingTaskID, requestSHA256: request.requestSHA256)
+    let correctionText = request.request
     let (correctionRouteTest, correctionV2, correctionIDs) =
         (request.mode == .explicitRoutingTest, input.routingIntentPolicyVersion != nil, Set(input.profiles.map(\.model)))
     let correctionCheck = Task.detached { [localReading] () -> CorrectionCheck.Receipt? in
@@ -21998,7 +22017,7 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
             lawReading = readingStoredBefore ? .storedBefore : .taken(outcome: reading.outcome)
         } else { lawReading = .notConsulted }
         let plan = CorrectionCheck.plan(explicitRouteTest: correctionRouteTest, hardZero: forbidsModel, v2Intent: correctionV2,
-            request: readingText, knownModelIDs: correctionIDs, lawReading: lawReading,
+            request: correctionText, knownModelIDs: correctionIDs, lawReading: lawReading,
             stored: CorrectionCheck.stored(key: correctionKey, directory: CorrectionCheck.storeDirectory()))
         return await rccCorrectionCheck(plan, key: correctionKey, deadline: readingDeadline)
     }
@@ -22170,7 +22189,7 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     if readsFirst, let localReading {
         let reading = await localReading.value
         var trial = input
-        trial.routingLaw = RoutingLaw.catalogLaw(policy: lawSelection.policy, receipt: reading)
+        trial.routingLaw = RoutingLaw.catalogLaw(policy: lawSelection.policy, receipt: reading, readingText: readsTaskText ? "task" : nil)
         let zeroModel = LocalRequestClassifier.cachedReceipt(key: readingKey, directory: readingDirectory) != nil &&
             RCCNativeCatalogBuilder.defersProviderProbes(trial, firstReading: true)
         // Build 449 review (2026-11-06): the law's reading may now outlast
@@ -22305,7 +22324,7 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
             input.requestProfile = requestProfile
         }
         // Build 447: the law's switch and the raw local reading.
-        if lawReads { input.routingLaw = RoutingLaw.catalogLaw(policy: lawSelection.policy, receipt: reading) }
+        if lawReads { input.routingLaw = RoutingLaw.catalogLaw(policy: lawSelection.policy, receipt: reading, readingText: readsTaskText ? "task" : nil) }
     } else if lawReads && forbidsModel {
         // Round 6 of the 448 review: the switch without a reading (no model
         // call under the hard zero).
@@ -23169,7 +23188,8 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         // question as being about something else (DESIGN-5 §A.5).
         let checkInHint = rccStatusCheckInHint(ownerRequest: original, card: statusCheckInCard,
             clearedByLocalReading: rccStatusClearedByLocalReading(taskID: t.taskID, request: original,
-                                                                   hasMaterial: !ownerAllowedSources.isEmpty))
+                                                                   hasMaterial: !ownerAllowedSources.isEmpty, coreRouting: t.coreRouting,
+                                                                   profileModelIDs: Set((config.executionProfiles ?? [:]).values.map(\.model))))
         // Owner order 2026-11-10: the delegated lead is the planner's English
         // instruction, so the child is told to answer in the owner's language
         // (or the pinned one); see OS1Settings.delegatedLanguageDirective.
