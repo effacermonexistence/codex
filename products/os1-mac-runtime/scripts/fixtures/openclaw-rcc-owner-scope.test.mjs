@@ -116,7 +116,11 @@ function routeOf(n, opts = {}) {
   } catch (e) { return {route: 'HELD(' + String(e.message).slice(0, 120) + ')', catalog}; }
 }
 const held = r => r.route.startsWith('HELD');
-const print = r => [r.route, r.reason === undefined ? null : sha(r.reason).slice(0, 16)];
+// Release 8p: the pinned hash does not carry the law table's identity. Every law reason names the table
+// (`law_table_<12 hex of its sha256>`), so a recompile alone would move every hash; that one token is
+// replaced by `law_table_*` before hashing, in the writing and the comparing path alike. Nothing else is touched.
+const reasonForHash = reason => reason.replace(/(^|;)law_table_[0-9a-f]{12}(?=;|$)/g, '$1law_table_*');
+const print = r => [r.route, r.reason === undefined ? null : sha(reasonForHash(r.reason)).slice(0, 16)];
 const key = (...parts) => parts.join('|');
 
 // The cases whose a54e3b22 route is recorded, each with its options (without owner_scope: 8c's host).
@@ -144,12 +148,14 @@ function writeRoutes(file, note, cases) {
 if (BASE) {
   test('writing mode: record the base Core\'s routes', () => writeRoutes(process.env.OS1_OWNER_SCOPE_WRITE,
     'Routes of Core a54e3b22 (release 8c) on the recorded owner catalogs, per case: [candidate surface:model@effort or ' +
-    'HELD(...), first 16 hex of SHA-256 of the full reason]. Written by openclaw-rcc-owner-scope.test.mjs in its writing mode.',
+    'HELD(...), first 16 hex of SHA-256 of the full reason with its law_table_<12 hex> token read as law_table_*]. ' +
+    'Written by openclaw-rcc-owner-scope.test.mjs in its writing mode.',
     baseCases()));
 } else if (WRITE_9A) {
   test('9a writing mode: record this Core\'s routes of the scoped shapes', () => writeRoutes(WRITE_9A,
     'Release 9a routes of the scoped shapes (law_9a host) on the recorded owner catalogs, per case: [candidate ' +
-    'surface:model@effort or HELD(...), first 16 hex of SHA-256 of the full reason]. Written by ' +
+    'surface:model@effort or HELD(...), first 16 hex of SHA-256 of the full reason with its law_table_<12 hex> token read as ' +
+    'law_table_*]. Written by ' +
     'openclaw-rcc-owner-scope.test.mjs in its 9a writing mode.', scopedCases()));
 } else {
   const golden = JSON.parse(readFileSync(GOLDEN, 'utf8')).routes;
