@@ -3072,6 +3072,58 @@ let stage8bMatrix: [(row: Int, group: String, text: String, expect: String, base
     (9219, "D8X/production", "클로드로 해도 돼? 다시 해줘 했는데 느려", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"), // 8d mutant row: G-REQ (review round 1: a clause with a request is never recognised as asking for nothing) (a54e3b22: s=claude,claude-chat)
     (9220, "D8X/production", "클로드, opus로 돌고 있어?", "f=opus", "f=opus named=0 words=00110"), // 8d mutant row: B-A3 (round 1b: an installed status body after an address drops only a name of another provider; the same provider reads as at a54e3b22) (a54e3b22: f=opus)
     (9221, "D8X/production", "코덱스, sol로 돌고 있어?", "f=sol", "f=sol named=0 words=00110"), // 8d mutant row: B-A3 (round 1b: an installed status body after an address drops only a name of another provider; the same provider reads as at a54e3b22) (a54e3b22: f=sol)
+    (9301, "D8E/production", "opus 모델로 다시 알려줘", "f=opus", "none named=0 words=00000"), // 8e row: E-IV-ASKED: adverbs alone before the status verb leave the route standing
+    (9302, "D8E/production", "클로드 모델로 좀 알려줘", "s=claude,claude-chat", "none named=0 words=00000"), // 8e row: E-IV-ASKED
+    (9303, "D8E/production", "이거 코덱스 모델로 일단 보여줘", "s=codex", "none named=0 words=00000"), // 8e row: E-IV-ASKED
+    (9304, "D8E/production", "gpt-6-sol 모델로 먼저 알려주세요", "m=gpt-6-sol", "none named=0 words=00000"), // 8e row: E-IV-ASKED
+    (9305, "D8E/production", "astra 모델로 혹시 알려줄래?", "f=astra", "none named=0 words=00000"), // 8e row: E-IV-ASKED
+    (9306, "D8E/production", "1+1이 뭔지 astra 모델로 다시 알려줘", "f=astra", "none named=0 words=00000"), // 8e row: E-IV-ASKED
+    (9307, "D8E/production", "opus 모델로 처리해서 알려줘", "f=opus", "none named=0 words=00000"), // 8e row: E-IV-ASKED, E-NOMINAL-VERBAL: a connective verb before the status verb is the work
+    (9308, "D8E/production", "이 코드 sonnet 모델로 실행해서 보여줘", "f=sonnet", "none named=0 words=00000"), // 8e row: E-IV-ASKED, E-NOMINAL-VERBAL
+    (9309, "D8E/production", "opus 모델로 돌려서 알려줘", "f=opus", "none named=0 words=00000"), // 8e row: E-IV-ASKED
+    (9310, "D8E/production", "opus 모델로 3번 알려줘", "f=opus", "none named=0 words=00000"), // 8e row: E-ASK-COUNTQ: a count without a quantity question
+    (9311, "D8E/production", "opus 모델로 요청 처리하지 알려줘", "f=opus", "none named=0 words=00000"), // 8e row: E-ASK-INDIRECT-ANY
+    (9312, "D8E/production", "opus 모델로 최근 몇 번 알려줘", "none", "none named=0 words=00000"), // 8e row: E-IV-OFF, E-ASK-KEEPQ, E-ASK-QUANTITY: a quantity question stays a status request
+    (9313, "D8E/production", "terra 모델로 정확도 알려줘", "none", "none named=0 words=00000"), // 8e row: E-IV-OFF, E-ASK-NOMINAL
+    (9314, "D8E/production", "opus 모델로 어제 얼마나 알려줘", "none", "none named=0 words=00000"), // 8e row: E-ASK-QUANTITY, E-ASK-KEEPQ
+    (9315, "D8E/production", "opus 모델로 usage 알려줘", "none", "none named=0 words=00000"), // 8e row: E-ASK-LATIN
+    (9316, "D8E/production", "opus 모델로 응답 시간 알려줘", "none", "none named=0 words=00000"), // 8e row: E-ASK-ANCHOR
+    (9317, "D8E/production", "opus 모델로 사용량 지금 알려줘", "none", "none named=0 words=00000"), // 8e row: E-ASK-ADVERB: a trailing adverb
+    (9318, "D8E/production", "opus 모델로 사용량 매일 알려줘", "none", "none named=0 words=00000"), // 8e row: E-ASK-TIME: a trailing time word
+    (9319, "D8E/production", "opus 모델로 실행 중인지 알려줘", "none", "none named=0 words=00000"), // 8e row: E-ASK-INDIRECT
+    (9320, "D8E/production", "opus 모델로 몇 번째 알려줘", "none", "none named=0 words=00000"), // 8e row: E-ASK-COUNT
+    (9321, "D8E/production", "클로드로 요청 처리해서 알려줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"), // 8e row: E-REQ-ASKED, E-SEQ-OFF: the work and its report, not a status request
+    (9322, "D8E/production", "코덱스로 설정 바꿔서 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8e row: E-REQ-ASKED
+    (9323, "D8E/production", "클로드, 요청 처리해서 알려줘", "hold:Claude|클로드", "none named=0 words=00010"), // 8e row: E-REQ-ASKED: an address with a task is held as every address is
+    (9324, "D8E/production", "코덱스한테 요청 처리해서 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8e row: E-REQ-ASKED
+    (9325, "D8E/production", "클로드로 요청 보내서 응답 시간 알려줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"), // 8e row: E-SEQ-OFF, E-SEQ-SEO: a sequential verb before a status noun
+    (9326, "D8E/production", "코덱스로 요청 처리하고 상태 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8e row: E-SEQ-GO
+    (9327, "D8E/production", "코덱스로 요청 순서 알려줘", "none", "s=codex named=0 words=00010"), // 8e row: E-SEQ-NOMINAL: 순서 is a noun
+    (9328, "D8E/production", "코덱스로 사용량 지금 알려줘", "none", "s=codex named=0 words=00010"), // 8e row: E-ASK-ADVERB
+    (9329, "D8E/production", "클로드로 요청 몇 개 처리했는지 알려줘", "none", "none named=0 words=00010"), // 8e row: E-ASK-INDIRECT
+    (9330, "D8E/production", "클로드로 응답 시간 알려줘", "none", "s=claude,claude-chat named=0 words=00010"), // 8e row: E-ASK-ANCHOR
+    (9331, "D8E/production", "코덱스로 usage 알려줘", "none", "s=codex named=0 words=00010"), // 8e row: E-ASK-LATIN
+    (9332, "D8E/production", "클로드로 요청 처리되면 알려줘", "none", "s=claude,claude-chat named=0 words=00010"), // 8e row: E-ASK-COND: a condition (row 11011 too)
+    (9333, "D8E/production", "클로드로 해줘, 코덱스로 돌리면 얼마나 걸릴까?", "s=claude,claude-chat", "reason:conflicting named=0 words=00010"), // 8e row: X-R9c-postposed: a hypothetical question after the comma is no second route
+    (9334, "D8E/production", "sonnet으로 요약해줘, opus로 돌리면 더 느릴까?", "f=sonnet", "reason:conflicting named=0 words=00100"), // 8e row: X-R9c-postposed
+    (9335, "D8E/production", "코덱스로 해줘, 클로드로 돌리면 더 정확할까?", "s=codex", "reason:conflicting named=0 words=00010"), // 8e row: X-R9c-postposed
+    (9336, "D8E/production", "코덱스로 처리하고 있는 요청 알려줘", "none", "s=codex named=0 words=00010"), // 8e row: E-SEQ-PROG-OFF: the progressive is no sequence
+    (9337, "D8E/production", "클로드, 처리하고 있는 요청 알려줘", "none", "none named=0 words=00010"), // 8e row: E-SEQ-PROG-OFF: an addressed status request is not held
+    (9338, "D8E/production", "opus 모델로 지금 돌리고 있는 요청 수 알려줘", "none", "none named=0 words=00000"), // 8e row: E-SEQ-PROG-OFF
+    (9339, "D8E/production", "코덱스로 요청 처리하고 있는지 알려줘", "none", "s=codex named=0 words=00010"), // 8e row: E-SEQ-PROG-OFF
+    (9340, "D8E/production", "코덱스로 요청 보내고 응답 시간 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8e row: E-SEQ-GO, E-SEQ-PROG-ANY: the work and its report
+    (9341, "D8E/production", "코덱스로 요청 처리된 거 알려줘", "none", "s=codex named=0 words=00010"), // 8e row: E-ASK-THING, E-ASK-THING-NOUN: a dependent noun after the status words
+    (9342, "D8E/production", "클로드로 요청 실패한 것 알려줘", "none", "s=claude,claude-chat named=0 words=00010"), // 8e row: E-ASK-THING
+    (9343, "D8E/production", "opus 모델로 요청 보낸 거 알려줘", "none", "none named=0 words=00000"), // 8e row: E-ASK-THING
+    (9344, "D8E/production", "코덱스로 요청 대기 중인 것 보여줘", "none", "s=codex named=0 words=00010"), // 8e row: E-ASK-THING
+    (9345, "D8E/production", "코덱스로 요청 끝났을 때 알려줘", "none", "s=codex named=0 words=00010"), // 8e row: E-ASK-WHEN: the time of an event
+    (9346, "D8E/production", "코덱스로 최근 요청 3개 보여줘", "none", "s=codex named=0 words=00010"), // 8e row: E-ASK-COUNT-NOMINAL: a count after a status noun
+    (9347, "D8E/production", "클로드로 요청 몇 개 처리했는지도 알려줘", "none", "none named=0 words=00010"), // 8e row: E-ASK-INDIRECT-PARTICLE: an indirect question before a particle
+    (9348, "D8E/production", "코덱스로 한도 남았나 확인해줘", "none", "s=codex named=0 words=00010"), // 8e row: E-ASK-NA: an indirect question in 나
+    (9349, "D8E/production", "opus 모델로 3번이나 알려줘", "f=opus", "none named=0 words=00000"), // 8e row: E-ASK-NA-COUNT: a count in 이나 is no question
+    (9350, "D8E/production", "코덱스로 요청 끝나거든 알려줘", "none", "s=codex named=0 words=00010"), // 8e row: E-ASK-COND-GEODEUN
+    (9351, "D8E/production", "코덱스로 요청 끝나자마자 알려줘", "none", "s=codex named=0 words=00010"), // 8e row: E-ASK-COND-JAMAJA
+    (9352, "D8E/production", "재밌는 농담 opus 모델로 하나 알려줘", "f=opus", "none named=0 words=00000"), // 8e row: E-ASK-NA-ANY, E-IV-ASKED: the numeral 하나 is no question
 ]
 
 /// The generated grid (result.final code_plan 4e): routing questions right after the name, one per verb form and
@@ -29377,7 +29429,7 @@ func runStage8bReadingChecks(knownV2: Set<String>, shipped: Set<String>, _ check
         try check(modelWordsReading == entry.base.components(separatedBy: " named=")[0],
                   "8b LEGACY row \(entry.row): parseV2ModelWords keeps 930223cc's reading too: \(entry.text) -> \(modelWordsReading)")
     }
-    try check(stage8bMatrix.count == 3014, "8b: the matrix table has its 3014 texts (\(stage8bMatrix.count))")
+    try check(stage8bMatrix.count == 3066, "8b: the matrix table has its 3066 texts (\(stage8bMatrix.count))")
     // GRID: routing questions right after the name stay inquiries.
     for text in stage8bGrid {
         let reading = code(text, knownV2), legacy = stage8bLegacy(text, knownV2)
@@ -29474,7 +29526,7 @@ func runStage8bReadingChecks(knownV2: Set<String>, shipped: Set<String>, _ check
         }
         held += 1
     }
-    try check(held == 902 && scopeCrossing == 1, "8b EXAMPLES: every held row was checked (\(held); scope-crossing \(scopeCrossing))")
+    try check(held == 903 && scopeCrossing == 1, "8b EXAMPLES: every held row was checked (\(held); scope-crossing \(scopeCrossing))")
     // Release 8c review round 1 (LEAD-RULINGS-R1 C1): the address grid, and the property: a guarded body reads the same
     // (`none`) under every address form.
     var addressChecks = 0

@@ -1939,7 +1939,8 @@ extension RoutingIntent {
         let words = netWords(rest)
         guard let last = words.last, netHas(last, netStatusRequestVerb), words.count >= 2 else { return false }
         let others = Array(words.dropLast())
-        return netStatusOnly(others) && (netHas(rest, netStatusAnchor) || netHas(rest, netStatusWords)) && !netStatusGeneric(rest)
+        return netStatusOnly(others) && netStatusAsked(others) && (netHas(rest, netStatusAnchor) || netHas(rest, netStatusWords)) &&
+            !netStatusGeneric(rest)
     }
     static let netStatusRequestVerb = RIPattern(#"^(?:알려|보여|확인해|말해)"#)
     /// The vocative at the start of the text: groups 2 (a comma), 3 (a colon: before a space, the end or Hangul, or with no
@@ -2091,6 +2092,48 @@ extension RoutingIntent {
     /// the content, not about OS-1 ("클로드야, 원인이 뭐야?"); "코덱스: 오늘 요청 수는?" keeps its anchor.
     static let netGenericNoun = RIPattern(#"^(?:원인|이유|까닭|방법|차이|차이점|장점|단점|순서|규칙|응답|뜻|의미|정답|해결책|해법|방식)(?:들)?(?:[은는이가을를도만에의]|이야|야|이에요|예요|에요|이지|지|이냐|냐|이니|니|인가요?|일까요?|인데|이랑|랑)?$"#)
     static let netStatusAnchor = RIPattern(#"요청|사용량|한도|쿼터|리밋|라우팅|라우트|대기열|대기|폴백|페일오버|리다이렉트|디스패치|전환|배정|할당|분기|배분|이관|매핑|토큰|청구|요금|비용|가격|속도|지연|응답\s*시간|상태|현황|목록|내역|기록|횟수|비율|빈도|설정|기본값|모델|버전|가용|접속|연결|로그인|실행\s*중|진행\s*중|처리\s*중|대기\s*중"#)
+    /// Release 8e (found by the 8d mutant screen, R7c): what a status request asks for stands right before its verb, trailing
+    /// adverbs and time words aside: a status noun in its nominal form ("오늘 요청 수 알려줘", "usage 알려줘"), a quantity
+    /// question ("최근 몇 번 알려줘", "얼마나 알려줘"), a count or a unit after a status noun ("최근 요청 3개 보여줘", "응답 시간
+    /// 보여줘"), a dependent noun or the time of an event ("요청 처리된 거 알려줘", "요청 끝났을 때 알려줘"), an indirect
+    /// question ("몇 개 처리했는지 알려줘", "한도 남았나 확인해줘") or a condition ("작업 끝나면 알려줘"). An adverb, a
+    /// question word, a bare count or a finite verb there
+    /// ("다시 알려줘", "3번 알려줘", "처리했어 알려줘"), or a sequential verb anywhere before it ("돌려서 보여줘", "요청
+    /// 보내서 응답 시간 알려줘"; not the progressive "처리하고 있는 요청"), asks for the answer or for the work and its report:
+    /// no status request, so a route beside it stands.
+    static let netStatusNominalEnd = #"(?:들)?(?:[은는이가을를도만]|까지|부터)?$"#
+    static let netStatusNominal = RIPattern("^(?:" + netStatusStems + ")" + netStatusNominalEnd)
+    static let netStatusThing = RIPattern(#"^(?:(?:거|것|건|걸)(?:들)?(?:[은는이가을를도만])?|때(?:에|엔|에는|는)?)$"#)
+    static func netStatusQuantity(_ word: String) -> Bool { word.hasPrefix("몇") || word.hasPrefix("얼마") }
+    static func netSequentialVerb(_ words: [String], _ index: Int) -> Bool {
+        let word = words[index]
+        guard word.hasSuffix("서") || word.hasSuffix("고"), !netHas(word, netStatusNominal),
+              netVerbClass(word) != nil || netHas(word, netStatusNoun) || netHas(word, netStatusLatin) else { return false }
+        return !(index + 1 < words.count && words[index + 1].hasPrefix("있"))
+    }
+    static func netStatusAsked(_ others: [String]) -> Bool {
+        guard !others.indices.contains(where: { netSequentialVerb(others, $0) }), let index = others.lastIndex(where: { word in
+            netStatusQuantity(word) || !(netAdverbs.contains(word) || netHas(word, netStatusTime))
+        }) else { return false }
+        let last = others[index]
+        if netStatusQuantity(last) || netHas(last, netStatusNominal) || netHas(last, netStatusLatin) || netHas(last, netStatusThing) { return true }
+        if netHas(last, netStatusCount),
+           others[..<index].contains(where: { netStatusQuantity($0) || netHas($0, netStatusNominal) }) { return true }
+        // A condition or the moment of an event ("…면", "…거든", "…자마자") or an indirect question ("…는지", "…인지", "…ㄹ지",
+        // also before 도/를/만/는; "…았나", "…있나": the past or an existence, not the numeral "하나" or "3번이나").
+        if last.hasSuffix("면") || last.hasSuffix("거든") || last.hasSuffix("자마자") { return true }
+        var characters = Array(last)
+        if characters.count >= 3, characters[characters.count - 2] == "지", "도를만는".contains(characters[characters.count - 1]) {
+            characters.removeLast()
+        }
+        guard characters.count >= 2 else { return false }
+        let before = netFinal(characters[characters.count - 2])
+        switch characters[characters.count - 1] {
+        case "지": return before == 4 || before == 8
+        case "나": return before == 18 || before == 20
+        default: return false
+        }
+    }
     static func netStatusGeneric(_ text: String) -> Bool {
         let words = netWords(text)
         guard let index = words.firstIndex(where: { netHas($0, netGenericNoun) }),
@@ -2710,7 +2753,7 @@ extension RoutingIntent {
         if own.count >= 2, own[0] == "한", !netHas(own[1], netMaterialCounter) { return true }
         if own.count >= 2, let last = own.last, netHas(last, netStatusAsk) {
             let others = Array(own.dropLast())
-            if netStatusOnly(others) && !netStatusGeneric(others.joined(separator: " ")) { return true }
+            if netStatusOnly(others) && netStatusAsked(others) && !netStatusGeneric(others.joined(separator: " ")) { return true }
         }
         return false
     }
