@@ -404,6 +404,23 @@ private func governanceEvidenceMonitorSelfTest() throws {
     guard !goal.contains("0/"), !goal.contains("%") else { throw fail("the goal card shows a ratio without verdicts") }
 }
 
+/// Release 7a T-A1: the route line names the speed that was sent after the reasoning, and nothing when none was named
+/// (the un-named line keeps its bytes); the speed comes only from Core's first reason token, on a Codex lane.
+private func serviceTierRouteLineSelfTest() throws {
+    var lane = RouteLane(id: "lane-7a", surface: "codex", explicitRoute: false, instruction: nil, planIndex: 0,
+        model: "gpt-6-luna", effort: "low", configuration: .selected, status: .completed, startedAt: nil, finishedAt: nil)
+    let plain = RouteLanesRenderer.configuration(lane)
+    guard plain == "gpt-6-luna · " + os1Tr("추론 ", "reasoning ") + RouteLanesRenderer.effortLabel("low") else { throw SourceContextError.invalid }
+    for (tier, label) in [("priority", "Fast"), ("ultrafast", "Ultrafast"), ("default", "Standard")] {
+        lane.serviceTier = RouteLanesRenderer.serviceTier(reason: "service_tier_\(tier);resolver;law_band_x", surface: "codex")
+        guard lane.serviceTier == tier, RouteLanesRenderer.configuration(lane) == plain! + " · " + label else { throw SourceContextError.invalid }
+    }
+    guard RouteLanesRenderer.serviceTier(reason: "resolver;service_tier_priority", surface: "codex") == nil,
+          RouteLanesRenderer.serviceTier(reason: "service_tier_priority;x", surface: "claude") == nil,
+          RouteLanesRenderer.serviceTier(reason: "service_tier_flex;x", surface: "codex") == nil,
+          RouteLanesRenderer.serviceTier(reason: nil, surface: "codex") == nil else { throw SourceContextError.invalid }
+}
+
 /// Build 329 governance monitor, review round 2, run by the staged
 /// `app-self-test` gate: the Overview cards and the Δ charts below them read
 /// one cohort (all recorded evidence), a chart header goes through the
@@ -17714,6 +17731,7 @@ private struct OS1DesktopApp: App {
                 try runningRouteMarkSelfTest()
                 try governanceActivityStripSelfTest()
                 try governanceMonitorRound2SelfTest()
+                try serviceTierRouteLineSelfTest()
                 try governanceEvidenceMonitorSelfTest()
                 try nativeProvenanceSelfTest()
                 try boundNativeLookupSelfTest()

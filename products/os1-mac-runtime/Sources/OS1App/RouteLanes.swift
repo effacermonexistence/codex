@@ -285,6 +285,8 @@ struct RouteLane: Codable, Equatable, Sendable, Identifiable {
     /// the observation differs from them or exposed no reasoning.
     var selectedModel: String?
     var selectedEffort: String?
+    /// Release 7a (T-A1): the Codex service tier sent ("default" | "priority" | "ultrafast"); nil when none was named.
+    var serviceTier: String? = nil
     var status: RouteLaneStatus
     /// Public graph observations only; never generated progress or hidden reasoning.
     var progressText: String?
@@ -560,6 +562,7 @@ struct RouteLanesRecord: Codable, Equatable, Sendable {
                 status: statuses[index],
                 startedAt: child.startedAtMS.map { Date(timeIntervalSince1970: Double($0) / 1000) },
                 finishedAt: child.finishedAtMS.map { Date(timeIntervalSince1970: Double($0) / 1000) })
+            lane.serviceTier = RouteLanesRenderer.serviceTier(reason: decision?.reason, surface: surface)
             // ✓: a verified native record of exactly this lane's output.
             if let found = matches[child.id], found.count == 1, let only = found.first, claims[only] == 1 {
                 lane.executionVerified = true
@@ -1036,8 +1039,24 @@ enum RouteLanesRenderer {
     /// Core exposed no configuration.
     static func configuration(_ lane: RouteLane) -> String? {
         guard let model = lane.model, !model.isEmpty else { return nil }
-        guard let effort = lane.effort, !effort.isEmpty else { return model }
-        return model + " · " + os1Tr("추론 ", "reasoning ") + effortLabel(effort)
+        guard let effort = lane.effort, !effort.isEmpty else { return model + serviceTierSuffix(lane.serviceTier) }
+        return model + " · " + os1Tr("추론 ", "reasoning ") + effortLabel(effort) + serviceTierSuffix(lane.serviceTier)
+    }
+    /// Release 7a (T-A1): " · Fast" / " · Ultrafast" / " · Standard" after the reasoning; "" when no speed was named.
+    static func serviceTierSuffix(_ tier: String?) -> String {
+        switch tier {
+        case "priority": return " · " + os1Tr("Fast", "Fast")
+        case "ultrafast": return " · " + os1Tr("Ultrafast", "Ultrafast")
+        case "default": return " · " + os1Tr("Standard", "Standard")
+        default: return ""
+        }
+    }
+    /// The tier Core's decision states as its first reason token (`service_tier_<id>`), Codex lanes only.
+    static func serviceTier(reason: String?, surface: String?) -> String? {
+        guard surface?.hasPrefix("codex") == true, let first = reason?.split(separator: ";").first,
+              first.hasPrefix("service_tier_") else { return nil }
+        let id = String(first.dropFirst("service_tier_".count))
+        return ["default", "priority", "ultrafast"].contains(id) ? id : nil
     }
 
     /// "· 관측값 · 선택값과 다름" beside an observed configuration that is not
