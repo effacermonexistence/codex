@@ -3691,6 +3691,23 @@ export function lawKappa(table, planKey, group, cls, share = null) {
   }
   return null;
 }
+/** Release 7a (DESIGN-7A §4.3, T-K3/T-K4): a Fast/Ultrafast row is priced at its twin's rate times the published
+ * multiplier `m` (provisional, basis suffixed); a tier with no multiplier for the model is unpriced. S7-L4: an
+ * Ultrafast row is inadmissible (rate Infinity) when twice its estimated share `usd x kappa x m` exceeds the
+ * remaining share of its binding open window. Standard and `default` rows are returned unchanged. */
+export function lawServiceTierRate(table, candidate, rate, usd = null) {
+  const tier = candidate.service_tier;
+  if (tier !== 'priority' && tier !== 'ultrafast') return rate;
+  const section = table?.service_tiers, m = section?.tiers?.[tier]?.multiplier?.[candidate.model];
+  if (typeof m !== 'number' || !(m > 0)) return {...rate, rate: null, basis: 'service_tier_unpriced'};
+  if (rate.rate === null || !Number.isFinite(rate.rate)) return rate;
+  const binding = rate.binding;
+  if (tier === 'ultrafast' && typeof usd === 'number' && Number.isFinite(binding?.kappa) && Number.isFinite(binding?.remaining) &&
+      2 * usd * binding.kappa * m > binding.remaining)
+    return {...rate, rate: Infinity, basis: 'service_tier_allowance_guard'};
+  return {...rate, rate: rate.rate * m, basis: rate.basis + '_service_tier_' + tier, provisional: true};
+}
+
 export function lawRowRate(catalog, table, candidate, now, rowRemaining = null) {
   // Stage 5: the instance's own state; the table's data by its family.
   const pool = candidate.quota_pool, family = poolFamily(pool), observed = catalog?.routing_law?.pools?.[pool];
@@ -4644,7 +4661,9 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
       remainingCache.set(pool, value); return value;
     };
     const rateOf = candidate => {
-      if (!rates.has(candidate.id)) rates.set(candidate.id, lawRowRate(catalog, table, candidate, now, remainingOf(candidate.quota_pool)));
+      if (!rates.has(candidate.id)) rates.set(candidate.id,
+        lawServiceTierRate(table, candidate, lawRowRate(catalog, table, candidate, now, remainingOf(candidate.quota_pool)),
+          lawQuota(table, candidate, shape, catalog)?.usd ?? null));
       return rates.get(candidate.id);
     };
     const priceOf = candidate => candidate.quota_pool === 'none' ? 1 : rateOf(candidate).rate;
@@ -5608,8 +5627,11 @@ function lawRateNote(why, task, catalog, now) {
   }).join('');
 }
 function routingDecision(routeClass, candidate, reason, ladder = null, tier = undefined) {
+  // Release 7a (T-K3): a Codex dispatch of a tier-named catalog says its tier first (the App's route line reads it).
+  const tierToken = candidate.transport === 'codex_app_server' && ['default', 'priority', 'ultrafast'].includes(candidate.service_tier)
+    ? 'service_tier_' + candidate.service_tier + ';' : '';
   const decision = {route_class: routeClass, resolved_candidate_id: candidate.id, surface: candidate.surface,
-    model: candidate.model, effort: candidate.effort, quota_pool: candidate.quota_pool, reason,
+    model: candidate.model, effort: candidate.effort, quota_pool: candidate.quota_pool, reason: tierToken + reason,
     quota_remaining_fraction: candidate.quota_remaining_fraction};
   // Present only for a certified descent with its escalation target, so every
   // other decision keeps its shape. A tier route names both models.
@@ -6996,7 +7018,7 @@ export function validateCatalog(catalog, task) {
   const optional = ['exclusions', 'routing_intent', 'routing_intent_v2', 'model_tiers', 'explicit_route_intents', 'quota_scores',
     'native_reference_efforts', 'owner_scope', 'chat_lane_eligible', 'request_class', 'task_contract', 'claude_session_account_id',
     'class_certificates', 'class_provider_pins', 'request_profile', 'capability_routes', 'routing_law', 'reference_succession',
-    'reference_models', 'family_word_excluded_models'];
+    'reference_models', 'family_word_excluded_models', 'service_tier'];
   assert(plain(catalog) && required.every(key => Object.hasOwn(catalog, key)) &&
     // Stage 5: the account holding the conversation's Claude session.
     (catalog.claude_session_account_id === undefined ||
@@ -7040,10 +7062,17 @@ export function validateCatalog(catalog, task) {
       'permission_profile', 'quota_pool', 'allowed_paths', 'configuration_sha256',
       'availability', 'availability_observed_at_ms', 'availability_valid_until_ms',
       'quota_remaining_fraction', 'quota_observed_at_ms', 'quota_valid_until_ms',
-      'quality_state', 'estimated_cost_units'], ['quota_evidence', 'pool_family']), 'candidate_shape_invalid');
+      'quality_state', 'estimated_cost_units'], ['quota_evidence', 'pool_family', 'service_tier']), 'candidate_shape_invalid');
+    // Release 7a (DESIGN-7A §2.3 row 6, S7-L2): a tier-named catalog is uniform: every Codex row carries the catalog's
+    // tier, no other row carries one, and a row carries one only in a tier-named catalog.
+    assert(catalog.service_tier === undefined ? c.service_tier === undefined :
+      (c.transport === 'codex_app_server' ? c.service_tier === catalog.service_tier : c.service_tier === undefined),
+      'candidate_service_tier_invalid');
     // Stage 5: an instance names its own row's account and travels with its family.
     assert(poolAccount(c.quota_pool) === null ? c.pool_family === undefined :
       c.account_id === poolAccount(c.quota_pool) && c.pool_family === poolFamily(c.quota_pool), 'candidate_pool_instance_invalid');
+    if (catalog.service_tier !== undefined)
+      assert(['default', 'priority', 'ultrafast'].includes(catalog.service_tier), 'catalog_service_tier_invalid');
     assert(c.quota_evidence === undefined || validQuotaEvidence(c.quota_evidence) &&
       !['none', 'unknown'].includes(c.quota_pool), 'candidate_quota_evidence_invalid');
     assert(ID.test(c.id) && !ids.has(c.id) && SURFACES.has(c.surface) && TRANSPORTS.has(c.transport) &&
@@ -11475,6 +11504,8 @@ class RCCRuntime {
       native_resume_session_id: resumeSession,
       configuration_sha256: candidate.configuration_sha256,
       selected_config: exactConfig(candidate), instruction,
+      // Release 7a (T-K2): the row's service tier travels on the ticket (absent for an un-named row).
+      ...(candidate.service_tier !== undefined ? {service_tier: candidate.service_tier} : {}),
       context_refs: immutable(node.context_refs), owned_paths: immutable(node.owned_paths),
       // Round 3 of the 448 review (lead decision 6): the law family of a local
       // ticket the law bound, so the local worker gives that family its own

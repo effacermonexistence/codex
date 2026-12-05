@@ -75,6 +75,7 @@ final class SourceContextTests {
         if CommandLine.arguments.contains("--stage7a-tb1-only") { try runStage7aCatalogIdentityFixtures(); return }
         if CommandLine.arguments.contains("--stage7a-tiers-only") { try runStage7aServiceTiersFixtures(); return }
         if CommandLine.arguments.contains("--stage7a-slice-b-only") { try runStage7aSliceBFixtures(); return }
+        if CommandLine.arguments.contains("--stage7a-slice-c-only") { try runStage7aSliceCFixtures(); return }
         if CommandLine.arguments.contains("--r9-reference-succession-only") { try runR9ReferenceSuccessionFixtures(); return }
         if CommandLine.arguments.contains("--stage8a-only") { try runStage8aFixtures(); return }
         if CommandLine.arguments.contains("--stage8b-only") { try runStage8bFixtures(); return }
@@ -150,6 +151,7 @@ final class SourceContextTests {
         try runStage7aServiceTiersFixtures()
         try runStage7aCatalogIdentityFixtures()
         try runStage7aSliceBFixtures()
+        try runStage7aSliceCFixtures()
         try runR9ReferenceSuccessionFixtures()
         try runStage8aFixtures()
         try runStage8bFixtures()

@@ -1214,8 +1214,8 @@ check("const local = profile.classifier.startsWith('local_llm:');" in capability
       "return profile.difficulty === 'deep' || designOrWrite ? routes.category : null;" in capability_admission and
       "{class: 'capability', source: CAPABILITY_SOURCE, certificate_id: null, category}" in RUNTIME and
       "capability:(?:knowledge|science|math|coding|writing|tool_use|broad)" in RUNTIME and
-      # Release 6b fix round 2 (S6-L20, S6-L26): two more optional catalog keys follow.
-      "'request_profile', 'capability_routes', 'routing_law', 'reference_succession',\n    'reference_models', 'family_word_excluded_models'];" in RUNTIME and "kind: 'capability'" in RUNTIME and
+      # Release 6b fix round 2 (S6-L20, S6-L26): two more optional catalog keys follow; release 7a: service_tier.
+      "'request_profile', 'capability_routes', 'routing_law', 'reference_succession',\n    'reference_models', 'family_word_excluded_models', 'service_tier'];" in RUNTIME and "kind: 'capability'" in RUNTIME and
       "routeClass: CAPABILITY_CLASS" in RUNTIME and "const cheaper = typeof cheapUSD === 'number' && typeof referenceUSD === 'number' && cheapUSD < referenceUSD;" in RUNTIME and
       "const ladder = writer ? null : {source: 'tier', admitted_by: CAPABILITY_SOURCE, category," in RUNTIME and
       'node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-capability-routes.test.mjs"' in RELEASE and
@@ -1621,7 +1621,7 @@ check("export const ROUTING_POLICIES = Object.freeze(['law_446', 'law_447']);" i
       "function lawAdmission(node, task, catalog) {" in RUNTIME and
       "export function lawExpectedQuota({q, price = 1, pFail = 0, escalationQ = 0, escalationPrice = 1}) {" in RUNTIME and
       "export function lawPoolPrice(catalog, pool, now, rowRemaining = null) {" in RUNTIME and
-      "rates.set(candidate.id, lawRowRate(catalog, table, candidate, now, remainingOf(candidate.quota_pool)))" in RUNTIME and
+      "lawServiceTierRate(table, candidate, lawRowRate(catalog, table, candidate, now, remainingOf(candidate.quota_pool))," in RUNTIME and
       "return price !== null && Number.isFinite(price) ? q * price : null;" in RUNTIME and
       # Build 449 (DESIGN-9 section 4.1): the tiers are the reading's skills at its band (a long agentic build is C3).
       "export function lawTiers(table, family, reading = null, agentic = false, subjective = false) {" in RUNTIME and

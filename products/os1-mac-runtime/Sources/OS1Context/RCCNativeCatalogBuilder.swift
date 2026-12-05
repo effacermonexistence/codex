@@ -195,6 +195,11 @@ public enum RCCNativeCatalogBuilder {
         /// (`ServiceTierIntent.Reading.intentText`), read by the routing-word readers (v2, legacy, the unresolved
         /// sentence); nil = the request itself. `request` stays the owner's text (scope, class, language, hash).
         public var intentText: String? = nil
+        /// Release 7a: the speed reader's refusal (`ServiceTierIntent.Refusal` raw value), nil when it did not refuse.
+        public var serviceTierRefusal: String? = nil
+        /// Release 7a (step 6 item 3, T8): the service tiers Codex advertises per model (`model/list`
+        /// `serviceTiers`); nil = not observed (no T8 check, as before the probes).
+        public var codexServiceTiers: [String: [String]]? = nil
         /// The input the routing-word readers see: `request` replaced by `intentText` when one is set.
         var routingWordsInput: Input {
             guard let text = intentText, text != request else { return self }
@@ -377,6 +382,8 @@ public enum RCCNativeCatalogBuilder {
         public var pools: [PoolRanking]
         public var intent: RoutingIntent
         public var intentV2: RCCRuntimeContract.RoutingIntentV2? = nil
+        /// Release 7a: the service tier the catalog is built for (catalog `service_tier`), nil when none is named.
+        public var serviceTier: String? = nil
         /// Tier of every tiered model in `candidates` (`ModelTiers`).
         public var modelTiers: [String: String] = [:]
         /// Per offered model with known quota: the same pool score the pool
@@ -501,6 +508,12 @@ public enum RCCNativeCatalogBuilder {
         /// explained `explicit_constraint_unavailable` refusal naming it
         /// (`explicitConstraintMessage`), held like the builder failures.
         case explicitConstraintUnavailable(String)
+        /// Release 7a (DESIGN-7A §3.7 T1-T5): the speed reading refused; the sentence, rendered by the builder in the
+        /// request's language (S7-L26). Core kind `intent_unresolved`.
+        case serviceTierUnresolved(String)
+        /// Release 7a (T6, T7, T8, T9, T10): a named speed that cannot run here; the rendered sentence. Core kind
+        /// `explicit_constraint_unavailable`.
+        case serviceTierUnavailable(String)
     }
 
     // MARK: Preference
@@ -951,6 +964,9 @@ public enum RCCNativeCatalogBuilder {
         // Release 7a (DESIGN-7A §2.3 row 3): a tier profile is offered only where its tier is named, and a named
         // tier admits only its own profiles ("default" names the Standard rows: S7-L2).
         if profile.serviceTier != (input.serviceTierReading == "default" ? nil : input.serviceTierReading) { return .skip }
+        if let tier = namedServiceTier(input), profile.provider != "codex" || !serviceTierRuns(input, tier: tier, model: profile.model) {
+            return .skip
+        }
         guard providerSurfaces(profile.provider).contains(where: { admits(preference: input.providerPreference, surface: $0) }) else { return .skip }
         if profile.provider == "codex", !input.showCodex { return .excluded("codex_hidden") }
         if capacity(profile.provider, input.capacityPlan) == 0,
@@ -1282,10 +1298,18 @@ public enum RCCNativeCatalogBuilder {
         case .outOfScope(let model): throw Failure.explicitConstraintUnavailable(model)
         case .none, .exact: break
         }
+        // Release 7a (S7-L17): the speed refusals follow the model readers' holds; T1-T5 from the words, then
+        // T9/T10/T6/T7/T8 from the words, the profiles and the observed plan and advertised tiers.
+        if let raw = input.serviceTierRefusal, let refusal = ServiceTierIntent.Refusal(rawValue: raw) {
+            throw Failure.serviceTierUnresolved(ServiceTierIntent.message(refusal, korean: serviceTierKorean(input)))
+        }
+        if let tier = namedServiceTier(input) {
+            if let message = serviceTierUnavailableMessage(input, tier: tier, v2: v2) { throw Failure.serviceTierUnavailable(message) }
+        }
         let intent = intent(input)
         let named = namedPending(input, intent, v2)
         let constrained = try build(input, intent: intent, v2: v2, namedPending: named)
-        let output: Output
+        var output: Output
         if !named.isEmpty, !constrained.candidates.contains(where: { ($0["surface"] as? String) != "local" }) {
             let (relaxed, relaxedV2) = withoutModel(intent, v2)
             output = try build(input, intent: relaxed, v2: relaxedV2, namedPending: named)
@@ -1327,6 +1351,8 @@ public enum RCCNativeCatalogBuilder {
                 throw Failure.claudeSecondaryPinUnverified(model)
             }
         }
+        // Release 7a: the catalog's `service_tier` (nil when no speed is named).
+        output.serviceTier = input.serviceTierReading
         return output
     }
     /// Release 8a C (PR2-8): whether the unverified secondary pin can explain
@@ -1701,13 +1727,18 @@ public enum RCCNativeCatalogBuilder {
                     guard admits(preference: input.providerPreference, surface: surface) else { continue }
                     if let v2, !v2.allowedSurfaces.isEmpty, !v2.allowedSurfaces.contains(surface) { continue }
                     if surface == "claude-chat", !chatAllowed { continue }
+                    // Release 7a: a named Fast/Ultrafast offers no chat surface (no tier there).
+                    if namedServiceTier(input) != nil, surface.hasSuffix("-chat") { continue }
                     let tools = surface.hasSuffix("-chat") ? [] : scope == "read_only" ? ["read", "execute"] : ["read", "write", "execute"]
                     // Stage 5 fix round 1 (S5-D2): an instance row's id also hashes its
                     // pool, so a row renamed between one and several dispatch accounts
                     // vanishes (Core re-resolves it, candidate_missing) instead of changing
                     // its exact configuration under the same id. One account: as before.
+                    // Release 7a (S7-L2): a Fast/Ultrafast row hashes its tier as the last line, so its id is not its
+                    // twin's; a `default` row is the Standard row (same id) and only carries the key.
                     let tuple = ([surface, profile.provider, account, profile.model, profile.effort, scope,
-                                 input.executorContractSHA256] + (unit.instance ? [unit.pool] : [])).joined(separator: "\n")
+                                 input.executorContractSHA256] + (unit.instance ? [unit.pool] : [])
+                                 + (profile.serviceTier.map { ["service_tier=" + $0] } ?? [])).joined(separator: "\n")
                     let digest = RCCRuntimeContract.digest(Data(tuple.utf8))
                     let id = "cfg-" + String(digest.prefix(32))
                     guard seen.insert(id).inserted else { continue }
@@ -1722,8 +1753,12 @@ public enum RCCNativeCatalogBuilder {
                         "quota_remaining_fraction": remaining.map { $0 / 100 as Any } ?? NSNull(),
                         "quota_observed_at_ms": estimate.map { Int64($0.observedAt.timeIntervalSince1970 * 1000) as Any } ?? NSNull(),
                         "quota_valid_until_ms": estimate.map { Int64($0.validUntil.timeIntervalSince1970 * 1000) as Any } ?? NSNull(),
-                        "quality_state": "policy_admitted", "estimated_cost_units": estimatedCost(input, model: profile.model)]
+                        "quality_state": "policy_admitted",
+                        "estimated_cost_units": serviceTierCost(estimatedCost(input, model: profile.model), tier: profile.serviceTier, model: profile.model)]
                     if let evidence { fields["quota_evidence"] = evidence }
+                    if profile.provider == "codex", let tier = profile.serviceTier ?? (input.serviceTierReading == "default" ? "default" : nil) {
+                        fields["service_tier"] = tier
+                    }
                     if unit.instance { fields["pool_family"] = pool(profile.provider) }
                     rows.append(Row(fields: fields, provider: profile.provider, model: profile.model, surface: surface,
                                     effort: profile.effort, scope: scope, id: id, remaining: remaining.map { $0 / 100 },
@@ -2075,6 +2110,98 @@ public enum RCCNativeCatalogBuilder {
     }
 
     /// Build 441 part 2: one row's estimated USD for a typical call, or null.
+    // MARK: Release 7a service tiers
+
+    /// The named Fast/Ultrafast tier (nil for none and for `default`).
+    static func namedServiceTier(_ input: Input) -> String? {
+        guard let tier = input.serviceTierReading, ServiceTiers.profileTierIDs.contains(tier) else { return nil }
+        return tier
+    }
+    /// The reply-language rule of the builder's other sentences (`unresolvedIntentMessage`).
+    static func serviceTierKorean(_ input: Input, outputLanguage: String = OS1Localization.outputLanguage) -> Bool {
+        OS1ReplyLanguage.pick("ko", "en", language: OS1ReplyLanguage.forRequest(input.request, outputLanguage: outputLanguage)) == "ko"
+    }
+    /// A tier row's cost estimate: the twin's times the published multiplier (unchanged for Standard and `default`).
+    static func serviceTierCost(_ cost: Any, tier: String?, model: String) -> Any {
+        guard let tier, let usd = cost as? Double, let m = ServiceTiers.multiplier(tier, model: model) else { return cost }
+        return (usd * m * 1_000_000).rounded() / 1_000_000
+    }
+    /// T7: the Ultrafast plan gate (a plan read without mismatch and listed for the model); T8: Codex advertises the
+    /// tier for the model when the advertised tiers were observed.
+    static func serviceTierPlanAdmits(_ input: Input, tier: String, model: String) -> Bool {
+        guard let plans = ServiceTiers.tiers[tier]?.plans else { return true }
+        guard let plan = input.codexQuota?.plan, plan.mismatch == nil else { return false }
+        return plans[model]?.contains(plan.key) == true
+    }
+    static func serviceTierAdvertised(_ input: Input, tier: String, model: String) -> Bool {
+        guard let advertised = input.codexServiceTiers else { return true }
+        return advertised[model]?.contains(tier) == true
+    }
+    static func serviceTierRuns(_ input: Input, tier: String, model: String) -> Bool {
+        serviceTierPlanAdmits(input, tier: tier, model: model) && serviceTierAdvertised(input, tier: tier, model: model)
+    }
+    /// T9, T10, T6, T7, T8 (DESIGN-7A §3.7) in that order, nil when the named tier can run on some row of the request's
+    /// model constraint. The constraint is the v2 reading's (exact id, else family) or the legacy reading's.
+    static func serviceTierUnavailableMessage(_ input: Input, tier: String, v2: RCCRuntimeContract.RoutingIntentV2?,
+                                              outputLanguage: String = OS1Localization.outputLanguage) -> String? {
+        let korean = serviceTierKorean(input, outputLanguage: outputLanguage)
+        let label = ServiceTiers.tiers[tier]?.label ?? tier
+        func pick(_ ko: String, _ en: String) -> String { korean ? ko : en }
+        let preference = normalizedPreference(input.providerPreference)
+        if ["claude", "claude-chat"].contains(preference) {
+            return pick("Fast·Ultrafast는 Codex 모델에서만 쓸 수 있어. Claude에서는 쓸 수 없어서 아무 모델도 실행하지 않았어.",
+                        "Fast and Ultrafast exist only for Codex models. They cannot run on Claude, so no model was run.")
+        }
+        let legacy = v1Reading(input, outputLanguage: outputLanguage).intent
+        let exact = v2?.exactModel ?? legacy.exactModel
+        let family = exact == nil ? (v2?.modelFamily ?? legacy.modelFamily) : nil
+        guard exact != nil || family != nil else {
+            // No model named: the tier runs among its own Codex rows; T7/T8 when none of them can.
+            let models = Set(input.profiles.filter { $0.serviceTier == tier }.map(\.model))
+            if !models.isEmpty, !models.contains(where: { serviceTierRuns(input, tier: tier, model: $0) }) {
+                return serviceTierRunMessage(input, tier: tier, model: models.sorted().joined(separator: ", "), korean: korean)
+            }
+            return nil
+        }
+        func matches(_ model: String) -> Bool {
+            if let exact { return model == exact }
+            return family.map { RoutingIntent.model(model, belongsTo: $0) } ?? false
+        }
+        let named = input.profiles.filter { ["codex", "claude"].contains($0.provider) && $0.serviceTier == nil && matches($0.model) }
+        let name = exact ?? family ?? ""
+        if !named.isEmpty, named.allSatisfy({ $0.provider == "claude" }) {
+            return pick("Fast·Ultrafast는 Codex 모델에서만 쓸 수 있어. \(name)에서는 쓸 수 없어서 아무 모델도 실행하지 않았어.",
+                        "Fast and Ultrafast exist only for Codex models. They cannot run on \(name), so no model was run.")
+        }
+        let tiered = input.profiles.filter { $0.serviceTier == tier && matches($0.model) }
+        if tiered.isEmpty {
+            if let unpriced = ServiceTiers.tiers[tier]?.advertisedUnpriced.first(where: { matches($0) }) {
+                return pick("\(unpriced)의 \(label)는 OpenAI가 사용량 배수를 공개하지 않아 OS-1이 값을 매길 수 없어서 실행하지 않았어.",
+                            "OpenAI publishes no usage multiplier for \(label) on \(unpriced), so OS-1 cannot price it and did not run it.")
+            }
+            let list = (ServiceTiers.tiers[tier]?.multiplier.keys.sorted() ?? []).joined(separator: ", ")
+            return pick("\(name)에는 \(label)가 없어서 아무 모델도 실행하지 않았어. \(label)를 쓸 수 있는 모델: \(list).",
+                        "\(name) has no \(label), so no model was run. Models with \(label): \(list).")
+        }
+        let models = Set(tiered.map(\.model))
+        if !models.contains(where: { serviceTierRuns(input, tier: tier, model: $0) }) {
+            return serviceTierRunMessage(input, tier: tier, model: models.sorted().joined(separator: ", "), korean: korean)
+        }
+        return nil
+    }
+    /// T7 (plan) before T8 (advertised).
+    static func serviceTierRunMessage(_ input: Input, tier: String, model: String, korean: Bool) -> String {
+        let label = ServiceTiers.tiers[tier]?.label ?? tier
+        let models = model.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        if models.contains(where: { !serviceTierPlanAdmits(input, tier: tier, model: $0) }) {
+            let plan = input.codexQuota?.plan.flatMap { $0.mismatch == nil ? ($0.label ?? $0.key) : nil } ?? (korean ? "확인 안 됨" : "unknown")
+            return korean ? "지금 Codex 요금제(\(plan))에서는 \(model)의 \(label)를 쓸 수 없어서 아무 모델도 실행하지 않았어."
+                          : "The current Codex plan (\(plan)) does not include \(label) for \(model), so no model was run."
+        }
+        return korean ? "Codex가 지금 \(model)에 \(label)를 제공하지 않아서 아무 모델도 실행하지 않았어."
+                      : "Codex does not offer \(label) for \(model) right now, so no model was run."
+    }
+
     static func estimatedCost(_ input: Input, model: String) -> Any {
         guard let table = input.priceTable, let usd = table.callUSD(model: model), usd.isFinite, usd >= 0 else { return NSNull() }
         return (usd * 1_000_000).rounded() / 1_000_000
@@ -2086,6 +2213,8 @@ public enum RCCNativeCatalogBuilder {
     /// route below a runnable reference, never certified.
     public static func autoLocalRowEligible(_ input: Input) -> Bool {
         guard input.explicitRouteSurfaces == nil, !input.hasMaterialRefs else { return false }
+        // Release 7a: a named service tier (Standard included) is a Codex request: no local row.
+        if input.serviceTierReading != nil { return false }
         if normalizedPreference(input.providerPreference) == "auto" {
             return input.requestProfile?.answersLocally == true || lawMayAnswerLocally(input)
         }
@@ -2163,6 +2292,7 @@ public enum RCCNativeCatalogBuilder {
     public static func catalogData(_ output: Output, taskID: String, requestSHA256: String) throws -> Data {
         var object: [String: Any] = ["schema": 1, "task_id": taskID, "request_sha256": requestSHA256,
                                      "candidates": output.candidates]
+        if let tier = output.serviceTier { object["service_tier"] = tier }
         if !output.exclusions.isEmpty {
             object["exclusions"] = try output.exclusions.map { try JSONSerialization.jsonObject(with: RCCRuntimeContract.encode($0)) }
         }

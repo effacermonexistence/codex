@@ -119,7 +119,7 @@ enum LocalRouterBridge {
                 "OS1_RCC_NATIVE_SHA256": nativeHash, "OS1_RCC_NATIVE_HOME": FileManager.default.homeDirectoryForCurrentUser.path,
                 "OS1_RCC_PUBLIC_POLICY": publicPolicy])
     }
-    static let rccRuntimeModuleSHA256 = "acf1c12469608794c30bc4a7a1510a8d66841659f4e5ffca7eaead802470351c"
+    static let rccRuntimeModuleSHA256 = "648a4e16e29887d95fe6ea8148fc1fd4f0b5bca08bdb65a7ceef5a304f6de050"
     static let rccRuntimePluginSHA256 = "412f0e2f825f9c57ef12c5b451315d6d1290aff4ab72a5d3c45cf9e6826b4ac7"
     static let rccResourceUsageSHA256 = "d8c34361d9b0a7453e88691ab7166e9bbc165909d1c14345083f84c38813435f"
     // Exact reviewed companion bytes; any resource change requires a new source pin.

@@ -351,6 +351,12 @@ public enum ModelCorrection {
     /// `routeProvider`: "codex" or "claude" for the route's surface (nil for
     /// the local model, which no provider name names).
     public static func readRoute(_ text: String, knownModelIDs: Set<String>, routeProvider: String?, korean: Bool) -> RouteReading {
+        // Release 7a (DESIGN-7A §3.7 T12): a route of an explicit route test whose words carry a speed directive (or a
+        // speed refusal) is unavailable; a speed is never chosen inside a route test.
+        let speed = ServiceTierIntent.read(text, knownModelIDs: knownModelIDs)
+        if speed.tier != nil || speed.refusal != nil {
+            return .unavailable(korean ? "경로 시험에서는 Fast·Ultrafast를 고를 수 없어." : "Fast and Ultrafast cannot be chosen inside a route test.")
+        }
         let analysis = analyze(text, knownModelIDs: knownModelIDs, correction: false)
         let words = analysis.words
         guard !words.isEmpty else {

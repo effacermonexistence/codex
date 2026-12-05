@@ -1,0 +1,142 @@
+import Foundation
+import OS1Context
+
+/// Release 7a phase 2, slice C (PLAN-7A-P2 step 5 items 4-6): T-B2 (tier rows, digest line, ids, catalog key, cost x m,
+/// no Claude/chat/local row, `default` rows = Standard ids + key), T-B3 (T1-T10 from the builder, ko/en), every tier
+/// catalog through `stage8aHostCheck` (the host's strict shape lists: the rule that bit twice).
+func runStage7aSliceCFixtures() throws {
+    typealias B = RCCNativeCatalogBuilder
+    typealias C = RCCRuntimeContract
+    var checks = 0, failures: [String] = []
+    // Every failing check is collected (one lane run shows them all); the run throws at its end.
+    func check(_ pass: Bool, _ label: @autoclosure () -> String) throws {
+        if pass { checks += 1 } else { failures.append(label()) }
+    }
+    // stderr: unbuffered, so the list survives the top-level fatal error of a failing run.
+    defer { if !failures.isEmpty { FileHandle.standardError.write(Data(("\(failures.count) FAILED:\n" + failures.joined(separator: "\n") + "\n").utf8)) } }
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let config = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("Config/production.json"))) as! [String: Any]
+    let profiles = (config["execution_profiles"] as! [String: [String: Any]]).sorted { $0.key < $1.key }.compactMap { key, value -> B.Profile? in
+        guard let provider = value["provider"] as? String else { return nil }
+        return .init(action: key, provider: provider, model: value["model"] as! String, effort: value["effort"] as! String,
+                     serviceTier: value["service_tier"] as? String)
+    }
+    let ids = Set(profiles.map(\.model))
+    let effortOrder = ["none", "low", "medium", "high", "xhigh", "max", "ultra"]
+    func efforts(_ provider: String, _ model: String) -> [String] {
+        Array(Set(profiles.filter { $0.provider == provider && $0.model == model && $0.serviceTier == nil }.map(\.effort)))
+            .sorted { (effortOrder.firstIndex(of: $0) ?? 99) < (effortOrder.firstIndex(of: $1) ?? 99) }
+    }
+    let codexIDs = Array(Set(profiles.filter { $0.provider == "codex" }.map(\.model))).sorted()
+    let claudeIDs = Array(Set(profiles.filter { $0.provider == "claude" }.map(\.model))).sorted()
+    let now = Date(timeIntervalSince1970: 1_790_000_000)
+    func input(_ text: String, plan: String? = "codex:promax", preference: String = "auto", v2: Bool = true,
+               advertised: [String: [String]]? = nil) -> B.Input {
+        var value = B.Input(taskID: "task-7a-c", requestSHA256: C.digest(Data(text.utf8)), request: text, providerPreference: preference,
+            requireReadOnly: true, hasMaterialRefs: false, capacityPlan: nil, executorContractSHA256: String(repeating: "c", count: 64),
+            now: now, showCodex: true, chatLaneEligible: false, profiles: profiles)
+        value.codexModels = codexIDs.enumerated().map { .init(slug: $1, supportedEfforts: efforts("codex", $1), priority: $0) }
+        value.claudeModels = claudeIDs.map { .init(model: $0, supportedEfforts: efforts("claude", $0)) }
+        value.codexNativeIDs = codexIDs; value.claudeNativeIDs = claudeIDs
+        value.auth = ["codex": .subscription, "claude": .subscription]
+        value.accountIDs = ["codex": "acct-codex", "claude": "acct-claude"]
+        var codexQuota = BackendHealth.QuotaSnapshot(accountID: "acct-codex", observedAt: now.addingTimeInterval(-5), source: .codexNative,
+            windows: [.init(bucket: "primary", usedPercent: 40, resetsAt: now.addingTimeInterval(48 * 3600))])
+        codexQuota.plan = plan.map { ProviderPlan(key: $0, source: "fixture") }
+        value.codexQuota = codexQuota
+        value.claudeQuota = .init(accountID: "acct-claude", observedAt: now.addingTimeInterval(-5), source: .codexNative,
+            windows: [.init(bucket: "primary", usedPercent: 20, resetsAt: now.addingTimeInterval(4 * 3600))])
+        value.ownerScope = .readOnly
+        value.codexServiceTiers = advertised
+        if v2 { value.routingIntentPolicyVersion = C.RoutingIntentV2.version; value.enableRoutingIntentV2 = true }
+        // As the host does (main.swift): one speed reading with the profiles' model ids.
+        let speed = ServiceTierIntent.read(text, knownModelIDs: ids)
+        value.intentText = speed.intentText == text ? nil : speed.intentText
+        value.serviceTierReading = speed.tier; value.serviceTierRefusal = speed.refusal?.rawValue
+        return value
+    }
+    func catalog(_ value: B.Input) throws -> (B.Output, [String: Any], Data) {
+        let output = try B.build(value)
+        let data = try B.catalogData(output, taskID: value.taskID, requestSHA256: value.requestSHA256)
+        return (output, try JSONSerialization.jsonObject(with: data) as! [String: Any], data)
+    }
+    func failure(_ value: B.Input) -> B.Failure? {
+        do { _ = try B.build(value); return nil } catch let error as B.Failure { return error } catch { return nil }
+    }
+    // T-B2: Fast and Ultrafast catalogs.
+    for (text, tier, standardText) in [("아스트라 패스트로 1+1 계산해줘", "priority", "아스트라로 1+1 계산해줘"), ("패스트 모드로 1+1 계산해줘", "priority", "1+1 계산해줘"),
+                                       ("울트라패스트로 1+1 계산해줘", "ultrafast", "1+1 계산해줘"), ("in fast mode, explain recursion", "priority", "explain recursion")] {
+        let named = input(text)
+        let built: (B.Output, [String: Any], Data)
+        do { built = try catalog(named) } catch { try check(false, "T-B2 \(text): build threw \(error)"); continue }
+        let (output, wire, data) = built
+        let rows = output.candidates
+        try check(!rows.isEmpty && wire["service_tier"] as? String == tier,
+                  "T-B2 \(text): rows and catalog service_tier \(tier): rows \(rows.count), catalog \(wire["service_tier"] ?? "none"), " +
+                  "reading \(named.serviceTierReading ?? "nil")/\(named.intentText ?? "nil"), exclusions \(output.exclusions.map { "\($0.provider):\($0.reason)" })")
+        try check(rows.allSatisfy { $0["service_tier"] as? String == tier && $0["transport"] as? String == "codex_app_server" },
+                  "T-B2 \(text): every row is a Codex \(tier) row (no Claude, chat or local row)")
+        let multipliers = ServiceTiers.tiers[tier]!.multiplier
+        try check(rows.allSatisfy { multipliers[$0["model"] as! String] != nil }, "T-B2 \(text): every row's model has the tier's multiplier")
+        let standard: [[String: Any]]
+        do { standard = try catalog(input(standardText)).0.candidates } catch {
+            try check(false, "T-B2 \(text): the Standard comparison \"\(standardText)\" threw \(error)"); continue
+        }
+        let standardIDs = Set(standard.compactMap { $0["id"] as? String })
+        try check(rows.allSatisfy { !standardIDs.contains($0["id"] as! String) }, "T-B2 \(text): tier ids are not the twins' ids")
+        for row in rows {
+            let model = row["model"] as! String, effort = row["effort"] as! String
+            if let twin = standard.first(where: { $0["model"] as? String == model && $0["effort"] as? String == effort && $0["surface"] as? String == row["surface"] as? String }),
+               let base = twin["estimated_cost_units"] as? Double, let cost = row["estimated_cost_units"] as? Double {
+                try check(abs(cost - (base * multipliers[model]! * 1_000_000).rounded() / 1_000_000) < 1e-9, "T-B2 \(text): cost of \(model) = twin x m")
+            }
+            let tuple = [row["surface"] as! String, "codex", row["account_id"] as! String, model, effort, row["scope"] as! String,
+                         String(repeating: "c", count: 64), "service_tier=" + tier].joined(separator: "\n")
+            try check(row["configuration_sha256"] as? String == C.digest(Data(tuple.utf8)), "T-B2 \(text): the digest's last line is service_tier=\(tier)")
+        }
+        do { _ = try stage8aHostCheck(named, data); try check(true, "") }
+        catch { try check(false, "T-B2 \(text): stage8aHostCheck refused the tier catalog: \(error)") }
+    }
+    // `default` (S7-L2): Standard rows, the same ids, the key on every Codex row and the catalog.
+    let standardNamed: (B.Output, [String: Any], Data)
+    do { standardNamed = try catalog(input("스탠다드로 1+1 계산해줘")) } catch {
+        try check(false, "T-B2 default: build threw \(error)"); throw NSError(domain: "Stage7aSliceC", code: 2, userInfo: [NSLocalizedDescriptionKey: "\(error)"])
+    }
+    let plain: (B.Output, [String: Any], Data)
+    do { plain = try catalog(input("1+1 계산해줘")) } catch {
+        try check(false, "T-B2 default: the un-named comparison threw \(error)"); throw NSError(domain: "Stage7aSliceC", code: 3, userInfo: [NSLocalizedDescriptionKey: "\(error)"])
+    }
+    try check(standardNamed.1["service_tier"] as? String == "default" &&
+              // S7-L2 and the Core/host uniformity rule: every Codex row carries `default`, no other row a tier.
+              standardNamed.0.candidates.allSatisfy { $0["service_tier"] as? String == (($0["transport"] as? String) == "codex_app_server" ? "default" : nil) } &&
+              Set(standardNamed.0.candidates.compactMap { $0["id"] as? String }).isSubset(of: Set(plain.0.candidates.compactMap { $0["id"] as? String })),
+              "T-B2 default: Standard ids with service_tier default")
+    do { _ = try stage8aHostCheck(input("스탠다드로 1+1 계산해줘"), standardNamed.2) }
+    catch { try check(false, "T-B2 default: stage8aHostCheck refused: \(error)") }
+    // T-B3: refusals, Korean and English.
+    func unavailable(_ value: B.Input) -> String? {
+        if case .serviceTierUnavailable(let m)? = failure(value) { return m }
+        failures.append("  (diag) \(value.request): \(failure(value).map { "\($0)" } ?? "built")"); return nil
+    }
+    func unresolved(_ value: B.Input) -> String? {
+        if case .serviceTierUnresolved(let m)? = failure(value) { return m }
+        failures.append("  (diag) \(value.request): \(failure(value).map { "\($0)" } ?? "built")"); return nil
+    }
+    try check(unresolved(input("가능하면 패스트 모드로 1+1 계산해줘"))?.contains("가능하면") == true, "T-B3 T1 ko")
+    try check(unresolved(input("if available use fast mode and compute 1+1"))?.contains("if available") == true, "T-B3 T1 en")
+    try check(unresolved(input("패스트 모드 켜줘"))?.contains("켜 두는 설정") == true, "T-B3 T5 ko (S7-L5 wording)")
+    try check(unavailable(input("루나 울트라패스트로 1+1 계산해줘"))?.contains("Ultrafast가 없어서") == true, "T-B3 T6 ko: luna has no Ultrafast")
+    try check(unavailable(input("use gpt-6.1-terra ultrafast to compute 1+1"))?.contains("has no Ultrafast") == true, "T-B3 T6 en")
+    try check(unavailable(input("울트라패스트로 1+1 계산해줘", plan: "codex:plus"))?.contains("요금제") == true, "T-B3 T7: the plan gate (plus)")
+    try check(unavailable(input("울트라패스트로 1+1 계산해줘", plan: nil))?.contains("확인 안 됨") == true, "T-B3 T7: the plan could not be read")
+    try check(unavailable(input("아스트라 패스트로 1+1 계산해줘", advertised: ["gpt-6-astra": [], "gpt-6.2-astra": []]))?.contains("제공하지 않아서") == true,
+              "T-B3 T8: not advertised")
+    try check(unavailable(input("패스트 모드로 1+1 계산해줘", preference: "claude"))?.contains("Codex 모델에서만") == true, "T-B3 T9: the Claude tile")
+    try check(unavailable(input("오퍼스 패스트로 1+1 계산해줘"))?.contains("Codex 모델에서만") == true, "T-B3 T9: a Claude model")
+    try check(unavailable(input("gpt-5.6-sol fast로 1+1 계산해줘"))?.contains("배수를 공개하지") == true, "T-B3 T10: gpt-5.6-sol")
+    // S7-L17: a v2 hold (an unconfirmed name) wins over the speed refusal.
+    if case .intentUnresolved? = failure(input("가능하면 패스트 모드로 gpt-9-foo로 1+1 계산해줘")) { try check(true, "S7-L17") }
+    else { try check(false, "S7-L17: the v2 hold's sentence is shown alone") }
+    guard failures.isEmpty else { throw NSError(domain: "Stage7aSliceC", code: 1, userInfo: [NSLocalizedDescriptionKey: "\(failures.count) checks failed"]) }
+    print("Stage 7a slice C (T-B2, T-B3, host shape lists): \(checks) checks OK")
+}

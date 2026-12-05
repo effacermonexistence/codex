@@ -367,6 +367,8 @@ public enum RCCRuntimeContract {
         public var configurationSHA256: String
         public var allowedPaths: [String]
         public var estimatedCostUnits: Double?
+        /// Release 7a: the row's Codex service tier ("default" | "priority" | "ultrafast"); absent when none is named.
+        public var serviceTier: String? = nil
         public var availability: Availability
         public var availabilityObservedAtMS: Int64?
         public var availabilityValidUntilMS: Int64?
@@ -396,6 +398,7 @@ public enum RCCRuntimeContract {
             case quotaEvidence = "quota_evidence"
             case quotaValidUntilMS = "quota_valid_until_ms", qualityState = "quality_state"
             case configurationSHA256 = "configuration_sha256", allowedPaths = "allowed_paths", estimatedCostUnits = "estimated_cost_units"
+            case serviceTier = "service_tier"
             case availabilityObservedAtMS = "availability_observed_at_ms", availabilityValidUntilMS = "availability_valid_until_ms"
         }
     }
@@ -985,6 +988,8 @@ public enum RCCRuntimeContract {
         /// models held from family words, R9's stand-in excepted). Absent
         /// elsewhere.
         public var familyWordExcludedModels: [String]? = nil
+        /// Release 7a: the service tier the catalog was built for; absent when the request names none.
+        public var serviceTier: String? = nil
         public init(schema: Int = 1, taskID: String, requestSHA256: String, candidates: [Candidate],
                     exclusions: [Exclusion]? = nil, routingIntent: RoutingIntentConstraint? = nil,
                     modelTiers: [String: String]? = nil, explicitRouteIntents: [RoutingIntentConstraint?]? = nil,
@@ -1016,6 +1021,7 @@ public enum RCCRuntimeContract {
             case referenceSuccession = "reference_succession"
             case claudeSessionAccountID = "claude_session_account_id"
             case referenceModels = "reference_models", familyWordExcludedModels = "family_word_excluded_models"
+            case serviceTier = "service_tier"
         }
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -1046,6 +1052,7 @@ public enum RCCRuntimeContract {
             claudeSessionAccountID = try c.decodeIfPresent(String.self, forKey: .claudeSessionAccountID)
             referenceModels = try c.decodeIfPresent([String: [String]].self, forKey: .referenceModels)
             familyWordExcludedModels = try c.decodeIfPresent([String].self, forKey: .familyWordExcludedModels)
+            serviceTier = try c.decodeIfPresent(String.self, forKey: .serviceTier)
         }
     }
     /// R9: one entry of a catalog's `reference_succession`.
@@ -1286,6 +1293,8 @@ public enum RCCRuntimeContract {
         public var executionIsolationSHA256: String?
         public var stagedWriterEnvelopeSHA256: String?
         public var stagedWriterBaseSHA256: String?
+        /// Release 7a (T-K2): the selected row's service tier, copied by Core's `_ticket`; absent for an un-named row.
+        public var serviceTier: String? = nil
         public init(schema: Int = 1, taskID: String, nodeID: String, attemptID: String, candidateID: String,
                     requestSHA256: String, policySHA256: String, policySourceSHA256: String, sourceFingerprint: String,
                     configurationSHA256: String, selectedConfig: ExactConfig, objective: String, instruction: String,
@@ -1317,6 +1326,7 @@ public enum RCCRuntimeContract {
             case allowNativeSubagents = "allow_native_subagents"
             case executionIsolation = "execution_isolation", executionIsolationSHA256 = "execution_isolation_sha256"
             case stagedWriterEnvelopeSHA256 = "staged_writer_envelope_sha256", stagedWriterBaseSHA256 = "staged_writer_base_sha256"
+            case serviceTier = "service_tier"
         }
     }
     public struct Usage: Codable, Equatable, Sendable {
@@ -2132,6 +2142,12 @@ public enum RCCRuntimeContract {
         guard id(value.taskID), isHash(value.requestSHA256), value.candidates.count <= 1024,
               Set(value.candidates.map(\.id)).count == value.candidates.count else { throw Rejection.invalidIdentity }
         if let request { guard value.taskID == request.taskID && value.requestSHA256 == request.requestSHA256 else { throw Rejection.invalidIdentity } }
+        // Release 7a: a tier-named catalog is uniform (every Codex row carries its tier, no other row one); an
+        // un-named catalog has no tier anywhere.
+        guard value.serviceTier.map({ ["default", "priority", "ultrafast"].contains($0) }) ?? true,
+              value.candidates.allSatisfy({ $0.serviceTier == ($0.transport == .codexAppServer ? value.serviceTier : nil) }) else {
+            throw Rejection.invalidObservation
+        }
         if let owner = value.claudeSessionAccountID { guard validPoolAccount(owner) else { throw Rejection.invalidObservation } }
         if let exclusions = value.exclusions {
             guard !exclusions.isEmpty, exclusions.count <= 32,
@@ -2985,7 +3001,7 @@ public enum RCCRuntimeContract {
     }
     private static let configKeys = ["surface", "transport", "account_id", "model", "effort", "tools", "scope", "permission_profile", "quota_pool", "allowed_paths", "configuration_sha256"]
     private static let configShape = Shape.object(configKeys)
-    private static let candidateShape = Shape.object(["id"] + configKeys + ["pool_family", "quota_remaining_fraction", "quota_observed_at_ms", "quota_valid_until_ms", "quota_evidence", "quality_state", "estimated_cost_units", "availability", "availability_observed_at_ms", "availability_valid_until_ms"], ["quota_evidence": .object(["observed_at_ms", "observed_remaining_fraction", "fresh_until_ms", "retention_until_ms", "reset_at_ms", "capacity_fraction", "limiting_reset_at_ms"])])
+    private static let candidateShape = Shape.object(["id"] + configKeys + ["pool_family", "quota_remaining_fraction", "quota_observed_at_ms", "quota_valid_until_ms", "quota_evidence", "quality_state", "estimated_cost_units", "availability", "availability_observed_at_ms", "availability_valid_until_ms", "service_tier"], ["quota_evidence": .object(["observed_at_ms", "observed_remaining_fraction", "fresh_until_ms", "retention_until_ms", "reset_at_ms", "capacity_fraction", "limiting_reset_at_ms"])])
     private static let budgetShape = Shape.object(["max_attempts", "max_parallel", "max_cost_units", "max_duration_ms", "max_native_dispatches", "forbid_model_generation"])
     private static let policyShape = Shape.object(["source_sha256", "projection_sha256", "text"])
     private static let ownerPolicyShape = Shape.object(["schema", "sourceSHA256", "sourceFile", "projectionSHA256", "projection", "sourceID", "sourceModified", "checkedAt", "routing"])
@@ -3011,7 +3027,7 @@ public enum RCCRuntimeContract {
     // check of the catalog it prints (`os1 rcc-catalog`: decodeCatalog) refused every scoped catalog as unsupportedField.
     // Release 9b: `reading_text` is a routing_law key too (RoutingLaw.readingText).
     private static let routingLawShape = Shape.object(["schema", "policy", "table_sha256", "reader", "reading", "reference_request", "pools", "owner_scope", "reading_text"], ["reading": .object(["task_type", "difficulty", "needs_tools", "domain", "intent", "skills"]), "pools": .map(routingLawPoolShape)])
-    private static let catalogShape = Shape.object(["schema", "task_id", "request_sha256", "candidates", "exclusions", "routing_intent", "routing_intent_v2", "model_tiers", "explicit_route_intents", "quota_scores", "native_reference_efforts", "owner_scope", "chat_lane_eligible", "request_class", "task_contract", "class_certificates", "class_provider_pins", "request_profile", "capability_routes", "routing_law", "reference_succession", "claude_session_account_id", "reference_models", "family_word_excluded_models"], ["reference_models": .map(.array(.leaf, maximum: 32)), "family_word_excluded_models": .array(.leaf, maximum: 64), "reference_succession": .array(referenceSuccessionShape), "routing_law": routingLawShape, "candidates": .array(candidateShape, maximum: 1024), "exclusions": .array(exclusionShape), "routing_intent": routingIntentShape, "routing_intent_v2": routingIntentV2Shape, "explicit_route_intents": .array(routeIntentShape), "task_contract": taskContractShape, "class_certificates": .map(classCertificateShape), "request_profile": requestProfileShape, "capability_routes": capabilityRoutesShape])
+    private static let catalogShape = Shape.object(["schema", "task_id", "request_sha256", "candidates", "exclusions", "routing_intent", "routing_intent_v2", "model_tiers", "explicit_route_intents", "quota_scores", "native_reference_efforts", "owner_scope", "chat_lane_eligible", "request_class", "task_contract", "class_certificates", "class_provider_pins", "request_profile", "capability_routes", "routing_law", "reference_succession", "claude_session_account_id", "reference_models", "family_word_excluded_models", "service_tier"], ["reference_models": .map(.array(.leaf, maximum: 32)), "family_word_excluded_models": .array(.leaf, maximum: 64), "reference_succession": .array(referenceSuccessionShape), "routing_law": routingLawShape, "candidates": .array(candidateShape, maximum: 1024), "exclusions": .array(exclusionShape), "routing_intent": routingIntentShape, "routing_intent_v2": routingIntentV2Shape, "explicit_route_intents": .array(routeIntentShape), "task_contract": taskContractShape, "class_certificates": .map(classCertificateShape), "request_profile": requestProfileShape, "capability_routes": capabilityRoutesShape])
     private static let nodeShape = Shape.object(["id", "instruction", "dependencies", "kind", "candidate_id", "scope", "owned_paths", "context_refs"])
     private static let planShape = Shape.object(["schema", "task_id", "request_sha256", "nodes", "final_node_id"], ["nodes": .array(nodeShape)])
     private static let handbackShape = Shape.object(["kind", "native_session_id", "protected_root", "source_head", "protected_source_sha256", "source_fingerprint", "request_sha256", "parent_attempt_id", "exit_code", "cancelled", "adoption"])
@@ -3020,7 +3036,7 @@ public enum RCCRuntimeContract {
     private static let continuationShape = Shape.object(["kind", "parent_attempt_id", "parent_native_receipt", "parent_native_receipt_sha256", "native_session_id", "protected_root", "source_head", "protected_source_sha256", "source_fingerprint", "request_sha256"])
     private static let qualityContinuationShape = Shape.object(["schema", "parent_attempt_id", "parent_native_receipt", "parent_native_receipt_sha256", "witness_path", "witness_sha256", "expected_workspace_after_sha256", "original_instruction_sha256", "corrective_attempts"])
     private static let operationalQualityShape = Shape.object(["schema", "coverage", "assessment_state", "contract_sha256", "witness_path", "witness_sha256", "artifact_sha256", "workspace_after_sha256", "failed_check_ids", "corrective_attempts", "local_only_verified"])
-    private static let ticketShape = Shape.object(["schema", "task_id", "node_id", "attempt_id", "candidate_id", "request_sha256", "policy_sha256", "policy_source_sha256", "source_fingerprint", "configuration_sha256", "selected_config", "objective", "instruction", "context_refs", "owned_paths", "original_request", "original_objective", "host_context", "native_resume_session_id", "continuation", "core_routing", "quality_continuation", "allow_native_subagents", "execution_isolation", "execution_isolation_sha256", "staged_writer_envelope_sha256", "staged_writer_base_sha256"], ["selected_config": configShape, "host_context": hostShape, "continuation": continuationShape, "core_routing": coreRoutingShape, "quality_continuation": qualityContinuationShape])
+    private static let ticketShape = Shape.object(["schema", "task_id", "node_id", "attempt_id", "candidate_id", "request_sha256", "policy_sha256", "policy_source_sha256", "source_fingerprint", "configuration_sha256", "selected_config", "objective", "instruction", "context_refs", "owned_paths", "original_request", "original_objective", "host_context", "native_resume_session_id", "continuation", "core_routing", "quality_continuation", "allow_native_subagents", "execution_isolation", "execution_isolation_sha256", "staged_writer_envelope_sha256", "staged_writer_base_sha256", "service_tier"], ["selected_config": configShape, "host_context": hostShape, "continuation": continuationShape, "core_routing": coreRoutingShape, "quality_continuation": qualityContinuationShape])
     private static let usageShape = Shape.object(["input_tokens", "output_tokens", "reasoning_tokens", "cache_read_tokens", "cache_write_tokens", "provider_calls", "duration_ms", "cost_units", "metric"])
     private static let stagedWriterShape = Shape.object(["state", "receipt_path", "receipt_sha256"])
     private static let configuredBytesShape = Shape.object(["sha256", "utf8_bytes"])

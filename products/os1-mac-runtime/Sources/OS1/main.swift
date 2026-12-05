@@ -22020,6 +22020,9 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     let speedFree = RCCNativeCatalogBuilder.speedFreeText(request.request,
         profileModelIDs: Set((config.executionProfiles ?? [:]).values.map(\.model)))
     input.intentText = speedFree == request.request ? nil : speedFree
+    let speedReading = ServiceTierIntent.read(request.request, knownModelIDs: Set((config.executionProfiles ?? [:]).values.map(\.model)))
+    input.serviceTierReading = speedReading.tier
+    input.serviceTierRefusal = speedReading.refusal?.rawValue
     // Lead decisions S6-L78 to S6-L81 (release 6c): the local reader's check of the latest correction. What this
     // build does is one pure function of its facts (`CorrectionCheck.plan`): nothing on an explicit route test,
     // under the hard zero, on the v2 path, or without a latest correction 6b reads nothing from; the task's stored
@@ -22437,6 +22440,12 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         // naming it; no model run.
         throw RCCCatalogRefusal(kind: "explicit_constraint_unavailable",
                                 message: RCCNativeCatalogBuilder.explicitConstraintMessage(input, model: model))
+    } catch RCCNativeCatalogBuilder.Failure.serviceTierUnresolved(let message) {
+        // Release 7a (DESIGN-7A §3.7 T1-T5): the speed words could not be read; no model run.
+        throw RCCCatalogRefusal(kind: "intent_unresolved", message: message)
+    } catch RCCNativeCatalogBuilder.Failure.serviceTierUnavailable(let message) {
+        // Release 7a (T6-T10): a named speed that cannot run here; no model run.
+        throw RCCCatalogRefusal(kind: "explicit_constraint_unavailable", message: message)
     }
     // A table certificate that did not load is a private receipt line (its
     // class and reason, never artifact content); the catalog carries none.
