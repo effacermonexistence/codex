@@ -3701,9 +3701,15 @@ export function lawServiceTierRate(table, candidate, rate, usd = null) {
   const section = table?.service_tiers, m = section?.tiers?.[tier]?.multiplier?.[candidate.model];
   if (typeof m !== 'number' || !(m > 0)) return {...rate, rate: null, basis: 'service_tier_unpriced'};
   if (rate.rate === null || !Number.isFinite(rate.rate)) return rate;
-  const binding = rate.binding;
-  if (tier === 'ultrafast' && typeof usd === 'number' && Number.isFinite(binding?.kappa) && Number.isFinite(binding?.remaining) &&
-      2 * usd * binding.kappa * m > binding.remaining)
+  // S7-L4, exactly as applied (lead on Q-C1): an Ultrafast row is inadmissible when, for ANY open general window w,
+  // 2 x usd x kappa_w x m > remaining_w; a window whose kappa is unknown is judged with the largest known kappa of the
+  // row's windows (never skipped), so the rule refuses at least what S7-L4 refuses. Equality is admitted.
+  const windows = rate.service_tier_windows ??
+    (Number.isFinite(rate.binding?.kappa) ? [{kappa: rate.binding.kappa, remaining: rate.binding.remaining}] : []);
+  const known = windows.map(w => w.kappa).filter(Number.isFinite);
+  const kmax = known.length ? Math.max(...known) : null;
+  if (tier === 'ultrafast' && typeof usd === 'number' && kmax !== null &&
+      windows.some(w => 2 * usd * (Number.isFinite(w.kappa) ? w.kappa : kmax) * m > w.remaining))
     return {...rate, rate: Infinity, basis: 'service_tier_allowance_guard'};
   return {...rate, rate: rate.rate * m, basis: rate.basis + '_service_tier_' + tier, provisional: true};
 }
@@ -3726,6 +3732,8 @@ export function lawRowRate(catalog, table, candidate, now, rowRemaining = null) 
   const general = open.filter(w => !w.applies_to);
   const longest = general.length ? Math.max(...general.map(w => w.window_minutes)) : null;
   let best = null;
+  // Release 7a (lead on Q-C1): every open general window an Ultrafast row would draw on, for the S7-L4 guard.
+  const tierWindows = [];
   for (const w of open) {
     const remaining = Math.max(0, 1 - w.used_percent / 100);
     const ttr = now <= observed.valid_until_ms ? Math.min(1, (w.resets_at_ms - now) / (w.window_minutes * 60000)) : 1;
@@ -3737,12 +3745,14 @@ export function lawRowRate(catalog, table, candidate, now, rowRemaining = null) 
     const binding = {bucket: w.bucket ?? cls, minutes: w.window_minutes, scope_label: w.scope_label ?? null,
       kappa: k?.k ?? null, kappa_basis: k?.basis ?? null, ttr, remaining, pi};
     if (remaining <= 0) return {...base, rate: Infinity, basis: 'pool_exhausted', binding};
+    if (candidate.service_tier === 'ultrafast' && !w.applies_to) tierWindows.push({kappa: k?.k ?? null, remaining});
     if (!k) { base.block_only.push(w.bucket ?? cls); continue; }
     const rate = k.k * pi;
     if (!best || rate > best.rate) best = {...base, rate, basis: now <= observed.valid_until_ms ? 'observed_window' : 'stale_window_whole_window_ahead',
       provisional: k.provisional, binding};
   }
-  if (best) return {...best, block_only: base.block_only};
+  if (best) return {...best, block_only: base.block_only,
+    ...(candidate.service_tier === 'ultrafast' ? {service_tier_windows: tierWindows} : {})};
   if (!group) return base; // no price group never bypasses an exhausted drawn window
   if (general.length) return base; // unpriced general allowance remains unpriced; scoped-only state only blocks
   // No state / all resets crossed: longest calibrated general class, else legacy.
@@ -5217,6 +5227,11 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
           Number.isFinite(lawPoolPrice(catalog, c.quota_pool, now, remainingOf(c.quota_pool)).price)) continue;
       if (priceOf(c) === null || !Number.isFinite(priceOf(c))) lawUnavailableIDs.add(c.id);
     }
+    // Release 7a (lead on Q-C1, T11): an Ultrafast catalog whose every row the S7-L4 guard excluded is held with its own
+    // code (the host says sentence T11); never a reference serve at another tier.
+    if (catalog.service_tier === 'ultrafast' && catalog.candidates.length > 0 &&
+        catalog.candidates.every(c => rateOf(c).basis === 'service_tier_allowance_guard'))
+      throw new RCCRuntimeError('no_dispatchable_candidate:service_tier_allowance');
     notes.push('law_' + family + '_no_admissible_priced_row', ...lawTokens);
     policyReference = null;
     admission = UNCERTIFIED_ADMISSION;

@@ -68,10 +68,28 @@ test('T-K3: a tier row is its twin x m, provisional, basis suffixed; unpriced wi
   assert.equal(unpriced.rate, null); assert.equal(unpriced.basis, 'service_tier_unpriced');
 });
 
-test('T-K4: the Ultrafast allowance guard (S7-L4); Fast has none', () => {
+test('T-K4: the Ultrafast allowance guard (S7-L4) over every open general window; its boundary; Fast has none', () => {
+  const row6 = {model: 'gpt-6.2-astra', service_tier: 'ultrafast'};   // m = 6
+  const two = {rate: 2, basis: 'observed_window', provisional: false, binding: {kappa: 1, remaining: 0.5},
+    service_tier_windows: [{kappa: 1, remaining: 0.5}, {kappa: 2, remaining: 0.12}]};
+  // The second (non-binding) window decides: 2 x 0.005 x 2 x 6 = 0.12 is admitted (equality), 0.0051 is refused.
+  assert.equal(lawServiceTierRate(TABLE, row6, two, 0.005).basis, 'observed_window_service_tier_ultrafast');
+  assert.equal(lawServiceTierRate(TABLE, row6, two, 0.0051).rate, Infinity);
+  // A window with an unknown kappa is judged with the largest known kappa (never skipped).
+  const unknown = {...two, service_tier_windows: [{kappa: 1, remaining: 0.5}, {kappa: null, remaining: 0.01}]};
+  assert.equal(lawServiceTierRate(TABLE, row6, unknown, 0.001).rate, Infinity, '2 x 0.001 x 1 x 6 > 0.01');
   const rate = {rate: 2, basis: 'observed_window', provisional: false, binding: {kappa: 1, remaining: 0.1}};
   const row = {model: 'gpt-6.2-astra', service_tier: 'ultrafast'};
   assert.equal(lawServiceTierRate(TABLE, row, rate, 0.01).rate, Infinity, '2 x 0.01 x 1 x 6 > 0.1');
   assert.equal(lawServiceTierRate(TABLE, row, rate, 0.001).rate, 2 * 6, '2 x 0.001 x 6 < 0.1');
   assert.equal(lawServiceTierRate(TABLE, {...row, service_tier: 'priority'}, rate, 1).rate, 2 * 2, 'Fast has no guard');
+});
+
+test('T11 (lead on Q-C1): Core holds a guard-emptied Ultrafast catalog with the code the host turns into sentence T11', () => {
+  const runtime = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs'), 'utf8');
+  const contract = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../Sources/OS1Context/RCCRuntimeContract.swift'), 'utf8');
+  const code = 'no_dispatchable_candidate:service_tier_allowance';
+  assert.ok(runtime.includes(`throw new RCCRuntimeError('${code}')`), 'Core throws the hold code');
+  assert.ok(contract.includes(`public static let serviceTierAllowanceHold = "${code}"`), 'the host knows the same code');
+  assert.ok(contract.includes('core.error == serviceTierAllowanceHold'), 'the host says sentence T11 for it');
 });

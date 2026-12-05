@@ -1882,6 +1882,8 @@ public enum RCCRuntimeContract {
     /// claude_pins_unverified names the pin failure and its repair (never
     /// "usage used up" or a sign-in). 2026-11-07: every provider pool excluded
     /// with quota_zero is said in the owner's words instead of the raw code.
+    /// Release 7a (T11): Core's hold code for an Ultrafast catalog the S7-L4 allowance guard emptied.
+    public static let serviceTierAllowanceHold = "no_dispatchable_candidate:service_tier_allowance"
     public static func holdHeadline(_ core: Snapshot, language: String? = nil) -> String? {
         guard (try? validate(core)) != nil, ![.completed, .returnedUnverified].contains(core.state) else { return nil }
         if let refusal = ownerRefusalText(core) { return refusal }
@@ -1897,6 +1899,13 @@ public enum RCCRuntimeContract {
         // usage; a named constraint beside it, or a signed-out account beside it, is said as it is; any other mix keeps
         // the state line. Review B-C-n2/n3 (round 2): neutral words, since the reasons say no more (the constraint may be
         // an effort word alone; the used-up usage and the sign-out may be two Claude accounts of one provider).
+        // Release 7a (lead on Q-C1, sentence T11): Core held an Ultrafast catalog by the S7-L4 allowance guard.
+        if core.state == .held, core.error == serviceTierAllowanceHold {
+            return OS1ReplyLanguage.pick(
+                "남은 Codex 한도로는 이 Ultrafast 실행이 크레딧으로 넘어갈 수 있어서 실행하지 않았어. Standard로 보내거나 한도가 돌아온 뒤 다시 보내 줘.",
+                "With the Codex allowance that is left, this Ultrafast run could spill into credits, so it was not run. Send it at Standard, or again after the allowance resets.",
+                language: language)
+        }
         if core.state == .held, let error = core.error, error.hasPrefix("no_routable_candidate:") {
             let reasons = Set(error.dropFirst("no_routable_candidate:".count).split(separator: ",").map(String.init))
                 .subtracting(Exclusion.informational)
