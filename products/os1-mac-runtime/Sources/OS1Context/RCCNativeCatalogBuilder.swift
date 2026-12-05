@@ -964,9 +964,9 @@ public enum RCCNativeCatalogBuilder {
         // Release 7a (DESIGN-7A §2.3 row 3): a tier profile is offered only where its tier is named, and a named
         // tier admits only its own profiles ("default" names the Standard rows: S7-L2).
         if profile.serviceTier != (input.serviceTierReading == "default" ? nil : input.serviceTierReading) { return .skip }
-        if let tier = namedServiceTier(input), profile.provider != "codex" || !serviceTierRuns(input, tier: tier, model: profile.model) {
-            return .skip
-        }
+        // Lead decision on Q-C2 (2026-12-04): any named speed, Standard included, is a Codex request.
+        if input.serviceTierReading != nil, profile.provider != "codex" { return .skip }
+        if let tier = namedServiceTier(input), !serviceTierRuns(input, tier: tier, model: profile.model) { return .skip }
         guard providerSurfaces(profile.provider).contains(where: { admits(preference: input.providerPreference, surface: $0) }) else { return .skip }
         if profile.provider == "codex", !input.showCodex { return .excluded("codex_hidden") }
         if capacity(profile.provider, input.capacityPlan) == 0,
@@ -1303,7 +1303,7 @@ public enum RCCNativeCatalogBuilder {
         if let raw = input.serviceTierRefusal, let refusal = ServiceTierIntent.Refusal(rawValue: raw) {
             throw Failure.serviceTierUnresolved(ServiceTierIntent.message(refusal, korean: serviceTierKorean(input)))
         }
-        if let tier = namedServiceTier(input) {
+        if let tier = input.serviceTierReading {
             if let message = serviceTierUnavailableMessage(input, tier: tier, v2: v2) { throw Failure.serviceTierUnavailable(message) }
         }
         let intent = intent(input)
@@ -1728,7 +1728,7 @@ public enum RCCNativeCatalogBuilder {
                     if let v2, !v2.allowedSurfaces.isEmpty, !v2.allowedSurfaces.contains(surface) { continue }
                     if surface == "claude-chat", !chatAllowed { continue }
                     // Release 7a: a named Fast/Ultrafast offers no chat surface (no tier there).
-                    if namedServiceTier(input) != nil, surface.hasSuffix("-chat") { continue }
+                    if input.serviceTierReading != nil, surface.hasSuffix("-chat") { continue }
                     let tools = surface.hasSuffix("-chat") ? [] : scope == "read_only" ? ["read", "execute"] : ["read", "write", "execute"]
                     // Stage 5 fix round 1 (S5-D2): an instance row's id also hashes its
                     // pool, so a row renamed between one and several dispatch accounts
@@ -2148,14 +2148,22 @@ public enum RCCNativeCatalogBuilder {
         let label = ServiceTiers.tiers[tier]?.label ?? tier
         func pick(_ ko: String, _ en: String) -> String { korean ? ko : en }
         let preference = normalizedPreference(input.providerPreference)
-        if ["claude", "claude-chat"].contains(preference) {
-            return pick("Fast·Ultrafast는 Codex 모델에서만 쓸 수 있어. Claude에서는 쓸 수 없어서 아무 모델도 실행하지 않았어.",
-                        "Fast and Ultrafast exist only for Codex models. They cannot run on Claude, so no model was run.")
+        // T9 (and Q-C2: a named Standard too): a speed exists only for Codex.
+        let speeds = tier == "default" ? pick("속도(Standard·Fast·Ultrafast) 지정은", "A named speed (Standard, Fast or Ultrafast)")
+                                       : pick("Fast·Ultrafast는", "Fast and Ultrafast")
+        func codexOnly(_ name: String) -> String {
+            tier == "default"
+                ? pick("\(speeds) Codex 모델에서만 쓸 수 있어. \(name)에서는 쓸 수 없어서 아무 모델도 실행하지 않았어.",
+                       "\(speeds) exists only for Codex models. It cannot run on \(name), so no model was run.")
+                : pick("\(speeds) Codex 모델에서만 쓸 수 있어. \(name)에서는 쓸 수 없어서 아무 모델도 실행하지 않았어.",
+                       "\(speeds) exist only for Codex models. They cannot run on \(name), so no model was run.")
         }
+        if ["claude", "claude-chat"].contains(preference) { return codexOnly("Claude") }
         let legacy = v1Reading(input, outputLanguage: outputLanguage).intent
         let exact = v2?.exactModel ?? legacy.exactModel
         let family = exact == nil ? (v2?.modelFamily ?? legacy.modelFamily) : nil
         guard exact != nil || family != nil else {
+            if tier == "default" { return nil }
             // No model named: the tier runs among its own Codex rows; T7/T8 when none of them can.
             let models = Set(input.profiles.filter { $0.serviceTier == tier }.map(\.model))
             if !models.isEmpty, !models.contains(where: { serviceTierRuns(input, tier: tier, model: $0) }) {
@@ -2169,10 +2177,8 @@ public enum RCCNativeCatalogBuilder {
         }
         let named = input.profiles.filter { ["codex", "claude"].contains($0.provider) && $0.serviceTier == nil && matches($0.model) }
         let name = exact ?? family ?? ""
-        if !named.isEmpty, named.allSatisfy({ $0.provider == "claude" }) {
-            return pick("Fast·Ultrafast는 Codex 모델에서만 쓸 수 있어. \(name)에서는 쓸 수 없어서 아무 모델도 실행하지 않았어.",
-                        "Fast and Ultrafast exist only for Codex models. They cannot run on \(name), so no model was run.")
-        }
+        if !named.isEmpty, named.allSatisfy({ $0.provider == "claude" }) { return codexOnly(name) }
+        if tier == "default" { return nil }
         let tiered = input.profiles.filter { $0.serviceTier == tier && matches($0.model) }
         if tiered.isEmpty {
             if let unpriced = ServiceTiers.tiers[tier]?.advertisedUnpriced.first(where: { matches($0) }) {

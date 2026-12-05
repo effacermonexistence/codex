@@ -1478,6 +1478,23 @@ private func governedDelegationContext() throws -> GovernedDelegation? {
     return result
 }
 
+/// Release 7a (step 6 items 2-3, T-H3): a Fast/Ultrafast row may be dispatched only when a profile has its four-field
+/// tuple, this session's model/list advertises the tier for the model, and an Ultrafast plan gate passes on the fresh
+/// snapshot (a plan read without mismatch and listed for the model).
+func serviceTierDispatchAdmitted(profiles: [String: RoutedExecutionProfile], provider: String, model: String, effort: String,
+                                 tier: String, advertised: [String: [String]]?, plan: ProviderPlan?) -> Bool {
+    guard provider == "codex", profiles.values.contains(where: { $0.provider == "codex" && $0.model == model &&
+            $0.effort == effort && $0.serviceTier == tier }),
+          advertised?[model]?.contains(tier) == true else { return false }
+    guard let plans = ServiceTiers.tiers[tier]?.plans else { return true }
+    return plan.map { $0.mismatch == nil && plans[model]?.contains($0.key) == true } ?? false
+}
+/// Release 7a (S7-L2, T-H2): the signed action's profile carries exactly the ticket's Fast/Ultrafast tier (nil for
+/// Standard and `default`).
+func signedServiceTierMatches(_ profiles: [String: RoutedExecutionProfile], action: String, tier: String?) -> Bool {
+    profiles[action]?.serviceTier == tier
+}
+
 /// Release 7a (Q-A1, accepted by the lead): the largest executor-instruction size over the Standard profiles only, so
 /// a tier profile's longer action id moves no un-named turn's sizing (a tier turn may be under-sized by a few bytes).
 /// This sizing-only tuple is never signed, dispatched or used as authority.
@@ -18380,6 +18397,44 @@ func selfTest() throws {
         throw OS1Error.message("A new Codex thread must be titled right after turn/start: \(namingMethods)")
     }
     protocolRecoveryChecks += 1
+    // Release 7a T-D1 (S7-L23): turn/start carries serviceTierForTurn exactly as signed, and an un-named turn carries
+    // no such key at all.
+    let tierLog = approvalFixture.appendingPathComponent("tier-requests.log")
+    let tierPeer = approvalFixture.appendingPathComponent("tier-peer.py")
+    let tierThread = UUID().uuidString.lowercased(), tierTurn = UUID().uuidString.lowercased()
+    try Data("""
+    #!/usr/bin/python3
+    import sys, json
+    log = open('\(tierLog.path)', 'a')
+    for line in sys.stdin:
+        r = json.loads(line)
+        if 'id' not in r: continue
+        m = r.get('method')
+        if m == 'turn/start':
+            p = r.get('params', {})
+            log.write((p['serviceTierForTurn'] if 'serviceTierForTurn' in p else 'absent') + '\\n'); log.flush()
+        if m == 'thread/start': out = {'result': {'thread': {'id': '\(tierThread)', 'source': 'os1'}}}
+        elif m == 'threadSection/list': out = {'result': {'data': [{'id': 'fixture-section', 'name': 'OS-1 Backend'}]}}
+        elif m == 'turn/start': out = {'result': {'turn': {'id': '\(tierTurn)'}}}
+        else: out = {'result': {}}
+        print(json.dumps(dict({'jsonrpc': '2.0', 'id': r['id']}, **out)), flush=True)
+        if m == 'turn/start':
+            print(json.dumps({'jsonrpc': '2.0', 'method': 'turn/completed', 'params': {'threadId': '\(tierThread)', 'turn': {'id': '\(tierTurn)', 'status': 'completed', 'items': [{'type': 'agentMessage', 'phase': 'final_answer', 'text': 'tier'}]}}}), flush=True)
+    """.utf8).write(to: tierPeer)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tierPeer.path)
+    for sent in [nil, "default", "priority", "ultrafast"] as [String?] {
+        let tierServer = try CodexAppServerClient(executable: tierPeer.path, workspace: approvalFixture.path)
+        let thread = try tierServer.startOrResumeThread(existingSessionID: nil, workspace: approvalFixture.path,
+            model: nil, instructions: "fixture", permissionProfile: "read_only", title: "fixture tier", deadline: Date().addingTimeInterval(8))
+        _ = try tierServer.runTurn(threadID: thread, prompt: "fixture", workspace: approvalFixture.path, model: nil, effort: "low",
+            serviceTierForTurn: sent, permissionProfile: "read_only", deadline: Date().addingTimeInterval(8))
+        tierServer.close()
+    }
+    let tierSent = ((try? String(contentsOf: tierLog, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    guard tierSent == ["absent", "default", "priority", "ultrafast"] else {
+        throw OS1Error.message("T-D1: turn/start must carry serviceTierForTurn only when signed: \(tierSent)")
+    }
+    protocolRecoveryChecks += 1
     let noAckPeer = approvalFixture.appendingPathComponent("no-ack.sh")
     try Data("""
     #!/bin/sh
@@ -23072,12 +23127,9 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         // gate on the fresh snapshot.
         let signedTier = t.serviceTier.flatMap { ["priority", "ultrafast"].contains($0) ? $0 : nil }
         if let tier = signedTier {
-            guard provider == "codex", (config.executionProfiles ?? [:]).values.contains(where: { $0.provider == "codex" &&
-                    $0.model == t.selectedConfig.model && $0.effort == t.selectedConfig.effort.rawValue && $0.serviceTier == tier }),
-                  codex.serviceTiers?[t.selectedConfig.model]?.contains(tier) == true,
-                  ServiceTiers.tiers[tier]?.plans.map({ plans in
-                      codex.quotaSnapshot?.plan.map { $0.mismatch == nil && plans[t.selectedConfig.model]?.contains($0.key) == true } ?? false
-                  }) ?? true else {
+            guard serviceTierDispatchAdmitted(profiles: config.executionProfiles ?? [:], provider: provider,
+                    model: t.selectedConfig.model, effort: t.selectedConfig.effort.rawValue, tier: tier,
+                    advertised: codex.serviceTiers, plan: codex.quotaSnapshot?.plan) else {
                 throw OS1Error.message("RCC configuration unavailable before dispatch")
             }
         }
@@ -23136,7 +23188,7 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
               signed.startupContract?.model == t.selectedConfig.model,
               signed.startupContract?.effort == t.selectedConfig.effort.rawValue,
               // Release 7a (S7-L2, T-H2): the signed action's profile carries the ticket's Fast/Ultrafast tier exactly.
-              config.executionProfiles?[signed.action]?.serviceTier == signedTier else { throw OS1Error.message("RCC authorization changed requested tuple") }
+              signedServiceTierMatches(config.executionProfiles ?? [:], action: signed.action, tier: signedTier) else { throw OS1Error.message("RCC authorization changed requested tuple") }
         // S7-L23: what `execute` sends, from the checked ticket: the tier, `default` when Core's ticket says so, else nil.
         let serviceTierForTurn = signedTier ?? (t.serviceTier == "default" ? "default" : nil)
         timing.mark(.ticketVerified)
@@ -24278,6 +24330,31 @@ func effortlessRoutingSelfTest() throws {
               directiveSizingBytes(production.merging(["cx_luna_low_ultrafast_long_action_id": RoutedExecutionProfile(provider: "codex",
                   model: "gpt-6-luna", effort: "low", serviceTier: "ultrafast")]) { _, n in n }, contract: sizingContract) == baseSizing,
               "Q-A1: tier profiles leave the un-named directive sizing byte-identical")
+    // Release 7a T-H2: the signed action must carry the ticket's tier; a Standard ticket on a tier action fails, and back.
+    let tierProfiles = production.merging(["cx_luna_low_fast": RoutedExecutionProfile(provider: "codex", model: "gpt-6-luna", effort: "low",
+                                                                                         serviceTier: "priority")]) { _, n in n }
+    try check(signedServiceTierMatches(tierProfiles, action: "cx_luna_low_fast", tier: "priority") &&
+              signedServiceTierMatches(tierProfiles, action: "cx_luna_low", tier: nil) &&
+              !signedServiceTierMatches(tierProfiles, action: "cx_luna_low", tier: "priority") &&
+              !signedServiceTierMatches(tierProfiles, action: "cx_luna_low_fast", tier: nil) &&
+              !signedServiceTierMatches(tierProfiles, action: "cx_luna_low_fast", tier: "ultrafast"),
+              "T-H2: the signed action's tier equals the ticket's")
+    // Release 7a T-H3: a model/list without the tier stops a tier ticket before dispatch; the plan gate for Ultrafast.
+    let advertised = ["gpt-6-luna": ["default", "priority"]]
+    try check(serviceTierDispatchAdmitted(profiles: tierProfiles, provider: "codex", model: "gpt-6-luna", effort: "low", tier: "priority",
+                                          advertised: advertised, plan: nil) &&
+              !serviceTierDispatchAdmitted(profiles: tierProfiles, provider: "codex", model: "gpt-6-luna", effort: "low", tier: "priority",
+                                           advertised: ["gpt-6-luna": ["default"]], plan: nil) &&
+              !serviceTierDispatchAdmitted(profiles: tierProfiles, provider: "codex", model: "gpt-6-luna", effort: "low", tier: "priority",
+                                           advertised: nil, plan: nil) &&
+              !serviceTierDispatchAdmitted(profiles: tierProfiles, provider: "codex", model: "gpt-6-luna", effort: "high", tier: "priority",
+                                           advertised: advertised, plan: nil) &&
+              !serviceTierDispatchAdmitted(profiles: tierProfiles, provider: "codex", model: "gpt-6-luna", effort: "low", tier: "ultrafast",
+                                           advertised: ["gpt-6-luna": ["ultrafast"]], plan: ProviderPlan(key: "codex:promax", source: "fixture")),
+              "T-H3: profile tuple, advertised tier and plan gate are each required")
+    let listed = ModelAvailability.codexServiceTiers([["model": "gpt-6-luna", "serviceTiers": [["id": "priority"], ["id": "bogus"]]],
+                                                      ["model": "gpt-6-sol", "hidden": true, "serviceTiers": [["id": "priority"]]]])
+    try check(listed == ["gpt-6-luna": ["priority"]], "T-H3: model/list serviceTiers parsed beside the capability rows")
     // Release 7a T-H1: `selected` carries service_tier only for Fast/Ultrafast; a Standard selection keeps its bytes.
     let sortedEncoder = JSONEncoder(); sortedEncoder.outputFormatting = .sortedKeys
     let standardSelected = String(decoding: try sortedEncoder.encode(RCCAuthorizationWire.Selected(provider: "codex", model: "gpt-6-luna",
