@@ -3,15 +3,19 @@
 // published multiplier, provisional, basis suffixed, unpriced without a multiplier (T-K3); the S7-L4 Ultrafast
 // allowance guard (T-K4); a Standard row and an un-named catalog are untouched. Pure functions on the recorded owner
 // catalogs (routing-law-replay); no provider, model, network or HOME state. T-K2 (the ticket copy) is covered by the
-// host's ExecutionTicket decode in the Swift slice-C fixture and the live check; `_ticket` needs a full runtime.
+// host's ExecutionTicket decode in the Swift slice-C fixture, the live check, and the runtime test below (S7-L35).
+import './local-model-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import {chmod, mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {lawCatalog} from '../routing-law-replay.mjs';
-import {hostContextFingerprint, lawRowRate, lawServiceTierRate, routingLawTable, validateCatalog}
+import {createRCCRuntime, hostContextFingerprint, lawRowRate, lawServiceTierRate, routingLawTable, validateCatalog}
   from '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs';
 
 const sha = text => createHash('sha256').update(text).digest('hex');
@@ -92,4 +96,57 @@ test('T11 (lead on Q-C1): Core holds a guard-emptied Ultrafast catalog with the 
   assert.ok(runtime.includes(`throw new RCCRuntimeError('${code}')`), 'Core throws the hold code');
   assert.ok(contract.includes(`public static let serviceTierAllowanceHold = "${code}"`), 'the host knows the same code');
   assert.ok(contract.includes('core.error == serviceTierAllowanceHold'), 'the host says sentence T11 for it');
+});
+
+// S7-L35 (lead, 2026-12-05): T-K2 on the real runtime. A Codex-only tier task reaches `execute` with the row's tier on
+// the ticket; the same catalog un-named sends a ticket without the key (S7-L1).
+test('T-K2 (runtime): the ticket carries the tier of a Codex-only tier catalog, and no key when un-named', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'os1-rcc-7a-tk2-'));
+  await chmod(dir, 0o700);
+  t.after(async () => { await rm(dir, {recursive: true, force: true}); });
+  const policyText = 'Release 7a fixture policy: candidates do not grant authority.';
+  const request = () => {
+    const text = 'What does the interval rule in this workspace mean?';
+    const host = {workspace: dir, context: null, provider_preference: 'auto', codex_session_id: null,
+      claude_session_id: null, require_read_only: true, owner_policy: null};
+    return {schema: 1, task_id: 'task-' + randomUUID(), request: text, request_sha256: sha(text), objective: text,
+      policy_sha256: sha(policyText), source_fingerprint: hostContextFingerprint(host), mode: 'auto', material_refs: [],
+      budget: {max_attempts: 2, max_parallel: 4, max_cost_units: null, max_duration_ms: 60_000}, host_context: host,
+      policy: {source_sha256: sha('fixture source'), projection_sha256: sha(policyText), text: policyText}};
+  };
+  const row = tier => {
+    const now = Date.now(), id = 'astra-tk2-' + (tier ?? 'none');
+    return {id, surface: 'codex', transport: 'codex_app_server', account_id: 'fixture-account', model: 'gpt-6.2-astra',
+      effort: 'medium', tools: ['read'], scope: 'read_only', permission_profile: 'read_only', quota_pool: 'openai_codex',
+      allowed_paths: [], configuration_sha256: sha('config:' + id), availability: 'available',
+      availability_observed_at_ms: now - 100, availability_valid_until_ms: now + 30_000, quota_remaining_fraction: .8,
+      quota_observed_at_ms: now - 100, quota_valid_until_ms: now + 30_000, quality_state: 'policy_admitted',
+      estimated_cost_units: 1, ...(tier ? {service_tier: tier} : {})};
+  };
+  for (const tier of ['priority', 'ultrafast', 'default', null]) {
+    const tickets = [];
+    const runtime = await createRCCRuntime({stateDir: join(dir, 'state-' + randomUUID()), maximumWorkers: 2,
+      maximumReadWorkersPerPool: 2, hostAutoPlan: true,
+      catalog: async value => ({schema: 1, task_id: value.task_id, request_sha256: value.request_sha256,
+        candidates: [row(tier)], model_tiers: {'gpt-6.2-astra': 'frontier'}, owner_scope: 'read_only',
+        chat_lane_eligible: false, request_class: 'readonly_lookup', ...(tier ? {service_tier: tier} : {})}),
+      execute: async ticket => { tickets.push(ticket); return {schema: 1, task_id: ticket.task_id, node_id: ticket.node_id,
+        attempt_id: ticket.attempt_id, candidate_id: ticket.candidate_id, configuration_sha256: ticket.configuration_sha256,
+        selected_config: ticket.selected_config, acknowledged_config: ticket.selected_config, observed_config: null,
+        status: 'succeeded', dispatch_stage: 'dispatched', side_effects: 'none', output: 'answer', execution_verified: true,
+        task_verified: false, task_quality: 'execution_only', parity_state: 'unverified',
+        native_receipt: '/private/fixture/receipt-' + ticket.attempt_id, usage: {input_tokens: 4, output_tokens: 2},
+        native_summary: JSON.stringify({node: ticket.node_id})}; },
+      verifyTask: ({task: value}) => ({schema: 1, task_id: value.task_id, task_verified: false, output: null,
+        parity_state: 'unverified', reason: 'fixture_no_parent_checker'})});
+    try {
+      const value = request();
+      await runtime.submit(value);
+      const done = await runtime.wait({schema: 1, task_id: value.task_id}, {timeoutMs: 20_000});
+      assert.equal(done.state, 'returned_unverified', `T-K2 ${tier}: ${done.error}`);
+      assert.equal(tickets.length, 1, `T-K2 ${tier}: one ticket`);
+      if (tier) assert.equal(tickets[0].service_tier, tier, `T-K2: the ticket carries ${tier}`);
+      else assert.equal(Object.hasOwn(tickets[0], 'service_tier'), false, 'T-K2: an un-named ticket has no service_tier key');
+    } finally { await runtime.close(); }
+  }
 });

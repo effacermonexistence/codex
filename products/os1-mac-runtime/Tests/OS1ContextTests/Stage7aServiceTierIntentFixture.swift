@@ -289,6 +289,14 @@ private func runFix7aRefusalsAndCorrections(_ check: (Bool, String) throws -> Vo
     try expect("오늘 패스트 모드로 해줘", tier: nil, refusal: nil, "오늘 is no standing word")
     try expect("always reply fast", tier: nil, refusal: nil, "bare fast with a standing word")
 
+    // S7-L34 (lead, 2026-12-05): a bare Standard never selects, like a bare Fast (S7-L12); the request stays byte for
+    // byte as it is (a named Standard is Codex-only, S7-L30, so a false positive would force Codex). Standard is named
+    // only in the assignment forms (S3 below).
+    for request in ["스탠다드로 이거 해줘", "스탠다드 모드로 이거 해줘", "스탠다드로 해줘", "표준으로 정리해줘", "표준 모드로 해줘",
+                    "아스트라 스탠다드로 해줘", "in standard mode, summarize this", "use standard mode", "standard 모드로 해줘",
+                    "summarize this in default mode", "use the standard library", "스탠다드 요금제 비교해줘"] {
+        try expect(request, tier: nil, refusal: nil, "S7-L34 bare Standard")
+    }
     // The four values (S7-L2): "default" from S3 and from a negated Fast; a negated Ultrafast reads none.
     for (request, text) in [("speed: standard", ""), ("speed=default", ""), ("속도: 표준", ""), ("스피드: 스탠다드", ""),
                             ("speed: standard, 이거 해줘", "이거 해줘")] {
