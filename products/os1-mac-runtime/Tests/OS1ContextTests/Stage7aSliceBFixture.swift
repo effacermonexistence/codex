@@ -96,7 +96,7 @@ func runStage7aSliceBFixtures() throws {
     // routing words: a correction that clears the named speed always carries routing words for threadDirected, and a
     // correction with neither model nor provider words never clears it.
     let original = "아스트라 패스트로 이 함수 설명해줘"
-    let clearing = ["gpt-6.2-sol로 다시", "클로드로 다시", "codex로 다시 해줘", "use gpt-6-luna instead", "opus로 바꿔줘", "테라로 해줘"]
+    let clearing = ["솔 모델로 다시", "gpt-6.2-sol로 다시", "클로드로 다시", "codex로 다시 해줘", "use gpt-6-luna instead", "opus로 바꿔줘", "테라로 해줘"]
     let keeping = ["더 짧게", "한국어로 다시", "make it shorter", "예시 하나 더"]
     for correction in clearing {
         let text = ExecutionSteering.continuation(original: original, correction: correction)
@@ -111,6 +111,41 @@ func runStage7aSliceBFixtures() throws {
                   ModelCorrection.routingWords(correction, knownModelIDs: ids).isEmpty,
                   "S7-L21: \"\(correction)\" has no routing words and keeps the speed")
     }
+    // Lead decision on Q-B1: the reader's "names a model or a provider" equals what 6d's threadDirected reads, on a
+    // model-word grid with the Korean family words (an Auto continuation of "클로드로 이거 해줘": threadDirected leaves
+    // Claude exactly when the correction speaks about a model or a provider).
+    let gridWords = ["아스트라", "솔", "테라", "루나", "오퍼스", "소넷", "하이쿠", "페이블", "데이브레이크", "astra", "sol", "terra", "luna",
+                     "opus", "sonnet", "haiku", "fable", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-luna", "gpt-5.6-sol", "claude-opus-5-5",
+                     "코덱스", "codex", "다른 모델", "제일 좋은 모델", "더 짧게", "한국어", "xhigh", "예시 하나 더", "표"]
+    let gridForms = ["%@로 다시", "%@ 모델로 다시", "%@로 바꿔서 다시 해줘", "%@ 써서 다시", "그거 %@로"]
+    var gridCount = 0
+    for word in gridWords { for form in gridForms {
+        let correction = form.replacingOccurrences(of: "%@", with: word)
+        let reader = ServiceTierIntent.correctionNamesModelOrProvider(correction, knownModelIDs: ids)
+        let thread = ProviderRequest.threadDirected(ExecutionSteering.continuation(original: "클로드로 이거 해줘", correction: correction),
+                                                    knownModelIDs: ids) != "claude"
+        try check(reader == thread, "Q-B1 coupling: \"\(correction)\": reader \(reader), threadDirected \(thread)")
+        let speed = ServiceTierIntent.read(ExecutionSteering.continuation(original: original, correction: correction), knownModelIDs: ids)
+        if speed.refusal == nil, ServiceTierIntent.lexemes(correction).isEmpty {
+            try check((speed.tier == nil) == reader, "S7-L11 grid: \"\(correction)\" clears the speed exactly when it names a model or provider")
+        }
+        gridCount += 1
+    } }
+    try check(gridCount == gridWords.count * gridForms.count, "Q-B1 coupling grid size")
+    // S7-L19 (lead, 2026-12-04): 8e's own phrases (stage8bMatrix, group D8E). A row 8e reads as a status question
+    // (its v2 expectation "none") never selects a speed, with a speed phrase in the S1 (before the text) or the S2
+    // (a trailing clause) position; on a row 8e reads as work the speed phrase may select.
+    var statusRows = 0
+    for row in stage8bMatrix where row.group.hasPrefix("D8E/") && row.expect == "none" {
+        statusRows += 1
+        for phrase in ["패스트 모드로", "울트라패스트로", "스탠다드로", "in fast mode"] {
+            for text in [phrase + " " + row.text, row.text + ", " + phrase] {
+                let speed = ServiceTierIntent.read(text, knownModelIDs: ids)
+                try check(speed.tier == nil, "S7-L19 \(row.row): \"\(text)\" is an 8e status question and must not select (read \(speed.tier ?? "nil"))")
+            }
+        }
+    }
+    try check(statusRows > 0, "S7-L19: 8e status rows found (\(statusRows))")
     guard failures.isEmpty else { throw NSError(domain: "Stage7aSliceB", code: 1, userInfo: [NSLocalizedDescriptionKey: "\(failures.count) checks failed"]) }
     print("Stage 7a slice B (reading text, T-B5, builder intentText, S7-L21 agreement): \(checks) checks OK")
 }

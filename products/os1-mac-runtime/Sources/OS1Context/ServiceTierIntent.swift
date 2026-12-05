@@ -159,6 +159,15 @@ public enum ServiceTierIntent {
                 if correction && namesModelOrProvider(segment.text, knownModelIDs: knownModelIDs) { tier = nil; break decide }
             }
         }
+        // S7-L19 (lead, 2026-12-04): the reader's own inquiry rule follows 8e. When the request without its speed words
+        // names a model or a provider and the v2 reader binds none of them (8e reads a status question there, or the
+        // 8b net holds the name), the speed phrase is left alone: a speed never selects on a status question.
+        if tier != nil, asksToBeTold(rewritten), !ModelCorrection.routingWords(rewritten, knownModelIDs: knownModelIDs).isEmpty {
+            let v2 = RoutingIntent.parseV2(rewritten, knownModelIDs: knownModelIDs)
+            if v2.exactModel == nil, v2.modelFamily == nil, v2.allowedSurfaces.isEmpty {
+                return Reading(tier: nil, intentText: request, refusal: nil)
+            }
+        }
         return Reading(tier: tier, intentText: rewritten == nfc ? request : rewritten, refusal: nil)
     }
 
@@ -446,10 +455,20 @@ public enum ServiceTierIntent {
         return false
     }
 
-    /// L-5: a correction segment that names a model or a provider.
+    /// S7-L19: a request that asks to be told or shown something (8e's status verbs); only such a request can be an 8e
+    /// status question (a work request with a model word and no v2 binding keeps phase 1's coupling, S7-L16).
+    static func asksToBeTold(_ text: String) -> Bool {
+        matches(text, #"(알려\s*(줘|주세요|줄래)|보여\s*(줘|주세요|줄래)|말해\s*(줘|주세요)|확인\s*해\s*(줘|주세요)|\btell me\b|\bshow me\b)"#)
+    }
+    /// L-5: a correction segment that names a model or a provider. Lead decision on Q-B1 (2026-12-04): the same
+    /// model-word reading `ProviderRequest.threadDirected` gives a correction segment (`ModelCorrection.routingWords`
+    /// with the segment's terra readings), so the Korean family-word forms ("솔 모델로 다시") clear a named speed too.
+    /// 6d's file is only called, never edited (S7-L21); a fixture group pins the equality on a model-word grid.
     static func namesModelOrProvider(_ segment: String, knownModelIDs: Set<String>) -> Bool {
-        if case .template = ModelCorrection.readCorrection(segment, knownModelIDs: knownModelIDs) { return true }
-        let words = RoutingIntent.parseV2ModelWords(segment, knownModelIDs: knownModelIDs).words
-        return words.exactIDSetting || words.family || words.surface
+        !ModelCorrection.routingWords(segment, knownModelIDs: knownModelIDs.union(ProviderRequest.terraReadings(segment))).isEmpty
+    }
+    /// The predicate, public for the coupling fixture.
+    public static func correctionNamesModelOrProvider(_ segment: String, knownModelIDs: Set<String>) -> Bool {
+        namesModelOrProvider(segment, knownModelIDs: knownModelIDs)
     }
 }
