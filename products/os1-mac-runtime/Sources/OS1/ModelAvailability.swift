@@ -550,6 +550,17 @@ enum ModelAvailability {
         var seen = Set<String>()
         return rows.compactMap { $0["model"] as? String }.filter { isSafeModelIdentifier($0) && seen.insert($0).inserted }
     }
+    /// Release 7a (step 6 item 3, T-H3): each listed model's advertised service tier ids (`serviceTiers[].id`), kept
+    /// beside the capability rows (never in `CodexModelCapability`, whose four keys the gateway and core check).
+    static func codexServiceTiers(_ rows: [[String: Any]]) -> [String: [String]] {
+        var tiers: [String: [String]] = [:]
+        for row in rows where row["hidden"] as? Bool != true {
+            guard let model = row["model"] as? String, isSafeModelIdentifier(model), tiers[model] == nil else { continue }
+            tiers[model] = (row["serviceTiers"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+                .filter { ["default", "priority", "ultrafast", "flex"].contains($0) }
+        }
+        return tiers
+    }
     static func codexRows(_ rows: [[String: Any]]) -> [CodexModelCapability] {
         var seen = Set<String>()
         return rows.enumerated().compactMap { index, row in
@@ -988,9 +999,12 @@ enum ModelAvailability {
             quotaExcluded.removeAll { oversizedExcluded.contains($0.slug) }
         }
         let source = notes.isEmpty ? catalog.source : catalog.source + " · " + notes.joined(separator: "; ")
-        return ActiveCodexCatalog(models: catalog.models, source: source, quotaResetsAt: quotaResetsAt,
+        var active = ActiveCodexCatalog(models: catalog.models, source: source, quotaResetsAt: quotaResetsAt,
                                   quotaWindow: quotaWindow, quotaSnapshot: quotaSnapshot, providerAccountKey: ProviderPlan.codexAccountKey(rateLimits: metadata.rateLimits, account: metadata.account),
                                   providerUserKey: ProviderPlan.codexIdentityKeys(rateLimits: metadata.rateLimits, account: metadata.account).user, quotaExcludedModels: quotaExcluded,
                                   nativeModelIDs: metadata.models.map(\.slug), listedModelIDs: metadata.listed)
+        // Release 7a (T-H3): the advertised service tiers ride beside the capability rows.
+        active.serviceTiers = metadata.serviceTiers
+        return active
     }
 }

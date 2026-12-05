@@ -184,6 +184,8 @@ struct ActiveCodexCatalog {
     /// nil when no live list was read (R9 stays dormant). R9 judges delisting
     /// on it, never on `models`.
     var listedModelIDs: [String]? = nil
+    /// Release 7a: the service tiers `model/list` advertises per model; nil = not observed.
+    var serviceTiers: [String: [String]]? = nil
 }
 
 /// Health of the local backends as this preflight observed them. The Claude
@@ -598,8 +600,10 @@ func executableCodexCatalog(_ catalog: ActiveCodexCatalog, config: RuntimeConfig
     }
     // Keep the account's quota facts: dropping them here hid the reset time
     // from health and would hide the window from the burn policy.
-    return ActiveCodexCatalog(models: models, source: catalog.source, quotaResetsAt: catalog.quotaResetsAt,
+    var executable = ActiveCodexCatalog(models: models, source: catalog.source, quotaResetsAt: catalog.quotaResetsAt,
                               quotaWindow: catalog.quotaWindow, quotaSnapshot: catalog.quotaSnapshot, providerAccountKey: catalog.providerAccountKey, providerUserKey: catalog.providerUserKey)
+    executable.serviceTiers = catalog.serviceTiers  // Release 7a: kept with the account's other facts
+    return executable
 }
 
 /// Why the Claude Code rail cannot run, with the owner's fix when there is
@@ -1474,16 +1478,22 @@ private func governedDelegationContext() throws -> GovernedDelegation? {
     return result
 }
 
+/// Release 7a (Q-A1, accepted by the lead): the largest executor-instruction size over the Standard profiles only, so
+/// a tier profile's longer action id moves no un-named turn's sizing (a tier turn may be under-sized by a few bytes).
+/// This sizing-only tuple is never signed, dispatched or used as authority.
+func directiveSizingBytes(_ profiles: [String: RoutedExecutionProfile], contract: ExecutorContract) -> Int {
+    profiles.filter { $0.value.serviceTier == nil }.map { action, profile in
+        let sizing = Ticket(executionID: "", sequence: 1, provider: profile.provider,
+            action: action, permissionProfile: "workspace_write", expiresAt: "", nonce: "", signature: "")
+        return max(executorInstructions(contract: contract, ticket: sizing).utf8.count,
+                   claudeExecutorInstructions(contract: contract, ticket: sizing).utf8.count)
+    }.max() ?? 0
+}
+
 private func executionInputContext(prompt: String, assembled: String, history: String?,
                            evidence: R2EvidenceBundle?, config: RuntimeConfig) throws -> ExecutionInputContext {
     // This sizing-only tuple is never signed, dispatched or used as authority.
-    // Release 7a: sized over the Standard profiles, so a tier profile's longer action id moves no un-named turn.
-    let directiveBytes = (config.executionProfiles ?? [:]).filter { $0.value.serviceTier == nil }.map { action, profile in
-        let sizing = Ticket(executionID: "", sequence: 1, provider: profile.provider,
-            action: action, permissionProfile: "workspace_write", expiresAt: "", nonce: "", signature: "")
-        return max(executorInstructions(contract: config.executorContract, ticket: sizing).utf8.count,
-                   claudeExecutorInstructions(contract: config.executorContract, ticket: sizing).utf8.count)
-    }.max() ?? 0
+    let directiveBytes = directiveSizingBytes(config.executionProfiles ?? [:], contract: config.executorContract)
     let sourceBytes = evidence?.modelPayload.utf8.count ?? 0
     let historyBytes = history.map { protectedRouteMaterialInEvidence($0) ? 0 : $0.utf8.count } ?? 0
     let total = assembled.utf8.count + directiveBytes +
@@ -7740,7 +7750,7 @@ final class CodexAppServerClient: @unchecked Sendable {
     /// Unpaid account/model/quota metadata only. One writer sends this fixed
     /// whitelist, and one reader retains every reply ID despite reordering.
     /// No thread, turn, approval grant, or inference is started by this batch.
-    func catalogMetadata(deadline: Date) throws -> (models: [CodexModelCapability], rateLimits: [String: Any]?, quotaObservedAt: Date?, account: [String: Any], listed: [String]) {
+    func catalogMetadata(deadline: Date) throws -> (models: [CodexModelCapability], rateLimits: [String: Any]?, quotaObservedAt: Date?, account: [String: Any], listed: [String], serviceTiers: [String: [String]]) {
         var collected = CodexMetadataReplies(firstID: nextRequestID)
         nextRequestID += CodexMetadataReplies.methods.count
         for id in collected.expected.keys.sorted() {
@@ -7782,7 +7792,8 @@ final class CodexAppServerClient: @unchecked Sendable {
             page = try request("model/list", params: ["limit": 100, "includeHidden": false, "cursor": cursor], deadline: deadline)
         }
         return (ModelAvailability.codexRows(rows), collected.optionalRateLimits, collected.rateLimitsObservedAt, ["account": ["type": account["type"] ?? NSNull(), "planType": account["planType"] ?? NSNull()],
-            "userId": (try collected.required("account/read"))["userId"] ?? NSNull()], ModelAvailability.codexListedIDs(rows))
+            "userId": (try collected.required("account/read"))["userId"] ?? NSNull()], ModelAvailability.codexListedIDs(rows),
+            ModelAvailability.codexServiceTiers(rows))
     }
 
     func surfaceAuthenticationMetadata(deadline: Date) throws -> (account: [String: Any], configuration: [String: Any]) {
@@ -8047,6 +8058,7 @@ final class CodexAppServerClient: @unchecked Sendable {
         workspace: String,
         model: String?,
         effort: String,
+        serviceTierForTurn: String? = nil,
         permissionProfile: String,
         deadline: Date,
         idleTimeout: TimeInterval? = nil,
@@ -8093,6 +8105,8 @@ final class CodexAppServerClient: @unchecked Sendable {
             "turnTrigger": "os1",
         ]
         if let model { params["model"] = model }
+        // Release 7a (S7-L23, T-D1): the signed tier for this one turn; an un-named turn sends no key at all.
+        if let serviceTierForTurn { params["serviceTierForTurn"] = serviceTierForTurn }
         if let localProfile = RCCNativeLocalQualityProfile.Context.current {
             guard localProfile.workspace == workspace else { throw RCCOperationalQuality.Failure.binding }
             params.removeValue(forKey: "sandboxPolicy"); params["permissions"] = RCCNativeLocalQualityProfile.profileID
@@ -9949,6 +9963,8 @@ func rccReadOnlyAdditionalProtectedPaths(_ paths: [String]) -> [String] {
 
 private func execute(
     ticket: Ticket,
+    // Release 7a (S7-L23): the signed service tier this turn sends (`serviceTierForTurn`); nil sends no key.
+    serviceTierForTurn: String? = nil,
     prompt: String,
     workspace: String,
     timeout: Int,
@@ -10229,7 +10245,7 @@ private func execute(
                     nativeExecutable: codex, sessionState: actualSessionID == previousID ? "resumed" : "new",
                     executionConfiguration: try? RCCRuntimeContract.encode(codexConfigOverrides)))
                 turn = try appServer.runTurn(threadID: actualSessionID, prompt: prompt,
-                    workspace: codexWorkspace, model: model, effort: effort,
+                    workspace: codexWorkspace, model: model, effort: effort, serviceTierForTurn: serviceTierForTurn,
                     permissionProfile: ticket.permissionProfile, deadline: deadline,
                     idleTimeout: idleTimeout.map(TimeInterval.init),
                     onDispatch: {
@@ -10238,6 +10254,14 @@ private func execute(
                     })
             } else {
                 guard localQualityProfile == nil else { throw RCCOperationalQuality.Failure.unavailable }
+                // Release 7a (S7-L24): a named speed (and `default`) is not sent on a desktop-owned thread until live
+                // check N8 shows the field is forwarded; refused before dispatch. Un-named turns are unchanged.
+                if serviceTierForTurn != nil {
+                    throw OS1Error.message(OS1ReplyLanguage.pick(
+                        "이 Codex 대화는 데스크톱 앱이 열고 있어서 지금은 Fast·Ultrafast·Standard를 지정해 보낼 수 없어. 아무 모델도 실행하지 않았어.",
+                        "This Codex conversation is open in the desktop app, where a named Fast, Ultrafast or Standard speed cannot be sent yet. No model was run.",
+                        language: OS1ReplyLanguage.forRequest(prompt)))
+                }
                 executedDesktopVisibility = codexExecutionDesktopVisibility(ownsThreadWriter: false)
                 appServer.applyPendingThreadName(deadline: min(deadline, Date().addingTimeInterval(10)))
                 appServer.close()
@@ -21810,6 +21834,9 @@ private struct RCCAuthorizationWire: Encodable {
     let selected: Selected
     struct Selected: Encodable {
         let provider: String, model: String, effort: String, permission_profile: String
+        /// Release 7a (step 6 item 1, T-H1): only for a Fast/Ultrafast row; nil is not encoded, so a Standard and a
+        /// `default` request keep their bytes.
+        var service_tier: String? = nil
     }
 }
 
@@ -22259,6 +22286,8 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
             available: codex.models.map { .init(slug: $0.slug, supportedEfforts: $0.supportedEfforts, priority: $0.priority) },
             quotaExcluded: codex.quotaExcludedModels.map { .init(slug: $0.slug, supportedEfforts: $0.supportedEfforts, priority: $0.priority) })
         input.codexModels = shaped.models
+        // Release 7a (T8): the tiers model/list advertises, for the builder's refusal before dispatch.
+        input.codexServiceTiers = codex.serviceTiers
         // Fix F13 (decision 23): R9 judges delisting on the raw model/list ids.
         input.codexNativeIDs = codex.listedModelIDs
         let profiledCodex = Set(input.profiles.filter { $0.provider == "codex" }.map(\.model))
@@ -23038,6 +23067,20 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         let configuredInventory: Data?
         if provider == "codex" { configuredInventory = try? RCCRuntimeContract.encode(codex.models) }
         else { configuredInventory = try? RCCRuntimeContract.encode(claude) }
+        // Release 7a: the Fast/Ultrafast the Core ticket selected (nil for Standard and `default`); a profile with the
+        // four-field tuple must exist (step 6 item 2), Codex must advertise it now (T-H3), and Ultrafast passes the plan
+        // gate on the fresh snapshot.
+        let signedTier = t.serviceTier.flatMap { ["priority", "ultrafast"].contains($0) ? $0 : nil }
+        if let tier = signedTier {
+            guard provider == "codex", (config.executionProfiles ?? [:]).values.contains(where: { $0.provider == "codex" &&
+                    $0.model == t.selectedConfig.model && $0.effort == t.selectedConfig.effort.rawValue && $0.serviceTier == tier }),
+                  codex.serviceTiers?[t.selectedConfig.model]?.contains(tier) == true,
+                  ServiceTiers.tiers[tier]?.plans.map({ plans in
+                      codex.quotaSnapshot?.plan.map { $0.mismatch == nil && plans[t.selectedConfig.model]?.contains($0.key) == true } ?? false
+                  }) ?? true else {
+                throw OS1Error.message("RCC configuration unavailable before dispatch")
+            }
+        }
         let supported = provider == "codex" ? codex.models.contains { $0.slug == t.selectedConfig.model && $0.supportedEfforts.contains(t.selectedConfig.effort.rawValue) }
             : claude.contains { $0.model == t.selectedConfig.model && $0.supportedEfforts.contains(t.selectedConfig.effort.rawValue) }
         guard supported else {
@@ -23084,13 +23127,18 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         let signed = try await APIClient(config: config, token: credential, deviceID: authorizationDeviceID).post("/v1/execution-authorizations",
                 body: RCCAuthorizationWire(request: request, selected: .init(provider: provider,
                     model: t.selectedConfig.model, effort: t.selectedConfig.effort.rawValue,
-                    permission_profile: t.selectedConfig.permissionProfile.rawValue)), as: Ticket.self)
+                    permission_profile: t.selectedConfig.permissionProfile.rawValue,
+                    service_tier: signedTier)), as: Ticket.self)
         timing.mark(.authorizationHTTPReturned)
         timing.mark(.ticketVerificationStarted)
         try verifyTicket(signed, config: config, requiresStartupContract: true)
         guard signed.provider == provider, signed.permissionProfile == t.selectedConfig.permissionProfile.rawValue,
               signed.startupContract?.model == t.selectedConfig.model,
-              signed.startupContract?.effort == t.selectedConfig.effort.rawValue else { throw OS1Error.message("RCC authorization changed requested tuple") }
+              signed.startupContract?.effort == t.selectedConfig.effort.rawValue,
+              // Release 7a (S7-L2, T-H2): the signed action's profile carries the ticket's Fast/Ultrafast tier exactly.
+              config.executionProfiles?[signed.action]?.serviceTier == signedTier else { throw OS1Error.message("RCC authorization changed requested tuple") }
+        // S7-L23: what `execute` sends, from the checked ticket: the tier, `default` when Core's ticket says so, else nil.
+        let serviceTierForTurn = signedTier ?? (t.serviceTier == "default" ? "default" : nil)
         timing.mark(.ticketVerified)
         record.acknowledgedConfig = t.selectedConfig
         timing.mark(.authorizationReady)
@@ -23270,7 +23318,7 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         // dispatch (the contract already refuses the flag).
         try ParallelAgentRuntime.$managedDelegation.withValue(true) {
         try OwnerPolicyContext.$snapshot.withValue(policy) {
-            try execute(ticket: signed, prompt: nativePrompt,
+            try execute(ticket: signed, serviceTierForTurn: serviceTierForTurn, prompt: nativePrompt,
                 workspace: isolatedHome ? h.workspace : workspace, timeout: config.executionTimeoutSeconds,
                 idleTimeout: config.providerIdleTimeoutSeconds,
                 trustedCodexModels: codex.models, providerSessionID: t.nativeResumeSessionID, model: t.selectedConfig.model,
@@ -24218,6 +24266,27 @@ func effortlessRoutingSelfTest() throws {
     try check(RuntimeConfig.validExecutionProfiles(capacityProfiles), "256 profiles load")
     try check(!RuntimeConfig.validExecutionProfiles(capacityProfiles.merging(["fixture_over": profile("codex", "gpt-6-luna", "low")]) { _, n in n }), "257 profiles rejected")
     try check(!RuntimeConfig.validExecutionProfiles([:]), "an empty profile set is refused")
+    // Release 7a Q-A1: the un-named sizing is the base's (computed over the Standard profiles as before 7a).
+    let sizingContract = ExecutorContract(version: "fixture", sha256: String(repeating: "0", count: 64), directives: ["fixture"])
+    let baseSizing = production.map { action, profile in
+        let sizing = Ticket(executionID: "", sequence: 1, provider: profile.provider,
+            action: action, permissionProfile: "workspace_write", expiresAt: "", nonce: "", signature: "")
+        return max(executorInstructions(contract: sizingContract, ticket: sizing).utf8.count,
+                   claudeExecutorInstructions(contract: sizingContract, ticket: sizing).utf8.count)
+    }.max() ?? 0
+    try check(directiveSizingBytes(production, contract: sizingContract) == baseSizing &&
+              directiveSizingBytes(production.merging(["cx_luna_low_ultrafast_long_action_id": RoutedExecutionProfile(provider: "codex",
+                  model: "gpt-6-luna", effort: "low", serviceTier: "ultrafast")]) { _, n in n }, contract: sizingContract) == baseSizing,
+              "Q-A1: tier profiles leave the un-named directive sizing byte-identical")
+    // Release 7a T-H1: `selected` carries service_tier only for Fast/Ultrafast; a Standard selection keeps its bytes.
+    let sortedEncoder = JSONEncoder(); sortedEncoder.outputFormatting = .sortedKeys
+    let standardSelected = String(decoding: try sortedEncoder.encode(RCCAuthorizationWire.Selected(provider: "codex", model: "gpt-6-luna",
+        effort: "low", permission_profile: "read_only")), as: UTF8.self)
+    let fastSelected = String(decoding: try sortedEncoder.encode(RCCAuthorizationWire.Selected(provider: "codex", model: "gpt-6-luna",
+        effort: "low", permission_profile: "read_only", service_tier: "priority")), as: UTF8.self)
+    try check(standardSelected == #"{"effort":"low","model":"gpt-6-luna","permission_profile":"read_only","provider":"codex"}"# &&
+              fastSelected == #"{"effort":"low","model":"gpt-6-luna","permission_profile":"read_only","provider":"codex","service_tier":"priority"}"#,
+              "T-H1: selected encodes service_tier only when set")
     // Release 7a T-P1: tier profiles (DESIGN-7A §2.2 rules 1-3).
     func tiered(_ model: String, _ effort: String, _ tier: String, provider: String = "codex") -> RoutedExecutionProfile {
         RoutedExecutionProfile(provider: provider, model: model, effort: effort, serviceTier: tier)
