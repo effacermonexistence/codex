@@ -28,6 +28,16 @@ func rows(_ n: Int) -> [String:RoutedExecutionProfile] {
 for n in [1,128,129,255,256] { check(RuntimeConfig.validExecutionProfiles(rows(n))) }
 for n in [0,257,1024] { check(!RuntimeConfig.validExecutionProfiles(rows(n))) }
 check(!RuntimeConfig.validExecutionProfiles(["x": .init(provider:"codex",model:"gpt-6-astra",effort:"none")]))
+// Release 7a T-P1: service tiers (DESIGN-7A section 2.2 rules 1-3).
+let twin = RoutedExecutionProfile(provider:"codex",model:"gpt-6-astra",effort:"max")
+func tier(_ t: String, _ p: String = "codex", _ e: String = "max") -> RoutedExecutionProfile { .init(provider:p,model:"gpt-6-astra",effort:e,serviceTier:t) }
+check(RuntimeConfig.validExecutionProfiles(["a": twin, "a_fast": tier("priority"), "a_ultrafast": tier("ultrafast")]))
+check(!RuntimeConfig.validExecutionProfiles(["a": twin, "a_flex": tier("flex")]))
+check(!RuntimeConfig.validExecutionProfiles(["a": twin, "a_default": tier("default")]))
+check(!RuntimeConfig.validExecutionProfiles(["a": .init(provider:"claude",model:"gpt-6-astra",effort:"max"), "a_fast": tier("priority", "claude")]))
+check(!RuntimeConfig.validExecutionProfiles(["a": twin, "b_fast": tier("priority", "codex", "high")]))
+check(!RuntimeConfig.validExecutionProfiles(["a": twin, "a_fast": tier("priority"), "a_fast2": tier("priority")]))
+check(!RuntimeConfig.validExecutionProfiles(["a_fast": tier("priority")]))
 print("Profile cap: \\(checks) exact-source checks PASS")
 '''
 with tempfile.TemporaryDirectory(prefix='os1-profile-cap-') as d:

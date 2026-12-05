@@ -108,8 +108,11 @@ public enum RCCNativeCatalogBuilder {
         public var provider: String
         public var model: String
         public var effort: String
-        public init(action: String, provider: String, model: String, effort: String) {
+        /// Release 7a: the profile's Codex service tier ("priority" | "ultrafast"), nil for Standard.
+        public var serviceTier: String? = nil
+        public init(action: String, provider: String, model: String, effort: String, serviceTier: String? = nil) {
             self.action = action; self.provider = provider; self.model = model; self.effort = effort
+            self.serviceTier = serviceTier
         }
     }
     /// One native Codex model row; `priority` is its index in the native list.
@@ -185,6 +188,9 @@ public enum RCCNativeCatalogBuilder {
         /// host from the same function the executor uses.
         public var chatLaneEligible: Bool
         public var profiles: [Profile]
+        /// Release 7a: the service tier the request names (`ServiceTierIntent`; "default" | "priority" |
+        /// "ultrafast"), nil when it names none. Phase 2 slice A: always nil (dormant).
+        public var serviceTierReading: String? = nil
         /// Host-only opt-in. No ingress/config caller enables it in this patch.
         /// Both this capability and the immutable new-task marker are needed.
         public var enableRoutingIntentV2 = false
@@ -909,6 +915,9 @@ public enum RCCNativeCatalogBuilder {
         // deployment is offered in no catalog, Auto or named, exactly as if it
         // had no profile (`namedPending` records the ones the owner named).
         if ModelTiers.isPendingRouteCore(profile.model, in: input.pendingRouteCore) { return .skip }
+        // Release 7a (DESIGN-7A §2.3 row 3): a tier profile is offered only where its tier is named, and a named
+        // tier admits only its own profiles ("default" names the Standard rows: S7-L2).
+        if profile.serviceTier != (input.serviceTierReading == "default" ? nil : input.serviceTierReading) { return .skip }
         guard providerSurfaces(profile.provider).contains(where: { admits(preference: input.providerPreference, surface: $0) }) else { return .skip }
         if profile.provider == "codex", !input.showCodex { return .excluded("codex_hidden") }
         if capacity(profile.provider, input.capacityPlan) == 0,

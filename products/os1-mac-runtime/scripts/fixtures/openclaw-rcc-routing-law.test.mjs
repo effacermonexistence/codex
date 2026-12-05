@@ -4640,8 +4640,19 @@ const CLAUDE_LEGACY_6B = ['claude-fable-5', 'claude-opus-5', 'claude-opus-4-8', 
 // taking out exactly what 8p changed: gpt-5.6-sol's promotional row (cache write 5, cached input 0.40, input 4, output
 // 20), retrieved_on 2026-11-23, and the 20261122 quota snapshot. Its price bytes are the 6b file's (eb5ac41d...).
 const PRICE_ROW_6B = {cache_write: 5, cached_input: 0.4, input: 4, output: 20};
+/** Release 7a: the policy and profile bytes before 7a's additions (the `service_tiers` section and the 65 tier
+ * profiles, each one appended block), so the 6a/6b/8p rebuilds keep compiling their shipped tables byte for byte. */
+function without7a(input) {
+  const policy = input.policy.toString('utf8'), profiles = input.profiles.toString('utf8');
+  const basePolicy = policy.replace(/\},\n  "service_tiers": \{[\s\S]*\n  \}\n\}\n$/, '}\n}\n');
+  const baseProfiles = profiles.replace(/\n    \},\n    "cx_62astra_low_fast": \{[\s\S]*?\n    \}\n  \},\n  "executor_contract"/,
+    '\n    }\n  },\n  "executor_contract"');
+  assert.ok(basePolicy !== policy && !basePolicy.includes('service_tiers') && baseProfiles !== profiles && !baseProfiles.includes('service_tier'),
+    'release 7a: the pre-7a policy and profile bytes are recovered');
+  return {...input, policy: Buffer.from(basePolicy), profiles: Buffer.from(baseProfiles)};
+}
 function inputs6b() {
-  const input = readInputs(), prices = JSON.parse(input.prices);
+  const input = without7a(readInputs()), prices = JSON.parse(input.prices);
   prices.models['gpt-5.6-sol'] = {...prices.models['gpt-5.6-sol'], ...PRICE_ROW_6B};
   prices.retrieved_on = '2026-11-23';
   return {...input, prices: Buffer.from(canonical(prices)), quota: readFileSync(join(ROOT, 'scripts/routing-law-quota-20261122.json'))};

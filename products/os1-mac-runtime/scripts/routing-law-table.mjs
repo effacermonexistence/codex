@@ -958,6 +958,31 @@ const clampToUnit = (unit, value) => {
  * A missing tier (section 4.3.3) is the skills' `substitutes` (Core reads it).
  * The cells are the profiles' dispatchable model@effort tuples whose model the
  * tier and pool measure at all; the effort order is the pool's profiles' own. */
+/** Release 7a (DESIGN-7A §2.2, §4.2): the policy's `service_tiers` against the profiles: every tier profile is
+ * Codex, carries a known tier, has its Standard twin, and its model has the tier's multiplier; every multiplier
+ * has the model's tier profiles; an advertised-unpriced model has none. Returns the section unchanged. */
+export function serviceTiersChecked(section, profiles) {
+  const tiers = section?.tiers;
+  if (!tiers || typeof tiers !== 'object' || Array.isArray(tiers)) throw new Error('bad service_tiers');
+  const rows = Object.entries(profiles.execution_profiles);
+  for (const [action, p] of rows) {
+    if (p.service_tier === undefined) continue;
+    const tier = tiers[p.service_tier];
+    if (p.provider !== 'codex' || !tier) throw new Error('service tier profile ' + action + ': not a Codex tier');
+    if (!rows.some(([, q]) => q.service_tier === undefined && q.provider === p.provider && q.model === p.model && q.effort === p.effort))
+      throw new Error('service tier profile ' + action + ': no Standard twin');
+    if (typeof tier.multiplier?.[p.model] !== 'number' || !(tier.multiplier[p.model] > 0))
+      throw new Error('service tier profile ' + action + ': no multiplier for ' + p.model);
+  }
+  for (const [id, tier] of Object.entries(tiers)) {
+    for (const model of Object.keys(tier.multiplier ?? {}))
+      if (!rows.some(([, p]) => p.service_tier === id && p.model === model)) throw new Error(`service tier ${id}: multiplier for ${model} without a profile`);
+    for (const model of tier.advertised_unpriced ?? [])
+      if (rows.some(([, p]) => p.service_tier === id && p.model === model)) throw new Error(`service tier ${id}: unpriced ${model} has a profile`);
+  }
+  return section;
+}
+
 export function compileCapability(evidence, tau, policy, profiles) {
   const excluded = sharedEstimateExcluded(policy);
   const tiers = {};
@@ -2169,6 +2194,9 @@ export function compileTable(bytes) {
   return {schema: 3, model_groups: policy.model_groups,
     // Stage 6 (S6-6b): the price aliases the quota cells were priced through.
     ...(policy.price_aliases ? {price_aliases: policy.price_aliases} : {}),
+    // Release 7a (DESIGN-7A §4.2): the Codex service tiers (ids, labels, published multipliers, Ultrafast plan
+    // gate), copied when the policy has them; no quota or admission cell depends on them (MODEL_EFFORTS dedups).
+    ...(policy.service_tiers ? {service_tiers: serviceTiersChecked(policy.service_tiers, profiles)} : {}),
     quota_kappa: compileKappa(json('kappa'), policy), policy: 'routing_law_447', design: 'DESIGN-9', objective: policy.objective, constraint: policy.constraint,
     inputs: Object.fromEntries(Object.entries(bytes).map(([name, value]) => [name, sha(value)])),
     references: policy.references, reference_efforts: policy.reference_efforts,

@@ -67,6 +67,10 @@ struct RoutedExecutionProfile: Codable {
     let provider: String
     let model: String
     let effort: String
+    /// Release 7a (DESIGN-7A §2.2): "priority" (Fast) | "ultrafast"; nil is Standard. Absent decodes to nil and
+    /// nil is not encoded, so the 146 Standard profiles keep their bytes; the default keeps the 3-argument init.
+    var serviceTier: String? = nil
+    enum CodingKeys: String, CodingKey { case provider, model, effort; case serviceTier = "service_tier" }
 }
 
 struct ExecutorContract: Codable {
@@ -738,7 +742,16 @@ struct RuntimeConfig: Codable {
             isSafeActionIdentifier(action) &&
             ["local", "codex", "claude"].contains(profile.provider) &&
             isSafeModelIdentifier(profile.model) &&
-            executionProfileEffortAdmitted(provider: profile.provider, model: profile.model, effort: profile.effort)
+            executionProfileEffortAdmitted(provider: profile.provider, model: profile.model, effort: profile.effort) &&
+            // Release 7a (DESIGN-7A §2.2 rules 1-3): a service tier only on Codex, only "priority" or "ultrafast",
+            // only beside its Standard twin, and one profile per (provider, model, effort, service_tier).
+            (profile.serviceTier.map { tier in
+                profile.provider == "codex" && ["priority", "ultrafast"].contains(tier) &&
+                profiles.values.contains { $0.serviceTier == nil && $0.provider == profile.provider &&
+                    $0.model == profile.model && $0.effort == profile.effort } &&
+                profiles.values.filter { $0.serviceTier == tier && $0.provider == profile.provider &&
+                    $0.model == profile.model && $0.effort == profile.effort }.count == 1
+            } ?? true)
         }
     }
 
@@ -1464,7 +1477,8 @@ private func governedDelegationContext() throws -> GovernedDelegation? {
 private func executionInputContext(prompt: String, assembled: String, history: String?,
                            evidence: R2EvidenceBundle?, config: RuntimeConfig) throws -> ExecutionInputContext {
     // This sizing-only tuple is never signed, dispatched or used as authority.
-    let directiveBytes = (config.executionProfiles ?? [:]).map { action, profile in
+    // Release 7a: sized over the Standard profiles, so a tier profile's longer action id moves no un-named turn.
+    let directiveBytes = (config.executionProfiles ?? [:]).filter { $0.value.serviceTier == nil }.map { action, profile in
         let sizing = Ticket(executionID: "", sequence: 1, provider: profile.provider,
             action: action, permissionProfile: "workspace_write", expiresAt: "", nonce: "", signature: "")
         return max(executorInstructions(contract: config.executorContract, ticket: sizing).utf8.count,
@@ -21997,7 +22011,7 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         executorContractSHA256: config.executorContract.sha256, now: now, showCodex: OS1Settings.load().showCodex,
         chatLaneEligible: chatEligible,
         profiles: (config.executionProfiles ?? [:]).map { .init(action: $0.key, provider: $0.value.provider,
-            model: $0.value.model, effort: $0.value.effort) })
+            model: $0.value.model, effort: $0.value.effort, serviceTier: $0.value.serviceTier) })
     try RCCRoutingIntentIngress.bindCatalog(&input, request: request)
     // Lead decisions S6-L78 to S6-L81 (release 6c): the local reader's check of the latest correction. What this
     // build does is one pure function of its facts (`CorrectionCheck.plan`): nothing on an explicit route test,
@@ -24187,6 +24201,26 @@ func effortlessRoutingSelfTest() throws {
     try check(RuntimeConfig.validExecutionProfiles(capacityProfiles), "256 profiles load")
     try check(!RuntimeConfig.validExecutionProfiles(capacityProfiles.merging(["fixture_over": profile("codex", "gpt-6-luna", "low")]) { _, n in n }), "257 profiles rejected")
     try check(!RuntimeConfig.validExecutionProfiles([:]), "an empty profile set is refused")
+    // Release 7a T-P1: tier profiles (DESIGN-7A §2.2 rules 1-3).
+    func tiered(_ model: String, _ effort: String, _ tier: String, provider: String = "codex") -> RoutedExecutionProfile {
+        RoutedExecutionProfile(provider: provider, model: model, effort: effort, serviceTier: tier)
+    }
+    try check(RuntimeConfig.validExecutionProfiles(production.merging(["cx_luna_low_fast": tiered("gpt-6-luna", "low", "priority")]) { _, n in n }),
+              "T-P1: a Fast profile beside its Standard twin loads")
+    for (label, extra) in [("a tier on a Claude profile", ["cl_opus55_medium_fast": tiered("claude-opus-5-5", "medium", "priority", provider: "claude")]),
+                           ("an unknown tier value", ["cx_luna_low_flex": tiered("gpt-6-luna", "low", "flex")]),
+                           ("the default tier as a profile", ["cx_luna_low_default": tiered("gpt-6-luna", "low", "default")]),
+                           ("a tier profile with no twin", ["cx_luna_high_fast": tiered("gpt-6-luna", "high", "priority")]),
+                           ("a duplicate four-field tuple", ["cx_luna_low_fast": tiered("gpt-6-luna", "low", "priority"),
+                                                             "cx_luna_low_fast2": tiered("gpt-6-luna", "low", "priority")])] {
+        try check(!RuntimeConfig.validExecutionProfiles(production.merging(extra) { _, n in n }), "T-P1: " + label + " is refused")
+    }
+    let decodedTier = try JSONDecoder().decode(RoutedExecutionProfile.self, from: Data(#"{"provider":"codex","model":"gpt-6-luna","effort":"low","service_tier":"priority"}"#.utf8))
+    let decodedStandard = try JSONDecoder().decode(RoutedExecutionProfile.self, from: Data(#"{"provider":"codex","model":"gpt-6-luna","effort":"low"}"#.utf8))
+    let encodedStandard = String(decoding: try { let e = JSONEncoder(); e.outputFormatting = .sortedKeys; return try e.encode(decodedStandard) }(), as: UTF8.self)
+    try check(decodedTier.serviceTier == "priority" && decodedStandard.serviceTier == nil &&
+              encodedStandard == #"{"effort":"low","model":"gpt-6-luna","provider":"codex"}"#,
+              "T-P1/T-P2: service_tier decodes; a Standard profile decodes to nil and encodes without the key")
     let contract = ExecutorContract(version: "fixture", sha256: String(repeating: "0", count: 64), directives: ["fixture"])
     let config = RuntimeConfig(apiURL: "https://example.com", ticketVerifyingKeyRaw: String(repeating: "A", count: 43),
         maximumSteps: 4, executionTimeoutSeconds: 60, modelProfiles: nil, effortProfiles: nil,
