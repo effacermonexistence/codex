@@ -191,6 +191,15 @@ public enum RCCNativeCatalogBuilder {
         /// Release 7a: the service tier the request names (`ServiceTierIntent`; "default" | "priority" |
         /// "ultrafast"), nil when it names none. Phase 2 slice A: always nil (dormant).
         public var serviceTierReading: String? = nil
+        /// Release 7a (PLAN-7A-P2 step 5 items 2-3, S7-L18): the request without its speed words
+        /// (`ServiceTierIntent.Reading.intentText`), read by the routing-word readers (v2, legacy, the unresolved
+        /// sentence); nil = the request itself. `request` stays the owner's text (scope, class, language, hash).
+        public var intentText: String? = nil
+        /// The input the routing-word readers see: `request` replaced by `intentText` when one is set.
+        var routingWordsInput: Input {
+            guard let text = intentText, text != request else { return self }
+            var copy = self; copy.request = text; copy.intentText = nil; return copy
+        }
         /// Host-only opt-in. No ingress/config caller enables it in this patch.
         /// Both this capability and the immutable new-task marker are needed.
         public var enableRoutingIntentV2 = false
@@ -563,7 +572,7 @@ public enum RCCNativeCatalogBuilder {
     static func intentV2(_ input: Input) -> RCCRuntimeContract.RoutingIntentV2? {
         guard v2PathActive(enable: input.enableRoutingIntentV2, version: input.routingIntentPolicyVersion,
                            explicitRouteSurfaces: input.explicitRouteSurfaces) else { return nil }
-        return RoutingIntent.parseV2(input.request, knownModelIDs: knownModelIDs(input))
+        return RoutingIntent.parseV2(input.intentText ?? input.request, knownModelIDs: knownModelIDs(input))
     }
     /// Release 9b (ruling R1, shared with `lawReadingText`): the v2 path is on (the host's capability and the request's marker)
     /// and the request is no explicit route test.
@@ -584,11 +593,28 @@ public enum RCCNativeCatalogBuilder {
     public static func lawReadingText(request: String, policy: RoutingLaw.Policy, mode: RCCRuntimeContract.Mode, forbidsModel: Bool,
                                       providerPreference: String, routingIntentPolicyVersion: String?, enableRoutingIntentV2: Bool,
                                       profileModelIDs: Set<String>) -> String {
+        lawReading(request: request, policy: policy, mode: mode, forbidsModel: forbidsModel, providerPreference: providerPreference,
+                   routingIntentPolicyVersion: routingIntentPolicyVersion, enableRoutingIntentV2: enableRoutingIntentV2,
+                   profileModelIDs: profileModelIDs).text
+    }
+    /// Release 7a (lead decision S7-L18): the text the local reader reads is decided on the request without its speed
+    /// words (`speedFreeText`): 9b's task text of that text when 9b would read the task (`isTask`: the wire's
+    /// `reading_text: "task"`), else that text itself. A request with no speed word reads exactly as before 7a.
+    public static func lawReading(request: String, policy: RoutingLaw.Policy, mode: RCCRuntimeContract.Mode, forbidsModel: Bool,
+                                  providerPreference: String, routingIntentPolicyVersion: String?, enableRoutingIntentV2: Bool,
+                                  profileModelIDs: Set<String>) -> (text: String, isTask: Bool) {
+        let base = speedFreeText(request, profileModelIDs: profileModelIDs)
         guard policy == .law9a, mode == .auto, !forbidsModel,
               v2PathActive(enable: enableRoutingIntentV2, version: routingIntentPolicyVersion, explicitRouteSurfaces: nil),
-              lawOwnerScopeHolds(RoutingIntent.parseV2(request, knownModelIDs: profileModelIDs), providerPreference: providerPreference),
-              let task = RoutingIntent.taskText(request, knownModelIDs: profileModelIDs) else { return request }
-        return task
+              lawOwnerScopeHolds(RoutingIntent.parseV2(base, knownModelIDs: profileModelIDs), providerPreference: providerPreference),
+              let task = RoutingIntent.taskText(base, knownModelIDs: profileModelIDs) else { return (base, false) }
+        return (task, true)
+    }
+    /// Release 7a (S7-L18): the request without the speed words the speed reader consumed (`ServiceTierIntent`, with the
+    /// execution profiles' model ids, the set known before the probes); the request itself when it names no speed or the
+    /// speed reading refuses. One pure function for the reading start and the execute path's receipt keys.
+    public static func speedFreeText(_ request: String, profileModelIDs: Set<String>) -> String {
+        ServiceTierIntent.read(request, knownModelIDs: profileModelIDs).intentText
     }
     /// Release 9b (ruling R6b): the receipt keys under which this task's catalog may have stored its local reading, in the
     /// order the execute path looks them up. The task text's key first, then the request's, when the current policy is
@@ -600,10 +626,15 @@ public enum RCCNativeCatalogBuilder {
                                       originalMode: RCCRuntimeContract.Mode?, originalProviderPreference: String?,
                                       profileModelIDs: Set<String>) -> [String] {
         let requestKey = LocalRequestClassifier.cacheKey(taskID: taskID, requestSHA256: requestSHA256)
+        // Release 7a (S7-L18): a reading of the request without its speed words is stored under that text's key, looked
+        // up first; with no speed word `base == request` and the keys are exactly 9b's.
+        let base = speedFreeText(request, profileModelIDs: profileModelIDs)
+        let baseKeys = base == request ? [requestKey]
+            : [LocalRequestClassifier.readingKey(taskID: taskID, request: request, requestSHA256: requestSHA256, readingText: base), requestKey]
         guard policy == .law9a, originalMode == .auto, normalizedPreference(originalProviderPreference ?? "") == "auto",
-              let task = RoutingIntent.taskText(request, knownModelIDs: profileModelIDs) else { return [requestKey] }
-        return [LocalRequestClassifier.readingKey(taskID: taskID, request: request, requestSHA256: requestSHA256, readingText: task),
-                requestKey]
+              let task = RoutingIntent.taskText(base, knownModelIDs: profileModelIDs) else { return baseKeys }
+        return [LocalRequestClassifier.readingKey(taskID: taskID, request: request, requestSHA256: requestSHA256, readingText: task)]
+            + baseKeys
     }
 
     /// Lead decision S6-L27 (release 6b fix round 2; REVIEW-6B L15-B-1, M1,
@@ -709,6 +740,8 @@ public enum RCCNativeCatalogBuilder {
     public static func v1Reading(_ input: Input, outputLanguage: String = OS1Localization.outputLanguage)
         -> (exact: V1ExactReading, intent: RoutingIntent) {
         guard input.routingIntentPolicyVersion == nil, input.explicitRouteSurfaces == nil else { return (.none, RoutingIntent()) }
+        // Release 7a (S7-L18): the legacy reading reads the request without its speed words.
+        let input = input.routingWordsInput
         let known = knownModelIDs(input)
         let legacy = RoutingIntent.parse(input.request)
         guard ExecutionSteering.continuationParts(input.request) != nil else {
@@ -1189,7 +1222,7 @@ public enum RCCNativeCatalogBuilder {
         // S6-L66, S6-L68: a correction segment's own sentence.
         case .refused(let sentence): return sentence
         case .none, .exact, .outOfScope:
-            return RoutingIntent.unresolvedMessage(input.request, knownModelIDs: knownModelIDs(input), korean: korean,
+            return RoutingIntent.unresolvedMessage(input.intentText ?? input.request, knownModelIDs: knownModelIDs(input), korean: korean,
                                                    safetyNet: intentV2(input) != nil)
         }
     }

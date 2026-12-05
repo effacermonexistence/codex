@@ -21931,13 +21931,16 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // law runs inside is read without those words (`RCCNativeCatalogBuilder.lawReadingText`, with the execution profiles'
     // model ids: the probes have not run yet); every other request is read whole, from today's bytes, under today's key.
     let config = try RuntimeConfig.load()
-    let readingText = RCCNativeCatalogBuilder.lawReadingText(request: request.request, policy: lawSelection.policy, mode: request.mode,
+    // Release 7a (S7-L18, S7-L26): the speed reader runs before the reading text is chosen; the local reader reads the
+    // request without its speed words, and `reading_text: "task"` stays 9b's (a speed phrase alone never states it).
+    let lawReading = RCCNativeCatalogBuilder.lawReading(request: request.request, policy: lawSelection.policy, mode: request.mode,
         forbidsModel: forbidsModel, providerPreference: host.providerPreference,
         routingIntentPolicyVersion: request.routingIntentPolicyVersion, enableRoutingIntentV2: RCCRoutingIntentIngress.enableRoutingIntentV2,
         profileModelIDs: Set((config.executionProfiles ?? [:]).values.map(\.model)))
-    let readsTaskText = readingText != request.request
+    let readingText = lawReading.text
+    let readsTaskText = lawReading.isTask
     let readingTaskID = request.taskID
-    let readingSHA256 = readsTaskText ? RCCRuntimeContract.digest(Data(readingText.utf8)) : request.requestSHA256
+    let readingSHA256 = readingText != request.request ? RCCRuntimeContract.digest(Data(readingText.utf8)) : request.requestSHA256
     // Build 446 (DESIGN-5 §A.5): a status question the reading may clear
     // also asks the local model what it is about.
     let statusHeard = keywordProfile.signals.contains("soft_status")
@@ -22013,6 +22016,10 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         profiles: (config.executionProfiles ?? [:]).map { .init(action: $0.key, provider: $0.value.provider,
             model: $0.value.model, effort: $0.value.effort, serviceTier: $0.value.serviceTier) })
     try RCCRoutingIntentIngress.bindCatalog(&input, request: request)
+    // Release 7a (S7-L18): the routing-word readers read the request without its speed words (nil: none consumed).
+    let speedFree = RCCNativeCatalogBuilder.speedFreeText(request.request,
+        profileModelIDs: Set((config.executionProfiles ?? [:]).values.map(\.model)))
+    input.intentText = speedFree == request.request ? nil : speedFree
     // Lead decisions S6-L78 to S6-L81 (release 6c): the local reader's check of the latest correction. What this
     // build does is one pure function of its facts (`CorrectionCheck.plan`): nothing on an explicit route test,
     // under the hard zero, on the v2 path, or without a latest correction 6b reads nothing from; the task's stored
@@ -22022,7 +22029,8 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // plan reads); the answer reaches the builder before it builds.
     // Release 9b: the correction check reads the request and keeps its key on the request's hash (DESIGN-9B 4.4).
     let correctionKey = CorrectionCheck.storeKey(taskID: readingTaskID, requestSHA256: request.requestSHA256)
-    let correctionText = request.request
+    // Release 7a (PLAN-7A-P2 step 5 item 2): the correction check reads the request without its speed words.
+    let correctionText = input.intentText ?? request.request
     let (correctionRouteTest, correctionV2, correctionIDs) =
         (request.mode == .explicitRoutingTest, input.routingIntentPolicyVersion != nil, Set(input.profiles.map(\.model)))
     let correctionCheck = Task.detached { [localReading] () -> CorrectionCheck.Receipt? in

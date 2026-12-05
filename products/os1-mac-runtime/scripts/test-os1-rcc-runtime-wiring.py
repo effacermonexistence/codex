@@ -1034,7 +1034,7 @@ check("validRequestProfile(profile)" in graded_admission and "['none', 'current_
 # policy A for deep work. Release-gated.
 catalog_profile = section(MAIN, "private func rccNativeCatalog(", "/// A continuation inherits the SAME task's private executed receipt")
 check("!RequestProfile.railsDecide(keywordProfile, request: request.request)" in catalog_profile and
-      catalog_profile.index("let config = try RuntimeConfig.load()") < catalog_profile.index("let readingText = RCCNativeCatalogBuilder.lawReadingText(") <
+      catalog_profile.index("let config = try RuntimeConfig.load()") < catalog_profile.index("let lawReading = RCCNativeCatalogBuilder.lawReading(") <
       catalog_profile.index("let localReading = consultLocal ? Task.detached {") and
       catalog_profile.index("let codexProbe = ") < catalog_profile.index("let reading = await localReading.value") and
       "RequestProfile.combine(keyword: keywordProfile, request: request.request,\n                                                    local: reading.adopted?.answer, model: reading.adopted?.model)" in catalog_profile and
@@ -2384,7 +2384,9 @@ check(MAIN.count("CorrectionCheck.plan(") == 1 and
       "            request: correctionText, knownModelIDs: correctionIDs, lawReading: lawReading,\n"
       "            stored: CorrectionCheck.stored(key: correctionKey, directory: CorrectionCheck.storeDirectory()))" in catalog_profile and
       "let forbidsModel = request.budget.forbidModelGeneration == true" in catalog_profile and
-      "let readingTaskID = request.taskID" in catalog_profile and "let correctionText = request.request" in catalog_profile and
+      "let readingTaskID = request.taskID" in catalog_profile and
+      # Release 7a (PLAN-7A-P2 step 5 item 2): the request without its speed words (the request itself when none).
+      "let correctionText = input.intentText ?? request.request" in catalog_profile and
       "let correctionKey = CorrectionCheck.storeKey(taskID: readingTaskID, requestSHA256: request.requestSHA256)" in catalog_profile,
       "6c: the host's plan gets the build's facts: the explicit route test, the hard zero (forbidsModel), the v2 path, "
       "the request, the configured ids, the reading's state and the task's stored receipt")
@@ -2512,9 +2514,11 @@ check('if CommandLine.arguments.contains("--stage6c-correction-check-only") { tr
 # sites state reading_text; the correction check keeps the request and its hash; the status card looks the receipt up
 # through the candidate-key function (ruling R6b).
 catalog_9b = section(MAIN, "private func rccNativeCatalog(", "\nfunc rccLocalClassification(")
-check('let readingText = RCCNativeCatalogBuilder.lawReadingText(request: request.request, policy: lawSelection.policy, mode: request.mode,' in catalog_9b and
-      "let readsTaskText = readingText != request.request" in catalog_9b and
-      "let readingSHA256 = readsTaskText ? RCCRuntimeContract.digest(Data(readingText.utf8)) : request.requestSHA256" in catalog_9b and
+# Release 7a (S7-L18): the reading text is decided by `lawReading` on the request without its speed words; the wire's
+# "task" stays 9b's (`isTask`), and the hash follows the text read whenever it differs from the request.
+check('let lawReading = RCCNativeCatalogBuilder.lawReading(request: request.request, policy: lawSelection.policy, mode: request.mode,' in catalog_9b and
+      "let readingText = lawReading.text" in catalog_9b and "let readsTaskText = lawReading.isTask" in catalog_9b and
+      "let readingSHA256 = readingText != request.request ? RCCRuntimeContract.digest(Data(readingText.utf8)) : request.requestSHA256" in catalog_9b and
       "await rccLocalClassification(taskID: readingTaskID, requestSHA256: readingSHA256, request: readingText," in catalog_9b and
       catalog_9b.count("rccLocalClassification(") == 1,
       "9b: the local reading is given the reading text (the task text or the request) and the hash of the text read")
@@ -2528,6 +2532,7 @@ check(catalog_9b.count("RoutingLaw.catalogLaw(policy: lawSelection.policy, recei
       "RoutingLaw.catalogLaw(policy: lawSelection.policy, receipt: nil)" in catalog_9b,
       "9b: both routing_law sites with a reading state reading_text when the task text was read (the hard zero's has no reading)")
 check("request: correctionText, knownModelIDs: correctionIDs" in catalog_9b and
+      "let correctionText = input.intentText ?? request.request" in catalog_9b and
       "let correctionKey = CorrectionCheck.storeKey(taskID: readingTaskID, requestSHA256: request.requestSHA256)" in catalog_9b,
       "9b: the correction check reads the request and keeps its key on the request's hash")
 status_lookup = section(MAIN, "func rccStatusClearedByLocalReading(", "\n}\n")

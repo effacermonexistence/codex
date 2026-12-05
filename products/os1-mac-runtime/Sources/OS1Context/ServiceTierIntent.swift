@@ -207,9 +207,19 @@ public enum ServiceTierIntent {
     struct Segment { var decision: Decision; var text: String }
     struct Occurrence { var lexeme: LexemeClass; var range: NSRange }
 
+    /// Lead decision S7-L25 (P2-Q9): every pattern is compiled once. The model token is part of the pattern text,
+    /// so the cache key (the pattern) holds the known model ids; a full cache is emptied, never consulted stale.
+    /// NSRegularExpression is immutable and safe to match from several threads.
     static func regex(_ pattern: String) -> NSRegularExpression? {
-        try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+        regexCacheLock.lock(); defer { regexCacheLock.unlock() }
+        if let cached = regexCache[pattern] { return cached }
+        guard let compiled = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        if regexCache.count >= 4096 { regexCache.removeAll(keepingCapacity: true) }
+        regexCache[pattern] = compiled
+        return compiled
     }
+    nonisolated(unsafe) private static var regexCache: [String: NSRegularExpression] = [:]
+    private static let regexCacheLock = NSLock()
     static func firstMatch(_ pattern: String, in text: String) -> NSTextCheckingResult? {
         regex(pattern)?.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length))
     }

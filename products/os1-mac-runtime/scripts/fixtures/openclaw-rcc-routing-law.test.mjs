@@ -4944,9 +4944,14 @@ test('release 8p: the rebuilt 6b inputs compile the shipped 6b table byte for by
 });
 
 test('release 8p: only the twelve gpt-5.6-sol and Daybreak cells move, only their usd, by the list-row ratios', () => {
-  const base = compileTable(inputs6b()), now = compileTable(readInputs());
+  // Release 7a: 8p's change is measured on the pre-7a policy and profiles; 7a's own (T-G1) is asserted below.
+  const base = compileTable(inputs6b()), now = compileTable(without7a(readInputs()));
   const differs = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(key => canonical(a[key]) !== canonical(b[key])).sort();
   assert.deepEqual(differs(base, now), ['inputs', 'quota']);
+  // Release 7a T-G1: the service tiers add exactly the `service_tiers` key; no quota or admission cell moves.
+  const shipped = compileTable(readInputs());
+  assert.deepEqual(differs(now, shipped), ['inputs', 'service_tiers']);
+  assert.deepEqual(differs(now.inputs, shipped.inputs), ['policy', 'profiles']);
   assert.deepEqual(differs(base.inputs, now.inputs), ['prices', 'quota']);
   const moved = differs(base.quota, now.quota);
   assert.deepEqual(moved, ['gpt-5.6-sol', 'gpt-daybreak-blue-latest'].flatMap(model =>
