@@ -156,6 +156,9 @@ public enum LocalRequestClassifier {
     /// spent the reading's 12 s loading, was cut unread and took the
     /// reference (gpt-6-astra max) for "야 너 되냐 지금?".
     public static let coldLoadTimeout: TimeInterval = 20
+    /// Release 8f D2: how close to the shared catalog deadline a bounded call's timeout still counts as that deadline's cut
+    /// (the call's timer can fire a fraction early: timer rounding, load). A transport timeout earlier than that keeps its class.
+    static let boundTimerSlack: TimeInterval = 0.05
     /// The models Ollama holds in memory (nil: unknown) and the load of one,
     /// for the turn's cold-load step (`classify`).
     public typealias Residency = @Sendable () async -> [RoutingOrderInterpreter.LoadedModel]?
@@ -791,7 +794,9 @@ public enum LocalRequestClassifier {
                 // The bounded-call timer and catalog cancellation can finish
                 // together. Report the same controlling deadline whichever
                 // scheduler wins; an earlier transport timeout stays distinct.
-                return overallDeadline.map { $0.remaining() <= 0 } == true ? "catalog_deadline" : "model_timeout"
+                // Release 8f D2: a bounded timer that fires a fraction before the shared deadline (timer rounding, a loaded
+                // scheduler) is the deadline's cut too: within `boundTimerSlack` of it, not only past it.
+                return overallDeadline.map { $0.remaining() <= boundTimerSlack } == true ? "catalog_deadline" : "model_timeout"
             case .modelNotReady?: return "model_not_ready"
             case .transport(let detail)?: return "model_transport:" + detail
             case nil: return "model_error"

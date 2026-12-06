@@ -532,6 +532,35 @@ func runLocalRequestClassifierFixtures() throws {
               "catalog confirmation shares the same absolute deadline, not a second full budget: \(catalogCut.intentOutcome ?? "nil")")
     try check(pastCutoff > -0.01 && pastCutoff < readingTakes - 0.25,
               "the catalog cut returns at the shared deadline, never after it: \(pastCutoff) s past it")
+    // Release 8f D2: a bounded call whose timer fires a fraction BEFORE the shared deadline (timer rounding, a loaded
+    // scheduler) is still the deadline's cut. Deterministic stand-in for that timer: the confirmation throws the bounded
+    // timer's error 20 ms before the shared deadline (the old `remaining() <= 0` said model_timeout there, the red run
+    // after 8a J). Controls: an immediate timeout with 3 s or 15 s of the deadline left (a transport timeout: its own
+    // class, as the check above), and no shared deadline.
+    let instantSelfTest: L.AskFor = { _ in { _, _ in
+        #"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"self_test"}"# } }
+    let timesOutAtOnce: L.AskFor = { _ in { _, _ in throw RoutingOrderInterpreter.Failure.timeout } }
+    for (left, late, expected) in [(3.0, true, "unconfirmed_catalog_deadline"), (3.0, false, "unconfirmed_model_timeout"),
+                                   (15.0, false, "unconfirmed_model_timeout")] {
+        let deadline = CatalogReadingDeadline(startedAt: ProcessInfo.processInfo.systemUptime - (window - left),
+                                              minimum: window, maximum: window)
+        let firesJustBefore: L.AskFor = { _ in { _, _ in
+            while deadline.remaining() > 0.02 { try await Task.sleep(for: .milliseconds(2), tolerance: .milliseconds(1)) }
+            throw RoutingOrderInterpreter.Failure.timeout } }
+        let early = run {
+            await L.classify("자 이제 네가 얼마나 잘하는지 보자", timeout: 10, inventory: installed, ask: never, readsIntent: true,
+                             askIntent: late ? firesJustBefore : timesOutAtOnce, askCheckIn: quietOther, readsSkills: true,
+                             askReading: instantSelfTest, overallDeadline: deadline)
+        }
+        try check(early.intentOutcome == expected,
+                  "8f D2: a timeout (\(late ? "20 ms before the deadline" : "at once"), \(left) s left) is \(expected): \(early.intentOutcome ?? "nil")")
+    }
+    let unshared = run {
+        await L.classify("자 이제 네가 얼마나 잘하는지 보자", timeout: 10, inventory: installed, ask: never, readsIntent: true,
+                         askIntent: timesOutAtOnce, askCheckIn: quietOther, readsSkills: true, askReading: instantSelfTest)
+    }
+    try check(unshared.intentOutcome == "unconfirmed_model_timeout",
+              "8f D2: without a shared deadline a timeout is the call's own: \(unshared.intentOutcome ?? "nil")")
     order.calls = []
     let hung: L.AskFor = { _ in { _, _ in order.calls.append("intent"); try await Task.sleep(for: .seconds(30)); return #"{"intent":"self_test"}"# } }
     let hungStart = Date()

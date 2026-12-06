@@ -954,6 +954,22 @@ func fleetFailureResult(error: Error, jobID: String, notice: BackendFailureNotic
     return result
 }
 
+/// Release 8f D3: the server's `/v1/fleet/complete` parser (`os1-route-core/src/fleet-contracts.ts`
+/// `parseFleetComplete`) refuses a result longer than 65,536 UTF-16 code units (JavaScript `length`). Until 8f an
+/// oversized result was re-sent on every agent pass until the job expired (1 h). A result over the limit is delivered as
+/// `failed` with a small JSON stating its size and where the full result is kept (`fleet-result.json`, written after
+/// delivery exactly as before); every result within the limit is delivered byte for byte as before.
+let fleetResultLimitUTF16 = 65_536
+func fleetDeliverable(jobID: String, outcome: String, result: String) -> (outcome: String, result: String) {
+    let units = result.utf16.count
+    guard units > fleetResultLimitUTF16 else { return (outcome, result) }
+    let note: [String: Any] = ["error": "fleet_result_too_large", "original_outcome": outcome, "result_utf16_units": units,
+                               "limit_utf16_units": fleetResultLimitUTF16,
+                               "result_path": "~/.os1/fleet/jobs/\(jobID)/fleet-result.json"]
+    let data = (try? JSONSerialization.data(withJSONObject: note, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
+    return ("failed", String(decoding: data, as: UTF8.self))
+}
+
 private func completeFleetJob(
     client: APIClient,
     key: SigningKey,
@@ -1073,7 +1089,9 @@ func runFleetAgent(role: String, once: Bool) async throws {
                     throw OS1Error.message("Fleet result outbox is invalid; preserved without re-execution")
                 }
                 do {
-                    try await completeFleetJob(client: client, key: key, assignment: work.assignment, outcome: outcome, result: result)
+                    let deliverable = fleetDeliverable(jobID: work.assignment.jobID, outcome: outcome, result: result)
+                    try await completeFleetJob(client: client, key: key, assignment: work.assignment,
+                                               outcome: deliverable.outcome, result: deliverable.result)
                 } catch {
                     // An expired job can never accept this result. Keep the
                     // result locally and free the agent instead of retrying
@@ -1866,6 +1884,23 @@ func fleetSelfTest() throws {
     try fleetPersist(active, at: url)
     let recovered = try JSONDecoder().decode(FleetAgentWork.self, from: Data(contentsOf: url))
     try check(recovered.phase == "delivery_pending" && recovered.result == "preserved output" && recovered.assignment.jobID == assignment.jobID, "result recovery lost identity")
+    // Release 8f D3: the client mirrors the server's result limit (65,536 UTF-16 units): within it byte for byte, over
+    // it a small `failed` note under the limit that names the size and the kept file.
+    let atLimit = String(repeating: "a", count: fleetResultLimitUTF16)
+    try check(fleetDeliverable(jobID: assignment.jobID, outcome: "complete", result: atLimit) == ("complete", atLimit),
+              "a result of exactly 65,536 UTF-16 units must be delivered unchanged")
+    let wide = String(repeating: "가", count: 30_000)
+    try check(fleetDeliverable(jobID: assignment.jobID, outcome: "complete", result: wide) == ("complete", wide),
+              "a 30,000-unit Korean result (90,000 UTF-8 bytes) is within the UTF-16 limit and must be delivered unchanged")
+    for oversized in [String(repeating: "a", count: fleetResultLimitUTF16 + 1), String(repeating: "a", count: 70_000)] {
+        let capped = fleetDeliverable(jobID: assignment.jobID, outcome: "complete", result: oversized)
+        let note = try JSONSerialization.jsonObject(with: Data(capped.result.utf8)) as? [String: Any]
+        try check(capped.outcome == "failed" && capped.result.utf16.count <= fleetResultLimitUTF16 &&
+                  note?["error"] as? String == "fleet_result_too_large" && note?["original_outcome"] as? String == "complete" &&
+                  note?["result_utf16_units"] as? Int == oversized.utf16.count &&
+                  (note?["result_path"] as? String)?.hasSuffix("/\(assignment.jobID)/fleet-result.json") == true,
+                  "an oversized result (\(oversized.utf16.count) units) must become a failed note under the limit")
+    }
     let candidate = RunStepSummary(sequence: 1, provider: "local", action: "exo_distributed_inference",
         model: "fixture", effort: "none", revasDisposition: "unverified_candidate", sessionID: "fixture",
         permissionProfile: "read_only", exitCode: 0, output: "2", stderr: "", durationMS: 1, nativeRecord: nil)

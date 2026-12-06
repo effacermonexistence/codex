@@ -55,7 +55,12 @@ func stage8aHostBytes(_ input: RCCNativeCatalogBuilder.Input) throws -> (data: D
     typealias B = RCCNativeCatalogBuilder
     do {
         let output = try B.build(input)
-        return (try B.catalogData(output, taskID: input.taskID, requestSHA256: input.requestSHA256), nil)
+        let data = try B.catalogData(output, taskID: input.taskID, requestSHA256: input.requestSHA256)
+        // Release 8f D1 (F-3): every catalog an 8a/8b fixture builds also passes the host's own check (main.swift
+        // `rccNativeCatalog` ends with `decodeCatalog`), so a wire key missing from the shape lists is caught by every
+        // group, not only by 9a's and 9b's. Auto requests only (`stage8aHostCheck` states an Auto task).
+        if input.explicitRouteSurfaces == nil { _ = try stage8aHostCheck(input, data) }
+        return (data, nil)
     } catch let failure as B.Failure {
         let kind: String, message: String
         var facts: [String: Any]? = nil
