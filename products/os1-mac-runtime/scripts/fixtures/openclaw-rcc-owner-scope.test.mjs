@@ -122,6 +122,10 @@ const held = r => r.route.startsWith('HELD');
 const reasonForHash = reason => reason.replace(/(^|;)law_table_[0-9a-f]{12}(?=;|$)/g, '$1law_table_*');
 const print = r => [r.route, r.reason === undefined ? null : sha(reasonForHash(r.reason)).slice(0, 16)];
 const key = (...parts) => parts.join('|');
+// Release 8f (B4): the a54e3b22 cases whose local ask-back or check-in is now the explicit route, per test (see sameOrB4):
+// the 7 shapes the law never runs inside (UNCHANGED without 'none') x 4 pool regimes x the 2 questions read F10 or F15
+// on a law_9a host and, unavoidably, under law_447 (the host states no difference there).
+const B4_MOVED = {unchanged: 56, law_447: 56};
 
 // The cases whose a54e3b22 route is recorded, each with its options (without owner_scope: 8c's host).
 function* baseCases() {
@@ -161,6 +165,17 @@ if (BASE) {
   const golden = JSON.parse(readFileSync(GOLDEN, 'utf8')).routes;
   const today = (...parts) => { const g = golden[key(...parts)]; assert.ok(g, 'no a54e3b22 route for ' + key(...parts)); return g; };
 
+  // Release 8f (B4, lead decision S8F-L4): a54e3b22's local ask-back or check-in on a catalog whose routing words the law
+  // does not run inside (no owner scope: the ceiling, a quality target, a model with an effort, a v1 reading, words under a
+  // tile, law_447) is now the explicit route, as worded. Every other case keeps a54e3b22's route byte for byte. The cases
+  // that move are counted per test and pinned below (B4_MOVED), so no other route can move unnoticed.
+  const b4Moved = {};
+  const sameOrB4 = (label, r, base, message) => {
+    if (['local:ask_back', 'local:check_in'].includes(base[0]) && !held(r) && r.route !== base[0] && r.kind === 'explicit' &&
+        !r.tokens.some(t => t.startsWith('law_owner_scope_'))) { b4Moved[label] = (b4Moved[label] ?? 0) + 1; return; }
+    assert.deepEqual(print(r), base, message);
+  };
+
   test('9a: every recorded case has its a54e3b22 route', () => {
     const keys = [...baseCases()].map(([k]) => k);
     assert.deepEqual(Object.keys(golden).sort(), [...keys].sort());
@@ -180,24 +195,29 @@ if (BASE) {
     let n = 0;
     for (const [regime, mutate] of REGIMES) for (const q of NS) for (const [name, v2] of UNCHANGED) {
       const r = routeOf(q, {v2, mutate, ownerScope: 'host'});
-      assert.deepEqual(print(r), today('v2', regime, q, name), `${regime} Q${q} ${name}`); n++;
+      sameOrB4('unchanged', r, today('v2', regime, q, name), `${regime} Q${q} ${name}`); n++;
     }
     assert.equal(n, REGIMES.length * 30 * UNCHANGED.length);
   });
 
   test('9a switch off (law_447: no owner_scope): every shape routes as a54e3b22', () => {
     for (const [regime, mutate] of REGIMES) for (const q of NS) for (const [name, v2] of [...SCOPED, ...UNCHANGED])
-      assert.deepEqual(print(routeOf(q, {v2, mutate, ownerScope: 'none'})), today('v2', regime, q, name), `${regime} Q${q} ${name}`);
+      sameOrB4('law_447', routeOf(q, {v2, mutate, ownerScope: 'none'}), today('v2', regime, q, name), `${regime} Q${q} ${name}`);
   });
 
   test('9a byte-identity: a tile, a direct correction (v1 reading, no marker) and an explicit route test ignore owner_scope', () => {
     for (const tile of ['auto', 'codex', 'claude', 'claude-chat']) for (const q of NS) for (const [name, v1] of V1)
-      assert.deepEqual(print(routeOf(q, {v1, tile, ownerScope: 'force'})), today('v1', tile, q, name), `${tile} Q${q} ${name}`);
+      sameOrB4('v1', routeOf(q, {v1, tile, ownerScope: 'force'}), today('v1', tile, q, name), `${tile} Q${q} ${name}`);
     for (const q of NS) for (const [name, v2] of [['none', null], ['surface codex', SCOPED[0][1]], ['family sol', SCOPED[3][1]]])
-      assert.deepEqual(print(routeOf(q, {v2, explicit: true, ownerScope: 'force'})), today('explicit', q, name), `explicit Q${q} ${name}`);
+      sameOrB4('explicit', routeOf(q, {v2, explicit: true, ownerScope: 'force'}), today('explicit', q, name), `explicit Q${q} ${name}`);
     // Review round 1 (F3): the v2 marker under a tile with owner_scope: 8c's route (no scope under a tile in 9a).
     for (const tile of ['codex', 'claude']) for (const q of NS) for (const [name, v2] of SCOPED)
-      assert.deepEqual(print(routeOf(q, {v2, tile, ownerScope: 'force'})), today('v2tile', tile, q, name), `v2 ${tile} tile Q${q} ${name}`);
+      sameOrB4('v2tile', routeOf(q, {v2, tile, ownerScope: 'force'}), today('v2tile', tile, q, name), `v2 ${tile} tile Q${q} ${name}`);
+  });
+
+  test('8f B4: the a54e3b22 routes that moved are exactly the counted ask-back and check-in cases', () => {
+    console.log('8f B4 moved: ' + JSON.stringify(b4Moved));
+    assert.deepEqual(b4Moved, B4_MOVED);
   });
 
   test('9a: an unresolved v2 intent with owner_scope keeps a54e3b22\'s route', () => {

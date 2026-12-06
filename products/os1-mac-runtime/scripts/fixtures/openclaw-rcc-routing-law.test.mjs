@@ -1549,6 +1549,52 @@ test('check-in (owner order 2026-11-04): a first-turn liveness check the intent 
     c => ({...c, routing_law: {...c.routing_law, reading: {...c.routing_law.reading, difficulty: 'standard'}}}))), null);
 });
 
+test('release 8f (B4, lead decision S8F-L4): a self-test or check-in reading beside owner routing words the law does not run inside goes to the explicit route', () => {
+  const V2 = (patch = {}) => ({version: 'r10_joint_selection_v2', allowed_surfaces: [], exact_model: null, model_family: null,
+    effort: null, require_native_ceiling: false, quality_target: null, state: 'resolved', ...patch});
+  const q8 = question(8), q12 = question(12);
+  const asked = intent => lawOf(q8, c => ({...c, routing_intent_v2: intent}));
+  const checked = intent => lawOf(q12, c => ({...c, routing_intent_v2: intent,
+    routing_law: {...c.routing_law, reading: {...c.routing_law.reading, skills: ['knowledge'], intent: 'check_in'}}}));
+  const self = {mode: 'auto', request: q8.request}, alive = {mode: 'auto', request: '야 너 되냐 지금?'};
+  // X3 ("테스트"): words that state nothing keep the free question and the check-in; a resolved v2 intent with no field
+  // is no constraint either.
+  assert.equal(lawAskBack(self, lawOf(q8)).output, TABLE.ask_back.ko);
+  assert.equal(lawAskBack(self, asked(V2())).receipt.family, 'F10');
+  assert.equal(lawCheckIn(alive, checked(V2())).receipt.family, 'F15');
+  // L12 ("max 리즈닝으로 테스트": the ceiling), a model with an effort, a quality target, a provider with the ceiling, and a
+  // legacy (v1) model with an effort: neither local answer; the route the words name runs it.
+  const WORDED = [['ceiling', V2({require_native_ceiling: true})],
+    ['astra+max', V2({model_family: 'astra', effort: 'max'})], ['quality', V2({quality_target: 'current_host_reference'})],
+    ['codex+ceiling', V2({allowed_surfaces: ['codex'], require_native_ceiling: true})]];
+  for (const [name, intent] of WORDED) {
+    assert.equal(lawAskBack(self, asked(intent)), null, name);
+    assert.equal(lawCheckIn(alive, checked(intent)), null, name);
+    const routed = routeOf(q8.request, asked(intent));
+    assert.notEqual(routed.route, 'local:ask_back', name);
+    assert.equal(routed.kind, 'explicit', `${name}: ${routed.route} ${routed.kind}`);
+  }
+  assert.equal(routeOf(q8.request, asked(V2({require_native_ceiling: true}))).candidate.effort, 'ultra');
+  const legacy = c => ({...c, routing_intent_v2: undefined, routing_intent: {effort: 'max', model_family: 'astra'}});
+  assert.equal(lawAskBack(self, lawOf(q8, legacy)), null);
+  // Words the law may run inside (an effort alone, a provider, a family), here without their owner scope (law_447 or a
+  // cleared scope): the local answer stays, as 9b ruled (R7-E, lead finding 1).
+  for (const [name, intent] of [['effort max', V2({effort: 'max'})], ['surface codex', V2({allowed_surfaces: ['codex']})],
+    ['family sol', V2({model_family: 'sol'})]]) {
+    assert.equal(lawAskBack(self, asked(intent)).receipt.family, 'F10', name);
+    assert.equal(lawCheckIn(alive, checked(intent)).receipt.family, 'F15', name);
+  }
+  assert.equal(lawAskBack(self, lawOf(q8, c => ({...c, routing_intent_v2: undefined, routing_intent: {effort: 'max', model_family: null}}))).receipt.family, 'F10');
+  // Inside an owner scope without reading_text (9b R7-E's own rule) the local answer stays: B4 is for words the law does
+  // not run inside.
+  const scoped = c => ({...c, routing_intent_v2: V2({allowed_surfaces: ['codex']}), routing_law: {...c.routing_law, owner_scope: 'law'}});
+  assert.equal(lawAskBack({...self, routing_intent_policy_version: 'r10_joint_selection_v2'}, lawOf(q8, scoped)).receipt.family, 'F10');
+  // A tile is no routing intent: the ask-back and the check-in stay under a tile (9a's lead decision 1).
+  const tiled = {...self, host_context: {provider_preference: 'codex'}, provider_preference: 'codex'};
+  assert.equal(lawAskBack(tiled, lawOf(q8)).receipt.family, 'F10');
+  assert.equal(lawCheckIn({...alive, host_context: {provider_preference: 'claude'}}, checked(V2())).receipt.family, 'F15');
+});
+
 test('the catalog contract: routing_law travels only well-formed and beside the admission facts', () => {
   const q = question(2);
   const good = lawOf(q).routing_law;

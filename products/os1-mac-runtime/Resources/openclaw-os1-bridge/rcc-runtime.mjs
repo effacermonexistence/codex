@@ -4168,6 +4168,16 @@ function lawZeroModelShape(task) {
     task.host_context.explicit_routes == null && task.material_refs.length === 0 &&
     withoutConversation(task, {bareEnvelopeIsFirstTurn: true});
 }
+/** Release 8f (B4, lead decision S8F-L4): the catalog states owner routing words the law never runs inside (9a keeps them
+ * on the explicit path): the native ceiling, a quality target, or a model or family with an effort (v2 or legacy reading).
+ * Such a request runs on the explicit path as worded, never as a local ask-back or check-in. Words the law may run inside
+ * (a provider, a family, a model, an effort alone) are not these: without their owner scope (law_447, a cleared scope)
+ * the local answer stays, as 9b ruled (R7-E, lead finding 1). A tile is no routing intent. Pure. */
+function lawWordsOutsideLaw(catalog) {
+  const intent = routingIntent(catalog);
+  return intentConstrains(intent) && (intent.quality_target != null || intent.require_native_ceiling === true ||
+    ((intent.exact_model != null || intent.model_family != null) && intent.effort != null));
+}
 /** Build 447 (DESIGN-8 step 1 / O2): an Auto first-turn request the local
  * model read as a self-test with no task gets one free question back. It is
  * part of step 1 (the reading asks back), never an admission of the local row
@@ -4179,6 +4189,9 @@ export function lawAskBack(task, catalog) {
   // Release 9b (R7-E): not for a task-text reading inside an owner scope (the owner named a route; a task is left beside
   // the routing words). Without the scope (the 9a keep rule cleared it) the local answer stays, as without the key.
   if (law.reading_text === 'task' && lawOwnerScope(task, catalog) !== null) return null;
+  // Release 8f (B4, lead decision S8F-L4): nor beside owner routing words the law never runs inside (the native ceiling,
+  // a model with an effort, a quality target): the explicit route runs the request as worded ("max 리즈닝으로 테스트": the ceiling; see lawWordsOutsideLaw).
+  if (lawWordsOutsideLaw(catalog)) return null;
   if (law.reference_request === true || catalog.request_profile?.signals?.includes('quality_request') === true) return null;
   return {output: /[가-힣]/u.test(task.request) ? table.ask_back.ko : table.ask_back.en,
     receipt: {schema: 1, policy: ROUTING_LAW_POLICY, table: ROUTING_LAW_TABLE_SHA256.slice(0, 16), family: 'F10',
@@ -4203,6 +4216,8 @@ export function lawCheckIn(task, catalog) {
   if (task?.mode !== 'auto' || lawFamily(law.reading, table) !== 'F15' || lawNamesFactDomain(table, law.reading)) return null;
   // Release 9b (R7-E): not for a task-text reading (see lawAskBack).
   if (law.reading_text === 'task' && lawOwnerScope(task, catalog) !== null) return null;
+  // Release 8f (B4): nor beside owner routing words the law never runs inside (see lawAskBack).
+  if (lawWordsOutsideLaw(catalog)) return null;
   if (law.reference_request === true || catalog.request_profile?.signals?.includes('quality_request') === true) return null;
   return {output: localResponsePathOutput(task.request),
     receipt: {schema: 1, policy: ROUTING_LAW_POLICY, table: ROUTING_LAW_TABLE_SHA256.slice(0, 16), family: 'F15',
