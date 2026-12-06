@@ -28,6 +28,9 @@ public enum ServiceTierIntent {
         case conditional
         /// T2: Fast and Ultrafast both named in the deciding segment.
         case twoTiers
+        /// T2 (release 7b, S7-L45): the sentence names the speeds that were named: Standard and Fast, Standard and
+        /// Ultrafast, or all three.
+        case twoTiersStandardFast, twoTiersStandardUltrafast, threeTiers
         /// T3: "astra ultra fast", "아스트라 울트라 패스트로" (Ultrafast, or Ultra reasoning with Fast).
         case ultraFastAfterModel
         /// T4: a correction with a tier word that is no template.
@@ -106,17 +109,83 @@ public enum ServiceTierIntent {
     static let offWords = #"꺼|끄|off(?![a-z])|disable|말고|빼고|without|없이"#
     /// What may stand before an S2 phrase in its clause (design §3.3): fillers, a pronoun object, settings and the
     /// model-setting verbs, and (T1) a conditional word.
-    static func allowedBefore(_ knownModelIDs: Set<String>) -> String {
+    static func allowedBefore(_ knownModelIDs: Set<String>, standing: Bool = false) -> String {
+        #"^(?:[\s,:;]|"# + "(?:" + (settingWords(knownModelIDs) + (standing ? [standingWords] : []) + [conditionalWords])
+            .joined(separator: "|") + "))*$"
+    }
+    /// The words of a setting clause: fillers, a pronoun object, settings and the model-setting verbs.
+    static func settingWords(_ knownModelIDs: Set<String>) -> [String] {
         let model = modelToken(knownModelIDs)
-        return #"^(?:[\s,:;]|"# + "(?:" + [
+        return [
             #"좀|그냥|이번엔|이번에는|이번에|이거|이걸|이것을|이것|그거|그걸|다시|그게\s*아니라|아니|그럼|그러면"#,
             #"(?<![a-z])(?:please|just|again|actually|then|ok|okay|this|it|the|use|using|with|via|switch\s+to|run(?:\s+(?:it|this))?\s+(?:on|with))(?![a-z])"#,
             #"(?<![a-z])(?:codex|코덱스)(?![a-z])(?:으로|로|를|을)?"#,
             model + #"(?:으로|로|를|을)?"#,
             effortWord + #"(?:으로|로)?"#,
             #"리즈닝|추론|(?<![a-z])(?:reasoning|effort)(?![a-z])"#,
-            conditionalWords,
-        ].joined(separator: "|") + "))*$"
+        ]
+    }
+    /// A speed phrase itself as a setting word of the rest of its clause ("use fast mode, use ultrafast": T2).
+    static let speedWords = #"(?:(?<![a-z0-9_\-/.])(?:(?:in|on|with|use|using)\s+)?(?:ultra-?fast|ultra\s+fast|fast[\s\-]?mode)(?:\s*mode)?(?![a-z0-9_\-/])|(?<![가-힣])(?:"# +
+        koUltraJoined + "|" + koUltraSpaced + "|" + koFast + koMode + #")(?:\s?모드)?(?:으로|로)?)"#
+
+    // MARK: Setting clauses (release 7b, S7-L38 to S7-L42)
+
+    /// Korean words that end a clause as a condition ("돌리면", "쓰면", "빌드하면"), not the nouns that end in 면.
+    static let nounsEndingInMyeon: Set<String> = ["화면", "측면", "표면", "이면", "전면", "후면", "라면", "단면", "반면", "정면",
+        "장면", "지면", "국면", "방면", "대면", "내면", "외면", "양면", "평면", "곡면", "면", "냉면", "수면", "체면", "당면"]
+    static func koreanConditional(_ text: String) -> Bool {
+        guard let words = regex(#"[가-힣]+(?=[\s,.!?…~;:]|$)"#) else { return false }
+        let ns = text as NSString
+        return words.matches(in: text, range: NSRange(location: 0, length: ns.length)).contains {
+            let word = ns.substring(with: $0.range)
+            return word.hasSuffix("면") && !nounsEndingInMyeon.contains(word)
+        }
+    }
+    static let koreanDirective = #"(?:줘|주세요|줘요|줄래|줄래요|주라|해|해요|해라|하자|하세요|봐|봐요|봐라|돌려|돌려요|돌려라|마|마요|마라)$"#
+    static let englishDirective = #"^(?:please\s+|then\s+|and\s+|to\s+)*(?:summari[sz]e|fix|explain|write|run|check|find|make|create|add|answer|reply|respond|translate|review|list|show|tell|give|compute|calculate|generate|refactor|implement|build|test|debug|update|rewrite|draft|describe|analy[sz]e|compare|search|look|read|open|say|do|help|plan|design|convert|format|clean|solve|edit|remove|delete|rename|move|install|prepare|outline|investigate|continue|start|finish|try|code|optimi[sz]e|verify|inspect|audit|recap|rerun|retry|count|sort|extract|parse|propose|suggest|recommend|estimate|evaluate|improve|simplify|shorten|polish|use)(?![a-z])"#
+    static let bareVerb = #"^(?:해|해\s*줘|해요|해\s*주세요|돌려|돌려\s*줘|돌려\s*주세요|써|써\s*줘|써\s*주세요|실행해|실행해\s*줘|해\s*둬|해\s*놔|please|do\s+it|use\s+it)$"#
+    enum Rest { case empty, bareVerb, directive, other }
+    /// S7-L38/S7-L40: what follows a speed phrase in its sentence. A setting clause ends there (`empty`), with a bare
+    /// route verb, or with a directive; a condition ("-면") or a description (anything else) is `other`.
+    static func restKind(_ rest: String, knownModelIDs: Set<String>, standing: Bool) -> Rest {
+        if koreanConditional(rest) { return .other }
+        var text = rest
+        // The speed phrases first: an effort word ("ultra") must not take the head of "ultrafast".
+        let lead = #"^(?:[\s,:;]|"# + "(?:" + ([speedWords] + settingWords(knownModelIDs) + (standing ? [standingWords] : []))
+            .joined(separator: "|") + "))+"
+        if let match = firstMatch(lead, in: text) { text = (text as NSString).substring(from: NSMaxRange(match.range)) }
+        let trimmed = text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".!~。…")))
+        if trimmed.isEmpty { return .empty }
+        if matches(trimmed, bareVerb) { return .bareVerb }
+        if matches(trimmed, englishDirective) || matches(trimmed, koreanDirective) { return .directive }
+        return .other
+    }
+    /// The end of the sentence that starts before `location` (the position of its end mark, or the text's end).
+    static func sentenceStop(from location: Int, in ns: NSString) -> Int {
+        let suffix = ns.substring(from: location)
+        return firstMatch(#"[.!?\n](?=\s|$)"#, in: suffix).map { location + $0.range.location } ?? ns.length
+    }
+    /// The text from the start of the sentence that holds `location` up to it.
+    static func sentencePrefix(to location: Int, in ns: NSString) -> String {
+        let prefix = ns.substring(to: location)
+        let start = (regex(#"[.!?\n](?=\s|$)"#)?.matches(in: prefix, range: NSRange(location: 0, length: (prefix as NSString).length)).last)
+            .map { NSMaxRange($0.range) } ?? 0
+        return (prefix as NSString).substring(from: start)
+    }
+    static func rest(after end: Int, in ns: NSString) -> String {
+        ns.substring(with: NSRange(location: end, length: max(0, sentenceStop(from: end, in: ns) - end)))
+    }
+    /// S7-L42: other `key: value` pairs outside quotes (a pasted config, table or log), the route keys aside.
+    static func pastedConfig(_ text: String, besides speed: [NSRange]) -> Bool {
+        let ns = text as NSString, quoted = quotedRanges(text)
+        let routeKeys: Set<String> = ["model", "effort", "reasoning", "모델", "리즈닝", "추론", "provider"]
+        // ICU reads "[=" as the start of an equivalence class: the separators are written as alternations.
+        let pair = #"(?<![a-z0-9_가-힣-])([a-z가-힣_][a-z0-9가-힣_-]{0,30})\s*(?:=|:)\s*(?!\s|/|=|:)\S"#
+        return (regex(pair)?.matches(in: text, range: NSRange(location: 0, length: ns.length)) ?? []).contains { match in
+            !inside(match.range, quoted) && !speed.contains { NSIntersectionRange($0, match.range).length > 0 } &&
+                !routeKeys.contains(ns.substring(with: match.range(at: 1)).lowercased())
+        }
     }
 
     // MARK: Reading
@@ -177,15 +246,27 @@ public enum ServiceTierIntent {
         case (.conditional, true):
             return "Fast·Ultrafast는 \"가능하면\"처럼 조건을 붙여서는 고를 수 없어서 아무 모델도 실행하지 않았어. 쓰려면 \"패스트 모드로\"처럼 그대로 말해 줘."
         case (.conditional, false):
-            return "Fast and Ultrafast cannot be chosen with a condition such as \"if available\", so no model was run. To use one, name it plainly, for example \"in fast mode\"."
+            return "Fast and Ultrafast cannot be chosen with a condition such as \"if available\", so no model was run. To use one, name it plainly at the start, for example \"In fast mode, …\"."
         case (.twoTiers, true):
             return "속도를 Fast와 Ultrafast 두 가지로 말해서 어느 쪽인지 정할 수 없었어. 아무 모델도 실행하지 않았어. 하나만 말해 줘."
         case (.twoTiers, false):
             return "Both Fast and Ultrafast were named, so no model was run. Name one."
+        case (.twoTiersStandardFast, true):
+            return "속도를 Standard와 Fast 두 가지로 말해서 어느 쪽인지 정할 수 없었어. 아무 모델도 실행하지 않았어. 하나만 말해 줘."
+        case (.twoTiersStandardFast, false):
+            return "Both Standard and Fast were named, so no model was run. Name one."
+        case (.twoTiersStandardUltrafast, true):
+            return "속도를 Standard와 Ultrafast 두 가지로 말해서 어느 쪽인지 정할 수 없었어. 아무 모델도 실행하지 않았어. 하나만 말해 줘."
+        case (.twoTiersStandardUltrafast, false):
+            return "Both Standard and Ultrafast were named, so no model was run. Name one."
+        case (.threeTiers, true):
+            return "속도를 Standard, Fast, Ultrafast 세 가지로 말해서 어느 쪽인지 정할 수 없었어. 아무 모델도 실행하지 않았어. 하나만 말해 줘."
+        case (.threeTiers, false):
+            return "Standard, Fast and Ultrafast were all named, so no model was run. Name one."
         case (.ultraFastAfterModel, true):
             return "\"울트라 패스트\"가 Ultrafast인지, 리즈닝 Ultra에 Fast인지 정할 수 없어서 아무 모델도 실행하지 않았어. Ultrafast면 \"울트라패스트\"로 붙여서, 아니면 \"리즈닝 울트라, 패스트 모드\"로 말해 줘."
         case (.ultraFastAfterModel, false):
-            return "\"ultra fast\" after a model can mean Ultrafast, or Ultra reasoning with Fast, so no model was run. Say \"ultrafast\" as one word, or \"ultra reasoning, fast mode\"."
+            return "\"ultra fast\" after a model can mean Ultrafast, or Ultra reasoning with Fast, so no model was run. Say \"ultrafast\" as one word, or \"ultra reasoning, in fast mode\"."
         case (.unclearCorrection, true):
             return "이 수정에서 Fast·Ultrafast를 어떻게 하라는 건지 확실하지 않아서 아무 모델도 실행하지 않았어. \"패스트 모드로 다시\"나 \"패스트 모드 빼고 다시\"처럼 말해 줘."
         case (.unclearCorrection, false):
@@ -193,11 +274,11 @@ public enum ServiceTierIntent {
         case (.standingSwitch, true):
             return "OS-1에는 Fast·Ultrafast를 켜 두는 설정이 따로 없어. 속도를 말하지 않은 Codex 실행은 Codex 기본 설정을 따르고, 요청에서 말한 때만 그 속도로 돌려. 아무 모델도 실행하지 않았어. 이번 요청에 쓰려면 \"패스트 모드로 …\"라고 보내 줘."
         case (.standingSwitch, false):
-            return "OS-1 has no standing Fast or Ultrafast switch. A Codex run that names no speed follows the Codex default, and a named speed applies only to the request that names it. No model was run. To use it now, send the request with \"in fast mode\"."
+            return "OS-1 has no standing Fast or Ultrafast switch. A Codex run that names no speed follows the Codex default, and a named speed applies only to the request that names it. No model was run. To use it now, start the request with \"In fast mode, …\"."
         case (.standingSwitchOff, true):
             return "OS-1에는 Fast·Ultrafast를 켜 두는 설정이 따로 없어. 속도를 말하지 않은 Codex 실행은 Codex 기본 설정을 따르고, 요청에서 말한 때만 그 속도로 돌려. 아무 모델도 실행하지 않았어. 이번 요청에 쓰려면 \"패스트 모드 말고 …\"라고 보내 줘."
         case (.standingSwitchOff, false):
-            return "OS-1 has no standing Fast or Ultrafast switch. A Codex run that names no speed follows the Codex default, and a named speed applies only to the request that names it. No model was run. To use it now, send the request with \"not in fast mode\"."
+            return "OS-1 has no standing Fast or Ultrafast switch. A Codex run that names no speed follows the Codex default, and a named speed applies only to the request that names it. No model was run. To use it now, start the request with \"Not in fast mode, …\"."
         }
     }
 
@@ -273,30 +354,52 @@ public enum ServiceTierIntent {
     /// One segment: what it decides and its text with every consumed phrase removed.
     static func analyze(_ text: String, correction: Bool, knownModelIDs: Set<String>) -> Segment {
         let ns = text as NSString
-        let assigned = assignments(text)
-        let found = occurrences(text).filter { occurrence in !assigned.contains { NSIntersectionRange($0.range, occurrence.range).length > 0 } }
+        // S7-L42 (release 7b): an assignment selects only at the head of the request (only setting words before it, a
+        // clause end after it) and never among other `key: value` pairs; any other assignment is masked (its value
+        // is no lexeme either).
+        let every = assignments(text)
+        let pasted = pastedConfig(text, besides: every.map(\.range))
+        var assigned: [(range: NSRange, value: String)] = [], masked: [NSRange] = []
+        for assignment in every {
+            let before = remove(assigned.map { phraseRange($0.range, in: ns) }, from: ns.substring(to: assignment.range.location))
+            let after = ns.substring(from: NSMaxRange(assignment.range))
+            if !pasted, matches(before, allowedBefore(knownModelIDs)), matches(after, #"^\s*(?:$|[,;\n]|[.!](?=\s|$))"#) {
+                assigned.append(assignment)
+            } else { masked.append(assignment.range) }
+        }
+        let skip = assigned.map(\.range) + masked
+        let found = occurrences(text).filter { occurrence in !skip.contains { NSIntersectionRange($0, occurrence.range).length > 0 } }
         guard !found.isEmpty || !assigned.isEmpty else { return Segment(decision: .silent, text: text) }
-        // T5: a standing switch, whatever shape the tier word has.
-        if let refusal = standingSwitch(text, found) { return Segment(decision: .refuse(refusal), text: text) }
+        // T5: a standing switch (S7-L39: only in a setting clause addressed to the route).
+        if let refusal = standingSwitch(text, found, knownModelIDs: knownModelIDs) { return Segment(decision: .refuse(refusal), text: text) }
 
         var sets: [String] = [], clears: [String?] = [], removals: [NSRange] = [], unread = 0
         var conditional = false
         for (range, value) in assigned {
             sets.append(assignedTier(value)); removals.append(phraseRange(range, in: ns))
-            if matches(ns.substring(to: range.location), conditionalWords) { conditional = true }
+            if matches(sentencePrefix(to: range.location, in: ns), conditionalWords) { conditional = true }
         }
         let model = modelToken(knownModelIDs)
         for occurrence in found {
             let prefix = ns.substring(to: occurrence.range.location)
             let suffix = ns.substring(from: NSMaxRange(occurrence.range))
             let isUltra = occurrence.lexeme == .ultrafast || occurrence.lexeme == .ultrafastSpaced
-            // A negated tier is consumed (S7-L2): Fast reads "default", Ultrafast clears to none.
+            // N-3 (release 7b): a condition counts only in the phrase's own sentence.
+            let ownSentence = sentencePrefix(to: occurrence.range.location, in: ns)
+            // A negated tier is consumed (S7-L2): Fast reads "default", Ultrafast clears to none. S7-L41: only as the
+            // segment's own leading setting clause; a negated mention elsewhere is left alone.
             if occurrence.lexeme != .fastWord, let negation = negationRange(occurrence.range, in: ns) {
-                clears.append(isUltra ? nil : standard); removals.append(phraseRange(negation, in: ns)); continue
+                if negationLeads(negation, in: ns, before: removals, knownModelIDs: knownModelIDs, standing: false) {
+                    clears.append(isUltra ? nil : standard); removals.append(phraseRange(negation, in: ns))
+                } else { unread += 1 }
+                continue
             }
             let afterModel = firstMatch("(?:" + model + #")(?:\s+"# + effortWord + #")?\s+$"#, in: prefix) != nil
             if occurrence.lexeme == .ultrafastSpaced && afterModel {
-                return Segment(decision: .refuse(.ultraFastAfterModel), text: text)
+                // N-2 (release 7b): T3 only where the model binds without the phrase; else the words are left alone.
+                let without = ns.replacingCharacters(in: s1Range(occurrence.range, in: ns), with: "")
+                if modelBinds(without, knownModelIDs: knownModelIDs) { return Segment(decision: .refuse(.ultraFastAfterModel), text: text) }
+                unread += 1; continue
             }
             if matches(sentence(of: occurrence.range, in: ns), #"\?"#) { unread += 1; continue }
             let tier = isUltra ? ultrafast : fast
@@ -306,21 +409,26 @@ public enum ServiceTierIntent {
                 let without = ns.replacingCharacters(in: removal, with: "")
                 if modelBinds(without, knownModelIDs: knownModelIDs) {
                     sets.append(tier); removals.append(removal)
-                    if matches(prefix, conditionalWords) { conditional = true }
+                    if matches(ownSentence, conditionalWords) { conditional = true }
                 } else { unread += 1 }
                 continue
             }
-            // S2: a mode phrase (UF or FM; never bare Fast, S7-L12) heading its clause.
+            // S2: a mode phrase (UF or FM; never bare Fast, S7-L12) heading its clause, in a setting clause (S7-L40).
             // Phrases consumed earlier in the segment ("패스트 모드 말고 …") do not stand before it.
             let effectivePrefix = remove(removals.filter { NSMaxRange($0) <= occurrence.range.location }, from: prefix)
             if occurrence.lexeme != .fastWord, let phrase = s2Range(occurrence.range, prefix: effectivePrefix, suffix: suffix, in: ns, knownModelIDs: knownModelIDs) {
                 sets.append(tier); removals.append(phrase)
-                if matches(prefix, conditionalWords) { conditional = true }
+                if matches(ownSentence, conditionalWords) { conditional = true }
                 continue
             }
             unread += 1
         }
-        if Set(sets).count > 1 { return Segment(decision: .refuse(.twoTiers), text: text) }
+        let named = Set(sets)
+        if named.count > 1 {
+            let refusal: Refusal = named.count == 3 ? .threeTiers : !named.contains(standard) ? .twoTiers
+                : named.contains(ultrafast) ? .twoTiersStandardUltrafast : .twoTiersStandardFast
+            return Segment(decision: .refuse(refusal), text: text)
+        }
         if conditional && !sets.isEmpty { return Segment(decision: .refuse(.conditional), text: text) }
         let rewritten = remove(removals, from: text)
         let decision: Decision = sets.first.map { .set($0) } ?? (clears.isEmpty ? .unread : .clear(clears.contains { $0 == standard } ? standard : nil))
@@ -335,24 +443,66 @@ public enum ServiceTierIntent {
         return Segment(decision: decision, text: rewritten)
     }
 
-    static func standingSwitch(_ text: String, _ found: [Occurrence]) -> Refusal? {
-        guard !found.isEmpty else { return nil }
+    /// T5 (S7-L5, S7-L39): a standing switch addressed to the route. Either the sentence is the switch alone (with
+    /// fillers and standing words: "패스트 모드 켜줘", "앞으로 패스트 모드 켜 둬", "turn on fast mode", "enable ultrafast"),
+    /// or a standing word stands in the setting clause of a speed phrase that would select ("앞으로 패스트 모드로 해줘",
+    /// "always use fast mode", "항상 패스트로", "from now on without fast mode"). A question, a description or a mere
+    /// co-occurrence in one request never refuses.
+    static func standingSwitch(_ text: String, _ found: [Occurrence], knownModelIDs: Set<String>) -> Refusal? {
         let ns = text as NSString
-        let lexeme = found.map { "(?:" + NSRegularExpression.escapedPattern(for: ns.substring(with: $0.range)) + ")" }.joined(separator: "|")
-        let switchAfter = "(?:" + lexeme + #")\s*(?:을|를)?\s*(?:켜|꺼|켜줘|꺼줘|켜\s*줘|꺼\s*줘|켜놔|꺼놔|켜\s*놔|꺼\s*놔|켜\s*둬|꺼\s*둬|on|off)(?![a-z])"#
-        let switchBefore = #"(?<![a-z])(?:turn|switch|toggle)\s+(?:on|off)\s+(?:the\s+)?(?:"# + lexeme + ")|(?<![a-z])(?:enable|disable)\\s+(?:the\\s+)?(?:" + lexeme + ")"
-        // A standing word counts only with a mode phrase, Ultrafast, or Fast with its particle ("항상 패스트로").
-        let named = found.contains { $0.lexeme != .fastWord } ||
-            found.contains { matches(ns.substring(from: NSMaxRange($0.range)), #"^(?:으로|로)"#) }
-        guard matches(text, switchAfter) || matches(text, switchBefore) || (named && matches(text, standingWords)) else { return nil }
-        return matches(text, offWords) ? .standingSwitchOff : .standingSwitch
+        let quiet = #"(?:[\s,.!~。…]|좀|그냥|이제|지금|(?<![a-z])(?:please|just|now|ok|okay)(?![a-z])|"# + standingWords + ")*"
+        for occurrence in found {
+            let sentence = self.sentence(of: occurrence.range, in: ns)
+            if matches(sentence, #"\?"#) { continue }
+            let lexeme = "(?:" + NSRegularExpression.escapedPattern(for: ns.substring(with: occurrence.range)) + ")"
+            let koSwitch = "^" + quiet + lexeme + #"\s*(?:을|를)?\s*(켜|꺼)\s*(?:줘|주세요|놔|놔\s*줘|둬|둬\s*줘|두세요)?"# + quiet + "$"
+            let enSwitch = "^" + quiet + #"(?:(?<![a-z])(?:turn|switch|toggle)\s+(on|off)\s+(?:the\s+)?"# + lexeme +
+                #"|(?<![a-z])(enable|disable)\s+(?:the\s+)?"# + lexeme + "|" + lexeme + #"\s+(on|off))(?![a-z])"# + quiet + "$"
+            let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let match = firstMatch(koSwitch, in: trimmed) ?? firstMatch(enSwitch, in: trimmed) {
+                let words = (1..<match.numberOfRanges).compactMap { index -> String? in
+                    let range = match.range(at: index)
+                    return range.location == NSNotFound ? nil : (trimmed as NSString).substring(with: range).lowercased()
+                }
+                return words.contains { ["꺼", "off", "disable"].contains($0) } ? .standingSwitchOff : .standingSwitch
+            }
+            let prefix = ns.substring(to: occurrence.range.location)
+            let own = sentencePrefix(to: occurrence.range.location, in: ns)
+            if occurrence.lexeme != .fastWord, let negation = negationRange(occurrence.range, in: ns) {
+                if negationLeads(negation, in: ns, before: [], knownModelIDs: knownModelIDs, standing: true) &&
+                    standingGoverns(own: sentencePrefix(to: negation.location, in: ns), rest: rest(after: NSMaxRange(negation), in: ns),
+                                    knownModelIDs: knownModelIDs) { return .standingSwitchOff }
+                continue
+            }
+            var end: Int?
+            if occurrence.lexeme != .fastWord {
+                end = s2Range(occurrence.range, prefix: prefix, suffix: ns.substring(from: NSMaxRange(occurrence.range)), in: ns,
+                              knownModelIDs: knownModelIDs, standing: true).map { NSMaxRange($0) }
+            } else if let particle = firstMatch(#"^(?:으로|로)"#, in: ns.substring(from: NSMaxRange(occurrence.range))),
+                      matches(own, allowedBefore(knownModelIDs, standing: true)),
+                      restKind(rest(after: NSMaxRange(occurrence.range) + particle.range.length, in: ns),
+                               knownModelIDs: knownModelIDs, standing: true) != .other {
+                end = NSMaxRange(occurrence.range) + particle.range.length   // "항상 패스트로"
+            }
+            if let end, standingGoverns(own: own, rest: rest(after: end, in: ns), knownModelIDs: knownModelIDs) {
+                return .standingSwitch
+            }
+        }
+        return nil
+    }
+    /// A standing word in the setting words before the phrase, or after it when nothing but setting words and a bare
+    /// route verb follow ("use fast mode from now on").
+    static func standingGoverns(own: String, rest: String, knownModelIDs: Set<String>) -> Bool {
+        if matches(own, standingWords) { return true }
+        return matches(rest, standingWords) && [.empty, .bareVerb].contains(restKind(rest, knownModelIDs: knownModelIDs, standing: true))
     }
 
     /// The negation around a FM/UF occurrence: Korean after ("패스트 모드 말고", "패스트 모드는 쓰지 마"), English
-    /// before ("not in fast mode", "without fast mode", "no fast mode").
+    /// before ("not in fast mode", "without fast mode", "no fast mode"). Release 7b: "없이도" and other words that
+    /// go on in Hangul are no negation of the route.
     static func negationRange(_ range: NSRange, in ns: NSString) -> NSRange? {
         let suffix = ns.substring(from: NSMaxRange(range))
-        if let after = firstMatch(#"^\s*(?:는|은|를|을)?\s*(?:말고|빼고|없이|쓰지\s*마(?:세요|요|라)?|안\s*써(?:도\s*돼)?)"#, in: suffix) {
+        if let after = firstMatch(#"^\s*(?:는|은|를|을)?\s*(?:말고|빼고|없이|쓰지\s*마(?:세요|요|라)?|안\s*써(?:도\s*돼)?)(?![가-힣])"#, in: suffix) {
             return NSRange(location: range.location, length: range.length + after.range.length)
         }
         let prefix = ns.substring(to: range.location)
@@ -360,6 +510,17 @@ public enum ServiceTierIntent {
             return NSRange(location: before.range.location, length: range.location + range.length - before.range.location)
         }
         return nil
+    }
+    /// S7-L41: a negated phrase clears only as the segment's own leading setting clause: only setting words before it
+    /// (phrases consumed earlier aside), and a setting or a directive after it that is no alternative object
+    /// ("패스트 모드 말고 다른 방법 찾아줘" asks for another method).
+    static func negationLeads(_ negation: NSRange, in ns: NSString, before removals: [NSRange], knownModelIDs: Set<String>,
+                              standing: Bool) -> Bool {
+        let head = remove(removals.filter { NSMaxRange($0) <= negation.location }, from: ns.substring(to: negation.location))
+        guard matches(head, allowedBefore(knownModelIDs, standing: standing)) else { return false }
+        let after = rest(after: NSMaxRange(negation), in: ns)
+        if matches(after, #"^[\s,:;]*(?:다른|딴|(?<![a-z])(?:other|another|alternative|anything|something)(?![a-z]))"#) { return false }
+        return restKind(after, knownModelIDs: knownModelIDs, standing: standing) != .other
     }
 
     /// The sentence that holds `range` (between `.`, `!`, `?` and newlines), with its own end mark.
@@ -380,8 +541,12 @@ public enum ServiceTierIntent {
         return NSRange(location: range.location - space, length: range.length + space)
     }
 
-    /// S2: the phrase with its own particle or preposition, when it heads its clause.
-    static func s2Range(_ range: NSRange, prefix: String, suffix: String, in ns: NSString, knownModelIDs: Set<String>) -> NSRange? {
+    /// S2: the phrase with its own particle or preposition, when it heads its clause and its sentence is a setting
+    /// clause (release 7b, S7-L40: what follows is nothing, setting words, a bare route verb or a directive; never a
+    /// condition "-면" or a description). The colon form selects only after a route setting in its sentence
+    /// ("gpt-6-astra ultra reasoning, fast mode: …"); a heading "fast mode: explain …" is a topic.
+    static func s2Range(_ range: NSRange, prefix: String, suffix: String, in ns: NSString, knownModelIDs: Set<String>,
+                        standing: Bool = false) -> NSRange? {
         var start = range.location, end = NSMaxRange(range)
         var clausePrefix = prefix
         if let clause = prefix.range(of: #"[,;:.!?\n][^,;:.!?\n]*$"#, options: .regularExpression) {
@@ -391,18 +556,23 @@ public enum ServiceTierIntent {
         let colon = firstMatch(#"^\s*:"#, in: suffix)
         let preposition = firstMatch(#"(?<![a-z])(?:use|using|with|in|on|via|switch\s+to)\s+(?:the\s+)?$"#, in: clausePrefix)
         if let korean { end += korean.range.length }
-        else if let colon { end += colon.range.length }
+        else if let colon {
+            let own = sentencePrefix(to: range.location, in: ns)
+            guard matches(own, "(?:" + modelToken(knownModelIDs) + "|" + effortWord + #"|리즈닝|추론|(?<![a-z])(?:reasoning|effort|codex)(?![a-z])|코덱스)"#) else { return nil }
+            end += colon.range.length
+        }
         else if let preposition {
             start -= (clausePrefix as NSString).length - preposition.range.location
             clausePrefix = (clausePrefix as NSString).substring(to: preposition.range.location)
         } else { return nil }
         // Only fillers, a pronoun, settings or a conditional word before it in the clause.
-        guard matches(clausePrefix, allowedBefore(knownModelIDs)) else { return nil }
+        guard matches(clausePrefix, allowedBefore(knownModelIDs, standing: standing)) else { return nil }
         let rest = ns.substring(from: end)
         // Not when the next word is a verb that modifies a noun ("패스트 모드로 동작하는 서버").
         if matches(rest, #"^\s*[가-힣]+(?:하는|되는|하던|된|한|할|는|던|ㄴ)\s+[가-힣a-z0-9]"#) &&
             !matches(rest, #"^\s*(?:이|그|저|이번|다음)\s"#) { return nil }
-        // After it: the rest of the request, a directive verb or the end of the clause.
+        // After it: nothing, setting words, a bare route verb or a directive, to the end of its sentence.
+        guard restKind(self.rest(after: end, in: ns), knownModelIDs: knownModelIDs, standing: standing) != .other else { return nil }
         return phraseRange(NSRange(location: start, length: end - start), in: ns)
     }
 

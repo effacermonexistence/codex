@@ -1860,7 +1860,8 @@ public enum RCCRuntimeContract {
     /// is final (never retried), a builder failure stays held.
     /// Release 8a A: in `language` (the request's; nil: the interface language).
     public static func refusalReceiptNote(_ snapshot: Snapshot, language: String? = nil) -> String {
-        if snapshot.refusal?.kind == "intent_unresolved" {
+        // Release 7b: every final refusal (an unresolved reading, a named speed that cannot run here) says the same.
+        if snapshot.refusal?.kind == "intent_unresolved" || (snapshot.refusal != nil && snapshot.state == .failed) {
             return OS1ReplyLanguage.pick("모델 호출 없음 · 사용량 없음 · 다시 시도하지 않음",
                                          "No model was called · no usage · not retried", language: language)
         }
@@ -1902,8 +1903,8 @@ public enum RCCRuntimeContract {
         // Release 7a (lead on Q-C1, sentence T11): Core held an Ultrafast catalog by the S7-L4 allowance guard.
         if core.state == .held, core.error == serviceTierAllowanceHold {
             return OS1ReplyLanguage.pick(
-                "남은 Codex 한도로는 이 Ultrafast 실행이 크레딧으로 넘어갈 수 있어서 실행하지 않았어. Standard로 보내거나 한도가 돌아온 뒤 다시 보내 줘.",
-                "With the Codex allowance that is left, this Ultrafast run could spill into credits, so it was not run. Send it at Standard, or again after the allowance resets.",
+                "남은 Codex 한도로는 이 Ultrafast 실행이 크레딧으로 넘어갈 수 있어서 실행하지 않았어. \"speed: standard, …\"로 시작해서 Standard로 보내거나 한도가 돌아온 뒤 다시 보내 줘.",
+                "With the Codex allowance that is left, this Ultrafast run could spill into credits, so it was not run. Send it at Standard by starting it with \"speed: standard, …\", or again after the allowance resets.",
                 language: language)
         }
         if core.state == .held, let error = core.error, error.hasPrefix("no_routable_candidate:") {
@@ -2801,10 +2802,12 @@ public enum RCCRuntimeContract {
         if let refusal = value.refusal {
             // Release 3c (Part D): an unresolved reading is terminal and ran
             // nothing; a builder failure keeps its held catalog_failed state.
+            // Release 7b: a named speed that cannot run here is final too (`explicit_constraint_unavailable`, failed).
+            let final = value.state == .failed && value.error == refusal.kind && value.children.isEmpty && value.result == nil
             guard catalogRefusalKinds.contains(refusal.kind), text(refusal.message, max: 2_048),
-                  refusal.kind == "intent_unresolved"
-                    ? (value.state == .failed && value.error == "intent_unresolved" && value.children.isEmpty && value.result == nil)
-                    : (value.state == .held && value.error == "catalog_failed") else { throw Rejection.invalidSnapshot }
+                  refusal.kind == "intent_unresolved" ? final
+                    : (value.state == .held && value.error == "catalog_failed") ||
+                      (refusal.kind == "explicit_constraint_unavailable" && final) else { throw Rejection.invalidSnapshot }
         }
         if let skipped = value.skippedRoutes {
             guard !skipped.isEmpty, skipped.count <= 8,

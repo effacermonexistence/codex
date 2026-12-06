@@ -30,6 +30,10 @@ func runStage7aServiceTierIntentFixtures() throws {
         ("T-N4 refusals, negation, four values, corrections, carry", runFix7aRefusalsAndCorrections),
         ("T-N5 ultra inside ultrafast", runFix7aUltra),
         ("S7-L16 S1 follows the model reader", runFix7aS1Coupling),
+        ("7b S7-L38 mentions run as if the speed words were not there", runFix7bMentions),
+        ("7b S7-L39..S7-L42 setting clauses still decide", runFix7bSettingClauses),
+        ("7b S7-L43 every advised wording selects", runFix7bAdvice),
+        ("7b S7-L45 T2 names the speeds", runFix7bTwoTiers),
     ]
     for (name, body) in groups {
         group = name
@@ -279,7 +283,9 @@ private func runFix7aRefusalsAndCorrections(_ check: (Bool, String) throws -> Vo
         try expect(request, tier: nil, refusal: .standingSwitchOff, "T5 off")
     }
     try check(STI.message(.standingSwitch, korean: true).hasPrefix("OS-1에는 Fast·Ultrafast를 켜 두는 설정이 따로 없어."), "T5 KO sentence (S7-L5)")
-    try check(STI.message(.standingSwitchOff, korean: false).hasSuffix("send the request with \"not in fast mode\"."), "T5 off EN example")
+    // Release 7b (S7-L43): the English examples name forms that select (the old "send the request with "not in fast mode""
+    // named a form that reads none when it ends the request).
+    try check(STI.message(.standingSwitchOff, korean: false).hasSuffix("start the request with \"Not in fast mode, …\"."), "T5 off EN example")
     for refusal in [STI.Refusal.conditional, .twoTiers, .ultraFastAfterModel, .unclearCorrection, .standingSwitch, .standingSwitchOff] {
         try check(STI.message(refusal, korean: true).contains("아무 모델도 실행하지 않았어") &&
                   STI.message(refusal, korean: false).localizedCaseInsensitiveContains("no model was run"), "T\(refusal) says nothing ran")
@@ -403,4 +409,145 @@ private func runFix7aS1Coupling(_ check: (Bool, String) throws -> Void) throws {
               "(selected \(selected), left alone \(leftAlone)); first: \(mismatches.prefix(12).joined(separator: " | "))")
     print("  S7-L16 coupling: \(spellings.count) model spellings (\(boundSpellings.count) bind in some shape), \(readings) readings: " +
           "\(selected) selected where the model binds, \(leftAlone) left alone where no reader binds, mismatches \(mismatches.count)")
+}
+
+
+// MARK: Release 7b (lead decisions S7-L38 to S7-L45 on the deep review of 7a)
+
+/// S7-L38: a request that only mentions, describes, asks about or quotes a speed runs exactly as if the speed words were
+/// not there: no selection, no refusal, every byte kept. The reviewer's texts (B-1, B-2, S-1, S-2, N-2, N-3) and
+/// variations of them, Korean and English. A wrong Ultrafast reading is the costliest case: every Ultrafast mention is
+/// here.
+private func runFix7bMentions(_ check: (Bool, String) throws -> Void) throws {
+    let texts = [
+        // B-1: a standing word or a switch verb with a mention (T5 must not fire).
+        "Ultrafast가 계속 거절돼. 원인 찾아줘", "왜 패스트 모드가 계속 안 켜져?", "앞으로 패스트 모드 관련 버그는 이 파일에 정리해줘",
+        "Add a fast mode to the game that is always unlocked", "The parser should be ultra-fast and always stream results",
+        "With fast mode on, the cache is skipped; check the code path", "Turn off fast mode in the build script and run it",
+        "Fast mode should always be available in the settings screen; add it", "ultrafast lookup table for the router, by default enabled",
+        "계속 울트라패스트가 거절되는 이유를 정리해줘", "항상 패스트 모드 관련 질문이 오면 이 문서를 참고해줘", "패스트 모드 켜는 방법 알려줘",
+        "앞으로 계속 울트라패스트 관련 로그를 남겨줘", "Always benchmark the fast mode path before merging", "If fast mode is on, skip the cache",
+        "Ultrafast keeps getting refused from now on, find out why", "울트라패스트 모드가 항상 꺼져 있어. 고쳐줘",
+        // B-2: a condition or a description.
+        "패스트 모드로 돌리면 테스트가 깨져. 원인 찾아줘", "패스트 모드로 돌리면 비용이 얼마나 드는지 정리해줘",
+        "패스트 모드를 써서 빌드하면 에러가 나. 고쳐줘", "In fast mode, the renderer drops frames. Find out why.",
+        "With fast mode enabled, the app crashes on launch. Fix it.", "Use fast mode for the webpack build",
+        "fast mode: explain what Codex charges", "패스트 모드: 요금 설명해줘", "On ultrafast mode the timer drifts; investigate",
+        "울트라패스트로 돌리면 비용이 몇 배인지 정리해줘", "울트라패스트로 쓰면 한도가 금방 끝나. 계산해줘", "패스트 모드로 테스트가 깨져. 원인 찾아줘",
+        "In ultrafast mode the job queue stalls, see the logs", "ultrafast: what does it cost per turn, list it",
+        "switch to fast mode in the benchmark harness and rerun", "울트라패스트 모드로 켜면 화면이 깨져. 고쳐줘",
+        // S-1: a negated mention that is no leading setting clause.
+        "Make the app work without fast mode", "패스트 모드 없이도 빠르게 동작하게 해줘", "no fast mode toggle in the UI; add one",
+        "패스트 모드 말고 다른 방법 찾아줘", "Summarize this not in fast mode", "울트라패스트 없이도 되는지 확인해줘",
+        "without ultrafast mode the tests time out; explain why",
+        // S-2: an assignment in pasted text or not at the head.
+        "Here is my config: speed: fast, retries: 3. Why does it fail", "보고서 표 정리해줘: 속도: 표준, 비용: 낮음",
+        "speed=default in the sample config, explain it", "speed: fast와 speed: standard를 비교해줘",
+        "config.yaml에 speed: ultrafast, timeout: 30 넣었는데 안 돼", "speed: ultrafast\nretries: 3\ntimeout: 30",
+        "아래 설정 봐줘. speed: ultrafast로 되어 있어", "Summarize the doc where it says speed: fast",
+        "이 표에서 speed: ultrafast 행만 남겨줘",
+    ]
+    for request in texts {
+        let reading = fix7aRead(request)
+        try check(reading.tier == nil && reading.refusal == nil && reading.intentText == request,
+                  "S7-L38 mention \(request.debugDescription): \(fix7aShown(reading))")
+    }
+    // Every Korean/English base text above also with a model setting in front of a different sentence: still nothing.
+    for request in texts.prefix(12) {
+        let text = "gpt-6-astra로 돌려. " + request
+        let reading = fix7aRead(text)
+        try check(reading.tier == nil && reading.refusal == nil, "S7-L38 mention after a model sentence \(text.debugDescription): \(fix7aShown(reading))")
+    }
+}
+
+/// S7-L39 to S7-L42 and N-2/N-3: the setting forms still decide.
+private func runFix7bSettingClauses(_ check: (Bool, String) throws -> Void) throws {
+    func expect(_ request: String, tier: String?, refusal: STI.Refusal?, text: String? = nil, _ label: String) throws {
+        let reading = fix7aRead(request)
+        try check(reading.tier == tier && reading.refusal == refusal && (text == nil || reading.intentText == text),
+                  "\(label) \(request.debugDescription): \(fix7aShown(reading))")
+    }
+    // N-3: a condition counts only in the phrase's own sentence.
+    try expect("빌드가 안 되면 알려줘. 패스트 모드로 이 함수 설명해줘", tier: "priority", refusal: nil,
+               text: "빌드가 안 되면 알려줘. 이 함수 설명해줘", "N-3")
+    try expect("가능하면 패스트 모드로 안녕이라고만 답해줘.", tier: nil, refusal: .conditional, "T1 (live N4)")
+    // B-2: a setting clause with a directive, a bare verb, setting words or nothing after it.
+    try expect("In fast mode, summarize this", tier: "priority", refusal: nil, text: "summarize this", "S2 head, directive")
+    try expect("gpt-6-astra ultra reasoning, fast mode: summarize this", tier: "priority", refusal: nil, "S2 colon after a route setting")
+    try expect("gpt-6-astra, ultra reasoning, in fast mode, summarize this", tier: "priority", refusal: nil, "S2 after settings")
+    try expect("패스트 모드로. 이 함수 설명해줘", tier: "priority", refusal: nil, "S2 alone in its sentence")
+    try expect("울트라패스트로 안녕이라고만 답해줘", tier: "ultrafast", refusal: nil, text: "안녕이라고만 답해줘", "S2 Ultrafast")
+    // B-1: T5 only in a setting clause addressed to the route.
+    for request in ["앞으로 계속 패스트 모드로 해줘", "always use fast mode from now on", "From now on, use fast mode", "앞으로 패스트 모드 켜 둬",
+                    "항상 울트라패스트로 돌려줘", "use ultrafast from now on"] {
+        try expect(request, tier: nil, refusal: .standingSwitch, "T5 (S7-L39)")
+    }
+    for request in ["앞으로 패스트 모드 말고 해줘", "앞으로 패스트 모드 꺼 둬", "Turn off fast mode", "from now on, not in fast mode"] {
+        try expect(request, tier: nil, refusal: .standingSwitchOff, "T5 off (S7-L39)")
+    }
+    // A standing word that governs the task, not the route: the speed selects for this request only.
+    try expect("패스트 모드로 항상 결과를 짧게 써줘", tier: "priority", refusal: nil, "a standing word on the task")
+    // S-1: a negation clears as the leading setting clause, also after settings.
+    try expect("패스트 모드 말고 이거 요약해줘", tier: "default", refusal: nil, text: "이거 요약해줘", "S-1 lead")
+    try expect("Not in fast mode, summarize this", tier: "default", refusal: nil, text: "summarize this", "S-1 lead EN")
+    try expect("아스트라로, 패스트 모드 빼고 이거 요약해줘", tier: "default", refusal: nil, "S-1 after a model setting")
+    // S-2: an assignment at the head, with route keys beside it.
+    try expect("speed: standard, 이거 요약해줘", tier: "default", refusal: nil, text: "이거 요약해줘", "S-2 head")
+    try expect("speed: fast, effort: high, summarize this", tier: "priority", refusal: nil, "S-2 with a route key")
+    try expect("아스트라로 speed: ultrafast, 이거 요약해줘", tier: "ultrafast", refusal: nil, "S-2 after a model setting")
+    // N-2: T3 only where the model binds without the phrase.
+    try expect("astra ultra fast로 해줘", tier: nil, refusal: .ultraFastAfterModel, "T3 bound")
+    try expect("use ultrafast to compute 1+1", tier: "ultrafast", refusal: nil, text: "to compute 1+1", "S2 EN with 'to'")
+}
+
+/// S7-L43: every wording a refusal sentence tells the owner to send selects when sent (as 6d's example check does). The
+/// wording is taken from the sentence itself, so a reworded sentence fails here until its example selects again.
+private func runFix7bAdvice(_ check: (Bool, String) throws -> Void) throws {
+    func follow(_ correction: String, original: String) -> String { ExecutionSteering.continuation(original: original, correction: correction) }
+    // (refusal, Korean, the quoted wording, the request that sends it, the reading it must give)
+    let rows: [(STI.Refusal, Bool, String, String, String?)] = [
+        (.conditional, true, "패스트 모드로", "패스트 모드로 이 함수 설명해줘", "priority"),
+        (.conditional, false, "In fast mode, …", "In fast mode, summarize this", "priority"),
+        (.ultraFastAfterModel, true, "울트라패스트", "gpt-6-astra 울트라패스트로 이거 요약해줘", "ultrafast"),
+        (.ultraFastAfterModel, true, "리즈닝 울트라, 패스트 모드", "gpt-6-astra 리즈닝 울트라, 패스트 모드로 이거 요약해줘", "priority"),
+        (.ultraFastAfterModel, false, "ultrafast", "use gpt-6-astra ultrafast for this", "ultrafast"),
+        (.ultraFastAfterModel, false, "ultra reasoning, in fast mode", "gpt-6-astra, ultra reasoning, in fast mode, summarize this", "priority"),
+        (.unclearCorrection, true, "패스트 모드로 다시", follow("패스트 모드로 다시", original: "이거 해줘"), "priority"),
+        (.unclearCorrection, true, "패스트 모드 빼고 다시", follow("패스트 모드 빼고 다시", original: "아스트라 패스트로 이거 해줘"), "default"),
+        (.unclearCorrection, false, "again in fast mode", follow("again in fast mode", original: "이거 해줘"), "priority"),
+        (.unclearCorrection, false, "again without fast mode", follow("again without fast mode", original: "use gpt-6-astra fast for this"), "default"),
+        (.standingSwitch, true, "패스트 모드로 …", "패스트 모드로 이거 요약해줘", "priority"),
+        (.standingSwitch, false, "In fast mode, …", "In fast mode, summarize this", "priority"),
+        (.standingSwitchOff, true, "패스트 모드 말고 …", "패스트 모드 말고 이거 요약해줘", "default"),
+        (.standingSwitchOff, false, "Not in fast mode, …", "Not in fast mode, summarize this", "default"),
+    ]
+    for (refusal, korean, wording, request, tier) in rows {
+        try check(STI.message(refusal, korean: korean).contains("\"" + wording + "\""),
+                  "S7-L43: the \(refusal) sentence (\(korean ? "ko" : "en")) advises \(wording.debugDescription)")
+        let reading = fix7aRead(request)
+        try check(reading.tier == tier && reading.refusal == nil,
+                  "S7-L43: the advised \(wording.debugDescription) selects when sent: \(request.debugDescription) \(fix7aShown(reading))")
+    }
+    // Every refusal that advises a wording is covered (T2 advises none).
+    let covered = Set(rows.map { "\($0.0)/\($0.1)" })
+    for refusal in [STI.Refusal.conditional, .ultraFastAfterModel, .unclearCorrection, .standingSwitch, .standingSwitchOff] {
+        for korean in [true, false] { try check(covered.contains("\(refusal)/\(korean)"), "S7-L43: \(refusal) \(korean) has a row") }
+    }
+}
+
+/// S7-L45: the T2 sentence names the speeds that were named.
+private func runFix7bTwoTiers(_ check: (Bool, String) throws -> Void) throws {
+    let rows: [(String, STI.Refusal, String, String)] = [
+        ("speed: fast, 울트라패스트로 해줘", .twoTiers, "Fast와 Ultrafast", "Both Fast and Ultrafast"),
+        ("speed: standard, fast mode로 해줘", .twoTiersStandardFast, "Standard와 Fast", "Both Standard and Fast"),
+        ("speed: standard, 울트라패스트로 해줘", .twoTiersStandardUltrafast, "Standard와 Ultrafast", "Both Standard and Ultrafast"),
+        ("speed: standard, 패스트 모드로, 울트라패스트로 해줘", .threeTiers, "Standard, Fast, Ultrafast", "Standard, Fast and Ultrafast"),
+    ]
+    for (request, refusal, ko, en) in rows {
+        let reading = fix7aRead(request)
+        try check(reading.refusal == refusal && reading.tier == nil, "S7-L45 \(request.debugDescription): \(fix7aShown(reading))")
+        try check(STI.message(refusal, korean: true).contains(ko) && STI.message(refusal, korean: false).contains(en) &&
+                  STI.message(refusal, korean: true).contains("아무 모델도 실행하지 않았어") &&
+                  STI.message(refusal, korean: false).contains("no model was run"), "S7-L45 \(refusal) sentences")
+    }
 }

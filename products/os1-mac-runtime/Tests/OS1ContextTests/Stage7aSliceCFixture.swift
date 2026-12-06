@@ -128,9 +128,61 @@ func runStage7aSliceCFixtures() throws {
     try check(unavailable(input("루나 울트라패스트로 1+1 계산해줘"))?.contains("Ultrafast가 없어서") == true, "T-B3 T6 ko: luna has no Ultrafast")
     try check(unavailable(input("use gpt-6.1-terra ultrafast to compute 1+1"))?.contains("has no Ultrafast") == true, "T-B3 T6 en")
     try check(unavailable(input("울트라패스트로 1+1 계산해줘", plan: "codex:plus"))?.contains("요금제") == true, "T-B3 T7: the plan gate (plus)")
-    try check(unavailable(input("울트라패스트로 1+1 계산해줘", plan: nil))?.contains("확인 안 됨") == true, "T-B3 T7: the plan could not be read")
-    try check(unavailable(input("울트라패스트로 1+1 계산해줘", plan: "codex:promax", planMismatch: true))?.contains("확인 안 됨") == true,
+    // Release 7b (brief task 1): a plan that could not be read is said as such (7a said "요금제(확인 안 됨)").
+    try check(unavailable(input("울트라패스트로 1+1 계산해줘", plan: nil))?.contains("요금제를 읽지 못해서") == true, "T-B3 T7: the plan could not be read")
+    try check(unavailable(input("울트라패스트로 1+1 계산해줘", plan: "codex:promax", planMismatch: true))?.contains("요금제를 읽지 못해서") == true,
               "T-B3 T7: a plan read with a mismatch is not trusted")
+    try check(unavailable(input("use ultrafast to compute 1+1", plan: nil))?.contains("could not be read") == true, "T-B3 T7 en: the plan could not be read")
+    // Release 7b (brief task 1, live U1): before any probe there is no plan and no advertised tier, so the probe set
+    // must not apply those gates (7a skipped every Ultrafast row there, never probed Codex and refused with T7).
+    do {
+        let u1 = "gpt-6-astra ultrafast로 돌려. 리즈닝 low. 안녕이라고만 답해줘."
+        var before = input(u1); before.codexQuota = nil; before.codexServiceTiers = nil; before.codexModels = []
+        try check(B.providersToProbe(before).contains("codex"), "7b task 1: an Ultrafast request probes Codex before the plan is known")
+        try check(B.providersToProbe(input("이 함수 설명해줘")) == B.providersToProbe({ var v = input("이 함수 설명해줘"); v.codexQuota = nil; return v }()),
+                  "7b task 1: an un-named request's probe set does not depend on the plan")
+        let built = try catalog(input(u1, advertised: ["gpt-6-astra": ["priority", "ultrafast"]]))
+        try check(!built.0.candidates.isEmpty && built.0.candidates.allSatisfy { $0["service_tier"] as? String == "ultrafast" &&
+                  $0["model"] as? String == "gpt-6-astra" }, "7b task 1: with the owner's plan (promax) live U1 builds gpt-6-astra Ultrafast rows")
+    } catch { try check(false, "7b task 1: U1 build threw \(error)") }
+    // Release 7b (brief task 2): the refusal bytes of T6/T7/T9, as the host prints them, equal the golden file that the
+    // Core test feeds to rcc-runtime.mjs; the snapshot Core makes of them is accepted by the host and shown as a final
+    // refusal (never "held · catalog_failed").
+    do {
+        let golden = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("scripts/fixtures/stage7b-service-tier-refusals.json"))) as! [String: Any]
+        let shape = golden["snapshot"] as! [String: Any]
+        for row in golden["refusals"] as! [[String: Any]] {
+            let label = row["label"] as! String, message = row["message"] as! String
+            let produced = unavailable(input(row["request"] as! String, plan: row["plan"] as? String))
+            try check(produced == message, "7b \(label): the builder's sentence \(produced ?? "nil")")
+            let bytes = try B.serviceTierRefusalData(message: produced ?? "")
+            try check(String(decoding: bytes, as: UTF8.self) == row["bytes"] as! String, "7b \(label): the host's refusal bytes \(String(decoding: bytes, as: UTF8.self))")
+            let snapshot = try C.decodeSnapshot(JSONSerialization.data(withJSONObject: [
+                "schema": 1, "task_id": "task-7b", "request_sha256": String(repeating: "d", count: 64), "state": shape["state"]!, "revision": 3,
+                "children": [Any](), "result": NSNull(), "error": shape["error"]!,
+                "refusal": ["kind": "explicit_constraint_unavailable", "message": message]]))
+            try check(C.holdHeadline(snapshot, language: "ko") == message, "7b \(label): the owner reads the sentence")
+            try check(C.refusalReceiptNote(snapshot, language: "ko") == golden["receipt_note_ko"] as! String, "7b \(label): the final receipt note")
+        }
+        // Release 6b's refusal of the same kind keeps its hold (S6-L27); a failed snapshot whose error is not the kind is invalid.
+        let held = try C.decodeSnapshot(JSONSerialization.data(withJSONObject: ["schema": 1, "task_id": "task-7b",
+            "request_sha256": String(repeating: "d", count: 64), "state": "held", "revision": 3, "children": [Any](), "result": NSNull(),
+            "error": "catalog_failed", "refusal": ["kind": "explicit_constraint_unavailable", "message": "x"]]))
+        try check(C.refusalReceiptNote(held, language: "ko") == "모델 호출 없음 · 작업 보류됨", "7b: S6-L27's held refusal keeps its note")
+        let wrong = try? C.decodeSnapshot(JSONSerialization.data(withJSONObject: ["schema": 1, "task_id": "task-7b",
+            "request_sha256": String(repeating: "d", count: 64), "state": "failed", "revision": 3, "children": [Any](), "result": NSNull(),
+            "error": "intent_unresolved", "refusal": ["kind": "explicit_constraint_unavailable", "message": "x"]]))
+        try check(wrong == nil, "7b: a final refusal's error is its kind")
+        // S7-L43: T11's advice ("speed: standard, …") selects Standard when sent.
+        let t11 = try C.decodeSnapshot(JSONSerialization.data(withJSONObject: ["schema": 1, "task_id": "task-7b",
+            "request_sha256": String(repeating: "d", count: 64), "state": "held", "revision": 3, "children": [Any](), "result": NSNull(),
+            "error": C.serviceTierAllowanceHold]))
+        for language in ["ko", "en"] {
+            let text = C.holdHeadline(t11, language: language) ?? ""
+            try check(text.contains("\"speed: standard, …\""), "S7-L43 T11 \(language) advises speed: standard")
+        }
+        try check(ServiceTierIntent.read("speed: standard, 이거 요약해줘", knownModelIDs: ids).tier == "default", "S7-L43 T11's advice selects Standard")
+    } catch { try check(false, "7b task 2: \(error)") }
     try check(unavailable(input("아스트라 패스트로 1+1 계산해줘", advertised: ["gpt-6-astra": [], "gpt-6.2-astra": []]))?.contains("제공하지 않아서") == true,
               "T-B3 T8: not advertised")
     try check(unavailable(input("패스트 모드로 1+1 계산해줘", preference: "claude"))?.contains("Codex 모델에서만") == true, "T-B3 T9: the Claude tile")

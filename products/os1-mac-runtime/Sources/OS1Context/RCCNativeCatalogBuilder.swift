@@ -955,7 +955,8 @@ public enum RCCNativeCatalogBuilder {
     /// cooldown (`admitsOnlyClaude`, the host's pin resolution).
     static func staticAdmission(_ profile: Profile, _ input: Input, _ intent: RoutingIntent,
                                 reference: Bool = false, v2: RCCRuntimeContract.RoutingIntentV2? = nil,
-                                standIns: Set<String> = [], claudeCooldown: Bool = true, codexCooldown: Bool = true) -> Admission {
+                                standIns: Set<String> = [], claudeCooldown: Bool = true, codexCooldown: Bool = true,
+                                serviceTierGates: Bool = true) -> Admission {
         guard ["codex", "claude"].contains(profile.provider) else { return .skip }
         // Lead decision D-C (2026-11-17): a model pending route-core
         // deployment is offered in no catalog, Auto or named, exactly as if it
@@ -966,7 +967,9 @@ public enum RCCNativeCatalogBuilder {
         if profile.serviceTier != (input.serviceTierReading == "default" ? nil : input.serviceTierReading) { return .skip }
         // Lead decision on Q-C2 (2026-12-04): any named speed, Standard included, is a Codex request.
         if input.serviceTierReading != nil, profile.provider != "codex" { return .skip }
-        if let tier = namedServiceTier(input), !serviceTierRuns(input, tier: tier, model: profile.model) { return .skip }
+        // Release 7b: the plan and advertised-tier gates read the Codex probe's own results, so the probe set
+        // (`providersToProbe`, before any probe) leaves them out; else Ultrafast never probed Codex and read no plan.
+        if serviceTierGates, let tier = namedServiceTier(input), !serviceTierRuns(input, tier: tier, model: profile.model) { return .skip }
         guard providerSurfaces(profile.provider).contains(where: { admits(preference: input.providerPreference, surface: $0) }) else { return .skip }
         if profile.provider == "codex", !input.showCodex { return .excluded("codex_hidden") }
         if capacity(profile.provider, input.capacityPlan) == 0,
@@ -1209,13 +1212,13 @@ public enum RCCNativeCatalogBuilder {
     public static func providersToProbe(_ input: Input, claudeCooldown: Bool = true) -> Set<String> {
         let intent = intent(input), v2 = intentV2(input)
         var probe = Set(input.profiles.filter {
-            staticAdmission($0, input, intent, v2: v2, claudeCooldown: claudeCooldown) == .admitted }.map(\.provider))
+            staticAdmission($0, input, intent, v2: v2, claudeCooldown: claudeCooldown, serviceTierGates: false) == .admitted }.map(\.provider))
         // D-C: a constraint naming a model pending route core may fall back
         // to the Auto catalog (`build`), whose providers must be probed too.
         if !namedPending(input, intent, v2).isEmpty {
             let (relaxed, relaxedV2) = withoutModel(intent, v2)
             probe.formUnion(input.profiles.filter {
-                staticAdmission($0, input, relaxed, v2: relaxedV2, claudeCooldown: claudeCooldown) == .admitted }.map(\.provider))
+                staticAdmission($0, input, relaxed, v2: relaxedV2, claudeCooldown: claudeCooldown, serviceTierGates: false) == .admitted }.map(\.provider))
         }
         return probe
     }
@@ -1409,6 +1412,14 @@ public enum RCCNativeCatalogBuilder {
         var refusal: [String: Any] = ["schema": 1, "kind": kind, "message": message]
         if let zeroModel { refusal["zero_model"] = zeroModel }
         if let afterDispatch { refusal["message_after_dispatch"] = afterDispatch }
+        return try JSONSerialization.data(withJSONObject: ["catalog_refusal": refusal], options: [.sortedKeys])
+    }
+    /// Release 7b: a named speed that cannot run here (T6-T10) is a final refusal of Core kind
+    /// `explicit_constraint_unavailable` (DESIGN-7A §3.7): the task ends `failed` with that error and the sentence, like
+    /// an unresolved reading, never a held `catalog_failed` task (`terminal`, which Core reads in `_refuseCatalog`). The
+    /// host's one mapping of `Failure.serviceTierUnavailable`; release 6b's refusal of the same kind keeps its hold.
+    public static func serviceTierRefusalData(message: String) throws -> Data {
+        let refusal: [String: Any] = ["schema": 1, "kind": "explicit_constraint_unavailable", "message": message, "terminal": true]
         return try JSONSerialization.data(withJSONObject: ["catalog_refusal": refusal], options: [.sortedKeys])
     }
     /// Release 8a D (PR2-9): Core accepts a refusal sentence of at most 2,048
@@ -2200,7 +2211,12 @@ public enum RCCNativeCatalogBuilder {
         let label = ServiceTiers.tiers[tier]?.label ?? tier
         let models = model.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         if models.contains(where: { !serviceTierPlanAdmits(input, tier: tier, model: $0) }) {
-            let plan = input.codexQuota?.plan.flatMap { $0.mismatch == nil ? ($0.label ?? $0.key) : nil } ?? (korean ? "확인 안 됨" : "unknown")
+            // Release 7b: a plan that could not be read (no snapshot, no plan in it, or two readings that disagree) is
+            // said as such, never as a plan named "unknown".
+            guard let plan = input.codexQuota?.plan.flatMap({ $0.mismatch == nil ? ($0.label ?? $0.key) : nil }) else {
+                return korean ? "지금 Codex 요금제를 읽지 못해서 \(model)의 \(label)를 쓸 수 있는지 확인할 수 없어. 아무 모델도 실행하지 않았어."
+                              : "The Codex plan could not be read, so it is not known whether it includes \(label) for \(model). No model was run."
+            }
             return korean ? "지금 Codex 요금제(\(plan))에서는 \(model)의 \(label)를 쓸 수 없어서 아무 모델도 실행하지 않았어."
                           : "The current Codex plan (\(plan)) does not include \(label) for \(model), so no model was run."
         }

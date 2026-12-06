@@ -1,0 +1,40 @@
+{
+ "note": "Release 7b (task 2): the exact catalog_refusal bytes the host prints for a named speed that cannot run here (T6, T7, T9; RCCNativeCatalogBuilder.serviceTierRefusalData), and what Core and the host make of them. Stage7aSliceCFixture checks that the builder and the host produce these bytes and that the host accepts the snapshot; openclaw-rcc-stage7b-refusal.test.mjs checks that Core (rcc-runtime.mjs) turns these bytes into that snapshot. Together: the path os1 rcc-catalog -> Core -> os1 run, link by link, on the same bytes.",
+ "snapshot": {
+  "state": "failed",
+  "error": "explicit_constraint_unavailable",
+  "children": [],
+  "result": null
+ },
+ "receipt_note_ko": "모델 호출 없음 · 사용량 없음 · 다시 시도하지 않음",
+ "refusals": [
+  {
+   "label": "T6",
+   "request": "루나 울트라패스트로 돌려. 안녕이라고만 답해줘.",
+   "plan": "codex:promax",
+   "message": "luna에는 Ultrafast가 없어서 아무 모델도 실행하지 않았어. Ultrafast를 쓸 수 있는 모델: gpt-6-astra, gpt-6.1-sol, gpt-6.2-astra, gpt-6.2-sol.",
+   "bytes": "{\"catalog_refusal\":{\"kind\":\"explicit_constraint_unavailable\",\"message\":\"luna에는 Ultrafast가 없어서 아무 모델도 실행하지 않았어. Ultrafast를 쓸 수 있는 모델: gpt-6-astra, gpt-6.1-sol, gpt-6.2-astra, gpt-6.2-sol.\",\"schema\":1,\"terminal\":true}}"
+  },
+  {
+   "label": "T7",
+   "request": "gpt-6-astra ultrafast로 돌려. 리즈닝 low. 안녕이라고만 답해줘.",
+   "plan": null,
+   "message": "지금 Codex 요금제를 읽지 못해서 gpt-6-astra의 Ultrafast를 쓸 수 있는지 확인할 수 없어. 아무 모델도 실행하지 않았어.",
+   "bytes": "{\"catalog_refusal\":{\"kind\":\"explicit_constraint_unavailable\",\"message\":\"지금 Codex 요금제를 읽지 못해서 gpt-6-astra의 Ultrafast를 쓸 수 있는지 확인할 수 없어. 아무 모델도 실행하지 않았어.\",\"schema\":1,\"terminal\":true}}"
+  },
+  {
+   "label": "T7-plan",
+   "request": "gpt-6-astra ultrafast로 돌려. 리즈닝 low. 안녕이라고만 답해줘.",
+   "plan": "codex:plus",
+   "message": "지금 Codex 요금제(codex:plus)에서는 gpt-6-astra의 Ultrafast를 쓸 수 없어서 아무 모델도 실행하지 않았어.",
+   "bytes": "{\"catalog_refusal\":{\"kind\":\"explicit_constraint_unavailable\",\"message\":\"지금 Codex 요금제(codex:plus)에서는 gpt-6-astra의 Ultrafast를 쓸 수 없어서 아무 모델도 실행하지 않았어.\",\"schema\":1,\"terminal\":true}}"
+  },
+  {
+   "label": "T9",
+   "request": "opus fast로 돌려. 안녕이라고만 답해줘.",
+   "plan": "codex:promax",
+   "message": "Fast·Ultrafast는 Codex 모델에서만 쓸 수 있어. opus에서는 쓸 수 없어서 아무 모델도 실행하지 않았어.",
+   "bytes": "{\"catalog_refusal\":{\"kind\":\"explicit_constraint_unavailable\",\"message\":\"Fast·Ultrafast는 Codex 모델에서만 쓸 수 있어. opus에서는 쓸 수 없어서 아무 모델도 실행하지 않았어.\",\"schema\":1,\"terminal\":true}}"
+  }
+ ]
+}

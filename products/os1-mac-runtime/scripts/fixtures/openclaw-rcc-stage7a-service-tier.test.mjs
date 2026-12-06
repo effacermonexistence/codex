@@ -87,6 +87,28 @@ test('T-K4: the Ultrafast allowance guard (S7-L4) over every open general window
   assert.equal(lawServiceTierRate(TABLE, row, rate, 0.01).rate, Infinity, '2 x 0.01 x 1 x 6 > 0.1');
   assert.equal(lawServiceTierRate(TABLE, row, rate, 0.001).rate, 2 * 6, '2 x 0.001 x 6 < 0.1');
   assert.equal(lawServiceTierRate(TABLE, {...row, service_tier: 'priority'}, rate, 1).rate, 2 * 2, 'Fast has no guard');
+  // Release 7b (S7-L44): the guard cannot vouch for an Ultrafast row without a cost estimate or a known rate: T11.
+  const guard = r => r.rate === Infinity && r.basis === 'service_tier_allowance_guard';
+  assert.ok(guard(lawServiceTierRate(TABLE, row, rate, null)), 'no cost estimate');
+  assert.ok(guard(lawServiceTierRate(TABLE, row, rate, Number.NaN)), 'a cost that is no number');
+  assert.ok(guard(lawServiceTierRate(TABLE, row, {...rate, rate: null}, 0.001)), 'no rate for the twin');
+  assert.ok(guard(lawServiceTierRate(TABLE, row, {rate: 2, basis: 'observed_window', provisional: false}, 0.001)), 'no open window');
+  assert.ok(guard(lawServiceTierRate(TABLE, row, {...two, service_tier_windows: [{kappa: null, remaining: 0.5}]}, 0.001)), 'no known kappa');
+  assert.ok(guard(lawServiceTierRate(TABLE, row, {...two, service_tier_windows: [{kappa: 1, remaining: null}]}, 0.001)), 'no known remaining share');
+  // Fast keeps its 7a pricing in the same cases (S7-L4 guards Ultrafast only).
+  assert.equal(lawServiceTierRate(TABLE, {...row, service_tier: 'priority'}, rate, null).rate, 2 * 2, 'Fast without a cost estimate');
+  assert.equal(lawServiceTierRate(TABLE, {...row, service_tier: 'priority'}, {...rate, rate: null}, null).rate, null, 'Fast with no twin rate');
+});
+
+// Release 7b (S7-L44): no fallback path dispatches a row the guard excluded, in the owner's words too (9a's explicit
+// path): a source-level pin of the two rules in tierRouteCandidate (a behaviour test needs a catalog in which exactly
+// the owner's rows are guarded; Core prices rows from its compiled table, which a fixture cannot steer).
+test('S7-L44: guarded rows are withheld in every scope, and T11 looks at the rows the owner\'s words admit', () => {
+  const runtime = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../Resources/openclaw-os1-bridge/rcc-runtime.mjs'), 'utf8');
+  assert.ok(runtime.includes("for (const c of catalog.candidates) if (rateOf(c).basis === 'service_tier_allowance_guard') lawUnavailableIDs.add(c.id);"),
+    'every guarded row is unavailable to the fallback');
+  assert.ok(runtime.includes('catalog.candidates.filter(c => intentAdmits(c, catalog.routing_intent_v2))') &&
+    runtime.includes("scoped.every(c => rateOf(c).basis === 'service_tier_allowance_guard')"), 'T11 within the owner scope');
 });
 
 test('T11 (lead on Q-C1): Core holds a guard-emptied Ultrafast catalog with the code the host turns into sentence T11', () => {

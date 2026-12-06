@@ -21934,9 +21934,12 @@ struct RCCCatalogRefusal: Error, CustomStringConvertible {
     /// refresh after an attempt of the task reached a model
     /// (`message_after_dispatch`; Core picks); nil for every kind but the pins.
     var messageAfterDispatch: String? = nil
+    /// Release 7b: a named speed that cannot run here (T6-T10) ends the task `failed` (`serviceTierRefusalData`).
+    var serviceTier = false
     var description: String { message }
     func afterDispatch(_ message: String) -> RCCCatalogRefusal { var copy = self; copy.messageAfterDispatch = message; return copy }
     func data() throws -> Data {
+        if serviceTier { return try RCCNativeCatalogBuilder.serviceTierRefusalData(message: message) }
         let facts = try zeroModel.flatMap { try JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         return try RCCNativeCatalogBuilder.catalogRefusalData(kind: kind, message: message, zeroModel: facts,
                                                               afterDispatch: messageAfterDispatch)
@@ -22528,8 +22531,8 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         // Release 7a (DESIGN-7A §3.7 T1-T5): the speed words could not be read; no model run.
         throw RCCCatalogRefusal(kind: "intent_unresolved", message: message)
     } catch RCCNativeCatalogBuilder.Failure.serviceTierUnavailable(let message) {
-        // Release 7a (T6-T10): a named speed that cannot run here; no model run.
-        throw RCCCatalogRefusal(kind: "explicit_constraint_unavailable", message: message)
+        // Release 7a (T6-T10): a named speed that cannot run here; no model run. Release 7b: final (`failed`), never held.
+        throw RCCCatalogRefusal(kind: "explicit_constraint_unavailable", message: message, serviceTier: true)
     }
     // A table certificate that did not load is a private receipt line (its
     // class and reason, never artifact content); the catalog carries none.

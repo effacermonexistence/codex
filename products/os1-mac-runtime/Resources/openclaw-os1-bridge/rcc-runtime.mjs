@@ -3700,7 +3700,10 @@ export function lawServiceTierRate(table, candidate, rate, usd = null) {
   if (tier !== 'priority' && tier !== 'ultrafast') return rate;
   const section = table?.service_tiers, m = section?.tiers?.[tier]?.multiplier?.[candidate.model];
   if (typeof m !== 'number' || !(m > 0)) return {...rate, rate: null, basis: 'service_tier_unpriced'};
-  if (rate.rate === null || !Number.isFinite(rate.rate)) return rate;
+  // Release 7b (S7-L44): the guard vouches for an Ultrafast row only with a cost estimate and a known rate for every
+  // open window; without them the row is inadmissible (T11), never priced past the guard.
+  const guarded = {...rate, rate: Infinity, basis: 'service_tier_allowance_guard'};
+  if (rate.rate === null || !Number.isFinite(rate.rate)) return tier === 'ultrafast' ? guarded : rate;
   // S7-L4, exactly as applied (lead on Q-C1): an Ultrafast row is inadmissible when, for ANY open general window w,
   // 2 x usd x kappa_w x m > remaining_w; a window whose kappa is unknown is judged with the largest known kappa of the
   // row's windows (never skipped), so the rule refuses at least what S7-L4 refuses. Equality is admitted.
@@ -3708,9 +3711,10 @@ export function lawServiceTierRate(table, candidate, rate, usd = null) {
     (Number.isFinite(rate.binding?.kappa) ? [{kappa: rate.binding.kappa, remaining: rate.binding.remaining}] : []);
   const known = windows.map(w => w.kappa).filter(Number.isFinite);
   const kmax = known.length ? Math.max(...known) : null;
-  if (tier === 'ultrafast' && typeof usd === 'number' && kmax !== null &&
-      windows.some(w => 2 * usd * (Number.isFinite(w.kappa) ? w.kappa : kmax) * m > w.remaining))
-    return {...rate, rate: Infinity, basis: 'service_tier_allowance_guard'};
+  if (tier === 'ultrafast' && (typeof usd !== 'number' || !Number.isFinite(usd) || usd < 0 || kmax === null ||
+      windows.length === 0 || windows.some(w => !Number.isFinite(w.remaining) ||
+        2 * usd * (Number.isFinite(w.kappa) ? w.kappa : kmax) * m > w.remaining)))
+    return guarded;
   return {...rate, rate: rate.rate * m, basis: rate.basis + '_service_tier_' + tier, provisional: true};
 }
 
@@ -5227,10 +5231,16 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
           Number.isFinite(lawPoolPrice(catalog, c.quota_pool, now, remainingOf(c.quota_pool)).price)) continue;
       if (priceOf(c) === null || !Number.isFinite(priceOf(c))) lawUnavailableIDs.add(c.id);
     }
+    // Release 7b (S7-L44): a row the S7-L4 guard excluded is withheld from the fallback in every scope, the owner's
+    // words included (9a's explicit path).
+    for (const c of catalog.candidates) if (rateOf(c).basis === 'service_tier_allowance_guard') lawUnavailableIDs.add(c.id);
     // Release 7a (lead on Q-C1, T11): an Ultrafast catalog whose every row the S7-L4 guard excluded is held with its own
-    // code (the host says sentence T11); never a reference serve at another tier.
-    if (catalog.service_tier === 'ultrafast' && catalog.candidates.length > 0 &&
-        catalog.candidates.every(c => rateOf(c).basis === 'service_tier_allowance_guard'))
+    // code (the host says sentence T11); never a reference serve at another tier. Release 7b: within the owner's words,
+    // every row those words admit.
+    const scoped = ownerScope === null ? catalog.candidates
+      : catalog.candidates.filter(c => intentAdmits(c, catalog.routing_intent_v2));
+    if (catalog.service_tier === 'ultrafast' && scoped.length > 0 &&
+        scoped.every(c => rateOf(c).basis === 'service_tier_allowance_guard'))
       throw new RCCRuntimeError('no_dispatchable_candidate:service_tier_allowance');
     notes.push('law_' + family + '_no_admissible_priced_row', ...lawTokens);
     policyReference = null;
@@ -6938,11 +6948,19 @@ export function hostCatalogRefusal(value) {
   if (!plain(value) || !Object.hasOwn(value, 'catalog_refusal')) return null;
   const refusal = value.catalog_refusal;
   assert(Object.keys(value).length === 1 && plain(refusal) &&
-    keysWithin(refusal, ['schema', 'kind', 'message'], ['zero_model', 'message_after_dispatch']) &&
+    keysWithin(refusal, ['schema', 'kind', 'message'], ['zero_model', 'message_after_dispatch', 'terminal']) &&
     refusal.schema === 1 && CATALOG_REFUSAL_KINDS.has(refusal.kind) && boundedText(refusal.message, 2_048) &&
-    !refusal.message.includes('\0') && validRefusalZeroModel(refusal) && validRefusalAfterDispatch(refusal),
+    !refusal.message.includes('\0') && validRefusalZeroModel(refusal) && validRefusalAfterDispatch(refusal) &&
+    validRefusalTerminal(refusal),
     'catalog_refusal_invalid');
-  return {kind: refusal.kind, message: refusal.message};
+  return {kind: refusal.kind, message: refusal.message, ...(refusal.terminal === true ? {terminal: true} : {})};
+}
+/** Release 7b: a named Codex speed that cannot run here (DESIGN-7A §3.7 T6-T10) is final: the task ends `failed` with
+ * the error `explicit_constraint_unavailable` and its sentence, like `intent_unresolved` (nothing will release a hold
+ * and nothing ran). Only that kind may say so; release 6b's refusal of the same kind (no flag) keeps its hold. */
+function validRefusalTerminal(refusal) {
+  return !Object.hasOwn(refusal, 'terminal') ||
+    (refusal.terminal === true && refusal.kind === 'explicit_constraint_unavailable');
 }
 /** Release 8a (PR2-9): a pins refusal may carry the sentence for a refusal met
  * at a catalog refresh after an attempt of the task reached a model
@@ -8631,15 +8649,19 @@ class RCCRuntime {
     return error.refusalAfterDispatch && row && attemptReachedModel(row) ? error.refusalAfterDispatch : error.refusal;
   }
   _refuseCatalog(taskID, refusal, explicit) {
-    if (refusal.kind !== 'intent_unresolved') {
+    const final = refusal.kind === 'intent_unresolved' || refusal.terminal === true;
+    const stored = {kind: refusal.kind, message: refusal.message};
+    if (!final) {
       if (explicit) this._holdExplicitRoutes(taskID, 'catalog_failed'); else this._hold(taskID, 'catalog_failed');
       return this._update(taskID, 'catalog_refusal', snapshot => {
-        if (snapshot.state === 'held' && snapshot.error === 'catalog_failed') snapshot.refusal = refusal;
+        if (snapshot.state === 'held' && snapshot.error === 'catalog_failed') snapshot.refusal = stored;
       });
     }
+    // Release 7b: a final refusal ends the task with its own kind as the error (intent_unresolved, or a speed's
+    // explicit_constraint_unavailable).
     return this._update(taskID, 'failed', snapshot => {
       if (TERMINAL.has(snapshot.state)) return;
-      snapshot.state = 'failed'; snapshot.error = 'intent_unresolved'; snapshot.refusal = refusal;
+      snapshot.state = 'failed'; snapshot.error = refusal.kind; snapshot.refusal = stored;
     });
   }
   _public(taskID) {
