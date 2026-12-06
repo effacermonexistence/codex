@@ -208,6 +208,25 @@ func runStage9bTaskTextHostFixtures() throws {
                   "R7-E \(text): a task-text check-in reading is not completed locally (\(taskRun.summary) \(taskRun.kinds))")
         try check(wholeRun.executes == 0, "R7-E \(text): without reading_text the local check-in answers, as today (\(wholeRun.summary) \(wholeRun.kinds))")
     }
+    // Release 8f (B3, lead decision S8F-L3; 9b live L11): "코덱스로 너 되냐 지금?" is a directive (scope surface codex), read as its
+    // task text "너 되냐 지금?"; that check-in reading is set aside (R7-E) and Codex answers, as "코덱스로 테스트" (9b X1) did.
+    // Before 8f the v2 safety net held it (no scope, the request read whole).
+    do {
+        let text = "코덱스로 너 되냐 지금?"
+        var task = stage8bInput(text, claudeCanRun: true)
+        let read = readingText(task, .law9a)
+        try check(read == "너 되냐 지금?", "8f B3 \(text): read as its task text (\(read))")
+        let intent = RoutingIntent.parseV2(text, knownModelIDs: Set(task.profiles.map(\.model)))
+        try check(intent.state == "resolved" && intent.allowedSurfaces == ["codex"] && intent.modelFamily == nil && intent.exactModel == nil,
+                  "8f B3 \(text): the reading is scope surface codex (\(intent))")
+        task.routingLaw = RoutingLaw.catalogLaw(policy: .law9a, receipt: checkIn, readingText: "task")
+        let bytes = printed(task)
+        try check(law(bytes)?["owner_scope"] as? String == "law" && law(bytes)?["reading_text"] as? String == "task" &&
+                  hostCheck(task, bytes) != nil, "8f B3 \(text): the catalog states the owner scope and the task text \(wireError)")
+        let run = try stage8aBindRun(task, try stage8aHostBytes(task).data)
+        try check(run.executes >= 1 && !run.kinds.contains(where: { $0.hasPrefix("local_") }),
+                  "8f B3 \(text): the named route answers, not the local check-in (\(run.summary) \(run.kinds))")
+    }
 
     // ---- R1 over a private pool (optional; counts and row numbers only).
     if let path = ProcessInfo.processInfo.environment["OS1_STAGE9B_POOL"], !path.isEmpty,
