@@ -1460,9 +1460,12 @@ export function admittedRoute(node, task, catalog, now = Date.now(), {verifierRe
   // never reuses legacy policy or admits an uncertified cheaper tuple.
   if ((task?.routing_intent_policy_version != null || catalog?.routing_intent_v2 !== undefined) && !v2)
     return reference('intent_policy_unavailable');
+  // Release 8f (A-1): an amendment whose host stated the law's scope from its legacy reading (owner_scope 'law_v1',
+  // lawOwnerScopeV1) is routed by the law inside that scope (lawAdmission below), not as owner words.
   if (task?.mode === 'explicit_routing_test' ||
-      (v2 ? catalog.routing_intent_v2.require_native_ceiling : routingIntent(catalog) !== null ||
-        providerChosen(task?.host_context?.provider_preference) || providerChosen(task?.provider_preference)))
+      (v2 ? catalog.routing_intent_v2.require_native_ceiling : (routingIntent(catalog) !== null ||
+        providerChosen(task?.host_context?.provider_preference) || providerChosen(task?.provider_preference)) &&
+        lawOwnerScope(task, catalog)?.v1 !== true))
     return reference('owner_words');
   // v2 changes owner-word semantics only. ALL R0 certifying sources below,
   // runnable-reference requirement and post-result adoption remain unchanged.
@@ -1599,12 +1602,14 @@ function deepFreeze(value) {
  * of the host's forms (Swift RequestProfile.ownerAsksForReference, build 446's
  * capability guard: cleared only as the owner's own thinking, never past a
  * floor). Owner words win (DESIGN-6 P). */
+const LAW_OWNER_SCOPES = Object.freeze(['law', 'law_v1']);
 function validRoutingLaw(value) {
   const base = ['schema', 'policy', 'table_sha256', 'reader', 'reading', 'reference_request'];
   // Release 9b: the base keys plus any subset of pools, owner_scope and reading_text. reading_text 'task' states that the
   // reading is of the task text (the request without the owner's routing directive); it stands only beside a reading.
+  // Release 8f (A-1): owner_scope 'law_v1' states the law runs inside an amendment's legacy (v1) reading (lawOwnerScope).
   if (!keysWithin(value, base, ['pools', 'owner_scope', 'reading_text']) || value.schema !== 1 ||
-      (Object.hasOwn(value, 'owner_scope') && value.owner_scope !== 'law') ||
+      (Object.hasOwn(value, 'owner_scope') && !LAW_OWNER_SCOPES.includes(value.owner_scope)) ||
       (Object.hasOwn(value, 'reading_text') && (value.reading_text !== 'task' || value.reading === null)) ||
       value.policy !== ROUTING_LAW_POLICY || typeof value.reference_request !== 'boolean' ||
       !HASH.test(value.table_sha256 ?? '') || !LAW_READER.test(value.reader ?? '') ||
@@ -3915,6 +3920,7 @@ function lawTiledZeroModelRequest(task) {
  * and the law picks the model, except max or ultra, which keep the references (family P, lead decision 2). A quality
  * target, the native ceiling, and a model named with an effort keep the explicit path. */
 function lawOwnerScope(task, catalog) {
+  if (catalog?.routing_law?.owner_scope === 'law_v1') return lawOwnerScopeV1(task, catalog);
   const intent = catalog?.routing_intent_v2;
   if (catalog?.routing_law?.owner_scope !== 'law' || !activeIntentV2(task, catalog) || !intentConstrains(intent)) return null;
   // A tile keeps 8c's routing in 9a (lead decision 1; review round 1, F3).
@@ -3924,8 +3930,23 @@ function lawOwnerScope(task, catalog) {
   return {surfaces: [...intent.allowed_surfaces], family: intent.model_family, model: intent.exact_model, effort: intent.effort,
     reference: ['max', 'ultra'].includes(intent.effort)};
 }
+/** Release 8f (A-1, lead decisions S8F-L1 and S8F-L2): the owner scope of an amendment, from the catalog's legacy (v1)
+ * routing_intent, when the host stated `routing_law.owner_scope: 'law_v1'` (it does so only for a continuation on the v1
+ * path, on a preference that reads as Auto, whose reading binds a family or an exact model and whose thread states no
+ * effort, ceiling or quality target). A request with the v2 marker or a v2 intent, a v1 intent with an effort or without a
+ * model or family, and a preference the law does not read get none. The tile, when there is one, is the provider the App
+ * carried (the host vouched it reads as Auto): it stays the pool filter. Pure. */
+function lawOwnerScopeV1(task, catalog) {
+  const intent = catalog?.routing_intent;
+  if (task?.routing_intent_policy_version != null || catalog.routing_intent_v2 != null || !validRoutingIntent(intent) ||
+      intent.effort != null || (intent.model_family == null && intent.exact_model == null)) return null;
+  const tile = lawTile(task);
+  if (tile === undefined) return null;
+  return {surfaces: Array.isArray(tile) ? [...tile] : [], family: intent.model_family ?? null, model: intent.exact_model ?? null,
+    effort: null, reference: false, v1: true};
+}
 function lawOwnerScopeToken(scope) {
-  return 'law_owner_scope_' + [...(scope.surfaces.length ? ['surface_' + scope.surfaces.join('+')] : []),
+  return 'law_owner_scope_' + (scope.v1 ? 'v1_' : '') + [...(scope.surfaces.length ? ['surface_' + scope.surfaces.join('+')] : []),
     ...(scope.model ? ['model_' + scope.model] : scope.family ? ['family_' + scope.family] : []),
     ...(scope.effort ? ['effort_' + scope.effort] : [])].join('_').replace(/[^A-Za-z0-9_.+-]/g, '_');
 }
@@ -4673,7 +4694,9 @@ function tierRouteCandidate(node, task, catalog, now, {avoidPool = null, avoidID
     // Review of round 3 (D3): a provider tile filters the pool, never pins.
     const tile = lawTile(task);
     const ownerScope = lawOwnerScope(task, catalog);
-    const surfaceAllowed = row => (!agentOnly || surfaceKind(row.candidate.surface) === 'agent') &&
+    // Release 8f (A-1): inside an amendment's v1 scope (lawOwnerScopeV1) only the rows its legacy reading admits.
+    const surfaceAllowed = row => (ownerScope?.v1 !== true || intentAdmits(row.candidate, catalog.routing_intent)) &&
+      (!agentOnly || surfaceKind(row.candidate.surface) === 'agent') &&
       (tile == null || tile.includes(row.candidate.surface)) &&
       (ownerScope === null || intentAdmits(row.candidate, catalog.routing_intent_v2));
     // Correction 2: each pool's derived exchange, from the host's rate-limit

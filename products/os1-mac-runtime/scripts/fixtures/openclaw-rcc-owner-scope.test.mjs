@@ -523,6 +523,47 @@ if (BASE) {
     assert.equal(n, 30 * 3 * R7_READINGS.length);
   });
 
+  // Release 8f (A-1, lead decisions S8F-L1, S8F-L2): an amendment (v1 reading, no v2 marker) whose host stated
+  // routing_law.owner_scope 'law_v1' routes inside its model or family exactly as the same words in a new request do under
+  // 9a (the v2 reading with owner_scope 'law'): same candidate, on every question and pool regime. Before 8f the value was
+  // invalid (the law fell away). An effort in the v1 reading, a tile the host did not vouch for in the scope, and law_447
+  // keep a54e3b22's route.
+  const V1_SCOPED = [['family sol', {model_family: 'sol'}, V2({model_family: 'sol'})], ['family opus', {model_family: 'opus'}, V2({model_family: 'opus'})],
+    ['exact 6.1-sol', {exact_model: 'gpt-6.1-sol'}, V2({exact_model: 'gpt-6.1-sol'})], ['family astra', {model_family: 'astra'}, V2({model_family: 'astra'})]];
+  const withV1Scope = mutate => c => { c.routing_law.owner_scope = 'law_v1'; return mutate(c); };
+  test('8f A-1: an amendment inside its v1 reading routes as the same words in a new request under 9a', () => {
+    let n = 0, lighter = 0;
+    for (const [regime, mutate] of REGIMES) for (const q of NS) for (const [name, v1, v2] of V1_SCOPED) {
+      const amended = routeOf(q, {v1, mutate: withV1Scope(mutate)});
+      const fresh = routeOf(q, {v2, mutate, ownerScope: 'host'});
+      assert.equal(amended.route, fresh.route, `Q${q} ${regime} ${name}: the amendment's route is the new request's`);
+      if (!held(amended) && amended.tokens) {  // a local ask-back or check-in has no route tokens
+        // The same path as the new request (a regime with no drawable pool falls back the same way); on the law's path
+        // the receipt names the v1 scope.
+        assert.equal(amended.tokens.includes('route_explicit'), fresh.tokens?.includes('route_explicit') === true,
+          `Q${q} ${regime} ${name}: the explicit path exactly when the new request takes it`);
+        if (!amended.tokens.includes('route_explicit'))
+          assert.ok(amended.tokens.some(t => t.startsWith('law_owner_scope_v1_')), `Q${q} ${regime} ${name}: the v1 scope token ${amended.reason}`);
+        if (amended.candidate.effort !== routeOf(q, {v1}).candidate?.effort) lighter++;
+      }
+      n++;
+    }
+    assert.equal(n, REGIMES.length * NS.length * V1_SCOPED.length);
+    assert.ok(lighter > 0, 'some amendment no longer runs at the explicit path\'s effort');
+  });
+  test('8f A-1 pins: an effort in the v1 reading, a v2 marker, an invalid scope value and law_447 keep a54e3b22\'s route', () => {
+    for (const q of NS) {
+      for (const [name, v1] of [['effort high', {effort: 'high'}], ['sol+high', {model_family: 'sol', effort: 'high'}]])
+        assert.deepEqual(print(routeOf(q, {v1, mutate: withV1Scope(c => c)})), print(routeOf(q, {v1})), `Q${q} ${name}: law_v1 ignored`);
+      // law_447: the host states no owner_scope: the amendment routes as today (the explicit path).
+      const exact = {exact_model: 'gpt-6.1-sol'};
+      assert.deepEqual(print(routeOf(q, {v1: exact})), today('v1', 'auto', q, 'exact 6.1-sol'), `Q${q}: law_447 / no scope is a54e3b22's`);
+      // A v2 intent beside law_v1 (a stamped request): no v1 scope.
+      const stamped = routeOf(q, {v2: V2({exact_model: 'gpt-6.1-sol'}), mutate: withV1Scope(c => c)});
+      assert.ok(held(stamped) || !stamped.tokens?.some(t => t.startsWith('law_owner_scope_v1_')), `Q${q}: a stamped request takes no v1 scope`);
+    }
+  });
+
   test.after(() => {
     if (process.env.OS1_OWNER_SCOPE_ROWS) writeFileSync(process.env.OS1_OWNER_SCOPE_ROWS, rows.map(r => r.join('\t')).join('\n') + '\n');
   });

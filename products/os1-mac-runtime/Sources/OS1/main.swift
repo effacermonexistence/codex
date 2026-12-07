@@ -22105,6 +22105,8 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     let speedFree = RCCNativeCatalogBuilder.speedFreeText(request.request,
         profileModelIDs: Set((config.executionProfiles ?? [:]).values.map(\.model)))
     input.intentText = speedFree == request.request ? nil : speedFree
+    // Release 8f (A-1): a provider the App carried from the thread reads as Auto for an amendment's law scope (S6D-L17).
+    input.providerCarried = SessionHandoff.providerCarried(host.context)
     let speedReading = ServiceTierIntent.read(request.request, knownModelIDs: Set((config.executionProfiles ?? [:]).values.map(\.model)))
     input.serviceTierReading = speedReading.tier
     input.serviceTierRefusal = speedReading.refusal?.rawValue

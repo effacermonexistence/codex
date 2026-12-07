@@ -80,6 +80,7 @@ final class SourceContextTests {
         if CommandLine.arguments.contains("--stage8a-only") { try runStage8aFixtures(); return }
         if CommandLine.arguments.contains("--stage8b-only") { try runStage8bFixtures(); return }
         if CommandLine.arguments.contains("--stage9a-only") { try runStage9aOwnerScopeFixtures(); return }
+        if CommandLine.arguments.contains("--stage8f-only") { try runStage8fAmendmentLawFixtures(); return }
         if CommandLine.arguments.contains("--stage9b-only") { try runStage9bTaskTextFixtures(); try runStage9bTaskTextHostFixtures(); return }
         if CommandLine.arguments.contains("--rcc-routing-intent-ingress-only") { try runRCCRoutingIntentIngressFixtures(); return }
         if CommandLine.arguments.contains("--rcc-admission-facts-only") { try runRCCAdmissionFactsFixtures(); return }
@@ -158,6 +159,7 @@ final class SourceContextTests {
         try runStage9aOwnerScopeFixtures()
         try runStage9bTaskTextFixtures()
         try runStage9bTaskTextHostFixtures()
+        try runStage8fAmendmentLawFixtures()
         try runRCCRoutingIntentIngressFixtures()
         try runRequestProfileFixtures()
         try runLocalRequestClassifierFixtures()

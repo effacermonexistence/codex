@@ -714,8 +714,11 @@ public enum RCCRuntimeContract {
             try c.encodeIfPresent(ownerScope, forKey: .ownerScope)
             try c.encodeIfPresent(readingText, forKey: .readingText)
         }
+        /// Release 9a "law" (a v2 reading), release 8f "law_v1" (an amendment's legacy reading): the values Core's
+        /// `validRoutingLaw` admits.
+        public static let ownerScopes: Set<String> = ["law", "law_v1"]
         public var valid: Bool {
-            guard schema == 1, policy == Self.currentPolicy, ownerScope == nil || ownerScope == "law",
+            guard schema == 1, policy == Self.currentPolicy, ownerScope.map(Self.ownerScopes.contains) ?? true,
                   readingText == nil || (readingText == "task" && reading != nil),
                   tableSHA256.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil,
                   reader.range(of: #"^(?:none|local_llm:[a-z0-9][a-z0-9._:-]{0,63})$"#, options: .regularExpression) != nil,

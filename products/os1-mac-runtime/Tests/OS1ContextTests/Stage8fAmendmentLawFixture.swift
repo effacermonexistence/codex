@@ -1,0 +1,101 @@
+import Foundation
+import OS1Context
+
+/// Release 8f item A (stage8f/DESIGN-8F.md section 1, A-1; lead decisions S8F-L1, S8F-L2): an amendment of a request that
+/// names a model runs inside the routing law (`routing_law.owner_scope: "law_v1"`, Core's `lawOwnerScopeV1`) instead of at
+/// the model's native ceiling (6d live C8: `route_explicit`, astra@ultra). Every catalog is built by the host's real path
+/// (`stage8aHostBytes`, which ends with the host's own check since 8f D1) and bound by Core (`stage8aBindRun`) where the
+/// route matters. The pins: a correction naming an effort, the ceiling, a model with an effort, a thread with an earlier
+/// effort statement (6d's Q5 default S6-L66), a tile, law_447, a v2-stamped request and an amendment naming nothing keep
+/// today's bytes (no `owner_scope`). No provider, model or network call.
+private typealias AB = RCCNativeCatalogBuilder
+private typealias AC = RCCRuntimeContract
+
+func runStage8fAmendmentLawFixtures() throws {
+    var checks = 0, failed = 0
+    let collect = ProcessInfo.processInfo.environment["OS1_FIXTURE_COLLECT_FAILURES"] == "1"
+    func check(_ pass: Bool, _ label: String) throws {
+        guard pass else {
+            guard collect else { throw NSError(domain: "Stage8fAmendmentLawFixture", code: 1, userInfo: [NSLocalizedDescriptionKey: label]) }
+            failed += 1; FileHandle.standardError.write(Data("FAILED CHECK [8f A] \(label)\n".utf8)); return
+        }
+        checks += 1
+    }
+    let receipt = LocalRequestClassifier.Receipt(model: "qwen3.5:9b",
+        answer: .init(taskType: .chat, difficulty: .light, needsTools: .none, domain: .general), outcome: "adopted", latencyMS: 10)
+    /// An amendment as the App submits it: the continuation envelope, no v2 marker, the law as `policy` states it.
+    func amendment(_ original: String, _ correction: String, policy: RoutingLaw.Policy = .law9a, preference: String = "auto",
+                   carried: Bool = false) -> AB.Input {
+        var value = stage8bInput(ExecutionSteering.continuation(original: original, correction: correction), claudeCanRun: true, v2: false)
+        value.providerPreference = preference
+        value.providerCarried = carried
+        value.routingLaw = RoutingLaw.catalogLaw(policy: policy, receipt: receipt)
+        return value
+    }
+    func catalog(_ value: AB.Input) -> (law: [String: Any]?, intent: [String: Any]?, text: String) {
+        do {
+            let host = try stage8bHostBytes(value)
+            let object = (try? JSONSerialization.jsonObject(with: host.data)) as? [String: Any]
+            return (object?["routing_law"] as? [String: Any], object?["routing_intent"] as? [String: Any], String(decoding: host.data, as: UTF8.self))
+        } catch { return (nil, nil, "FAILURE \(error)") }
+    }
+    let c8Original = "gpt-6-astra로 1+1이 뭔지 한 줄로 알려줘", c8Correction = "그게 아니라 영어로 답해줘"
+
+    // ---- C8 (6d live): the amendment states the law's scope from its v1 reading; the host's own check reads it back.
+    let c8 = amendment(c8Original, c8Correction)
+    let printed = catalog(c8)
+    try check(printed.law?["owner_scope"] as? String == "law_v1", "C8: routing_law.owner_scope is law_v1 (\(printed.law?["owner_scope"] ?? "absent")) \(printed.text.prefix(200))")
+    try check(printed.intent?["exact_model"] as? String == "gpt-6-astra" && (printed.intent?["effort"] == nil || printed.intent?["effort"] is NSNull),
+              "C8: the v1 routing_intent is the model the original names, no effort (\(printed.intent ?? [:]))")
+    try check(AB.amendmentLawScope(c8), "C8: amendmentLawScope holds")
+    let bound = try stage8aBindRun(c8, try stage8aHostBytes(c8).data)
+    try check(bound.executes >= 1, "C8: the amendment runs (\(bound.summary))")
+    // A family word in the original (as 6d C1's kind): the same.
+    // Other originals: the scope follows exactly what the legacy (v1) reading binds (a model or a family and no effort);
+    // what it does not bind keeps today's catalog. The Claude exact id binds.
+    for original in ["claude-opus-5-5로 README 초안 작성해줘", "opus 모델로 README 초안 작성해줘", "opus로 README 초안 작성해줘"] {
+        let value = amendment(original, "아니 더 짧게")
+        let built = catalog(value), v1 = AB.v1Reading(value).intent
+        let binds = v1.effort == nil && (v1.modelFamily != nil || v1.exactModel != nil)
+        try check((built.law?["owner_scope"] as? String == "law_v1") == binds && (!original.hasPrefix("claude-opus") || binds),
+                  "\(original): law_v1 exactly when the v1 reading binds (\(v1)) \(built.law?["owner_scope"] ?? "absent")")
+    }
+
+    // ---- The pins: each keeps today's catalog (no owner_scope; the explicit path Core runs today).
+    let pins: [(String, AB.Input)] = [
+        ("a correction naming an effort (high로 다시)", amendment(c8Original, "high로 다시 해줘")),
+        ("the ceiling (최대 추론으로 다시)", amendment(c8Original, "최대 추론으로 다시 해줘")),
+        ("a model with an effort in the original", amendment("gpt-6-astra high로 1+1이 뭔지 알려줘", c8Correction)),
+        ("an earlier effort correction in the thread (Q5, S6-L66)",
+         amendment(ExecutionSteering.continuation(original: c8Original, correction: "high로 해줘"), "gpt-6-astra로 다시 해줘")),
+        ("a tile (codex, not carried)", amendment(c8Original, c8Correction, preference: "codex")),
+        ("law_447 (the rollback switch)", amendment(c8Original, c8Correction, policy: .law447)),
+        ("an amendment that names nothing", amendment("1+1이 뭔지 한 줄로 알려줘", c8Correction)),
+    ]
+    for (label, value) in pins {
+        let built = catalog(value)
+        // A refusal (a held reading, today's answer to some threads) states no routing_law at all: also no scope.
+        try check(!built.text.hasPrefix("FAILURE") && built.law?["owner_scope"] == nil &&
+                  (label.hasPrefix("law_447") || !AB.amendmentLawScope(value)),
+                  "pin \(label): no owner_scope (\(built.law?["owner_scope"] ?? "absent")) \(built.text.prefix(160))")
+    }
+    // A carried provider reads as Auto (S6D-L17): the scope stays.
+    let carried = amendment(c8Original, c8Correction, preference: "codex", carried: true)
+    try check(catalog(carried).law?["owner_scope"] as? String == "law_v1", "a carried provider (codex) keeps law_v1")
+    // A v2-stamped request (a new request, even with the envelope's bytes) never takes the v1 branch: 9a's rule decides.
+    var stamped = c8; stamped.routingIntentPolicyVersion = AC.RoutingIntentV2.version; stamped.enableRoutingIntentV2 = true
+    try check(catalog(stamped).law?["owner_scope"] as? String != "law_v1" && !AB.amendmentLawScope(stamped), "a v2-stamped request takes no law_v1")
+    // A new request that names the same model keeps 9a's bytes (v2 marker, scope "law").
+    var fresh = stage8bInput(c8Original, claudeCanRun: true)
+    fresh.routingLaw = RoutingLaw.catalogLaw(policy: .law9a, receipt: receipt)
+    try check(catalog(fresh).law?["owner_scope"] as? String == "law", "a new request naming the model keeps 9a's owner_scope law")
+
+    // ---- The wire: "law_v1" is valid on both sides; other values stay invalid.
+    var law = AC.RoutingLaw(tableSHA256: RoutingLaw.tableSHA256, reader: "none", reading: nil, ownerScope: "law_v1")
+    try check(law.valid, "RoutingLaw.valid admits law_v1")
+    law.ownerScope = "law_v2"
+    try check(!law.valid, "RoutingLaw.valid refuses law_v2")
+
+    if failed > 0 { throw NSError(domain: "Stage8fAmendmentLawFixture", code: 1, userInfo: [NSLocalizedDescriptionKey: "\(failed) failed checks"]) }
+    print("Stage 8f amendment law fixtures passed (\(checks) checks)")
+}

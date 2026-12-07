@@ -303,6 +303,9 @@ public enum RCCNativeCatalogBuilder {
         /// Build 407 (R2): the host's `ownerRequestRunsReadOnly` verdict for
         /// the request. Nil (callers before 407) emits no admission facts.
         public var ownerScope: RCCRuntimeContract.Scope? = nil
+        /// Release 8f (A-1): the App carried this submission's provider from its thread (`SessionHandoff.providerCarried`):
+        /// the preference then reads as Auto for the law (`SessionHandoff.readsAsAuto`, lead decision S6D-L17).
+        public var providerCarried: Bool = false
         /// Build 407 (R0(a)): an owner contract the host re-bound at catalog time.
         public var taskContract: RCCRuntimeContract.TaskContractFact? = nil
         /// Build 407 (R0(c), R11): the signed class table. Build 440 ships one
@@ -596,6 +599,36 @@ public enum RCCNativeCatalogBuilder {
     /// the builder and the reading start share it): a reading Core runs the law inside, on the Auto preference.
     public static func lawOwnerScopeHolds(_ intent: RCCRuntimeContract.RoutingIntentV2?, providerPreference: String) -> Bool {
         intent?.lawOwnerScope == true && normalizedPreference(providerPreference) == "auto"
+    }
+    /// Release 8f (A-1, lead decisions S8F-L1 and S8F-L2): whether an amendment's catalog states `routing_law.owner_scope:
+    /// "law_v1"`, so that the law picks the effort inside the model or family the amendment's legacy (v1) reading names, as
+    /// it does for the same words in a new request (9a). Only on the v1 path (no v2 marker, no explicit route test), for a
+    /// continuation envelope, on a preference that reads as Auto (a carried provider counts as Auto, S6D-L17; a tile does
+    /// not), when the v1 reading binds a family or an exact model and no effort, and no segment of the thread states an
+    /// effort, the native ceiling or a quality target (any effort statement keeps today's path: S8F-L2, 6d's Q5 default
+    /// S6-L66). The correction reading itself (`v1Reading`, `CorrectionReading`) is unchanged: only its result is used.
+    public static func amendmentLawScope(_ input: Input) -> Bool {
+        guard input.routingIntentPolicyVersion == nil, input.explicitRouteSurfaces == nil,
+              ExecutionSteering.continuationParts(input.request) != nil else { return false }
+        let preference = normalizedPreference(input.providerPreference)
+        guard preference == "auto" || (["codex", "claude"].contains(preference) && input.providerCarried) else { return false }
+        let reading = v1Reading(input)
+        switch reading.exact {
+        case .none, .exact: break
+        default: return false
+        }
+        guard reading.intent.effort == nil, reading.intent.modelFamily != nil || reading.intent.exactModel != nil else { return false }
+        let known = knownModelIDs(input)
+        for segment in continuationSegments(input.routingWordsInput.request) {
+            let v2 = RoutingIntent.parseV2(segment, knownModelIDs: known)
+            // Any effort word a correction reading counts (ModelCorrection.effortWords: "high로 다시 해줘", "맥스는 과해",
+            // "최대 추론으로"), a legacy or v2 effort, the ceiling or a quality target: today's path.
+            if !ModelCorrection.effortWords(segment, correction: true).isEmpty || RoutingIntent.parse(segment).effort != nil ||
+                v2.effort != nil || v2.requireNativeCeiling || v2.qualityTarget != nil {
+                return false
+            }
+        }
+        return true
     }
     /// Release 9b (stage9b/DESIGN-9B.md section 2.1): the text the local reader is given for this request, decided before
     /// the reading starts: the task text (`RoutingIntent.taskText`) only under law_9a, on Auto, when the reading is
@@ -1160,9 +1193,13 @@ public enum RCCNativeCatalogBuilder {
                              let own = intentV2(input), stated = catalogIntentV2 ?? own
                              let droppedModel = (own?.modelFamily != nil || own?.exactModel != nil) &&
                                  (stated?.modelFamily != own?.modelFamily || stated?.exactModel != own?.exactModel)
+                             // Release 8f (A-1): under law_9a an amendment's legacy reading states "law_v1" (Core's
+                             // lawOwnerScope reads the catalog's v1 routing_intent); every other catalog is as before.
+                             let amendment = law.ownerScope == "law" && own == nil && stated == nil && amendmentLawScope(input)
                              if !lawOwnerScopeHolds(stated, providerPreference: input.providerPreference) || droppedModel {
                                  law.ownerScope = nil
                              }
+                             if amendment { law.ownerScope = "law_v1" }
                              // Lead correction 2: the pools' rate-limit state for
                              // Core's derived exchange.
                              let labels = Dictionary(BackendAccounts.load().accounts
