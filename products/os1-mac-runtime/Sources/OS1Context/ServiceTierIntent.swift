@@ -221,9 +221,8 @@ public enum ServiceTierIntent {
             case .refuse(let refusal): return Reading(tier: nil, intentText: request, refusal: refusal)
             case .set(let value): tier = value; break decide
             case .clear(let value): tier = value; break decide
-            case .unread where correction:
-                return Reading(tier: nil, intentText: request, refusal: .unclearCorrection)
             case .unread, .silent:
+                // Release 8f (S8F-L12): an unread correction is a mention (analyze refuses every other unsure one).
                 // L-5 (S7-L11): a newer segment that names a model or a provider and no speed clears it.
                 if correction && namesModelOrProvider(segment.text, knownModelIDs: knownModelIDs) { tier = nil; break decide }
             }
@@ -435,7 +434,13 @@ public enum ServiceTierIntent {
         if correction {
             // §3.6: in a correction every tier lexeme must be consumed, and the rest must be a 6b template or only
             // the correction marker and fillers (6c's rule: refuse when a reading is unsure).
-            if unread > 0 { return Segment(decision: .refuse(.unclearCorrection), text: text) }
+            if unread > 0 {
+                // Release 8f (S8F-L12, S7-L38): a correction whose tier words only mention a speed (none sets or clears
+                // it) runs as if they were not there: the thread's speed stands (or L-5 clears it). T4 stays for a
+                // correction that sets or clears a speed beside words it cannot read.
+                if sets.isEmpty && clears.isEmpty { return Segment(decision: .unread, text: text) }
+                return Segment(decision: .refuse(.unclearCorrection), text: text)
+            }
             if case .unread = decision {} else if !correctionRestReadable(rewritten, knownModelIDs: knownModelIDs) {
                 return Segment(decision: .refuse(.unclearCorrection), text: text)
             }

@@ -329,7 +329,18 @@ private func runFix7aRefusalsAndCorrections(_ check: (Bool, String) throws -> Vo
         ("이거 해줘", ["패스트 모드로 다시"], "priority", nil),
         (astraFast, ["패스트 모드 빼고 다시"], "default", nil),
         ("이거 해줘", ["좀 패스트하게 다시"], nil, nil),
-        ("이거 해줘", ["패스트 모드 같은 걸로 좀"], nil, .unclearCorrection),
+        // Release 8f (S8F-L12, S7-L38): this correction sets nothing in a setting clause (the reader cannot read it as
+        // one), so it runs as if the speed words were not there; it was T4 before 8f.
+        ("이거 해줘", ["패스트 모드 같은 걸로 좀"], nil, nil),
+        // Release 8f (S8F-L12): corrections that only mention a speed run without it; the thread's speed stands, and a
+        // model word still clears it (L-5).
+        ("이거 해줘", ["패스트 모드가 뭐야? 그것도 같이 설명해줘"], nil, nil),
+        (astraFast, ["울트라패스트는 왜 거절돼? 그것도 알려줘"], "priority", nil),
+        ("이거 해줘", ["Actually, what does fast mode cost? Add that too"], nil, nil),
+        ("use gpt-6-astra fast for this", ["Actually, why was ultrafast refused? Explain that too"], "priority", nil),
+        (astraFast, ["아니 테라로 해. 패스트 모드가 뭔지도 알려줘?"], nil, nil),
+        // A correction that sets a speed beside words it cannot read keeps T4.
+        ("이거 해줘", ["패스트 모드로 리즈닝 high로 다시. 울트라패스트는 뭐야?"], nil, .unclearCorrection),
         (astraFast, ["그리고 결과는 짧게 써줘"], "priority", nil),
         (astraFast, ["아니 클로드로 해"], nil, nil),
         ("이거 해줘", ["울트라패스트로 다시", "아니 리즈닝 high로"], "ultrafast", nil),
