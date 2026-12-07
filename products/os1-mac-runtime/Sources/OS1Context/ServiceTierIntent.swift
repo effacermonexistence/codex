@@ -215,14 +215,36 @@ public enum ServiceTierIntent {
             return segment.text
         }
         let rewritten = walk(nfc, depth: 0)
+        /// Release 8f (S8F-L20): the speed standing in the thread before segment `index` (the segments older than it):
+        /// the newest set or clear, nil when a newer one names a model or provider (L-5) or none sets one; "refused" when
+        /// an older segment is itself a refusal.
+        func standing(before index: Int) -> String? {
+            for (segment, correction) in results[(index + 1)...] {
+                switch segment.decision {
+                case .refuse: return "refused"
+                case .set(let value): return value
+                case .clear(let value): return value
+                case .unread, .silent:
+                    if correction && namesModelOrProvider(segment.text, knownModelIDs: knownModelIDs) { return nil }
+                }
+            }
+            return nil
+        }
         var tier: String?
-        decide: for (segment, correction) in results {
+        decide: for (index, (segment, correction)) in results.enumerated() {
             switch segment.decision {
             case .refuse(let refusal): return Reading(tier: nil, intentText: request, refusal: refusal)
             case .set(let value): tier = value; break decide
             case .clear(let value): tier = value; break decide
+            case .unread where correction:
+                // Release 8f (S8F-L12, S8F-L20): a correction whose speed words are all unread is a mention and runs as
+                // if they were not there only while the standing speed is none or Standard; on a Fast or Ultrafast thread
+                // (or after a refused one) it is refused with T4 as in 7b: unsure must never keep the costly speed on.
+                if let before = standing(before: index), before != standard {
+                    return Reading(tier: nil, intentText: request, refusal: .unclearCorrection)
+                }
+                if namesModelOrProvider(segment.text, knownModelIDs: knownModelIDs) { tier = nil; break decide }
             case .unread, .silent:
-                // Release 8f (S8F-L12): an unread correction is a mention (analyze refuses every other unsure one).
                 // L-5 (S7-L11): a newer segment that names a model or a provider and no speed clears it.
                 if correction && namesModelOrProvider(segment.text, knownModelIDs: knownModelIDs) { tier = nil; break decide }
             }

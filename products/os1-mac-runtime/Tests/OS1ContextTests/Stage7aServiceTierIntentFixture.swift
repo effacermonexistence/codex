@@ -332,15 +332,24 @@ private func runFix7aRefusalsAndCorrections(_ check: (Bool, String) throws -> Vo
         // Release 8f (S8F-L12, S7-L38): this correction sets nothing in a setting clause (the reader cannot read it as
         // one), so it runs as if the speed words were not there; it was T4 before 8f.
         ("이거 해줘", ["패스트 모드 같은 걸로 좀"], nil, nil),
-        // Release 8f (S8F-L12): corrections that only mention a speed run without it; the thread's speed stands, and a
-        // model word still clears it (L-5).
+        // Release 8f (S8F-L12, S8F-L20): a correction that only mentions a speed runs without it while the thread stands
+        // at no speed or Standard; on a Fast or Ultrafast thread it is refused with T4 as in 7b (unsure never keeps the
+        // costly speed). A tier word glued to a particle ("울트라패스트가", "울트라패스트는") is no lexeme (hangulAfter), so
+        // the rows use "울트라패스트 모드가" (review B S-5).
         ("이거 해줘", ["패스트 모드가 뭐야? 그것도 같이 설명해줘"], nil, nil),
-        (astraFast, ["울트라패스트는 왜 거절돼? 그것도 알려줘"], "priority", nil),
+        ("이거 해줘", ["울트라패스트 모드가 뭐야? 그것도 같이 알려줘"], nil, nil),
         ("이거 해줘", ["Actually, what does fast mode cost? Add that too"], nil, nil),
-        ("use gpt-6-astra fast for this", ["Actually, why was ultrafast refused? Explain that too"], "priority", nil),
-        (astraFast, ["아니 테라로 해. 패스트 모드가 뭔지도 알려줘?"], nil, nil),
+        (astraFast, ["울트라패스트 모드가 왜 거절돼? 그것도 알려줘"], nil, .unclearCorrection),
+        ("use gpt-6-astra fast for this", ["Actually, why was ultrafast refused? Explain that too"], nil, .unclearCorrection),
+        (astraFast, ["아니 테라로 해. 패스트 모드가 뭔지도 알려줘?"], nil, .unclearCorrection),
+        ("이거 해줘", ["울트라패스트로 다시", "패스트 모드가 뭐야? 그것도 알려줘"], nil, .unclearCorrection),
+        // A Standard thread (a read clear) and a mention: runs at Standard.
+        (astraFast, ["패스트 모드 빼고 다시", "패스트 모드가 뭐야? 그것도 같이 설명해줘"], "default", nil),
         // A correction that sets a speed beside words it cannot read keeps T4.
         ("이거 해줘", ["패스트 모드로 리즈닝 high로 다시. 울트라패스트는 뭐야?"], nil, .unclearCorrection),
+        // A correction that sets a speed in a setting clause and also mentions one in a question: T4 (unsure), never a
+        // mention (mutant M12-2).
+        ("이거 해줘", ["패스트 모드로 다시. 울트라패스트 모드가 뭐야?"], nil, .unclearCorrection),
         (astraFast, ["그리고 결과는 짧게 써줘"], "priority", nil),
         (astraFast, ["아니 클로드로 해"], nil, nil),
         ("이거 해줘", ["울트라패스트로 다시", "아니 리즈닝 high로"], "ultrafast", nil),
@@ -351,6 +360,21 @@ private func runFix7aRefusalsAndCorrections(_ check: (Bool, String) throws -> Vo
         ("이거 해줘", ["패스트 모드로 리즈닝 high로 다시"], nil, .unclearCorrection),
         ("이거 해줘", ["패스트 모드 켜줘"], nil, .standingSwitch),
     ]
+    // Release 8f (S8F-L20, review B B-1): "drop the speed" corrections the reader cannot read. On a Fast or Ultrafast
+    // thread: T4 or a read clear, never the costly speed; on a thread with no speed: no refusal and no costly speed.
+    let dropTexts = ["패스트 모드 끄고 다시 해줘", "패스트 모드는 쓰지 말고 다시 해줘", "패스트 모드 안 쓰고 다시", "다시 해줘, 울트라패스트 빼고",
+                     "Actually, redo it without fast mode", "Turn off fast mode and redo it"]
+    for drop in dropTexts {
+        for original in [astraFast, "울트라패스트로 이거 해줘", "use gpt-6-astra fast for this"] {
+            let reading = fix7aRead(follow(original, [drop]))
+            // A refusal (T4, or T5 for a switch sentence) runs nothing; a run is at no speed or Standard.
+            try check(reading.refusal != nil || [nil, STI.standard].contains(reading.tier),
+                      "S8F-L20 \(original.debugDescription) + \(drop.debugDescription): a refusal or a clear, never Fast/Ultrafast: \(fix7aShown(reading))")
+        }
+        let none = fix7aRead(follow("이거 해줘", [drop]))
+        try check([nil, STI.standard].contains(none.tier),
+                  "S8F-L20 no speed + \(drop.debugDescription): runs with no costly speed: \(fix7aShown(none))")
+    }
     for (original, corrections, tier, refusal) in rows {
         let request = follow(original, corrections)
         let reading = fix7aRead(request)
