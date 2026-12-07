@@ -977,14 +977,9 @@ extension RoutingIntent {
                     armMemo[key] = true
                     return true
                 }
-                let parts = netJoined(rest.components(separatedBy: netCommas))
-                let part = parts.first ?? ""
-                // Release 8f (S8F-L21, review B S-1): a status request before a comma drops the route only when the clause's
-                // other comma parts ask for nothing ("코덱스로 진행 상황 알려줘, 그리고 남은 버그 고쳐줘" keeps Codex).
-                // Release 8f (S8F-L26): every other comma part of the clause, before the name too, is checked by one helper.
-                let alone = { netStatusStandsAlone(before: ns.substring(to: span.range.location), after: rest, asked: asked) }
+                let part = netJoined(rest.components(separatedBy: netCommas)).first ?? ""
                 // 8d (R-B7): a status request or a route-change question about the route is no route.
-                if !a54Drops, !multiTarget, particle, (netStatusRequest(part) && alone()) || (asked && netHas(part, netRouteChangeAsk)) ||
+                if !a54Drops, !multiTarget, particle, netStatusRequest(part) || (asked && netHas(part, netRouteChangeAsk)) ||
                     netHas(part, netRouteChangeReason) {
                     dropped8d(index, recognised: true)
                     armMemo[key] = true
@@ -1017,9 +1012,7 @@ extension RoutingIntent {
                 let value = particle && eligible &&
                     netNotThisRequest(after, stepAware: multiTarget || !installed, stepKeeps: !installed, currentAdnominalIsRequest: true,
                                       taskAdnominalOnly: modelWord, complaint: true, conditionKeeps: single) ||
-                    modelWord && particle && netModelWordMaterial(before: ns.substring(to: span.range.location), after: rest,
-                                                                  statusAlone: netStatusStandsAlone(before: ns.substring(to: span.range.location),
-                                                                                                    after: rest, asked: asked))
+                    modelWord && particle && netModelWordMaterial(before: ns.substring(to: span.range.location), after: rest)
                 if value && !installed { dropped8d(index, recognised: false) }
                 armMemo[key] = value
                 return value
@@ -1113,9 +1106,7 @@ extension RoutingIntent {
                                    netHangul(last), last == "는" || [4, 8].contains(netFinal(last)) { continue }
                                 // Review round 1 (WP6, WP7): a status request or a route-change reason, and content ("gpt로 시작하는").
                                 let part = netJoined(rest.components(separatedBy: netCommas)).first ?? ""
-                                // Release 8f (S8F-L26): a status request skips the hold only when it stands alone in its clause.
-                                if netStatusRequest(part) && netStatusStandsAlone(before: ns.substring(to: match.range.location), after: rest, asked: asked) ||
-                                    netHas(part, netRouteChangeReason) || (asked && netHas(part, netRouteChangeAsk)) ||
+                                if netStatusRequest(part) || netHas(part, netRouteChangeReason) || (asked && netHas(part, netRouteChangeAsk)) ||
                                     netHas(rest, netContentStart) { continue }
                                 let step = words.count >= 3 && netHas(words[1], netSequenceNoun) && netRequestAny(rest)
                                 guard step || netOwnRequest(rest, asked: asked, .use), !(asked && netHas(rest, netGenericPermission)),
@@ -1656,37 +1647,6 @@ extension RoutingIntent {
         }
         return false
     }
-    /// Release 8f (S8F-L26, review B SF-1): a status request beside a name stands alone in its clause when every OTHER comma
-    /// part of the clause, before or after the name, is itself a status request or truly asks nothing. A part that states
-    /// work to do in any form asks: a request, an obligation or plan ("…하면 된다", "…고쳐야 한다", "…고쳐야겠네", "…할 거야",
-    /// should, must, need to, have to), a question about doing something (the clause's question mark asks in its last part).
-    /// In doubt a part asks, and the named route stays (8e).
-    static func netStatusStandsAlone(before: String, after: String, asked: Bool) -> Bool {
-        let beforeParts = netJoined(before.components(separatedBy: netCommas))
-        let afterParts = netJoined(after.components(separatedBy: netCommas))
-        let others = Array(beforeParts.dropLast()) + Array(afterParts.dropFirst())
-        let lastIsOther = afterParts.count >= 2
-        for (offset, part) in others.enumerated() {
-            if netStatusRequest(part) { continue }
-            if netStatesWork(part) { return false }
-            let questionPart = asked && lastIsOther && offset == others.count - 1
-            if !netAsksNothing(part, asked: questionPart) { return false }
-        }
-        return true
-    }
-    /// Release 8f (S8F-L26): an obligation or plan about work ("…면 된다/돼", "…야 한다/해/겠네/지", "…ㄹ 거야", should,
-    /// must, need to, have to).
-    static let netObligationKo = RIPattern(#"(?:면|으면)\s*(?:된다|돼|되|됨|됩니다|돼요|되요|되겠|될\s*거)|[가-힣]야\s*(?:한다|해|함|합니다|해요|겠|지|돼|된다|됨|될)|[가-힣]야(?:겠|지)"#)
-    static let netObligationEn = RIPattern(#"(?i)\b(?:should|must|need(?:s)?\s+to|ha(?:ve|s)\s+to|got\s+to|gotta|ought\s+to)\b"#)
-    static let netPlanNoun = RIPattern(#"^(?:거|거야|거다|거임|거예요|거에요|겁니다|거지|거고|게|게요|께|께요)$"#)
-    static func netStatesWork(_ part: String) -> Bool {
-        if netHas(part, netObligationKo) || netHas(part, netObligationEn) { return true }
-        let words = netWords(part)
-        for (index, word) in words.enumerated() where index + 1 < words.count {
-            if let last = word.last, netFinal(last) == 8, netHas(words[index + 1], netPlanNoun) { return true }
-        }
-        return false
-    }
     static let netLaughWord = RIPattern(#"^(?:[ㅋㅎㅠㅜ]+|[.!…~]+|lol|haha+)$"#)
     static let netPermissionAlone = RIPattern(#"^\s*(?:\S+\s+){0,2}해도\s*(?:돼|되|될)[가-힣]*\s*$"#)
     static let netReportFinal: Set<Character> = ["어", "다", "요", "네", "음", "죠", "지", "아", "야"]
@@ -2132,8 +2092,6 @@ extension RoutingIntent {
         if netHas(word, netStatusCount) || netHas(word, netStatusTime) { return true }
         if netHas(word, netStatusNoun),
            !(netHas(word, netCanNoun) && index + 1 < words.count && netHas(words[index + 1], netExistStart)) { return true }
-        // Release 8f (S8F-L18): a progress noun right after a status stem (진행 상황).
-        if netHas(word, netProgressNoun), netProgressCompound(words, index) { return true }
         if netHas(word, netStatusLatin) || netVerbClass(word) != nil || netHas(word, netStatusAdnominal) || netHas(word, netStatusTail) ||
             netHas(word, netGeoTail) || netHas(word, netStatusEvaluative) || netHas(word, netStatusCompare) ||
             netHas(word, netStatusName) { return true }
@@ -2158,7 +2116,7 @@ extension RoutingIntent {
     /// 8c (D5): a generic content noun (원인, 이유, 방법, 차이 …) before any verb, with no status anchor in the text, asks about
     /// the content, not about OS-1 ("클로드야, 원인이 뭐야?"); "코덱스: 오늘 요청 수는?" keeps its anchor.
     static let netGenericNoun = RIPattern(#"^(?:원인|이유|까닭|방법|차이|차이점|장점|단점|순서|규칙|응답|뜻|의미|정답|해결책|해법|방식)(?:들)?(?:[은는이가을를도만에의]|이야|야|이에요|예요|에요|이지|지|이냐|냐|이니|니|인가요?|일까요?|인데|이랑|랑)?$"#)
-    static let netStatusAnchor = RIPattern(#"요청|사용량|한도|쿼터|리밋|라우팅|라우트|대기열|대기|폴백|페일오버|리다이렉트|디스패치|전환|배정|할당|분기|배분|이관|매핑|토큰|청구|요금|비용|가격|속도|지연|응답\s*시간|상태|현황|(?:진행|처리|작업|실행|요청)\s*(?:상황|경과|진척|진도)|목록|내역|기록|횟수|비율|빈도|설정|기본값|모델|버전|가용|접속|연결|로그인|실행\s*중|진행\s*중|처리\s*중|대기\s*중"#)
+    static let netStatusAnchor = RIPattern(#"요청|사용량|한도|쿼터|리밋|라우팅|라우트|대기열|대기|폴백|페일오버|리다이렉트|디스패치|전환|배정|할당|분기|배분|이관|매핑|토큰|청구|요금|비용|가격|속도|지연|응답\s*시간|상태|현황|목록|내역|기록|횟수|비율|빈도|설정|기본값|모델|버전|가용|접속|연결|로그인|실행\s*중|진행\s*중|처리\s*중|대기\s*중"#)
     /// Release 8e (found by the 8d mutant screen, R7c): what a status request asks for stands right before its verb, trailing
     /// adverbs and time words aside: a status noun in its nominal form ("오늘 요청 수 알려줘", "usage 알려줘"), a quantity
     /// question ("최근 몇 번 알려줘", "얼마나 알려줘"), a count or a unit after a status noun ("최근 요청 3개 보여줘", "응답 시간
@@ -2169,21 +2127,6 @@ extension RoutingIntent {
     /// 보내서 응답 시간 알려줘"; not the progressive "처리하고 있는 요청"), asks for the answer or for the work and its report:
     /// no status request, so a route beside it stands.
     static let netStatusNominalEnd = #"(?:들)?(?:[은는이가을를도만]|까지|부터)?$"#
-    /// Release 8f (B6 narrowed, lead decision S8F-L18): 상황, 경과, 진척, 진도 are status words only directly after another
-    /// status stem, a compound of the progress of work (진행 상황, 처리 상황, 작업 진행 상황, 진행 경과, 작업 진척 상황).
-    /// Alone, or after only adverbs or time words ("요즘 상황", "오늘 진도"), they are content and the named route stays (8e:
-    /// in doubt keep the named route). They are never an anchor of their own (8c D5's generic guard stands).
-    static let netProgressNoun = RIPattern(#"^(?:상황|경과|진척|진도)(?:들)?(?:[은는이가을를도만에의]|이야|야|이에요|예요|에요|이지|지|이냐|냐|이니|니|인가요?|일까요?|인데|이랑|랑|까지|부터)?$"#)
-    static let netProgressNominal = RIPattern("^(?:상황|경과|진척|진도)" + netStatusNominalEnd)
-    static func netProgressCompound(_ words: [String], _ index: Int) -> Bool {
-        var before = index - 1
-        while before >= 0, netHas(words[before], netProgressNoun) { before -= 1 }
-        return before >= 0 && before < index && netHas(words[before], netProgressWorkNoun)
-    }
-    /// Release 8f (S8F-L18, review B N-a): the word before the progress noun is a progress-of-work stem only (진행, 처리, 작업,
-    /// 실행, 요청 in the forms netStatusNoun accepts): "이번 분기 상황", "가격 상황", "실패 상황" stay content.
-    static let netProgressWorkNoun = RIPattern(netStatusNoun.source.replacingOccurrences(of: "^(?:" + netStatusStems + ")",
-                                                                                        with: "^(?:진행|처리|작업|실행|요청)"))
     static let netStatusNominal = RIPattern("^(?:" + netStatusStems + ")" + netStatusNominalEnd)
     static let netStatusThing = RIPattern(#"^(?:(?:거|것|건|걸)(?:들)?(?:[은는이가을를도만])?|때(?:에|엔|에는|는)?)$"#)
     static func netStatusQuantity(_ word: String) -> Bool { word.hasPrefix("몇") || word.hasPrefix("얼마") }
@@ -2199,7 +2142,6 @@ extension RoutingIntent {
         }) else { return false }
         let last = others[index]
         if netStatusQuantity(last) || netHas(last, netStatusNominal) || netHas(last, netStatusLatin) || netHas(last, netStatusThing) { return true }
-        if netHas(last, netProgressNominal), netProgressCompound(others, index) { return true }
         if netHas(last, netStatusCount),
            others[..<index].contains(where: { netStatusQuantity($0) || netHas($0, netStatusNominal) }) { return true }
         // A condition or the moment of an event ("…면", "…거든", "…자마자") or an indirect question ("…는지", "…인지", "…ㄹ지",
@@ -2822,7 +2764,7 @@ extension RoutingIntent {
     static let netDeterminerNounEnd = RIPattern(#"(?:^|\s)(?:이|그|저)\s+\S+\s*$"#)
     static let netMaterialCounter = RIPattern(#"^(?:번째|번|개|시|시간|분|초|퍼센트|프로|원|달러|토큰|회|건|째|줄|문장|단어|마디|가지|명|장|페이지|문단|단락)"#)
     static let netStatusAsk = RIPattern(#"^(?:알려줘|알려주세요|보여줘|보여주세요|말해줘|알려줄래|보여줄래)$"#)
-    static func netModelWordMaterial(before: String, after: String, statusAlone: Bool = true) -> Bool {
+    static func netModelWordMaterial(before: String, after: String) -> Bool {
         let beforeWords = netWords(before)
         if let last = beforeWords.last {
             let ns = last as NSString
@@ -2837,8 +2779,7 @@ extension RoutingIntent {
         if own.count >= 2, own[0] == "한", !netHas(own[1], netMaterialCounter) { return true }
         if own.count >= 2, let last = own.last, netHas(last, netStatusAsk) {
             let others = Array(own.dropLast())
-            // Release 8f (S8F-L26): only when the status request stands alone in its clause.
-            if statusAlone && netStatusOnly(others) && netStatusAsked(others) && !netStatusGeneric(others.joined(separator: " ")) { return true }
+            if netStatusOnly(others) && netStatusAsked(others) && !netStatusGeneric(others.joined(separator: " ")) { return true }
         }
         return false
     }

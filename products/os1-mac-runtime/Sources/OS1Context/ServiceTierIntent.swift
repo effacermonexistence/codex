@@ -345,9 +345,16 @@ public enum ServiceTierIntent {
 
     /// Release 8f (S8F-L28): a speed stem the lexicon does not read: a Korean stem glued to a particle ("울트라패스트는",
     /// "패스트를", "fast는"), never inside a longer word ("패스트푸드", "breakfast"), or any speed lexeme inside quotes or code.
-    static let speedParticle = #"(?:는|은|를|을|가|이|도|만|말고|빼고|없이|랑|이랑|와|과|의|까지|부터|조차|마저|라도|이나|나)(?![가-힣])"#
+    /// Release 8f (S8F-L30 R3-2): also the locative and comparative particles (에서, 에선, 에서는, 에, 엔, 에는, 하고, 보다,
+    /// 처럼) and a polite 요 after the particle ("패스트는요").
+    static let speedParticleList = #"는|은|를|을|가|이|도|만|말고|빼고|없이|랑|이랑|와|과|의|까지|부터|조차|마저|라도|이나|나|에서는|에서|에선|에는|에|엔|하고|보다|처럼"#
+    static let speedParticle = "(?:" + speedParticleList + #")요?(?![가-힣])"#
+    /// Release 8f (R3-2, review R2 N-5): a Standard stem has no positive lexeme (only `speed: standard`), so "스탠다드로 다시 해줘"
+    /// ran at Fast on a Fast thread: an unread Standard stem glued to a particle (로 and 으로 included) is hidden too.
+    static let standardParticle = "(?:으로|로|" + speedParticleList + #")요?(?![가-힣])"#
     static let gluedSpeed = hangulBefore + "(?:" + koUltraJoined + "|" + koUltraSpaced + "|" + koFast + ")" + speedParticle + "|" +
-        latinBefore + #"(?:ultra[\s\-]?)?fast"# + speedParticle
+        latinBefore + #"(?:ultra[\s\-]?)?fast"# + speedParticle + "|" +
+        hangulBefore + #"(?:스탠다드|스탠더드)(?:\s?모드)?"# + standardParticle + "|" + latinBefore + #"standard(?:\s?모드)?"# + standardParticle
     static func hiddenSpeedWord(_ text: String) -> Bool {
         let ns = text as NSString
         if regex(gluedSpeed)?.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) != nil { return true }
