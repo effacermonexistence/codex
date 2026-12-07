@@ -3124,34 +3124,69 @@ let stage8bMatrix: [(row: Int, group: String, text: String, expect: String, base
     (9350, "D8E/production", "코덱스로 요청 끝나거든 알려줘", "none", "s=codex named=0 words=00010"), // 8e row: E-ASK-COND-GEODEUN
     (9351, "D8E/production", "코덱스로 요청 끝나자마자 알려줘", "none", "s=codex named=0 words=00010"), // 8e row: E-ASK-COND-JAMAJA
     (9352, "D8E/production", "재밌는 농담 opus 모델로 하나 알려줘", "f=opus", "none named=0 words=00000"), // 8e row: E-ASK-NA-ANY, E-IV-ASKED: the numeral 하나 is no question
-    (9353, "D8F/production", "코덱스로 너 되냐 지금?", "s=codex", "none named=0 words=00010"), // 8f row: B3 (S8F-L3): a liveness clause after the route is the owner's directive (9b live L11 was held); head hold:Codex|코덱스로
-    (9354, "D8F/production", "코덱스로 너 되냐?", "s=codex", "none named=0 words=00010"), // 8f row: B3; head hold:Codex|코덱스로
-    (9355, "D8F/production", "코덱스로 넌 돼?", "s=codex", "none named=0 words=00010"), // 8f row: B3; head hold:Codex|코덱스로
-    (9356, "D8F/production", "클로드로 너 되냐 지금?", "s=claude,claude-chat", "none named=0 words=00010"), // 8f row: B3; head hold:Claude|클로드로
-    (9357, "D8F/production", "codex로 너 되냐 지금?", "s=codex", "none named=0 words=00010"), // 8f row: B3; head hold:Codex|codex로
-    (9358, "D8F/production", "코덱스로 너 될까요?", "s=codex", "none named=0 words=00010"), // 8f row: B3; head hold:Codex|코덱스로
-    (9359, "D8F/production", "코덱스로 되냐?", "none", "none named=0 words=00010"), // 8f row: B3 neighbour: no 너/넌, a routing question (unchanged); head none
-    (9360, "D8F/production", "코덱스로 돼?", "none", "none named=0 words=00010"), // 8f row: B3 neighbour (unchanged); head none
-    (9361, "D8F/production", "코덱스로 이거 되냐?", "none", "none named=0 words=00010"), // 8f row: B3 neighbour: names a thing (unchanged); head none
-    (9362, "D8F/production", "코덱스로 너 이거 되냐?", "hold:Codex|코덱스로", "none named=0 words=00010"), // 8f row: B3 neighbour: names a thing, held (unchanged); head hold:Codex|코덱스로
-    (9363, "D8F/production", "클로드, 코덱스로 돼?", "none", "s=codex named=0 words=00010"), // 8f row: B3 neighbour: 8d D3 (unchanged); head none
-    (9364, "D8F/production", "야 클로드 처리해서 알려줘", "hold:Claude|야 클로드", "none named=0 words=00000"), // 8f row: B5: a sequential 처리 after a greeting and a name is the name's task: held (read none before); head none
-    (9365, "D8F/production", "야 코덱스 진행하고 알려줘", "hold:Codex|야 코덱스", "none named=0 words=00000"), // 8f row: B5; head none
-    (9366, "D8F/production", "야 코덱스 진행해서 결과 보여줘", "hold:Codex|야 코덱스", "none named=0 words=00000"), // 8f row: B5; head none
-    (9367, "D8F/production", "야 클로드 처리하고 남은 요청 알려줘", "hold:Claude|야 클로드", "none named=0 words=00000"), // 8f row: B5 accepted risk: a status request with a sequential verb is held (a resend, never a wrong-provider run); head none
-    (9368, "D8F/production", "야 클로드 처리된 요청 알려줘", "none", "none named=0 words=00000"), // 8f row: B5 neighbour: 처리된 is no sequential form (unchanged); head none
-    (9369, "D8F/production", "코덱스로 진행 상황 알려줘", "none", "s=codex named=0 words=00010"), // 8f row: B6 (S8F-L5): 상황 is a status word: on Auto (pinned Codex before); head s=codex
-    (9370, "D8F/production", "코덱스로 상황 알려줘", "none", "s=codex named=0 words=00010"), // 8f row: B6; head s=codex
-    (9371, "D8F/production", "코덱스로 진척 알려줘", "none", "s=codex named=0 words=00010"), // 8f row: B6; head s=codex
-    (9372, "D8F/production", "코덱스로 진도 알려줘", "none", "s=codex named=0 words=00010"), // 8f row: B6; head s=codex
-    (9373, "D8F/production", "코덱스로 경과 알려줘", "none", "s=codex named=0 words=00010"), // 8f row: B6; head s=codex
-    (9374, "D8F/production", "코덱스로 작업 진척 상황 보여줘", "none", "s=codex named=0 words=00010"), // 8f row: B6; head s=codex
-    (9375, "D8F/production", "클로드로 진행 상황 알려줘", "none", "s=claude,claude-chat named=0 words=00010"), // 8f row: B6; head s=claude,claude-chat
-    (9376, "D8F/production", "야 클로드 처리 상황 알려줘", "none", "none named=0 words=00000"), // 8f row: B6 side effect: a status question addressed by name now reads as status (held before); head hold:Claude|야 클로드
-    (9377, "D8F/production", "코덱스로 상황 정리해서 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8f row: B6 neighbour: a sequential verb keeps the route (8e rule); head s=codex
-    (9378, "D8F/production", "코덱스로 진행해", "s=codex", "s=codex named=0 words=00010"), // 8f row: B6 neighbour: route kept; head s=codex
-    (9379, "D8F/production", "코덱스로 이 상황 분석해서 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8f row: B6 neighbour: 상황 in the task: route kept; head s=codex
-    (9380, "D8F/production", "이 상황 코덱스로 분석해서 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8f row: B6 neighbour; head s=codex
+    (9353, "D8F/production", "코덱스로 너 되냐 지금?", "s=codex", "none named=0 words=00010"), // 8f row: B3 (S8F-L3; S-3: only adverbs before the name, no reported speech); 7b hold:Codex|코덱스로
+    (9354, "D8F/production", "코덱스로 너 되냐?", "s=codex", "none named=0 words=00010"), // 8f row: B3 (S8F-L3; S-3: only adverbs before the name, no reported speech); 7b hold:Codex|코덱스로
+    (9355, "D8F/production", "코덱스로 넌 돼?", "s=codex", "none named=0 words=00010"), // 8f row: B3 (S8F-L3; S-3: only adverbs before the name, no reported speech); 7b hold:Codex|코덱스로
+    (9356, "D8F/production", "클로드로 너 되냐 지금?", "s=claude,claude-chat", "none named=0 words=00010"), // 8f row: B3 (S8F-L3; S-3: only adverbs before the name, no reported speech); 7b hold:Claude|클로드로
+    (9357, "D8F/production", "codex로 너 되냐 지금?", "s=codex", "none named=0 words=00010"), // 8f row: B3 (S8F-L3; S-3: only adverbs before the name, no reported speech); 7b hold:Codex|codex로
+    (9358, "D8F/production", "코덱스로 너 될까요?", "s=codex", "none named=0 words=00010"), // 8f row: B3 (S8F-L3; S-3: only adverbs before the name, no reported speech); 7b hold:Codex|코덱스로
+    (9359, "D8F/production", "코덱스로 되냐?", "none", "none named=0 words=00010"), // 8f row: neighbour; 7b none
+    (9360, "D8F/production", "코덱스로 돼?", "none", "none named=0 words=00010"), // 8f row: neighbour; 7b none
+    (9361, "D8F/production", "코덱스로 이거 되냐?", "none", "none named=0 words=00010"), // 8f row: neighbour; 7b none
+    (9362, "D8F/production", "코덱스로 너 이거 되냐?", "hold:Codex|코덱스로", "none named=0 words=00010"), // 8f row: B3 (S8F-L3; S-3: only adverbs before the name, no reported speech); 7b hold:Codex|코덱스로
+    (9363, "D8F/production", "클로드, 코덱스로 돼?", "none", "s=codex named=0 words=00010"), // 8f row: neighbour; 7b none
+    (9364, "D8F/production", "야 클로드 처리해서 알려줘", "hold:Claude|야 클로드", "none named=0 words=00000"), // 8f row: B5 (sequential 처리/진행 after a greeting and a name); 7b none
+    (9365, "D8F/production", "야 코덱스 진행하고 알려줘", "hold:Codex|야 코덱스", "none named=0 words=00000"), // 8f row: B5 (sequential 처리/진행 after a greeting and a name); 7b none
+    (9366, "D8F/production", "야 코덱스 진행해서 결과 보여줘", "hold:Codex|야 코덱스", "none named=0 words=00000"), // 8f row: B5 (sequential 처리/진행 after a greeting and a name); 7b none
+    (9367, "D8F/production", "야 클로드 처리하고 남은 요청 알려줘", "hold:Claude|야 클로드", "none named=0 words=00000"), // 8f row: B5 (sequential 처리/진행 after a greeting and a name); 7b none
+    (9368, "D8F/production", "야 클로드 처리된 요청 알려줘", "none", "none named=0 words=00000"), // 8f row: B5 (sequential 처리/진행 after a greeting and a name); 7b none
+    (9369, "D8F/production", "코덱스로 진행 상황 알려줘", "none", "s=codex named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=codex
+    (9370, "D8F/production", "코덱스로 상황 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=codex
+    (9371, "D8F/production", "코덱스로 진척 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=codex
+    (9372, "D8F/production", "코덱스로 진도 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=codex
+    (9373, "D8F/production", "코덱스로 경과 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=codex
+    (9374, "D8F/production", "코덱스로 작업 진척 상황 보여줘", "none", "s=codex named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=codex
+    (9375, "D8F/production", "클로드로 진행 상황 알려줘", "none", "s=claude,claude-chat named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=claude,claude-chat
+    (9376, "D8F/production", "야 클로드 처리 상황 알려줘", "none", "none named=0 words=00000"), // 8f row: B5 (sequential 처리/진행 after a greeting and a name); 7b hold:Claude|야 클로드
+    (9377, "D8F/production", "코덱스로 상황 정리해서 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=codex
+    (9378, "D8F/production", "코덱스로 진행해", "s=codex", "s=codex named=0 words=00010"), // 8f row: neighbour; 7b s=codex
+    (9379, "D8F/production", "코덱스로 이 상황 분석해서 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=codex
+    (9380, "D8F/production", "이 상황 코덱스로 분석해서 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=codex
+    (9381, "D8F/production", "클로드로 요즘 상황 알려줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=claude,claude-chat
+    (9382, "D8F/production", "클로드로 최근 상황 알려줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=claude,claude-chat
+    (9383, "D8F/production", "클로드로 어제 상황 알려줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=claude,claude-chat
+    (9384, "D8F/production", "클로드로 지금 상황 확인해줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=claude,claude-chat
+    (9385, "D8F/production", "클로드로 현재 상황 알려줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=claude,claude-chat
+    (9386, "D8F/production", "코덱스로 오늘 진도 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=codex
+    (9387, "D8F/production", "클로드로 경과 알려줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=claude,claude-chat
+    (9388, "D8F/production", "코덱스로 작업 진행 상황 알려줘", "none", "s=codex named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=codex
+    (9389, "D8F/production", "코덱스로 진행 경과 알려줘", "none", "s=codex named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=codex
+    (9390, "D8F/production", "코덱스로 처리 상황 알려줘", "none", "s=codex named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=codex
+    (9391, "D8F/production", "클로드야, 상황 원인이 뭐야?", "hold:Claude|클로드야", "none named=0 words=00000"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b hold:Claude|클로드야
+    (9392, "D8F/production", "클로드로 상황 원인 알려줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=claude,claude-chat
+    (9393, "D8F/production", "클로드로 상황 차이 알려줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=claude,claude-chat
+    (9394, "D8F/production", "코덱스로 진행 상황 알려줘, 그리고 남은 버그 고쳐줘", "s=codex", "s=codex named=0 words=00010"), // 8f row: S-1 (a status part before a comma; the other part decides); 7b s=codex
+    (9395, "D8F/production", "클로드로 지금 상황 확인해줘, 문제 있으면 고쳐줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"), // 8f row: S-1 (a status part before a comma; the other part decides); 7b s=claude,claude-chat
+    (9396, "D8F/production", "코덱스로 남은 한도 알려줘, 그리고 버그 고쳐줘", "s=codex", "s=codex named=0 words=00010"), // 8f row: S-1 (a status part before a comma; the other part decides); 7b none
+    (9397, "D8F/production", "코덱스로 진행 상황 알려줘, 고마워", "none", "s=codex named=0 words=00010"), // 8f row: S-1 (a status part before a comma; the other part decides); 7b s=codex
+    (9398, "D8F/production", "코덱스로 너 되냐 지금? 이라고 보냈는데 답이 없어", "none", "none named=0 words=00010"), // 8f row: B3 (S8F-L3; S-3: only adverbs before the name, no reported speech); 7b none
+    (9399, "D8F/production", "이거 코덱스로 너 되냐?", "hold:Codex|코덱스로", "none named=0 words=00010"), // 8f row: B3 (S8F-L3; S-3: only adverbs before the name, no reported speech); 7b hold:Codex|코덱스로
+    (9400, "D8F/production", "오늘 코덱스로 너 되냐?", "s=codex", "none named=0 words=00010"), // 8f row: B3 (S8F-L3; S-3: only adverbs before the name, no reported speech); 7b hold:Codex|코덱스로
+    (9401, "D8F/production", "지금 코덱스로 너 되냐?", "s=codex", "none named=0 words=00010"), // 8f row: B3 (S8F-L3; S-3: only adverbs before the name, no reported speech); 7b hold:Codex|코덱스로
+    (9402, "D8F/production", "야 클로드 이 요청 처리해서 알려줘", "hold:Claude|야 클로드", "none named=0 words=00000"), // 8f row: B5 (sequential 처리/진행 after a greeting and a name); 7b none
+    (9403, "D8F/production", "야 클로드 진행하고 싶은데 어떻게 해?", "hold:Claude|야 클로드", "none named=0 words=00000"), // 8f row: B5 (sequential 처리/진행 after a greeting and a name); 7b none
+    (9404, "D8F/production", "클로드로 요즘 경제 상황 알려줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=claude,claude-chat
+    (9405, "D8F/production", "코덱스로 서버 상황 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=codex
+    (9406, "D8F/production", "코덱스로 진행 상황 정리해서 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=codex
+    (9407, "D8F/production", "코덱스로 프로젝트 진척 상황 표로 정리해줘", "s=codex", "s=codex named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=codex
+    (9408, "D8F/production", "클로드로 수술 경과 알려줘", "s=claude,claude-chat", "s=claude,claude-chat named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=claude,claude-chat
+    (9409, "D8F/production", "코덱스로 진행 상황 알려줘, 그리고 1+1이 뭔지 한 줄로 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8f row: S-1 (a status part before a comma; the other part decides); 7b s=codex
+    (9410, "D8F/production", "코덱스로 요즘 상황 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8f row: B6 (S8F-L18: a status word only after a status stem); 7b s=codex
+    (9411, "D8F/production", "야 클로드 그 요청 진행하고 알려줘", "hold:Claude|야 클로드", "none named=0 words=00000"), // 8f row: B5 (sequential 처리/진행 after a greeting and a name); 7b none
+    (9412, "D8F/production", "야 클로드 이 기능 설명해줘", "hold:Claude|야 클로드", "none named=0 words=00000"), // 8f row: B5 (sequential 처리/진행 after a greeting and a name); 7b hold:Claude|야 클로드
+    (9413, "D8F/production", "클로드 이 요청 처리해서 알려줘", "none", "none named=0 words=00000"), // 8f row: neighbour; 7b none
+    (9414, "D8F/production", "야 클로드 서버가 요청 처리하고 있어?", "hold:Claude|야 클로드", "none named=0 words=00000"), // 8f row: B5 (sequential 처리/진행 after a greeting and a name); 7b none
+    (9415, "D8F/production", "야 클로드 오늘 처리된 요청 알려줘", "none", "none named=0 words=00000"), // 8f row: B5 (sequential 처리/진행 after a greeting and a name); 7b none
 ]
 
 /// The generated grid (result.final code_plan 4e): routing questions right after the name, one per verb form and
@@ -29457,7 +29492,7 @@ func runStage8bReadingChecks(knownV2: Set<String>, shipped: Set<String>, _ check
         try check(modelWordsReading == entry.base.components(separatedBy: " named=")[0],
                   "8b LEGACY row \(entry.row): parseV2ModelWords keeps 930223cc's reading too: \(entry.text) -> \(modelWordsReading)")
     }
-    try check(stage8bMatrix.count == 3094, "8b: the matrix table has its 3094 texts (\(stage8bMatrix.count))")
+    try check(stage8bMatrix.count == 3129, "8b: the matrix table has its 3129 texts (\(stage8bMatrix.count))")
     // GRID: routing questions right after the name stay inquiries.
     for text in stage8bGrid {
         let reading = code(text, knownV2), legacy = stage8bLegacy(text, knownV2)
@@ -29554,7 +29589,7 @@ func runStage8bReadingChecks(knownV2: Set<String>, shipped: Set<String>, _ check
         }
         held += 1
     }
-    try check(held == 908 && scopeCrossing == 1, "8b EXAMPLES: every held row was checked (\(held); scope-crossing \(scopeCrossing))")
+    try check(held == 915 && scopeCrossing == 1, "8b EXAMPLES: every held row was checked (\(held); scope-crossing \(scopeCrossing))")
     // Release 8c review round 1 (LEAD-RULINGS-R1 C1): the address grid, and the property: a guarded body reads the same
     // (`none`) under every address form.
     var addressChecks = 0

@@ -825,8 +825,14 @@ extension RoutingIntent {
                     before = netCommaBefore(ns, commas, span.range.location)
                     // Release 8b (v2 path only): a list comma in the name's own words does not end its segment.
                     (after, partCount) = netJoinedFirst(ns, commas, from: NSMaxRange(span.range))
-                    // Release 8f (B3): "<provider>로 너 되냐 지금?" is a directive, not an inquiry about the route.
-                    if netHas(after, netLivenessDirective) { inquiryMemo[key] = false; return false }
+                    // Release 8f (B3): "<provider>로 너 되냐 지금?" is a directive, not an inquiry about the route. S8F-L21 (review B
+                    // S-3): only in the owner's own words (no reported speech: "… 이라고 보냈는데") and with only adverbs or time
+                    // words before the name ("이거 코덱스로 너 되냐?" names a thing: as in 7b).
+                    if netHas(after, netLivenessDirective),
+                       !(index + 1 < clauses.count && netHas(clauses[index + 1], netReportedSpeech)),
+                       netWords(before).allSatisfy({ netAdverbs.contains($0) || netHas($0, netStatusTime) }) {
+                        inquiryMemo[key] = false; return false
+                    }
                     let segment = (before + own + after).trimmingCharacters(in: .whitespaces)
                     // 8d (R-D1): the question word stands only in an embedded clause before the name, and the name's own words are
                     // a bare imperative: the segment does not ask.
@@ -971,9 +977,13 @@ extension RoutingIntent {
                     armMemo[key] = true
                     return true
                 }
-                let part = netJoined(rest.components(separatedBy: netCommas)).first ?? ""
+                let parts = netJoined(rest.components(separatedBy: netCommas))
+                let part = parts.first ?? ""
+                // Release 8f (S8F-L21, review B S-1): a status request before a comma drops the route only when the clause's
+                // other comma parts ask for nothing ("코덱스로 진행 상황 알려줘, 그리고 남은 버그 고쳐줘" keeps Codex).
+                let othersAsk = parts.dropFirst().contains { !netAsksNothing($0, asked: false) }
                 // 8d (R-B7): a status request or a route-change question about the route is no route.
-                if !a54Drops, !multiTarget, particle, netStatusRequest(part) || (asked && netHas(part, netRouteChangeAsk)) ||
+                if !a54Drops, !multiTarget, particle, (netStatusRequest(part) && !othersAsk) || (asked && netHas(part, netRouteChangeAsk)) ||
                     netHas(part, netRouteChangeReason) {
                     dropped8d(index, recognised: true)
                     armMemo[key] = true
@@ -2064,7 +2074,7 @@ extension RoutingIntent {
 
     // MARK: Round 3 (E6c, E8): the status recognizer and the status question after an address.
 
-    static let netStatusStems = "요청|작업|태스크|질문|메시지|프롬프트|처리|실행|진행|대기열|대기|라우팅|라우트|전환|폴백|페일오버|리다이렉트|디스패치|스위치|전달|연동|배정|할당|분기|배분|이관|매핑|상태|현황|상황|진척|진도|경과|목록|내역|기록|횟수|비율|빈도|사용량|한도|쿼터|리밋|기준|규칙|조건|방식|정책|방법|법|이유|원인|까닭|설정|기본값|기본|순서|우선순위|실패|응답|속도|비용|요금|가격|토큰|정확도|차이|장점|단점|점|청구액|청구|모델|수"
+    static let netStatusStems = "요청|작업|태스크|질문|메시지|프롬프트|처리|실행|진행|대기열|대기|라우팅|라우트|전환|폴백|페일오버|리다이렉트|디스패치|스위치|전달|연동|배정|할당|분기|배분|이관|매핑|상태|현황|목록|내역|기록|횟수|비율|빈도|사용량|한도|쿼터|리밋|기준|규칙|조건|방식|정책|방법|법|이유|원인|까닭|설정|기본값|기본|순서|우선순위|실패|응답|속도|비용|요금|가격|토큰|정확도|차이|장점|단점|점|청구액|청구|모델|수"
     static let netStatusJ = #"중(?:$|[이인임입일])\S*"#
     static let netStatusNoun = RIPattern("^(?:" + netStatusStems + #")(?:들)?(?:[은는이가을를도만에의]|이야|야|이에요|예요|에요|이지|지|이냐|냐|이니|니|인가요?|일까요?|인데|이랑|랑|까지|부터|보다|하\S*|해\S*|했\S*|할\S*|한|함|합\S*|되\S*|돼\S*|됐\S*|된|될\S*|됨|"# + netStatusJ + ")?$")
     static let netStatusLatin = RIPattern(#"^(?:requests?|quotas?|limits?|usage|latency|queue[ds]?|routing|route[sd]?|fallback|failover|redirect(?:ed)?|dispatch(?:ed)?|switch(?:ed)?|assign(?:ed)?|pin(?:ned)?|default|running|pending|status)(?:[은는이가을를도만]|이야|야|돼\S*|됐\S*|되\S*|된|하\S*|해\S*|했\S*|"# + netStatusJ + ")?$")
@@ -2086,6 +2096,8 @@ extension RoutingIntent {
         if netHas(word, netStatusCount) || netHas(word, netStatusTime) { return true }
         if netHas(word, netStatusNoun),
            !(netHas(word, netCanNoun) && index + 1 < words.count && netHas(words[index + 1], netExistStart)) { return true }
+        // Release 8f (S8F-L18): a progress noun right after a status stem (진행 상황).
+        if netHas(word, netProgressNoun), netProgressCompound(words, index) { return true }
         if netHas(word, netStatusLatin) || netVerbClass(word) != nil || netHas(word, netStatusAdnominal) || netHas(word, netStatusTail) ||
             netHas(word, netGeoTail) || netHas(word, netStatusEvaluative) || netHas(word, netStatusCompare) ||
             netHas(word, netStatusName) { return true }
@@ -2110,7 +2122,7 @@ extension RoutingIntent {
     /// 8c (D5): a generic content noun (원인, 이유, 방법, 차이 …) before any verb, with no status anchor in the text, asks about
     /// the content, not about OS-1 ("클로드야, 원인이 뭐야?"); "코덱스: 오늘 요청 수는?" keeps its anchor.
     static let netGenericNoun = RIPattern(#"^(?:원인|이유|까닭|방법|차이|차이점|장점|단점|순서|규칙|응답|뜻|의미|정답|해결책|해법|방식)(?:들)?(?:[은는이가을를도만에의]|이야|야|이에요|예요|에요|이지|지|이냐|냐|이니|니|인가요?|일까요?|인데|이랑|랑)?$"#)
-    static let netStatusAnchor = RIPattern(#"요청|사용량|한도|쿼터|리밋|라우팅|라우트|대기열|대기|폴백|페일오버|리다이렉트|디스패치|전환|배정|할당|분기|배분|이관|매핑|토큰|청구|요금|비용|가격|속도|지연|응답\s*시간|상태|현황|상황|진척|진도|경과|목록|내역|기록|횟수|비율|빈도|설정|기본값|모델|버전|가용|접속|연결|로그인|실행\s*중|진행\s*중|처리\s*중|대기\s*중"#)
+    static let netStatusAnchor = RIPattern(#"요청|사용량|한도|쿼터|리밋|라우팅|라우트|대기열|대기|폴백|페일오버|리다이렉트|디스패치|전환|배정|할당|분기|배분|이관|매핑|토큰|청구|요금|비용|가격|속도|지연|응답\s*시간|상태|현황|(?:진행|처리|작업|실행|요청)\s*(?:상황|경과|진척|진도)|목록|내역|기록|횟수|비율|빈도|설정|기본값|모델|버전|가용|접속|연결|로그인|실행\s*중|진행\s*중|처리\s*중|대기\s*중"#)
     /// Release 8e (found by the 8d mutant screen, R7c): what a status request asks for stands right before its verb, trailing
     /// adverbs and time words aside: a status noun in its nominal form ("오늘 요청 수 알려줘", "usage 알려줘"), a quantity
     /// question ("최근 몇 번 알려줘", "얼마나 알려줘"), a count or a unit after a status noun ("최근 요청 3개 보여줘", "응답 시간
@@ -2121,6 +2133,17 @@ extension RoutingIntent {
     /// 보내서 응답 시간 알려줘"; not the progressive "처리하고 있는 요청"), asks for the answer or for the work and its report:
     /// no status request, so a route beside it stands.
     static let netStatusNominalEnd = #"(?:들)?(?:[은는이가을를도만]|까지|부터)?$"#
+    /// Release 8f (B6 narrowed, lead decision S8F-L18): 상황, 경과, 진척, 진도 are status words only directly after another
+    /// status stem, a compound of the progress of work (진행 상황, 처리 상황, 작업 진행 상황, 진행 경과, 작업 진척 상황).
+    /// Alone, or after only adverbs or time words ("요즘 상황", "오늘 진도"), they are content and the named route stays (8e:
+    /// in doubt keep the named route). They are never an anchor of their own (8c D5's generic guard stands).
+    static let netProgressNoun = RIPattern(#"^(?:상황|경과|진척|진도)(?:들)?(?:[은는이가을를도만에의]|이야|야|이에요|예요|에요|이지|지|이냐|냐|이니|니|인가요?|일까요?|인데|이랑|랑|까지|부터)?$"#)
+    static let netProgressNominal = RIPattern("^(?:상황|경과|진척|진도)" + netStatusNominalEnd)
+    static func netProgressCompound(_ words: [String], _ index: Int) -> Bool {
+        var before = index - 1
+        while before >= 0, netHas(words[before], netProgressNoun) { before -= 1 }
+        return before >= 0 && before < index && netHas(words[before], netStatusNoun)
+    }
     static let netStatusNominal = RIPattern("^(?:" + netStatusStems + ")" + netStatusNominalEnd)
     static let netStatusThing = RIPattern(#"^(?:(?:거|것|건|걸)(?:들)?(?:[은는이가을를도만])?|때(?:에|엔|에는|는)?)$"#)
     static func netStatusQuantity(_ word: String) -> Bool { word.hasPrefix("몇") || word.hasPrefix("얼마") }
@@ -2136,6 +2159,7 @@ extension RoutingIntent {
         }) else { return false }
         let last = others[index]
         if netStatusQuantity(last) || netHas(last, netStatusNominal) || netHas(last, netStatusLatin) || netHas(last, netStatusThing) { return true }
+        if netHas(last, netProgressNominal), netProgressCompound(others, index) { return true }
         if netHas(last, netStatusCount),
            others[..<index].contains(where: { netStatusQuantity($0) || netHas($0, netStatusNominal) }) { return true }
         // A condition or the moment of an event ("…면", "…거든", "…자마자") or an indirect question ("…는지", "…인지", "…ㄹ지",
@@ -2594,7 +2618,10 @@ extension RoutingIntent {
                     else if has(match, 5) {
                         // 8c (D4): a determiner (이, 그, 이번 …) holds the name only with a task verb ("클로드 이 코드 리뷰해줘"; "클로드 이
                         // 기능 설명해줘" stays Auto: lead answer 4).
-                        keep = netHas(rest, netAddressTaskVerb) && !netHas(rest, netAddressInfoVerb) && netOwnRequest(rest, asked: asked, .subject)
+                        // Release 8f (B5, review B S-5): a sequential 처리/진행 ("클로드 이 요청 처리해서 알려줘") is the name's own
+                        // task though its clause ends at the -서/-고 (netOwnRequest reads only the last clause).
+                        keep = netHas(rest, netAddressTaskVerb) && !netHas(rest, netAddressInfoVerb) &&
+                            (netOwnRequest(rest, asked: asked, .subject) || netWords(rest).contains { netHas($0, netAddressSequentialTask) })
                     }
                     else { keep = (has(match, 2) || has(match, 3)) && netOwnRequest(rest, asked: asked, .subject) }
                 case .greetingSpace: keep = netAddressed(name, rest: rest)
@@ -2614,7 +2641,7 @@ extension RoutingIntent {
                     keep = (bracket || !netHas(name, netProductNameEnd)) && netAddressed(name, rest: rest) &&
                         !items.contains(where: { [.vocative, .mention, .addressSpace, .greetingSpace].contains($0.form) }) &&
                         (netOwnRequest(rest, asked: asked, .subject) || netHas(rest, netTaskVerbStart) ||
-                         netHas(rest, netAddressSequentialTask)) &&
+                         netWords(rest).contains { netHas($0, netAddressSequentialTask) }) &&
                         !(bracket && (laterLine || asked || netBracketReportLine(rest)))
                 case .ask: keep = !(has(match, 2) && netHas(rest, netAskSettings)) && !netHas(rest, netAskConfig)
                 case .with: keep = !status(rest) && !netHas(rest, netWithList) && !(netHas(rest, netWithProduct) && !netHas(rest, netGuardDeictic))
