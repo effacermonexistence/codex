@@ -3930,20 +3930,22 @@ function lawOwnerScope(task, catalog) {
   return {surfaces: [...intent.allowed_surfaces], family: intent.model_family, model: intent.exact_model, effort: intent.effort,
     reference: ['max', 'ultra'].includes(intent.effort)};
 }
-/** Release 8f (A-1, lead decisions S8F-L1 and S8F-L2): the owner scope of an amendment, from the catalog's legacy (v1)
- * routing_intent, when the host stated `routing_law.owner_scope: 'law_v1'` (it does so only for a continuation on the v1
- * path, on a preference that reads as Auto, whose reading binds a family or an exact model and whose thread states no
- * effort, ceiling or quality target). A request with the v2 marker or a v2 intent, a v1 intent with an effort or without a
- * model or family, and a preference the law does not read get none. The tile, when there is one, is the provider the App
- * carried (the host vouched it reads as Auto): it stays the pool filter. Pure. */
+/** Release 8f (item A; lead decisions S8F-L1, S8F-L2, S8F-L19): the owner scope of an amendment when the host stated
+ * `routing_law.owner_scope: 'law_v1'` (RCCNativeCatalogBuilder.amendmentLawScope: a continuation on the v1 path, no effort,
+ * ceiling or quality target in the thread; a model or family its legacy reading names on Auto or a carried provider, or
+ * nothing named under a carried provider or a tile). The law then routes it as the same envelope on plain Auto, inside
+ * these rows: the model or family of the catalog's legacy `routing_intent`, and the provider's surfaces (the tile, a
+ * pool filter). None: a v2 marker or v2 intent, an invalid legacy intent or one with an effort, a preference the law does
+ * not read, or nothing named and no provider (plain Auto is the law's already). Pure. */
 function lawOwnerScopeV1(task, catalog) {
   const intent = catalog?.routing_intent;
-  if (task?.routing_intent_policy_version != null || catalog.routing_intent_v2 != null || !validRoutingIntent(intent) ||
-      intent.effort != null || (intent.model_family == null && intent.exact_model == null)) return null;
+  if (task?.routing_intent_policy_version != null || catalog.routing_intent_v2 != null) return null;
+  if (intent != null && (!validRoutingIntent(intent) || intent.effort != null)) return null;
   const tile = lawTile(task);
   if (tile === undefined) return null;
-  return {surfaces: Array.isArray(tile) ? [...tile] : [], family: intent.model_family ?? null, model: intent.exact_model ?? null,
-    effort: null, reference: false, v1: true};
+  const family = intent?.model_family ?? null, model = intent?.exact_model ?? null;
+  if (family == null && model == null && !Array.isArray(tile)) return null;
+  return {surfaces: Array.isArray(tile) ? [...tile] : [], family, model, effort: null, reference: false, v1: true};
 }
 function lawOwnerScopeToken(scope) {
   return 'law_owner_scope_' + (scope.v1 ? 'v1_' : '') + [...(scope.surfaces.length ? ['surface_' + scope.surfaces.join('+')] : []),

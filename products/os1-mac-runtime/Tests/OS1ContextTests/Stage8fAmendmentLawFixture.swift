@@ -66,11 +66,21 @@ func runStage8fAmendmentLawFixtures() throws {
         ("a correction naming an effort (high로 다시)", amendment(c8Original, "high로 다시 해줘")),
         ("the ceiling (최대 추론으로 다시)", amendment(c8Original, "최대 추론으로 다시 해줘")),
         ("a model with an effort in the original", amendment("gpt-6-astra high로 1+1이 뭔지 알려줘", c8Correction)),
+        // Review A-3: the newest segment is a model template ("gpt-6-astra로 해줘") so the reading itself binds; only the
+        // segment loop (S8F-L2) keeps today's path.
         ("an earlier effort correction in the thread (Q5, S6-L66)",
-         amendment(ExecutionSteering.continuation(original: c8Original, correction: "high로 해줘"), "gpt-6-astra로 다시 해줘")),
+         amendment(ExecutionSteering.continuation(original: c8Original, correction: "high로 해줘"), "gpt-6-astra로 해줘")),
+        ("a quality target in the correction", amendment(c8Original, "최고 품질로 답해줘")),
+        ("the ceiling in the original", amendment("gpt-6-astra 최대 추론으로 1+1이 뭔지 알려줘", c8Correction)),
+        ("an effort word in the original (max 리즈닝)", amendment("gpt-6-astra로 max 리즈닝으로 1+1이 뭔지 알려줘", c8Correction)),
+        // An effort statement in an earlier correction the legacy reading does not take (it asks the reader), then a
+        // correction that names nothing: S8F-L2 keeps today's path (mutant M5-7: only the latest segment checked).
+        ("an earlier effort statement, a later plain correction",
+         amendment(ExecutionSteering.continuation(original: c8Original, correction: "high로 해줘"), c8Correction)),
         ("a tile (codex, not carried)", amendment(c8Original, c8Correction, preference: "codex")),
         ("law_447 (the rollback switch)", amendment(c8Original, c8Correction, policy: .law447)),
-        ("an amendment that names nothing", amendment("1+1이 뭔지 한 줄로 알려줘", c8Correction)),
+        ("an amendment that names nothing, on Auto (already the law's)", amendment("1+1이 뭔지 한 줄로 알려줘", c8Correction)),
+        ("law_447, carried, nothing named", amendment("1+1이 뭔지 한 줄로 알려줘", c8Correction, policy: .law447, preference: "codex", carried: true)),
     ]
     for (label, value) in pins {
         let built = catalog(value)
@@ -82,6 +92,36 @@ func runStage8fAmendmentLawFixtures() throws {
     // A carried provider reads as Auto (S6D-L17): the scope stays.
     let carried = amendment(c8Original, c8Correction, preference: "codex", carried: true)
     try check(catalog(carried).law?["owner_scope"] as? String == "law_v1", "a carried provider (codex) keeps law_v1")
+    // S8F-L19 (lead probe P1-P3): nothing named under a carried provider or a real tile: the provider's surfaces.
+    for (preference, isCarried) in [("codex", true), ("claude", true), ("codex", false), ("claude", false)] {
+        let value = amendment("1+1이 뭔지 한 줄로 알려줘", c8Correction, preference: preference, carried: isCarried)
+        let built = catalog(value)
+        try check(built.law?["owner_scope"] as? String == "law_v1" && built.intent == nil,
+                  "S8F-L19 \(preference) \(isCarried ? "carried" : "tile"), nothing named: law_v1 (\(built.law?["owner_scope"] ?? "absent")) \(built.text.prefix(120))")
+        let run = try stage8aBindRun(value, try stage8aHostBytes(value).data)
+        try check(run.executes >= 1, "S8F-L19 \(preference) \(isCarried): the amendment runs (\(run.summary))")
+    }
+    // The kit's A6 shape: a carried Codex thread whose original names the provider ("코덱스로 …"): the legacy reading
+    // reads no provider word, so the scope is the carried provider's surfaces.
+    let a6 = amendment("코덱스로 1+1이 뭔지 한 줄로 알려줘", c8Correction, preference: "codex", carried: true)
+    try check(catalog(a6).law?["owner_scope"] as? String == "law_v1", "A6: carried codex + 코덱스로 in the original: law_v1")
+    // The kit's A8 shape: carried, an effort stated in the original: today's path (S8F-L2).
+    let a8 = amendment("gpt-6-astra high로 1+1이 뭔지 한 줄로 알려줘", c8Correction, preference: "codex", carried: true)
+    try check(catalog(a8).law?["owner_scope"] == nil && !AB.amendmentLawScope(a8), "A8: carried + an effort in the original: no law_v1")
+    // Review A-1: an original that only mentions an effort word ("최대값") keeps the scope; 6d's correction lexicon reads
+    // the corrections only.
+    let mention = amendment("gpt-6-astra로 배열의 최대값 구하는 함수 짜줘", "영어로 답해줘")
+    try check(catalog(mention).law?["owner_scope"] as? String == "law_v1", "A-1: '최대값' in the original is no effort statement")
+    // A family word in a correction ("opus로 다시 해줘") binds on the v1 path only through the correction reader's answer
+    // (6c/6d's question), which this fixture does not give: the reading binds nothing, so on Auto no scope (today's
+    // path) and under a carried provider the provider's surfaces. Core's node tests cover the family scopes.
+    let family = amendment("1+1이 뭔지 한 줄로 알려줘", "opus로 다시 해줘")
+    try check(AB.v1Reading(family).intent.modelFamily != nil || catalog(family).law?["owner_scope"] == nil,
+              "a family correction without the reader's answer: no scope on Auto")
+    // The droppedModel case (review A note): a named model the host has no rows for states no scope.
+    var unknown = amendment(c8Original, c8Correction)
+    unknown.codexModels = []; unknown.profiles = unknown.profiles.filter { $0.model != "gpt-6-astra" }
+    try check(!AB.amendmentLawScope(unknown), "a named model without rows: no law_v1")
     // A v2-stamped request (a new request, even with the envelope's bytes) never takes the v1 branch: 9a's rule decides.
     var stamped = c8; stamped.routingIntentPolicyVersion = AC.RoutingIntentV2.version; stamped.enableRoutingIntentV2 = true
     try check(catalog(stamped).law?["owner_scope"] as? String != "law_v1" && !AB.amendmentLawScope(stamped), "a v2-stamped request takes no law_v1")
@@ -89,6 +129,17 @@ func runStage8fAmendmentLawFixtures() throws {
     var fresh = stage8bInput(c8Original, claudeCanRun: true)
     fresh.routingLaw = RoutingLaw.catalogLaw(policy: .law9a, receipt: receipt)
     try check(catalog(fresh).law?["owner_scope"] as? String == "law", "a new request naming the model keeps 9a's owner_scope law")
+
+    // Review A-4: the host sets the carried flag from the handoff where it builds the catalog input (main.swift
+    // rccNativeCatalog); a source check, as the wiring script reads main.swift.
+    let main = (try? String(contentsOfFile: "Sources/OS1/main.swift", encoding: .utf8)) ?? ""
+    try check(main.contains("    input.providerCarried = SessionHandoff.providerCarried(host.context)\n"),
+              "main.swift sets input.providerCarried from the handoff")
+
+    // Review B N-3: a held v2 reading never reaches Core's lawWordsOutsideLaw: the host refuses its catalog
+    // (intent_unresolved), so Core binds no catalog for it.
+    let heldText = stage8bInput("클로드로 1+1은? 숫자만 답해줘", claudeCanRun: true)
+    try check(try stage8bHostBytes(heldText).refusal == "intent_unresolved", "a held v2 reading: the host refuses its catalog")
 
     // ---- The wire: "law_v1" is valid on both sides; other values stay invalid.
     var law = AC.RoutingLaw(tableSHA256: RoutingLaw.tableSHA256, reader: "none", reading: nil, ownerScope: "law_v1")

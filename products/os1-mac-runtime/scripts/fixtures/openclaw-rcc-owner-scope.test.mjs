@@ -170,9 +170,20 @@ if (BASE) {
   // tile, law_447) is now the explicit route, as worded. Every other case keeps a54e3b22's route byte for byte. The cases
   // that move are counted per test and pinned below (B4_MOVED), so no other route can move unnoticed.
   const b4Moved = {};
-  const sameOrB4 = (label, r, base, message) => {
+  // Review B S-5: each moved case runs the WORDED route: the explicit owner-words route, at the effort the words state
+  // (a model or family with an effort) inside the model or family they name, or a reference effort for the ceiling and a
+  // quality target.
+  const sameOrB4 = (label, r, base, message, intent = null) => {
     if (['local:ask_back', 'local:check_in'].includes(base[0]) && !held(r) && r.route !== base[0] && r.kind === 'explicit' &&
-        !r.tokens.some(t => t.startsWith('law_owner_scope_'))) { b4Moved[label] = (b4Moved[label] ?? 0) + 1; return; }
+        !r.tokens.some(t => t.startsWith('law_owner_scope_'))) {
+      assert.ok(r.tokens.includes('route_explicit'), `${message}: the worded (explicit) route ${r.reason}`);
+      if (intent?.effort != null) assert.equal(r.candidate.effort, intent.effort, `${message}: the stated effort`);
+      if (intent?.model_family != null) assert.ok(FAM(r.candidate.model, intent.model_family), `${message}: the named family`);
+      if (intent?.exact_model != null) assert.equal(r.candidate.model, intent.exact_model, `${message}: the named model`);
+      if (intent?.require_native_ceiling === true || intent?.quality_target != null)
+        assert.ok(['ultra', 'max', 'xhigh'].includes(r.candidate.effort), `${message}: a reference effort (${r.route})`);
+      b4Moved[label] = (b4Moved[label] ?? 0) + 1; return;
+    }
     assert.deepEqual(print(r), base, message);
   };
 
@@ -195,14 +206,14 @@ if (BASE) {
     let n = 0;
     for (const [regime, mutate] of REGIMES) for (const q of NS) for (const [name, v2] of UNCHANGED) {
       const r = routeOf(q, {v2, mutate, ownerScope: 'host'});
-      sameOrB4('unchanged', r, today('v2', regime, q, name), `${regime} Q${q} ${name}`); n++;
+      sameOrB4('unchanged', r, today('v2', regime, q, name), `${regime} Q${q} ${name}`, v2); n++;
     }
     assert.equal(n, REGIMES.length * 30 * UNCHANGED.length);
   });
 
   test('9a switch off (law_447: no owner_scope): every shape routes as a54e3b22', () => {
     for (const [regime, mutate] of REGIMES) for (const q of NS) for (const [name, v2] of [...SCOPED, ...UNCHANGED])
-      sameOrB4('law_447', routeOf(q, {v2, mutate, ownerScope: 'none'}), today('v2', regime, q, name), `${regime} Q${q} ${name}`);
+      sameOrB4('law_447', routeOf(q, {v2, mutate, ownerScope: 'none'}), today('v2', regime, q, name), `${regime} Q${q} ${name}`, v2);
   });
 
   test('9a byte-identity: a tile, a direct correction (v1 reading, no marker) and an explicit route test ignore owner_scope', () => {
@@ -550,6 +561,60 @@ if (BASE) {
     }
     assert.equal(n, REGIMES.length * NS.length * V1_SCOPED.length);
     assert.ok(lighter > 0, 'some amendment no longer runs at the explicit path\'s effort');
+  });
+  // Release 8f (S8F-L19): a carried provider or a tile with nothing named (the App's every correction of a Codex or Claude
+  // thread on Auto; before 8f: the provider's reference ceiling via owner_words). The law routes the envelope as on plain
+  // Auto inside the provider: the plain-Auto route whenever that is a row of the provider, else the law's route inside
+  // the provider (= 9a's surface scope of a new request); never a row outside it, never owner_words. A local answer,
+  // ask-back or check-in comes exactly when it does on plain Auto (lawAskBack, lawCheckIn first, as routeOf).
+  const routeOn = (q, catalog, task) => {
+    const at = Math.max(...catalog.candidates.map(c => c.availability_observed_at_ms ?? 0)) + 1;
+    try {
+      if (lawAskBack(task, catalog)) return {route: 'local:ask_back'};
+      if (lawCheckIn(task, catalog)) return {route: 'local:check_in'};
+      const plan = hostPlan(task, catalog);
+      const {decisions, routes} = resolveRoutePlan(plan, task, catalog, at);
+      const id = plan.final_node_id ?? plan.nodes[0].id;
+      const d = decisions[id], c = catalog.candidates.find(x => x.id === d.resolved_candidate_id);
+      return {route: `${c.surface}:${c.model}@${c.effort}`, candidate: c, tokens: d.reason.split(';'), reason: d.reason, kind: routes[id].kind};
+    } catch (e) { return {route: 'HELD(' + String(e.message).slice(0, 120) + ')'}; }
+  };
+  test('8f S8F-L19: an un-named amendment under a carried provider or a tile routes as plain Auto inside the provider', () => {
+    let n = 0, inside = 0, moved = 0;
+    for (const [regime, mutate] of REGIMES) for (const q of NS) for (const tile of ['codex', 'claude']) {
+      // The host's catalog under a provider preference admits only that provider's rows (RCCNativeCatalogBuilder.admits).
+      const {q: question, catalog} = catalogFor(q, {tile, mutate: withV1Scope(mutate)});
+      delete catalog.routing_intent;
+      const task = taskFor(question, catalog, {tile, v2: false});
+      const amended = routeOn(q, catalog, task);
+      const plain = routeOf(q, {mutate});
+      const scoped = routeOf(q, {v2: V2({allowed_surfaces: TILES[tile]}), mutate, ownerScope: 'host'});
+      const label = `Q${q} ${regime} ${tile}`;
+      if (amended.candidate) {
+        assert.ok(TILES[tile].includes(amended.candidate.surface), `${label}: inside the provider (${amended.route})`);
+        assert.ok(!amended.tokens.includes('admitted_reference_owner_words'), `${label}: never owner_words ${amended.reason}`);
+        if (amended.tokens.includes('route_law'))
+          assert.ok(amended.tokens.some(t => t.startsWith('law_owner_scope_v1_surface_')), `${label}: the v1 surface token ${amended.reason}`);
+      }
+      // A held plain-Auto route (every pool exhausted) compares with the provider-scoped route, as an outside one does.
+      if (plain.candidate != null && TILES[tile].includes(plain.candidate.surface)) {
+        assert.equal(amended.route, plain.route, `${label}: the plain-Auto route (inside the provider)`); inside++;
+      } else {
+        assert.equal(amended.route, scoped.route, `${label}: the law's route inside the provider (9a surface scope)`); moved++;
+      }
+      n++;
+    }
+    assert.equal(n, REGIMES.length * NS.length * 2);
+    console.log(`8f S8F-L19 differential: ${n} cases, ${inside} as plain Auto, ${moved} the law's route inside the provider`);
+  });
+  test('8f S8F-L19: without law_v1 a carried or tiled amendment keeps a54e3b22\'s route (the provider reference)', () => {
+    for (const q of NS.slice(0, 6)) for (const tile of ['codex', 'claude']) {
+      const {q: question, catalog} = catalogFor(q, {tile});
+      delete catalog.routing_intent;
+      const before = routeOn(q, catalog, taskFor(question, catalog, {tile, v2: false}));
+      assert.ok(before.route.startsWith('local:') || before.tokens.includes('admitted_reference_owner_words') || held(before),
+        `Q${q} ${tile}: today's owner_words reference ${before.reason}`);
+    }
   });
   test('8f A-1 pins: an effort in the v1 reading, a v2 marker, an invalid scope value and law_447 keep a54e3b22\'s route', () => {
     for (const q of NS) {

@@ -600,33 +600,53 @@ public enum RCCNativeCatalogBuilder {
     public static func lawOwnerScopeHolds(_ intent: RCCRuntimeContract.RoutingIntentV2?, providerPreference: String) -> Bool {
         intent?.lawOwnerScope == true && normalizedPreference(providerPreference) == "auto"
     }
-    /// Release 8f (A-1, lead decisions S8F-L1 and S8F-L2): whether an amendment's catalog states `routing_law.owner_scope:
-    /// "law_v1"`, so that the law picks the effort inside the model or family the amendment's legacy (v1) reading names, as
-    /// it does for the same words in a new request (9a). Only on the v1 path (no v2 marker, no explicit route test), for a
-    /// continuation envelope, on a preference that reads as Auto (a carried provider counts as Auto, S6D-L17; a tile does
-    /// not), when the v1 reading binds a family or an exact model and no effort, and no segment of the thread states an
-    /// effort, the native ceiling or a quality target (any effort statement keeps today's path: S8F-L2, 6d's Q5 default
-    /// S6-L66). The correction reading itself (`v1Reading`, `CorrectionReading`) is unchanged: only its result is used.
+    /// Release 8f (item A; lead decisions S8F-L1, S8F-L2, S8F-L19): whether an amendment's catalog states
+    /// `routing_law.owner_scope: "law_v1"`, so that the law routes it as it routes the same envelope on plain Auto,
+    /// restricted to the rows of its provider or of the model its thread names (before 8f a carried or tiled amendment
+    /// ran at the provider's reference ceiling: Core's `providerChosen` -> owner_words). All of:
+    /// 1. the v1 path (no v2 marker, no explicit route test) and a continuation envelope;
+    /// 2. no segment states an effort, the native ceiling or a quality target (S8F-L2): the original is read by the
+    ///    request readers only (`RoutingIntent.parse`, `parseV2`: "배열의 최대값" is no effort), each correction also by
+    ///    6d's correction lexicon (`ModelCorrection.effortWords`, any hit keeps today's path);
+    /// 3. the v1 reading is no refusal and binds no effort, and either (a) the preference reads as Auto (`auto`, or
+    ///    `codex`/`claude` carried, S6D-L17) and the reading names a family or an exact model the host knows (no rows: as
+    ///    9a's `droppedModel`, no scope), or (c) the preference is `codex` or `claude`, carried or a real tile, and the
+    ///    reading names nothing (the scope is the provider's surfaces, a pool filter).
+    /// Not: a real tile with a named model or family (9a's lead decision 1), `auto` with nothing named (already the law's;
+    /// its catalog stays byte-identical). The policy (law_9a, not law_447) is the caller's (`owner_scope` "law").
     public static func amendmentLawScope(_ input: Input) -> Bool {
         guard input.routingIntentPolicyVersion == nil, input.explicitRouteSurfaces == nil,
               ExecutionSteering.continuationParts(input.request) != nil else { return false }
         let preference = normalizedPreference(input.providerPreference)
-        guard preference == "auto" || (["codex", "claude"].contains(preference) && input.providerCarried) else { return false }
+        let provider = ["codex", "claude"].contains(preference)
+        guard preference == "auto" || provider else { return false }
         let reading = v1Reading(input)
         switch reading.exact {
         case .none, .exact: break
         default: return false
         }
-        guard reading.intent.effort == nil, reading.intent.modelFamily != nil || reading.intent.exactModel != nil else { return false }
+        let intent = reading.intent
+        guard intent.effort == nil else { return false }
         let known = knownModelIDs(input)
-        for segment in continuationSegments(input.routingWordsInput.request) {
+        let named = intent.modelFamily != nil || intent.exactModel != nil
+        if named {
+            // (a): Auto or a carried provider only; the named model or family has rows (9a's droppedModel).
+            guard preference == "auto" || input.providerCarried else { return false }
+            if let model = intent.exactModel, !known.contains(where: { $0.lowercased() == model.lowercased() }) { return false }
+            if let family = intent.modelFamily, !known.contains(where: { RoutingIntent.model($0, belongsTo: family) }) { return false }
+        } else if !provider {
+            return false   // `auto` with nothing named: the law already routes it (byte-identical catalog)
+        }
+        let segments = continuationSegments(input.routingWordsInput.request)
+        for (index, segment) in segments.enumerated() {
             let v2 = RoutingIntent.parseV2(segment, knownModelIDs: known)
-            // Any effort word a correction reading counts (ModelCorrection.effortWords: "high로 다시 해줘", "맥스는 과해",
-            // "최대 추론으로"), a legacy or v2 effort, the ceiling or a quality target: today's path.
-            if !ModelCorrection.effortWords(segment, correction: true).isEmpty || RoutingIntent.parse(segment).effort != nil ||
-                v2.effort != nil || v2.requireNativeCeiling || v2.qualityTarget != nil {
+            // A v2 reading that does not resolve (a superlative such as "가장 똑똑한 모델로", a held name) is unsure: today's path.
+            if RoutingIntent.parse(segment).effort != nil || v2.effort != nil || v2.requireNativeCeiling || v2.qualityTarget != nil ||
+                v2.state != "resolved" {
                 return false
             }
+            // A correction (every segment but the last, the original): also 6d's correction effort lexicon.
+            if index < segments.count - 1, !ModelCorrection.effortWords(segment, correction: true).isEmpty { return false }
         }
         return true
     }
