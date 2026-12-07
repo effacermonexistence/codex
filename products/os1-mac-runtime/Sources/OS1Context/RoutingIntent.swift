@@ -981,9 +981,10 @@ extension RoutingIntent {
                 let part = parts.first ?? ""
                 // Release 8f (S8F-L21, review B S-1): a status request before a comma drops the route only when the clause's
                 // other comma parts ask for nothing ("코덱스로 진행 상황 알려줘, 그리고 남은 버그 고쳐줘" keeps Codex).
-                let othersAsk = parts.dropFirst().contains { !netAsksNothing($0, asked: false) }
+                // Release 8f (S8F-L26): every other comma part of the clause, before the name too, is checked by one helper.
+                let alone = { netStatusStandsAlone(before: ns.substring(to: span.range.location), after: rest, asked: asked) }
                 // 8d (R-B7): a status request or a route-change question about the route is no route.
-                if !a54Drops, !multiTarget, particle, (netStatusRequest(part) && !othersAsk) || (asked && netHas(part, netRouteChangeAsk)) ||
+                if !a54Drops, !multiTarget, particle, (netStatusRequest(part) && alone()) || (asked && netHas(part, netRouteChangeAsk)) ||
                     netHas(part, netRouteChangeReason) {
                     dropped8d(index, recognised: true)
                     armMemo[key] = true
@@ -1016,7 +1017,9 @@ extension RoutingIntent {
                 let value = particle && eligible &&
                     netNotThisRequest(after, stepAware: multiTarget || !installed, stepKeeps: !installed, currentAdnominalIsRequest: true,
                                       taskAdnominalOnly: modelWord, complaint: true, conditionKeeps: single) ||
-                    modelWord && particle && netModelWordMaterial(before: ns.substring(to: span.range.location), after: rest)
+                    modelWord && particle && netModelWordMaterial(before: ns.substring(to: span.range.location), after: rest,
+                                                                  statusAlone: netStatusStandsAlone(before: ns.substring(to: span.range.location),
+                                                                                                    after: rest, asked: asked))
                 if value && !installed { dropped8d(index, recognised: false) }
                 armMemo[key] = value
                 return value
@@ -1110,7 +1113,9 @@ extension RoutingIntent {
                                    netHangul(last), last == "는" || [4, 8].contains(netFinal(last)) { continue }
                                 // Review round 1 (WP6, WP7): a status request or a route-change reason, and content ("gpt로 시작하는").
                                 let part = netJoined(rest.components(separatedBy: netCommas)).first ?? ""
-                                if netStatusRequest(part) || netHas(part, netRouteChangeReason) || (asked && netHas(part, netRouteChangeAsk)) ||
+                                // Release 8f (S8F-L26): a status request skips the hold only when it stands alone in its clause.
+                                if netStatusRequest(part) && netStatusStandsAlone(before: ns.substring(to: match.range.location), after: rest, asked: asked) ||
+                                    netHas(part, netRouteChangeReason) || (asked && netHas(part, netRouteChangeAsk)) ||
                                     netHas(rest, netContentStart) { continue }
                                 let step = words.count >= 3 && netHas(words[1], netSequenceNoun) && netRequestAny(rest)
                                 guard step || netOwnRequest(rest, asked: asked, .use), !(asked && netHas(rest, netGenericPermission)),
@@ -1651,6 +1656,37 @@ extension RoutingIntent {
         }
         return false
     }
+    /// Release 8f (S8F-L26, review B SF-1): a status request beside a name stands alone in its clause when every OTHER comma
+    /// part of the clause, before or after the name, is itself a status request or truly asks nothing. A part that states
+    /// work to do in any form asks: a request, an obligation or plan ("…하면 된다", "…고쳐야 한다", "…고쳐야겠네", "…할 거야",
+    /// should, must, need to, have to), a question about doing something (the clause's question mark asks in its last part).
+    /// In doubt a part asks, and the named route stays (8e).
+    static func netStatusStandsAlone(before: String, after: String, asked: Bool) -> Bool {
+        let beforeParts = netJoined(before.components(separatedBy: netCommas))
+        let afterParts = netJoined(after.components(separatedBy: netCommas))
+        let others = Array(beforeParts.dropLast()) + Array(afterParts.dropFirst())
+        let lastIsOther = afterParts.count >= 2
+        for (offset, part) in others.enumerated() {
+            if netStatusRequest(part) { continue }
+            if netStatesWork(part) { return false }
+            let questionPart = asked && lastIsOther && offset == others.count - 1
+            if !netAsksNothing(part, asked: questionPart) { return false }
+        }
+        return true
+    }
+    /// Release 8f (S8F-L26): an obligation or plan about work ("…면 된다/돼", "…야 한다/해/겠네/지", "…ㄹ 거야", should,
+    /// must, need to, have to).
+    static let netObligationKo = RIPattern(#"(?:면|으면)\s*(?:된다|돼|되|됨|됩니다|돼요|되요|되겠|될\s*거)|[가-힣]야\s*(?:한다|해|함|합니다|해요|겠|지|돼|된다|됨|될)|[가-힣]야(?:겠|지)"#)
+    static let netObligationEn = RIPattern(#"(?i)\b(?:should|must|need(?:s)?\s+to|ha(?:ve|s)\s+to|got\s+to|gotta|ought\s+to)\b"#)
+    static let netPlanNoun = RIPattern(#"^(?:거|거야|거다|거임|거예요|거에요|겁니다|거지|거고|게|게요|께|께요)$"#)
+    static func netStatesWork(_ part: String) -> Bool {
+        if netHas(part, netObligationKo) || netHas(part, netObligationEn) { return true }
+        let words = netWords(part)
+        for (index, word) in words.enumerated() where index + 1 < words.count {
+            if let last = word.last, netFinal(last) == 8, netHas(words[index + 1], netPlanNoun) { return true }
+        }
+        return false
+    }
     static let netLaughWord = RIPattern(#"^(?:[ㅋㅎㅠㅜ]+|[.!…~]+|lol|haha+)$"#)
     static let netPermissionAlone = RIPattern(#"^\s*(?:\S+\s+){0,2}해도\s*(?:돼|되|될)[가-힣]*\s*$"#)
     static let netReportFinal: Set<Character> = ["어", "다", "요", "네", "음", "죠", "지", "아", "야"]
@@ -2142,8 +2178,12 @@ extension RoutingIntent {
     static func netProgressCompound(_ words: [String], _ index: Int) -> Bool {
         var before = index - 1
         while before >= 0, netHas(words[before], netProgressNoun) { before -= 1 }
-        return before >= 0 && before < index && netHas(words[before], netStatusNoun)
+        return before >= 0 && before < index && netHas(words[before], netProgressWorkNoun)
     }
+    /// Release 8f (S8F-L18, review B N-a): the word before the progress noun is a progress-of-work stem only (진행, 처리, 작업,
+    /// 실행, 요청 in the forms netStatusNoun accepts): "이번 분기 상황", "가격 상황", "실패 상황" stay content.
+    static let netProgressWorkNoun = RIPattern(netStatusNoun.source.replacingOccurrences(of: "^(?:" + netStatusStems + ")",
+                                                                                        with: "^(?:진행|처리|작업|실행|요청)"))
     static let netStatusNominal = RIPattern("^(?:" + netStatusStems + ")" + netStatusNominalEnd)
     static let netStatusThing = RIPattern(#"^(?:(?:거|것|건|걸)(?:들)?(?:[은는이가을를도만])?|때(?:에|엔|에는|는)?)$"#)
     static func netStatusQuantity(_ word: String) -> Bool { word.hasPrefix("몇") || word.hasPrefix("얼마") }
@@ -2618,10 +2658,7 @@ extension RoutingIntent {
                     else if has(match, 5) {
                         // 8c (D4): a determiner (이, 그, 이번 …) holds the name only with a task verb ("클로드 이 코드 리뷰해줘"; "클로드 이
                         // 기능 설명해줘" stays Auto: lead answer 4).
-                        // Release 8f (B5, review B S-5): a sequential 처리/진행 ("클로드 이 요청 처리해서 알려줘") is the name's own
-                        // task though its clause ends at the -서/-고 (netOwnRequest reads only the last clause).
-                        keep = netHas(rest, netAddressTaskVerb) && !netHas(rest, netAddressInfoVerb) &&
-                            (netOwnRequest(rest, asked: asked, .subject) || netWords(rest).contains { netHas($0, netAddressSequentialTask) })
+                        keep = netHas(rest, netAddressTaskVerb) && !netHas(rest, netAddressInfoVerb) && netOwnRequest(rest, asked: asked, .subject)
                     }
                     else { keep = (has(match, 2) || has(match, 3)) && netOwnRequest(rest, asked: asked, .subject) }
                 case .greetingSpace: keep = netAddressed(name, rest: rest)
@@ -2641,7 +2678,7 @@ extension RoutingIntent {
                     keep = (bracket || !netHas(name, netProductNameEnd)) && netAddressed(name, rest: rest) &&
                         !items.contains(where: { [.vocative, .mention, .addressSpace, .greetingSpace].contains($0.form) }) &&
                         (netOwnRequest(rest, asked: asked, .subject) || netHas(rest, netTaskVerbStart) ||
-                         netWords(rest).contains { netHas($0, netAddressSequentialTask) }) &&
+                         netHas(rest, netAddressSequentialTask)) &&
                         !(bracket && (laterLine || asked || netBracketReportLine(rest)))
                 case .ask: keep = !(has(match, 2) && netHas(rest, netAskSettings)) && !netHas(rest, netAskConfig)
                 case .with: keep = !status(rest) && !netHas(rest, netWithList) && !(netHas(rest, netWithProduct) && !netHas(rest, netGuardDeictic))
@@ -2785,7 +2822,7 @@ extension RoutingIntent {
     static let netDeterminerNounEnd = RIPattern(#"(?:^|\s)(?:이|그|저)\s+\S+\s*$"#)
     static let netMaterialCounter = RIPattern(#"^(?:번째|번|개|시|시간|분|초|퍼센트|프로|원|달러|토큰|회|건|째|줄|문장|단어|마디|가지|명|장|페이지|문단|단락)"#)
     static let netStatusAsk = RIPattern(#"^(?:알려줘|알려주세요|보여줘|보여주세요|말해줘|알려줄래|보여줄래)$"#)
-    static func netModelWordMaterial(before: String, after: String) -> Bool {
+    static func netModelWordMaterial(before: String, after: String, statusAlone: Bool = true) -> Bool {
         let beforeWords = netWords(before)
         if let last = beforeWords.last {
             let ns = last as NSString
@@ -2800,7 +2837,8 @@ extension RoutingIntent {
         if own.count >= 2, own[0] == "한", !netHas(own[1], netMaterialCounter) { return true }
         if own.count >= 2, let last = own.last, netHas(last, netStatusAsk) {
             let others = Array(own.dropLast())
-            if netStatusOnly(others) && netStatusAsked(others) && !netStatusGeneric(others.joined(separator: " ")) { return true }
+            // Release 8f (S8F-L26): only when the status request stands alone in its clause.
+            if statusAlone && netStatusOnly(others) && netStatusAsked(others) && !netStatusGeneric(others.joined(separator: " ")) { return true }
         }
         return false
     }

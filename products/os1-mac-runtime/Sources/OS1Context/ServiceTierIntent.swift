@@ -244,6 +244,13 @@ public enum ServiceTierIntent {
                     return Reading(tier: nil, intentText: request, refusal: .unclearCorrection)
                 }
                 if namesModelOrProvider(segment.text, knownModelIDs: knownModelIDs) { tier = nil; break decide }
+            case .silent where correction && hiddenSpeedWord(segment.text):
+                // Release 8f (S8F-L28, review B SF-3): a speed stem the reader cannot read (glued to a particle, or quoted) in a
+                // correction never leaves Fast or Ultrafast on: refused with T4 as S8F-L20 does for an unread speed word.
+                if let before = standing(before: index), before == fast || before == ultrafast {
+                    return Reading(tier: nil, intentText: request, refusal: .unclearCorrection)
+                }
+                if namesModelOrProvider(segment.text, knownModelIDs: knownModelIDs) { tier = nil; break decide }
             case .unread, .silent:
                 // L-5 (S7-L11): a newer segment that names a model or a provider and no speed clears it.
                 if correction && namesModelOrProvider(segment.text, knownModelIDs: knownModelIDs) { tier = nil; break decide }
@@ -336,6 +343,23 @@ public enum ServiceTierIntent {
     }
     static func matches(_ text: String, _ pattern: String) -> Bool { firstMatch(pattern, in: text) != nil }
 
+    /// Release 8f (S8F-L28): a speed stem the lexicon does not read: a Korean stem glued to a particle ("울트라패스트는",
+    /// "패스트를", "fast는"), never inside a longer word ("패스트푸드", "breakfast"), or any speed lexeme inside quotes or code.
+    static let speedParticle = #"(?:는|은|를|을|가|이|도|만|말고|빼고|없이|랑|이랑|와|과|의|까지|부터|조차|마저|라도|이나|나)(?![가-힣])"#
+    static let gluedSpeed = hangulBefore + "(?:" + koUltraJoined + "|" + koUltraSpaced + "|" + koFast + ")" + speedParticle + "|" +
+        latinBefore + #"(?:ultra[\s\-]?)?fast"# + speedParticle
+    static func hiddenSpeedWord(_ text: String) -> Bool {
+        let ns = text as NSString
+        if regex(gluedSpeed)?.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) != nil { return true }
+        for range in quotedRanges(text) {
+            let quoted = ns.substring(with: range)
+            for (_, pattern) in lexicon
+            where regex(pattern)?.firstMatch(in: quoted, range: NSRange(location: 0, length: (quoted as NSString).length)) != nil {
+                return true
+            }
+        }
+        return false
+    }
     /// Quoted text and code (the quote forms of `RoutingIntent`'s v2 reader, without the single quote).
     static func quotedRanges(_ text: String) -> [NSRange] {
         let ns = text as NSString

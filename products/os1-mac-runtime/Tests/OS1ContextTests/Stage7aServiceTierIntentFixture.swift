@@ -359,6 +359,11 @@ private func runFix7aRefusalsAndCorrections(_ check: (Bool, String) throws -> Vo
         ("이거 해줘", ["Actually, again without fast mode"], "default", nil),
         ("이거 해줘", ["패스트 모드로 리즈닝 high로 다시"], nil, .unclearCorrection),
         ("이거 해줘", ["패스트 모드 켜줘"], nil, .standingSwitch),
+        // Release 8f (R2-5.7, review B SF-4): the standing speed stops at a newer correction naming a model (standing(before:))
+        // and an unread correction naming a model clears the speed (the unread branch's model rule).
+        ("울트라패스트로 이거 해줘", ["아니 루나로 해", "울트라패스트 모드가 뭐야? 그것도 알려줘"], nil, nil),
+        ("울트라패스트로 이거 해줘", ["아니 루나로 해", "울트라패스트는 빼고 다시 해줘"], nil, nil),
+        (astraFast, ["패스트 모드 빼고 다시", "아니 테라로 해. 패스트 모드가 뭔지도 알려줘?"], nil, nil),
     ]
     // Release 8f (S8F-L20, review B B-1): "drop the speed" corrections the reader cannot read. On a Fast or Ultrafast
     // thread: T4 or a read clear, never the costly speed; on a thread with no speed: no refusal and no costly speed.
@@ -372,8 +377,29 @@ private func runFix7aRefusalsAndCorrections(_ check: (Bool, String) throws -> Vo
                       "S8F-L20 \(original.debugDescription) + \(drop.debugDescription): a refusal or a clear, never Fast/Ultrafast: \(fix7aShown(reading))")
         }
         let none = fix7aRead(follow("이거 해줘", [drop]))
-        try check([nil, STI.standard].contains(none.tier),
-                  "S8F-L20 no speed + \(drop.debugDescription): runs with no costly speed: \(fix7aShown(none))")
+        // R2-5.6: and it is not refused.
+        try check([nil, STI.standard].contains(none.tier) && none.refusal == nil,
+                  "S8F-L20 no speed + \(drop.debugDescription): runs with no costly speed and no refusal: \(fix7aShown(none))")
+    }
+    // Release 8f (S8F-L28, review B SF-3): a speed stem glued to a particle or quoted is read by no lexeme; in a correction on
+    // a Fast or Ultrafast thread it is refused with T4, never the costly speed; on a thread with no speed it runs, no refusal.
+    let hiddenTexts = ["울트라패스트는 빼고 다시 해줘", "울트라패스트를 끄고 다시 해줘", "패스트는 빼고 다시 해줘", "“패스트 모드” 빼고 다시 해줘"]
+    for hidden in hiddenTexts {
+        for original in [astraFast, "울트라패스트로 이거 해줘"] {
+            let reading = fix7aRead(follow(original, [hidden]))
+            try check(reading.refusal == .unclearCorrection && reading.tier == nil,
+                      "S8F-L28 \(original.debugDescription) + \(hidden.debugDescription): T4: \(fix7aShown(reading))")
+        }
+        let none = fix7aRead(follow("이거 해줘", [hidden]))
+        try check(none.tier == nil && none.refusal == nil,
+                  "S8F-L28 no speed + \(hidden.debugDescription): runs, no speed, no refusal: \(fix7aShown(none))")
+    }
+    // The stem inside a longer word is not this rule's: on a Fast thread these run at Fast, as in 7b.
+    for inside in ["패스트푸드 얘기는 빼고 다시 해줘", "breakfast 메뉴는 빼고 다시 해줘", "breakfast는 빼고 다시 해줘",
+                   "브렉패스트는 빼고 다시 해줘", "패스트도넛은 빼고 다시 해줘"] {
+        let reading = fix7aRead(follow(astraFast, [inside]))
+        try check(reading.refusal == nil && reading.tier == STI.fast,
+                  "S8F-L28 \(inside.debugDescription) on Fast: not refused by the glued-stem rule: \(fix7aShown(reading))")
     }
     for (original, corrections, tier, refusal) in rows {
         let request = follow(original, corrections)
