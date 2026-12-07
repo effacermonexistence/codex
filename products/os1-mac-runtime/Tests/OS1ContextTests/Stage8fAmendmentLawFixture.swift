@@ -61,6 +61,38 @@ func runStage8fAmendmentLawFixtures() throws {
                   "\(original): law_v1 exactly when the v1 reading binds (\(v1)) \(built.law?["owner_scope"] ?? "absent")")
     }
 
+    // R2-5.3 (review A S-A4): the family original binds the family on the v1 path and takes law_v1; a family the host has
+    // no rows for states no scope (9a's droppedModel, the family half).
+    // The pinned phrasing: "opus 모델로 …" (a model word after the family) binds family opus on the v1 path today. The bare
+    // "opus로 …" binds nothing there (RoutingIntent.parse takes a bare family before 로 only with a directive verb after it),
+    // so it keeps today's catalog; "오퍼스 모델로" and "claude opus로" also bind (WORK-NOTES lists why).
+    let opus = amendment("opus 모델로 README 초안 작성해줘", "아니 더 짧게")
+    try check(AB.v1Reading(opus).intent.modelFamily == "opus" && AB.v1Reading(opus).intent.exactModel == nil,
+              "opus 모델로 …: the v1 reading binds family opus (\(AB.v1Reading(opus).intent))")
+    try check(catalog(opus).law?["owner_scope"] as? String == "law_v1", "opus 모델로 …: the amendment takes law_v1")
+    let bare = amendment("opus로 README 초안 작성해줘", "아니 더 짧게")
+    try check(AB.v1Reading(bare).intent.isEmpty && catalog(bare).law?["owner_scope"] == nil,
+              "opus로 …: the v1 reading binds nothing, no owner_scope")
+    var noOpus = opus
+    noOpus.profiles = noOpus.profiles.filter { !$0.model.lowercased().contains("opus") }
+    noOpus.claudeModels = noOpus.claudeModels.filter { !$0.model.lowercased().contains("opus") }
+    noOpus.claudeAccounts = []
+    try check(!AB.amendmentLawScope(noOpus), "a named family without rows: no law_v1")
+    // R2-5.2 (mutant M19-6): a new v1 request that is not an amendment (no envelope, no v2 marker) and names a model: no
+    // law_v1, no owner_scope.
+    var plainV1 = stage8bInput(c8Original, claudeCanRun: true, v2: false)
+    plainV1.routingLaw = RoutingLaw.catalogLaw(policy: .law9a, receipt: receipt)
+    try check(!AB.amendmentLawScope(plainV1) && catalog(plainV1).law?["owner_scope"] == nil,
+              "a new v1 request naming a model: no owner_scope (\(catalog(plainV1).law?["owner_scope"] ?? "absent"))")
+    // R2-5.4: a v2 reading that does not resolve in the ORIGINAL keeps today's path under a carried provider (the shape that
+    // reaches the segment loop with nothing named).
+    // "클로드로 1+1은? 숫자만 답해줘" holds on the v2 reader (state not resolved; the kit's held shape).
+    let heldOriginalText = "클로드로 1+1은? 숫자만 답해줘"
+    try check(RoutingIntent.parseV2(heldOriginalText, knownModelIDs: []).state != "resolved", "the held original does not resolve on v2")
+    let heldOriginal = amendment(heldOriginalText, c8Correction, preference: "codex", carried: true)
+    try check(!AB.amendmentLawScope(heldOriginal) && catalog(heldOriginal).law?["owner_scope"] as? String != "law_v1",
+              "a held original (carried codex): no law_v1 (\(catalog(heldOriginal).law?["owner_scope"] ?? "absent"))")
+
     // ---- The pins: each keeps today's catalog (no owner_scope; the explicit path Core runs today).
     let pins: [(String, AB.Input)] = [
         ("a correction naming an effort (high로 다시)", amendment(c8Original, "high로 다시 해줘")),

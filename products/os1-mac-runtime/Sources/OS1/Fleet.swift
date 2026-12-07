@@ -1897,6 +1897,13 @@ func fleetSelfTest() throws {
     let underBody = String(repeating: "a", count: fleetBodyLimitBytes - 2)   // JSON adds the two quotes
     try check(fleetDeliverable(jobID: assignment.jobID, outcome: "complete", result: underBody) == ("complete", underBody),
               "an ASCII result whose JSON is exactly at the body limit (\(fleetBodyLimitBytes) bytes) is delivered unchanged")
+    // R2-5.8 (review B SF-4): the whole completion body around a result at the cap stays within the server's 65,536 bytes
+    // (a margin of 0 fails here).
+    let fullBody = FleetCompleteRequest(jobID: assignment.jobID, outcome: "complete", result: underBody,
+                                        resultHash: String(repeating: "f", count: 64), completedAtMs: fleetNowMs(),
+                                        nonce: try randomNonce(), signature: String(repeating: "A", count: 86))
+    let fullBytes = try JSONEncoder().encode(fullBody).count
+    try check(fullBytes <= 65_536, "a completion body around a result at the cap is \(fullBytes) bytes, within 65,536")
     let korean = String(repeating: "가", count: 21_000)                      // 63,002 bytes of JSON: under
     try check(fleetDeliverable(jobID: assignment.jobID, outcome: "complete", result: korean) == ("complete", korean),
               "a 21,000-character Korean result (63,002 JSON bytes) is delivered unchanged")

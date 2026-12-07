@@ -579,7 +579,7 @@ if (BASE) {
       return {route: `${c.surface}:${c.model}@${c.effort}`, candidate: c, tokens: d.reason.split(';'), reason: d.reason, kind: routes[id].kind};
     } catch (e) { return {route: 'HELD(' + String(e.message).slice(0, 120) + ')'}; }
   };
-  test('8f S8F-L19: an un-named amendment under a carried provider or a tile routes as plain Auto inside the provider', () => {
+  test('8f S8F-L19: an un-named amendment under a carried provider or a tile routes as plain Auto inside the provider (a plain-Auto local-model answer is compared with the 9a scoped route)', () => {
     let n = 0, inside = 0, moved = 0;
     for (const [regime, mutate] of REGIMES) for (const q of NS) for (const tile of ['codex', 'claude']) {
       // The host's catalog under a provider preference admits only that provider's rows (RCCNativeCatalogBuilder.admits).
@@ -615,6 +615,50 @@ if (BASE) {
       assert.ok(before.route.startsWith('local:') || before.tokens.includes('admitted_reference_owner_words') || held(before),
         `Q${q} ${tile}: today's owner_words reference ${before.reason}`);
     }
+  });
+  // Release 8f (R2-5.5, review A S-A5): lawAnswersLocally is false under any owner scope, law_v1 included: a tiled or
+  // carried amendment never gets the local-model row, also on a question plain Auto answers on the local model (as under
+  // any tile; the amendment carries its earlier messages, so the first-turn local path would not apply either).
+  test('8f R2-5.5: a tiled or carried amendment under law_v1 never answers on the local model', () => {
+    let local = 0, n = 0;
+    for (const [regime, mutate] of REGIMES) for (const q of NS) for (const tile of ['codex', 'claude']) {
+      const {q: question, catalog} = catalogFor(q, {tile, mutate: withV1Scope(mutate)});
+      delete catalog.routing_intent;
+      const amended = routeOn(q, catalog, taskFor(question, catalog, {tile, v2: false}));
+      if (routeOf(q, {mutate}).candidate?.surface === 'local') local++;
+      assert.ok(amended.candidate?.surface !== 'local', `Q${q} ${regime} ${tile}: no local-model row (${amended.route})`);
+      n++;
+    }
+    assert.ok(local > 0, 'some question is answered on the local model on plain Auto');
+    console.log(`8f R2-5.5: ${n} cases, ${local} answered locally on plain Auto, none under law_v1`);
+  });
+  // Release 8f (R2-5.1, review A S-A4): a tile (or a carried provider) beside a v1 model or family: the law routes inside
+  // both (route_law with the v1 surface+model or surface+family token), never at the explicit reference.
+  test('8f R2-5.1: a tile beside a v1 model or family routes inside both under law_v1', () => {
+    let law = 0;
+    for (const [regime, mutate] of REGIMES) for (const q of NS)
+      for (const [name, v1, token, fits] of [
+        ['model gpt-6-astra', {exact_model: 'gpt-6-astra'}, 'law_owner_scope_v1_surface_codex_model_gpt-6-astra', c => c.model === 'gpt-6-astra'],
+        ['family astra', {model_family: 'astra'}, 'law_owner_scope_v1_surface_codex_family_astra', c => FAM(c.model, 'astra')]]) {
+        const r = routeOf(q, {v1, tile: 'codex', mutate: withV1Scope(mutate)});
+        if (!r.candidate) continue;
+        assert.ok(r.candidate.surface === 'codex' && fits(r.candidate), `Q${q} ${regime} ${name}: inside the tile and the model (${r.route})`);
+        if (r.tokens.includes('route_law')) {
+          assert.ok(r.tokens.includes(token), `Q${q} ${regime} ${name}: the v1 surface token ${r.reason}`);
+          law++;
+        }
+      }
+    assert.ok(law > 0, 'the law routes a tiled v1 model or family');
+  });
+  // Release 8f (R2-5, mutant M19-9): a v2 reading in the catalog beside law_v1 and a v1 intent: no v1 scope.
+  test('8f R2-5: a v2 reading beside law_v1 takes no v1 scope', () => {
+    let routed = 0;
+    for (const q of NS) {
+      const r = routeOf(q, {v1: {exact_model: 'gpt-6.1-sol'}, mutate: withV1Scope(c => { c.routing_intent_v2 = V2({exact_model: 'gpt-6.1-sol'}); return c; })});
+      if (!held(r) && r.tokens) routed++;
+      assert.ok(held(r) || !r.tokens?.some(t => t.startsWith('law_owner_scope_v1_')), `Q${q}: no v1 scope beside a v2 reading ${r.reason}`);
+    }
+    assert.ok(routed > 0, 'some case binds a route');
   });
   test('8f A-1 pins: an effort in the v1 reading, a v2 marker, an invalid scope value and law_447 keep a54e3b22\'s route', () => {
     for (const q of NS) {
