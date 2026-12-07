@@ -959,11 +959,17 @@ func fleetFailureResult(error: Error, jobID: String, notice: BackendFailureNotic
 /// oversized result was re-sent on every agent pass until the job expired (1 h). A result over the limit is delivered as
 /// `failed` with a small JSON stating its size and where the full result is kept (`fleet-result.json`, written after
 /// delivery exactly as before); every result within the limit is delivered byte for byte as before.
+/// Release 8f (S8F-L21, review B S-4): the server also refuses a request BODY over `MAX_REQUEST_BYTES` (65,536 bytes,
+/// `fleet-gateway.ts` `readBoundedJson`), so the result's JSON-encoded size is capped too, with 1,024 bytes left for the
+/// job id, hash, nonce, signature and keys (a 22,000-character Korean answer is 66,000 bytes: refused before 8f's fix).
 let fleetResultLimitUTF16 = 65_536
+let fleetBodyLimitBytes = 65_536 - 1_024
 func fleetDeliverable(jobID: String, outcome: String, result: String) -> (outcome: String, result: String) {
     let units = result.utf16.count
-    guard units > fleetResultLimitUTF16 else { return (outcome, result) }
+    let bytes = (try? JSONEncoder().encode(result).count) ?? Int.max
+    guard units > fleetResultLimitUTF16 || bytes > fleetBodyLimitBytes else { return (outcome, result) }
     let note: [String: Any] = ["error": "fleet_result_too_large", "original_outcome": outcome, "result_utf16_units": units,
+                               "result_json_bytes": bytes, "limit_json_bytes": fleetBodyLimitBytes,
                                "limit_utf16_units": fleetResultLimitUTF16,
                                "result_path": "~/.os1/fleet/jobs/\(jobID)/fleet-result.json"]
     let data = (try? JSONSerialization.data(withJSONObject: note, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
@@ -1886,12 +1892,20 @@ func fleetSelfTest() throws {
     try check(recovered.phase == "delivery_pending" && recovered.result == "preserved output" && recovered.assignment.jobID == assignment.jobID, "result recovery lost identity")
     // Release 8f D3: the client mirrors the server's result limit (65,536 UTF-16 units): within it byte for byte, over
     // it a small `failed` note under the limit that names the size and the kept file.
-    let atLimit = String(repeating: "a", count: fleetResultLimitUTF16)
-    try check(fleetDeliverable(jobID: assignment.jobID, outcome: "complete", result: atLimit) == ("complete", atLimit),
-              "a result of exactly 65,536 UTF-16 units must be delivered unchanged")
-    let wide = String(repeating: "가", count: 30_000)
-    try check(fleetDeliverable(jobID: assignment.jobID, outcome: "complete", result: wide) == ("complete", wide),
-              "a 30,000-unit Korean result (90,000 UTF-8 bytes) is within the UTF-16 limit and must be delivered unchanged")
+    // Release 8f (review B S-4): the body limit in bytes. CHANGED: 30,000 x "가" (90,000 bytes) and 65,536 ASCII units were
+    // "delivered unchanged" in 6d0d8355; both are over the server's 65,536-byte body and now become the failed note.
+    let underBody = String(repeating: "a", count: fleetBodyLimitBytes - 2)   // JSON adds the two quotes
+    try check(fleetDeliverable(jobID: assignment.jobID, outcome: "complete", result: underBody) == ("complete", underBody),
+              "an ASCII result whose JSON is exactly at the body limit (\(fleetBodyLimitBytes) bytes) is delivered unchanged")
+    let korean = String(repeating: "가", count: 21_000)                      // 63,002 bytes of JSON: under
+    try check(fleetDeliverable(jobID: assignment.jobID, outcome: "complete", result: korean) == ("complete", korean),
+              "a 21,000-character Korean result (63,002 JSON bytes) is delivered unchanged")
+    for over in [String(repeating: "a", count: fleetBodyLimitBytes - 1), String(repeating: "가", count: 30_000),
+                 String(repeating: "a", count: fleetResultLimitUTF16)] {
+        let capped = fleetDeliverable(jobID: assignment.jobID, outcome: "complete", result: over)
+        try check(capped.outcome == "failed" && capped.result.utf8.count < 1_024,
+                  "a result over the body limit (\(over.utf8.count) bytes) becomes the small failed note")
+    }
     for oversized in [String(repeating: "a", count: fleetResultLimitUTF16 + 1), String(repeating: "a", count: 70_000)] {
         let capped = fleetDeliverable(jobID: assignment.jobID, outcome: "complete", result: oversized)
         let note = try JSONSerialization.jsonObject(with: Data(capped.result.utf8)) as? [String: Any]
