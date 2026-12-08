@@ -376,6 +376,130 @@ func runLocalRequestClassifierFixtures() throws {
     try check(order.calls == ["reading", "intent"] && alive.answer?.intent == .checkIn && alive.intentOutcome == "check_in" &&
               alive.answer?.skills == [.knowledge],
               "a liveness check the intent call names is adopted on the ask-back's shape: \(order.calls) \(alive.publicLine)")
+
+    // Release 8g G1: the frozen guard's 38 supplied rows, with their original ids and operations.
+    // No owner corpus is copied here. G1b remains a pure guard check, never a production adoption gate (8G-L11).
+    let g1GuardRows: [(id: String, op: String, text: String, expect: Bool)] = [
+        ("u00", "guard", "살아 있어?", true),
+        ("u01", "guard", "살아있냐", true),
+        ("u02", "guard", "너 살아 있어?", true),
+        ("u03", "guard", "야 너 되냐 지금?", true),
+        ("u04", "guard", "거기 있어?", true),
+        ("u05", "guard", "아직 살아는 있지?", true),
+        ("u06", "guard", "내 말 들려?", true),
+        ("u07", "guard", "클로드야 살아 있어?", true),
+        ("u08", "guard", "코덱스야, 되냐?", true),
+        ("u09", "guard", "Claude, you there?", true),
+        ("u10", "guard", "hey claude, you there?", true),
+        ("u11", "guard", "Are you there?", true),
+        ("u12", "guard", "you up?", true),
+        ("u13", "guard", "Is OS-1 alive?", true),
+        ("u14", "guard", "오에스원 되냐", true),
+        ("u15", "guard", "루아 살아 있어?", true),
+        ("u16", "guard", "ping", true),
+        ("u17", "guard", "여보세요?", true),
+        ("u18", "guard", "살아 있으면 대답해", true),
+        ("u19", "guard", "are you even there?", true),
+        ("u20", "guard", "코덱스 살아 있어?", false),
+        ("u21", "guard", "클로드 살아 있냐?", false),
+        ("u22", "guard", "서버 살아 있어?", false),
+        ("u23", "guard", "올라마 살아 있어?", false),
+        ("u24", "guard", "나 살아 있어", false),
+        ("u25", "guard", "오늘도 살아 있다 ㅋㅋ", false),
+        ("u26", "guard", "Is it still running?", false),
+        ("u27", "guard", "is the site down?", false),
+        ("u28", "guard", "I'm here", false),
+        ("u29", "guard", "I'm alive", false),
+        ("u30", "guard", "걔 살아 있어?", false),
+        ("u31", "guard", "그거 아직 돌아가?", false),
+        ("u32", "guard", "이거 되냐?", false),
+        ("u33", "guard", "아직 살아 있습니다", false),
+        ("u34", "guard", "살아있음 ㅇㅇ", false),
+        ("u35", "guard", "wifi 되냐", false),
+        ("u36", "guard", "야근하고 살아남았다", false),
+        ("u37", "guard", "아직 살아있지?", true),
+    ]
+    for row in g1GuardRows {
+        let adopted: Bool
+        switch row.op {
+        case "guard": adopted = CheckInSubjectGuard.adopts(row.text)
+        case "self_test": adopted = CheckInSubjectGuard.adoptsSelfTest(row.text)
+        default: throw NSError(domain: "LocalRequestClassifierFixture", code: 1,
+                               userInfo: [NSLocalizedDescriptionKey: "G1 unknown unit operation: \(row.id)"])
+        }
+        try check(adopted == row.expect, "G1 \(row.id): frozen \(row.op) result")
+    }
+    // The supplied JSON has only op=guard. Supplement it with pure self-test and self-name pins, not new wiring.
+    try check(!CheckInSubjectGuard.adoptsSelfTest("Codex 테스트해봐"), "g1-u-selftest01: guard rejects an external test")
+    try check(CheckInSubjectGuard.adoptsSelfTest("자가 테스트 돌려"), "g1-u-selftest02: guard accepts its own test")
+    try check(CheckInSubjectGuard.adopts("Lua alive?"), "g1-u-name01: Lua is an assistant self-name")
+    try check(CheckInSubjectGuard.adopts("OS1 alive?"), "g1-u-name02: OS1 is an assistant self-name")
+
+    let g1Reading = #"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"other"}"#
+    let g1ClassifyRows: [(id: String, text: String, intent: L.Intent, outcome: String)] = [
+        ("g1-c01", "코덱스 살아 있어?", .other, "check_in_refused_subject"),
+        ("g1-c02", "서버 살아 있어?", .other, "check_in_refused_subject"),
+        ("g1-c03", "나 살아 있어", .other, "check_in_refused_subject"),
+        ("g1-c04", "Is it still running?", .other, "check_in_refused_subject"),
+        ("g1-c05", "오늘도 살아 있다 ㅋㅋ", .other, "check_in_refused_subject"),
+        ("g1-c06", "클로드야 살아 있어?", .checkIn, "check_in"),
+        ("g1-c07", "살아 있어?", .checkIn, "check_in"),
+        ("g1-c08", "루아 살아 있어?", .checkIn, "check_in"),
+        ("g1-c09", "야 너 살아 있냐?", .checkIn, "check_in"),
+    ]
+    var g1Receipts: [L.Receipt] = []
+    for row in g1ClassifyRows {
+        order.calls = []
+        let guarded = run {
+            await L.classify(row.text, inventory: installed, ask: never, hints: [], readsIntent: true,
+                             askIntent: never, askCheckIn: checkingIn, readsSkills: true, askSkills: never,
+                             askReading: reading(g1Reading))
+        }
+        g1Receipts.append(guarded)
+        try check(order.calls == ["reading", "intent"] && guarded.outcome == "adopted" &&
+                  guarded.answer?.intent == row.intent && guarded.intentOutcome == row.outcome &&
+                  guarded.intentPromptVersion == L.checkInPromptVersion && guarded.intentLatencyMS != nil &&
+                  guarded.answer?.skills == [.knowledge], "\(row.id): only the check-in call's adoption is guarded")
+    }
+    let g1Refused = g1Receipts[0]
+    let g1Encoder = JSONEncoder()
+    g1Encoder.outputFormatting = [.sortedKeys]
+    let g1Bytes = try g1Encoder.encode(g1Refused)
+    try check(try JSONDecoder().decode(L.Receipt.self, from: g1Bytes) == g1Refused &&
+              g1Refused.publicLine.contains(", intent check_in_refused_subject other"),
+              "g1-receipt01: the open outcome survives Codable and the public receipt line")
+    let g1Law = RoutingLaw.catalogLaw(policy: .law447, receipt: g1Refused)
+    let g1Wire = try JSONSerialization.jsonObject(with: g1Encoder.encode(g1Law)) as? [String: Any]
+    let g1WireReading = g1Wire?["reading"] as? [String: Any]
+    try check(g1Law?.valid == true && g1Law?.reading?.intent == "other" &&
+              Set(g1Wire?.keys.map { $0 } ?? []) == ["schema", "policy", "table_sha256", "reader", "reading", "reference_request"] &&
+              Set(g1WireReading?.keys.map { $0 } ?? []) == ["task_type", "difficulty", "needs_tools", "domain", "intent", "skills"] &&
+              !String(decoding: try g1Encoder.encode(g1Law), as: UTF8.self).contains("check_in_refused_subject"),
+              "g1-wire01: Core receives the existing other intent, never the host-only intent_outcome")
+
+    // A non-check_in call must retain EVERY pre-guard receipt field (normalize only the two measured clocks).
+    for (id, raw, outcome) in [("g1-n01", #"{"intent":"other"}"#, "probed"),
+                               ("g1-n02", #"{"intent":"self_test"}"#, "probed_self_test"),
+                               ("g1-n03", "{}", "probed_schema_mismatch")] {
+        order.calls = []
+        let unchanged = run {
+            await L.classify("코덱스 살아 있어?", inventory: installed, ask: never, hints: [], readsIntent: true,
+                             askIntent: never, askCheckIn: { _ in { _, _ in order.calls.append("intent"); return raw } },
+                             readsSkills: true, askSkills: never, askReading: reading(g1Reading))
+        }
+        var normalized = unchanged
+        normalized.latencyMS = 0; normalized.intentLatencyMS = 0
+        var expected = L.Receipt(model: "qwen3.5:9b",
+            answer: .init(taskType: .chat, difficulty: .light, needsTools: .none, intent: .other, skills: [.knowledge]),
+            outcome: "adopted", latencyMS: 0, domainOutcome: "not_needed", hintCount: 0,
+            intentOutcome: outcome, intentLatencyMS: 0, skillsOutcome: "adopted")
+        expected.intentPromptVersion = L.checkInPromptVersion
+        let normalizedBytes = try g1Encoder.encode(normalized)
+        let expectedBytes = try g1Encoder.encode(expected)
+        try check(order.calls == ["reading", "intent"] && unchanged.latencyMS >= 0 &&
+                  (unchanged.intentLatencyMS ?? -1) >= 0 && normalized == expected && normalizedBytes == expectedBytes,
+                  "\(id): non-check_in receipt fields are byte-identical to the pre-guard shape, apart from clocks")
+    }
     // A medicine reading with the call's check_in: the host carries the
     // reading as read (skills medicine, intent check_in); Core never answers
     // it with the check-in (lead decision D7: Core lawCheckIn, the F15 rule's
@@ -461,6 +585,18 @@ func runLocalRequestClassifierFixtures() throws {
     try check(order.calls == ["reading", "intent"] && order.system == L.intentSystemPrompt && tested.answer?.intent == .selfTest &&
               tested.intentOutcome == "confirmed",
               "a read self-test (the ask-back replaces the answer) is confirmed by the dedicated intent call: \(order.calls)")
+    // 8G-L11: G1b did not pass its pre-registered gate. Pin the known external-test gap, not a new self-test policy.
+    for (id, text) in [("g1-s01", "Codex 테스트해봐"), ("g1-s02", "자가 테스트 돌려")] {
+        order.calls = []
+        let unchanged = run {
+            await L.classify(text, inventory: installed, ask: never, hints: [], readsIntent: true,
+                             askIntent: confirming, askCheckIn: never, readsSkills: true, askSkills: never,
+                             askReading: reading(#"{"task_type":"chat","difficulty":"light","needs_tools":"none","skills":["knowledge"],"intent":"self_test"}"#))
+        }
+        try check(order.calls == ["reading", "intent"] && order.system == L.intentSystemPrompt &&
+                  unchanged.answer?.intent == .selfTest && unchanged.intentOutcome == "confirmed" &&
+                  unchanged.intentPromptVersion == nil, "\(id): the 447 self-test confirmation is deliberately unchanged")
+    }
     order.calls = []
     let overruling: L.AskFor = { _ in { _, _ in order.calls.append("intent"); return #"{"intent":"other"}"# } }
     let named = run {
@@ -793,6 +929,11 @@ func runLocalRequestClassifierFixtures() throws {
               "a failed first reading is kept too: the whole task routes on the keyword profile")
     try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: directory.appendingPathComponent(key + ".json").path)
     try check(L.cachedReceipt(key: key, directory: directory) == nil, "a group- or world-readable receipt is not trusted")
+    let g1Key = L.cacheKey(taskID: "g1-refused", requestSHA256: String(repeating: "b", count: 64))
+    L.store(g1Refused, key: g1Key, directory: directory)
+    try check(L.cachedReceipt(key: g1Key, directory: directory) == g1Refused &&
+              L.cachedReceipt(key: g1Key, directory: directory)?.adopted?.answer.intent == .other,
+              "g1-cache01: a refused check-in stays an adopted other reading across the existing private cache")
 
     // ---- The combination: rails first, the local reading for everything else.
     // The owner's six questions (DESIGN-2 evidence) as the local model read them.

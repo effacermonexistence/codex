@@ -1688,6 +1688,30 @@ check('public static let checkInPromptVersion = "local_chk_v1_c7"' in classifier
       "async check_in() {" in (ROOT / "scripts/fixtures/routing-law-host-snapshots.mjs").read_text() and
       'try coreFlow("check_in_medicine", root: root)' in (ROOT / "Tests/OS1ContextTests/RoutingLawHostFixture.swift").read_text(),
       "check-in: a separate check-in call names a liveness check (own prompt version and schema, its own bound; the 447 intent call and the reading prompt unchanged) and Core answers F15 locally, never a medicine reading")
+# Release 8g G1 / 8G-L11: the frozen deterministic guard gates only an actual check-in call's check_in.
+# intent_outcome is a host receipt string, NOT another routing_law.reading.intent value or a new wire key.
+g1_guard = (ROOT / "Sources/OS1Context/CheckInSubjectGuard.swift").read_text()
+g1_enum = "public enum CheckInSubjectGuard {" + g1_guard.split("public enum CheckInSubjectGuard {", 1)[1].rstrip("\n")
+g1_enum = g1_enum.replace("    // 8G-L11: retained for a later round; unused by the production self-test confirmation path.\n", "")
+check(hashlib.sha256(g1_enum.encode()).hexdigest() == "7f19faf5847d1aa6199e008c1150d5ba5c846e25fe895cd2d9c2281720fc79d8",
+      "g1-wiring01: the complete guard enum is frozen, including its unused self-test function and all constants")
+g1_classify = section(classifier_source, "    public static func classify(", "    // MARK: Kept warm")
+g1_check_in = section(g1_classify, "case (false, .checkIn?):", "case (false, .selfTest?):")
+check('if CheckInSubjectGuard.adopts(text) { receipt.intentOutcome = "check_in" }' in g1_check_in and
+      'else { receipt.intentOutcome = "check_in_refused_subject"; called = .other }' in g1_check_in and
+      g1_classify.count("CheckInSubjectGuard.") == 1 and
+      'case (true, .selfTest?): receipt.intentOutcome = "confirmed"' in g1_classify and
+      "CheckInSubjectGuard" not in g1_classify.split("        let call = ask(model)", 1)[1],
+      "g1-wiring02: only the law check-in adoption is guarded; 447 confirmation and the legacy path stay unchanged")
+g1_projection = section(law_swift, "    public static func catalogLaw(", "\n}")
+check("public var intentOutcome: String?" in classifier_source and
+      'case intentOutcome = "intent_outcome"' in classifier_source and
+      "intentOutcome.map" in classifier_source and
+      "intentOutcome" not in g1_projection and "intent_outcome" not in TICKET_CONTRACT and
+      "intent_outcome" not in RUNTIME and
+      "intent: answer.intent?.rawValue" in g1_projection and
+      "intent: new Set(['self_test', 'check_in', 'other'])});" in RUNTIME,
+      "g1-wiring03: refused-subject outcome stays in the open host receipt; only the existing other intent crosses the closed wire")
 # Build 448 (DESIGN-8 step 5, DESIGN-6 O5, ledger p_fail learning; live q1/q2 on 447).
 HOST_FIXTURE = (ROOT / "Tests/OS1ContextTests/RoutingLawHostFixture.swift").read_text()
 LAW_FIXTURE = (ROOT / "Tests/OS1ContextTests/RoutingLawFixture.swift").read_text()

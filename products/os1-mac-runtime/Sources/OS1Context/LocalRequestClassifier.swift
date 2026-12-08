@@ -609,7 +609,7 @@ public enum LocalRequestClassifier {
         /// ("adopted", "schema_mismatch") or, on an ask-back-shaped reading,
         /// the 447 intent call's confirmation ("confirmed", "overruled",
         /// "unconfirmed_<failure>": the reading named self_test) or the
-        /// check-in call's probe ("check_in", "probed", "probed_self_test"
+        /// check-in call's probe ("check_in", "check_in_refused_subject", "probed", "probed_self_test"
         /// (unused), "probed_schema_mismatch", "unprobed_<failure>": it
         /// named other).
         public var intentOutcome: String?
@@ -942,7 +942,9 @@ public enum LocalRequestClassifier {
                         switch (confirming, called) {
                         case (true, .selfTest?): receipt.intentOutcome = "confirmed"
                         case (true, _): receipt.intentOutcome = "overruled"
-                        case (false, .checkIn?): receipt.intentOutcome = "check_in"
+                        case (false, .checkIn?):
+                            if CheckInSubjectGuard.adopts(text) { receipt.intentOutcome = "check_in" }
+                            else { receipt.intentOutcome = "check_in_refused_subject"; called = .other }
                         case (false, .selfTest?): receipt.intentOutcome = "probed_self_test"
                         case (false, .other?): receipt.intentOutcome = "probed"
                         case (false, nil): receipt.intentOutcome = "probed_schema_mismatch"
