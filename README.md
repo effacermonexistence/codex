@@ -1,6 +1,6 @@
 # GitHub to Cloudflare R2 backup
 
-## OS-1 Claudex
+## OS-1
 
 After an Apple-notarized release is activated, any Apple Silicon or Intel Mac
 running macOS 13 or newer can install the public OS-1 release with:
@@ -10,7 +10,7 @@ curl -fsSL https://os1-route-gateway.omar-git-r2-backup.workers.dev/install.sh |
 ```
 
 The installer downloads a SHA-256-pinned universal package, installs the
-`Open OS-1 Codex.app` application (shown as **OS-1 Claudex**) and `os1` command, and installs the official
+OS-1 application (`/Applications/OS-1 CLODEX.app`; its menu bar and windows show **OS-1**) and the `os1` command, and installs the official
 Codex CLI, Claude Code, and GitHub CLI when absent. Each person completes the
 three providers' OAuth browser approvals on their own Mac; credentials are
 never copied between computers.
@@ -87,7 +87,7 @@ verified Git bundle in the private Cloudflare R2 bucket
 
 ## Daily operator check
 
-Run this first when Omar OS One Codex feels broken, newly installed, or moved
+Run this first when OS-1 feels broken, newly installed, or moved
 to another Mac:
 
 ```bash

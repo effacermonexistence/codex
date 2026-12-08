@@ -7734,7 +7734,7 @@ final class CodexAppServerClient: @unchecked Sendable {
         _ = try request(
             "initialize",
             params: [
-                "clientInfo": ["name": "OS-1 CLODEX", "version": "0.9.56"],
+                "clientInfo": ["name": "OS-1", "version": "0.9.56"],
                 "capabilities": ["experimentalApi": true],
             ],
             deadline: deadline

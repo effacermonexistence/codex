@@ -12012,10 +12012,10 @@ private final class SessionStore: ObservableObject {
         surface = .auto
         let retainedProvider = selectedSession?.provider.title ?? "Auto"
         statusText = isRunning
-            ? "Clodex home · a governed task is running"
+            ? "OS-1 home · a governed task is running"
             : (selectedSession?.provider == .auto
-                ? "Clodex home · RCC auto routing"
-                : "Clodex home · next turn remains \(retainedProvider)")
+                ? "OS-1 home · RCC auto routing"
+                : "OS-1 home · next turn remains \(retainedProvider)")
     }
 
     func linkedNativeSessionID(for provider: ProviderChoice) -> String? {
@@ -17834,7 +17834,7 @@ private struct OS1DesktopApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("OS-1 CLODEX") {
+        WindowGroup("OS-1") {
             RootView(store: store)
                 .preferredColorScheme(.dark)
         }
@@ -18995,7 +18995,7 @@ private struct RootView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in store.flushPendingState() }
-        .alert("OS-1 CLODEX", isPresented: Binding(
+        .alert("OS-1", isPresented: Binding(
             get: { store.alertMessage != nil },
             set: { if !$0 { store.alertMessage = nil } }
         )) {
@@ -19168,8 +19168,8 @@ private struct ProviderRail: View {
             .contentShape(RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous))
         }
         .buttonStyle(.plain)
-        .help("Clodex home")
-        .accessibilityLabel("Clodex home")
+        .help("OS-1 home")
+        .accessibilityLabel("OS-1 home")
         .accessibilityValue(store.surface == .auto && !simulationVisible ? os1Tr("선택됨", "Selected") : os1Tr("선택 안 됨", "Not selected"))
         // Only OS-1 moves; Codex and Claude stay on the reference grid.
         .padding(.top, ProviderRailLayout.homeTopPadding)
@@ -19372,8 +19372,8 @@ private struct BackendStatus: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .help(linked
-            ? "Show this conversation's recorded \(provider.title) session inside Clodex"
-            : "No \(provider.title) session is recorded for this Clodex conversation")
+            ? "Show this conversation's recorded \(provider.title) session inside OS-1"
+            : "No \(provider.title) session is recorded for this OS-1 conversation")
         .accessibilityLabel((surfaceBadge ?? provider.title) + " routing selection")
         // The routed surface travels with the selection state: one account with
         // two ways to spend it, so "selected" alone does not say which one runs.
@@ -19522,12 +19522,12 @@ private func railSelectionSelfTest() throws {
     store.sessions[index].claudeSessionID = "bae5987c-3fd1-4d08-a85c-6d9c18d41e86"
     store.sessions[index].codexSessionID = nil
     store.sessions[index].lastProvider = "claude"
-    try check(store.surface == .auto, "a new conversation opens on Clodex home")
+    try check(store.surface == .auto, "a new conversation opens on OS-1 home")
     store.surface = .codex
     try check(store.surface == .codex && store.surface != .claude,
         "choosing Codex must leave Claude unselected even though Claude is the linked/last backend")
     store.showClodexHome()
-    try check(store.surface == .auto, "the OS-1 ring must return to the Clodex home surface")
+    try check(store.surface == .auto, "the OS-1 ring must return to the OS-1 home surface")
     store.inspectBackend(.auto)
     try check(store.surface == .auto, "auto is not a browsable backend surface")
 
@@ -19981,7 +19981,6 @@ private struct NativeSessionBrowser: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
                     Text("OS-1").foregroundStyle(Theme.pink)
-                    Text("CLODEX").foregroundStyle(Theme.text)
                 }
                 .font(.system(size: 13, weight: .semibold))
                 .tracking(0.4)
@@ -20249,7 +20248,7 @@ private struct NativeTranscriptView: View {
                     } else {
                         Text("This conversation has no recorded \(provider.title) session")
                             .font(.system(size: 13, weight: .semibold))
-                        Text("The task may have used OS-1 local control or the other backend. Its execution history remains in Clodex Home. Local records on the left are browse-only and are never linked automatically.")
+                        Text("The task may have used OS-1 local control or the other backend. Its execution history remains in OS-1 Home. Local records on the left are browse-only and are never linked automatically.")
                             .font(.system(size: 11, weight: .medium))
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: 540)
@@ -20279,7 +20278,7 @@ private struct NativeTranscriptView: View {
             HStack(spacing: 8) {
                 Image(systemName: "arrow.triangle.2.circlepath")
                 Text(store.isShowingLinkedNativeSession(provider)
-                    ? "READ-ONLY CURRENT BACKEND · USE CLODEX HOME TO ROUTE THE NEXT TASK"
+                    ? "READ-ONLY CURRENT BACKEND · USE OS-1 HOME TO ROUTE THE NEXT TASK"
                     : "READ-ONLY LOCAL BROWSE · THIS DOES NOT LINK OR ROUTE THE CONVERSATION")
                 Spacer()
                 Text(provider.title)
@@ -20395,8 +20394,6 @@ private struct SessionSidebar: View {
             HStack(spacing: 8) {
                 Text("OS-1")
                     .foregroundStyle(Theme.pink)
-                Text("CLODEX")
-                    .foregroundStyle(Theme.text)
             }
             .font(.system(size: 13, weight: .semibold))
             .tracking(0.4)

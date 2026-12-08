@@ -715,7 +715,7 @@ public enum ProjectAdapterRegistry {
     public static func label(for projectID: String) -> String {
         switch projectID {
         case "scv-instagram": return os1Tr("Instagram 자동화", "Instagram automation")
-        case "os1-clodex": return "OS-1 CLODEX"
+        case "os1-clodex": return "OS-1"
         default: return projectID
         }
     }

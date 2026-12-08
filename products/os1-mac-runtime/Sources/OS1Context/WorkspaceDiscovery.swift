@@ -58,7 +58,7 @@ public enum WorkspaceDiscovery {
         // A copy of OS-1's source under a dated folder once took an OS-1 fix
         // that never reached the app (2026-09-23): name the one live tree.
         let liveOS1 = LocalProjectWorkspace.resolve(projectID: "os1-clodex", requested: workspace, home: home).map {
-            "\nOS-1 CLODEX (this app) live source, the only tree OS-1 builds and installs from: \($0.workspace). Any other folder containing products/os1-mac-runtime (for example a dated copy under ~/Documents/Codex) is a stale snapshot: never edit it.\n"
+            "\nOS-1 (this app) live source, the only tree OS-1 builds and installs from: \($0.workspace). Any other folder containing products/os1-mac-runtime (for example a dated copy under ~/Documents/Codex) is a stale snapshot: never edit it.\n"
         } ?? ""
         guard !candidates.isEmpty else { return "\nWorkspace is projectless. Do not recursively search the home directory; use exact user/source paths or ask for the missing project selection.\n" + liveOS1 }
         let runtimeHints = candidates.sorted().compactMap { path -> String? in

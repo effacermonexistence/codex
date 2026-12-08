@@ -16,7 +16,7 @@ export function updateDownloadPage(original) {
     ['DOWNLOAD MAC BETA · 95', `DOWNLOAD MAC BETA · ${PIN.build}`],
     ['>Download Mac beta · build 95<', `>Download Mac beta · build ${PIN.build}<`],
     ['OS-1 CLODEX 0.9.44 · build 95 · macOS 13+ · Apple Silicon + Intel',
-      `OS-1 CLODEX ${PIN.version} · build ${PIN.build} · macOS 13+ · Apple Silicon + Intel`],
+      `OS-1 ${PIN.version} · build ${PIN.build} · macOS 13+ · Apple Silicon + Intel`],
   ]) {
     assert.equal(output.split(oldText).length - 1, 1, `Expected exact text: ${oldText}`);
     output = output.replace(oldText, newText);

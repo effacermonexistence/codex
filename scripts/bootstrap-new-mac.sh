@@ -258,7 +258,7 @@ echo
 echo "Installed durable setup at: $install_root"
 echo "Installed Codex instructions: $codex_config_dir/AGENTS.md"
 echo "Installed Claude instructions: $claude_config_dir/CLAUDE.md"
-echo "Installed OS-1 CLODEX: /Applications/OS-1 CLODEX.app"
+echo "Installed OS-1: /Applications/OS-1 CLODEX.app"
 echo "Installed R2 EXO monitor sync: $local_bin/os1-exo-monitor-sync"
 echo "Node.js: $(node --version)"
 echo "pnpm: $(pnpm --version)"

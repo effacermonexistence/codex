@@ -28,7 +28,7 @@ for arg in "$@"; do
       cat <<'EOF'
 Usage: scripts/doctor.sh [--strict] [--json] [--skip-cloudflare]
 
-Checks whether Omar OS One Codex bootstrap, GitHub, Claude, Cloudflare R2,
+Checks whether OS-1 bootstrap, GitHub, Claude, Cloudflare R2,
 and the local backup Worker project are ready on this Mac.
 EOF
       exit 0
@@ -230,7 +230,7 @@ if [[ "$json_output" -eq 1 ]]; then
   done
   printf ']}\n'
 else
-  echo "Omar OS One Codex doctor"
+  echo "OS-1 doctor"
   echo
   for item in "${checks[@]}"; do
     IFS=$'\t' read -r status name detail <<<"$item"

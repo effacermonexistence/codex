@@ -30,4 +30,4 @@ curl -fsSL https://os1-route-gateway.omar-git-r2-backup.workers.dev/v1/releases/
 os1_actual="$(shasum -a 256 "$os1_download" | awk '{print $1}')"
 /bin/unlink "$os1_download"
 [[ "$os1_expected" == "$os1_actual" ]]
-echo "Published and verified Open OS-1 Codex $os1_version ($os1_actual)."
+echo "Published and verified OS-1 $os1_version ($os1_actual)."

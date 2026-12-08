@@ -90,7 +90,7 @@ function claudeCodeVersion(home) {
 function components(home) {
   const claude = claudeCodeVersion(home);
   return [
-    { id: 'os1-app', install: 'os1-app', description: 'OS-1 CLODEX app, CLI and the config beside the CLI',
+    { id: 'os1-app', install: 'os1-app', description: 'OS-1 app, CLI and the config beside the CLI',
       roots: [['Applications/OS-1 CLODEX.app'], ['.local/bin/os1'], ['.local/bin/config.json']] },
     { id: 'os1-helpers', description: 'OS-1 R2 sync helpers',
       roots: [['.local/bin/os1-exo-monitor-sync'], ['.local/bin/os1-machine-sync']] },

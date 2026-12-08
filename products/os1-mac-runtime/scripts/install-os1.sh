@@ -671,7 +671,7 @@ if [[ "$skip_login" != "1" && -t 0 ]]; then
   claude auth status 2>/dev/null | grep -q '"loggedIn": true' || claude auth login
 fi
 
-echo "Installed OS-1 CLODEX $os1_version."
+echo "Installed OS-1 $os1_version."
 if gh auth status --hostname github.com >/dev/null 2>&1 && \
    codex login status >/dev/null 2>&1 && \
    claude auth status 2>/dev/null | grep -q '"loggedIn": true'; then

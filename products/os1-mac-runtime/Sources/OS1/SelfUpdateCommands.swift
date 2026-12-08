@@ -1621,8 +1621,8 @@ func os1SourceNotFoundDiagnostic(requestedWorkspace: String, installedCommit: St
         : results.map { "\($0.root) — \($0.result.reason)" }.joined(separator: "; ")
     let source = installedSource.map { os1Tr(" 설치에 쓰인 소스: \($0).", " Installed from: \($0).") } ?? ""
     return os1Tr(
-        "OS-1 CLODEX 소스 폴더를 찾지 못했습니다. 대화 폴더 \(requestedWorkspace)에는 \(marker)이(가) 없고, 등록된 OS-1 소스 폴더 중 설치된 build \(build)의 소스 커밋 \(commit)을 담은 곳이 없습니다.\(source) 등록된 폴더: \(trees). 그 폴더를 설치된 커밋까지 맞추거나(os1 self-update sync-live), 설치된 build의 소스 폴더를 이 대화의 작업 폴더로 선택한 뒤 다시 요청하세요.",
-        "OS-1 CLODEX source folder not found. The conversation folder \(requestedWorkspace) has no \(marker), and no registered OS-1 source folder contains the installed build \(build)'s source commit \(commit).\(source) Registered folders: \(trees). Bring that folder up to the installed commit (os1 self-update sync-live), or choose the installed build's source folder as this conversation's working folder, then ask again.")
+        "OS-1 소스 폴더를 찾지 못했습니다. 대화 폴더 \(requestedWorkspace)에는 \(marker)이(가) 없고, 등록된 OS-1 소스 폴더 중 설치된 build \(build)의 소스 커밋 \(commit)을 담은 곳이 없습니다.\(source) 등록된 폴더: \(trees). 그 폴더를 설치된 커밋까지 맞추거나(os1 self-update sync-live), 설치된 build의 소스 폴더를 이 대화의 작업 폴더로 선택한 뒤 다시 요청하세요.",
+        "OS-1 source folder not found. The conversation folder \(requestedWorkspace) has no \(marker), and no registered OS-1 source folder contains the installed build \(build)'s source commit \(commit).\(source) Registered folders: \(trees). Bring that folder up to the installed commit (os1 self-update sync-live), or choose the installed build's source folder as this conversation's working folder, then ask again.")
 }
 
 /// `resolveLocalProjectWorkspace` for a request about to write OS-1's source:

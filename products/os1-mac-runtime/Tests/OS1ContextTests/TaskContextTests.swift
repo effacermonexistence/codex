@@ -570,7 +570,7 @@ func runTaskContextFixtures(root: URL) throws {
         try check(unrelated?.projectID == nil, "a prepare marker without a registered project never selects an adapter")
         try check(PreparationIntent.detect("OS1 앱 사이드바 고치자 준비해")?.modifies == false, "naming a target without a described change is still bare preparation")
         try check(PreparationIntent.detect("OS1 앱 사이드바에서 핀 순서가 바뀌는 버그 수정해줘, 준비해")?.modifies == true, "a described change on the second project routes to a backend")
-        try check(ProjectAdapterRegistry.label(for: "os1-clodex") == "OS-1 CLODEX", "project label")
+        try check(ProjectAdapterRegistry.label(for: "os1-clodex") == "OS-1", "project label")
     }
 
     // MARK: O. A pasted OS-1 receipt is not the user's request
