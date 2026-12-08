@@ -429,7 +429,9 @@ private func runFix7aRefusalsAndCorrections(_ check: (Bool, String) throws -> Vo
                         "\"quick and fast\"를 지워", "\"Go fast\" 이 문구 지워줘", "\"Run fast\" 나 \"Run quick\" 중에 골라줘",
                         "\"패스트는 빠르다\" 문장 번역해줘", "문구를 \"team standard\"로 바꿔줘.", "인용문 \"standard로 기록됨\"의 오탈자만 고쳐줘.",
                         "예제 코드 `print(\"standard\")`를 재정렬해줘.", fence,
-                        "'ISO standard'로 표기를 바꿔줘", "'패스트는 빠르다' 문장 번역해줘", "\"그는 'standard'로 썼다\" 번역해줘"]
+                        "\"그는 'standard'로 썼다\" 번역해줘",
+                        // R5c: a span is a name only by its own delimiters; nested quote characters are content.
+                        "문자열 리터럴 `\"standard\"`를 그대로 출력해줘.", "```\n\"standard\"\n```를 그대로 출력해줘.", "“\"fast\"” 라는 표기를 고쳐줘"]
     for content in contentTexts {
         for (original, tier) in [(astraFast, STI.fast), ("울트라패스트로 이거 해줘", STI.ultrafast)] {
             let reading = fix7aRead(follow(original, [content]))
@@ -449,17 +451,21 @@ private func runFix7aRefusalsAndCorrections(_ check: (Bool, String) throws -> Vo
                  "패스트는 \"빠른 길\" 말고 다시 해줘", "\"패스트는 빠르다\"는 지우고 패스트는 빼줘", "\"패스트는 빼고 다시 해줘",
                  "standard\"로 다시 해줘",
                  // R5b: an apostrophe pair opens no span (the closing quote is followed by a letter).
-                 "'90s 느낌 유지하고 패스트는 빼고 it's ok", "'cause 패스트는 빼고, it's late", "rock 'n' roll 패스트는 빼"] {
+                 "'90s 느낌 유지하고 패스트는 빼고 it's ok", "'cause 패스트는 빼고, it's late", "rock 'n' roll 패스트는 빼",
+                 // R5c: names by their own delimiters; every closing-quote match; straight single quotes open no span
+                 // (the two single-quoted content texts are refused as at ce84f5c8: a known gap against 7b, 8g).
+                 "“ 패스트 모드 ” 빼고 다시 해줘", "```\nfast\n``` 빼고 다시 해줘", "\"ISO standard\"는 두고 'standard'로 다시 해줘",
+                 "'ISO standard'로 표기를 바꿔줘", "'패스트는 빠르다' 문장 번역해줘", "'90s 스타일로 만들되 패스트는 빼고 designers' notes도 반영해줘.",
+                 "'fast'라는 단어 지워줘", "don't make it fast는 it's slow"] {
         for original in [astraFast, "울트라패스트로 이거 해줘"] {
             let reading = fix7aRead(follow(original, [name]))
             try check(reading.refusal == .unclearCorrection && reading.tier == nil,
                       "S8F-L33 \(name.debugDescription) on \(original.debugDescription): T4 as at ce84f5c8: \(fix7aShown(reading))")
         }
     }
-    // Pins of "no new refusal": they read as at ce84f5c8 (logged; the R5 report states what that is).
-    for text in ["'fast'라는 단어 지워줘", "\"fast-mode\" 빼고 다시 해줘", "don't make it fast는 it's slow"] {
-        FileHandle.standardError.write(Data("S8F-L33 pin \(text) on Fast: \(fix7aShown(fix7aRead(follow(astraFast, [text]))))\n".utf8))
-    }
+    // R5c: "fast-mode" in quotes (a hyphen: no exact name, no glued form) runs at the standing speed, as at ce84f5c8.
+    let fastMode = fix7aRead(follow(astraFast, ["\"fast-mode\" 빼고 다시 해줘"]))
+    try check(fastMode.refusal == nil && fastMode.tier == STI.fast, "S8F-L33 \"fast-mode\" on Fast: runs at Fast: \(fix7aShown(fastMode))")
     // R4-2: "패스트만은 쓰지 마" as a NEW request reads as in 7b (the hidden-speed rule is for corrections only; logged).
     FileHandle.standardError.write(Data("R4-2 new request 패스트만은 쓰지 마: \(fix7aShown(fix7aRead("패스트만은 쓰지 마")))\n".utf8))
     // "표준 속도로" is not a Standard stem of this rule (표준 is a common word): it reads as today (logged).
