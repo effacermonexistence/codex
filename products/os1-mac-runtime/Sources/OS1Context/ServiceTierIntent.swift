@@ -344,28 +344,37 @@ public enum ServiceTierIntent {
     static func matches(_ text: String, _ pattern: String) -> Bool { firstMatch(pattern, in: text) != nil }
 
     /// Release 8f (S8F-L28): a speed stem the lexicon does not read: a Korean stem glued to a particle ("울트라패스트는",
-    /// "패스트를", "fast는"), never inside a longer word ("패스트푸드", "breakfast"), or any speed lexeme inside quotes or code.
+    /// "패스트를", "fast는"), never inside a longer word ("패스트푸드", "breakfast"), or a quoted speed name (S8F-L32).
     /// Release 8f (S8F-L30 R3-2): also the locative and comparative particles (에서, 에선, 에서는, 에, 엔, 에는, 하고, 보다,
     /// 처럼) and a polite 요 after the particle ("패스트는요").
     static let speedParticleList = #"는|은|를|을|가|이|도|만|말고|빼고|없이|랑|이랑|와|과|의|까지|부터|조차|마저|라도|이나|나|에서는|에서|에선|에는|에|엔|하고|보다|처럼"#
-    static let speedParticle = "(?:" + speedParticleList + #")요?(?![가-힣])"#
+    /// Release 8f (S8F-L31 R4-2): a compound particle (one more after the first: "패스트만은", "패스트까지는").
+    static let speedParticle = "(?:" + speedParticleList + ")(?:" + speedParticleList + #")?요?(?![가-힣])"#
     /// Release 8f (R3-2, review R2 N-5): a Standard stem has no positive lexeme (only `speed: standard`), so "스탠다드로 다시 해줘"
     /// ran at Fast on a Fast thread: an unread Standard stem glued to a particle (로 and 으로 included) is hidden too.
-    static let standardParticle = "(?:으로|로|" + speedParticleList + #")요?(?![가-힣])"#
+    static let standardParticle = "(?:으로|로|" + speedParticleList + ")(?:" + speedParticleList + #")?요?(?![가-힣])"#
+    /// Release 8f (R4-2): a Standard stem inside quotes or code, or right before a closing quote and a particle
+    /// ("\"standard\"로", "'스탠다드'로", "`standard`").
+    static let standardStem = #"(?:(?<![가-힣])(?:스탠다드|스탠더드)|(?<![a-z0-9_\-/.])standard(?![a-z0-9_]))"#
+    static let quotedStandard = standardStem + #"(?:\s?모드)?["'”’」』`]+\s*"# + standardParticle + "|" +
+        hangulBefore + "(?:" + koUltraJoined + "|" + koUltraSpaced + "|" + koFast + #")(?:\s?모드)?["'”’」』`]+\s*"# + speedParticle + "|" +
+        latinBefore + #"(?:ultra[\s\-]?)?fast(?:\s?mode)?["'”’」』`]+\s*"# + speedParticle
+    /// Release 8f (S8F-L32): a quoted or code range is a hidden speed word only when, trimmed, it is exactly one speed name
+    /// (a speed lexeme or a Standard stem), optionally followed by 모드 / mode / 속도 / speed; quoted content with other
+    /// words ("standard library", "fast path") is not.
+    static let quotedSpeedName = #"^(?:울트라\s*패스트|울트라\s*페스트|울트라\s*파스트|얼트라\s*패스트|패스트|페스트|파스트|ultra[\s\-]?fast|fast|priority|스탠다드|스탠더드|standard)(?:\s*(?:모드|mode|속도|speed))?$"#
+    static func quotedIsSpeedName(_ quoted: String) -> Bool {
+        let trimmed = quoted.trimmingCharacters(in: CharacterSet(charactersIn: "`\"“”‘’「」『』").union(.whitespacesAndNewlines))
+        return regex(quotedSpeedName)?.firstMatch(in: trimmed, range: NSRange(location: 0, length: (trimmed as NSString).length)) != nil
+    }
     static let gluedSpeed = hangulBefore + "(?:" + koUltraJoined + "|" + koUltraSpaced + "|" + koFast + ")" + speedParticle + "|" +
         latinBefore + #"(?:ultra[\s\-]?)?fast"# + speedParticle + "|" +
         hangulBefore + #"(?:스탠다드|스탠더드)(?:\s?모드)?"# + standardParticle + "|" + latinBefore + #"standard(?:\s?모드)?"# + standardParticle
     static func hiddenSpeedWord(_ text: String) -> Bool {
         let ns = text as NSString
         if regex(gluedSpeed)?.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) != nil { return true }
-        for range in quotedRanges(text) {
-            let quoted = ns.substring(with: range)
-            for (_, pattern) in lexicon
-            where regex(pattern)?.firstMatch(in: quoted, range: NSRange(location: 0, length: (quoted as NSString).length)) != nil {
-                return true
-            }
-        }
-        return false
+        if regex(quotedStandard)?.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) != nil { return true }
+        return quotedRanges(text).contains { quotedIsSpeedName(ns.substring(with: $0)) }
     }
     /// Quoted text and code (the quote forms of `RoutingIntent`'s v2 reader, without the single quote).
     static func quotedRanges(_ text: String) -> [NSRange] {

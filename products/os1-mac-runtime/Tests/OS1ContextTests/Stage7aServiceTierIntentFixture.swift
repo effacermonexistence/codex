@@ -388,7 +388,10 @@ private func runFix7aRefusalsAndCorrections(_ check: (Bool, String) throws -> Vo
     let hiddenTexts = ["울트라패스트는 빼고 다시 해줘", "울트라패스트를 끄고 다시 해줘", "패스트는 빼고 다시 해줘", "“패스트 모드” 빼고 다시 해줘",
                        "울트라패스트에서 내려서 다시 해줘", "패스트하고 울트라 다 빼고 다시", "패스트보다 느려도 되니까 다시 해줘",
                        "패스트는요 빼 주세요", "울트라패스트엔 안 맞아, 다시 해줘",
-                       "스탠다드로 다시 해줘", "스탠더드로 다시 해줘", "standard로 다시 해줘", "스탠다드 모드로 다시 해줘"]
+                       "스탠다드로 다시 해줘", "스탠더드로 다시 해줘", "standard로 다시 해줘", "스탠다드 모드로 다시 해줘",
+                       // Release 8f (S8F-L31 R4-2, the Codex review): a compound particle, a quoted Standard stem.
+                       "패스트만은 쓰지 마", "패스트까지는 필요 없어, 다시 해줘", "울트라패스트조차도 빼고 다시",
+                       "\"standard\"로 다시 해줘", "'스탠다드'로 다시 해줘", "`standard`로 다시 해줘", "“스탠다드” 모드로 다시 해줘"]
     for hidden in hiddenTexts {
         for original in [astraFast, "울트라패스트로 이거 해줘"] {
             let reading = fix7aRead(follow(original, [hidden]))
@@ -407,6 +410,20 @@ private func runFix7aRefusalsAndCorrections(_ check: (Bool, String) throws -> Vo
     // a hidden speed stem clears the speed (the model's own default), as an unread one does.
     let hiddenModel = fix7aRead(follow(astraFast, ["패스트 모드 빼고 다시", "아니 테라로 해, 패스트는 빼고"]))
     try check(hiddenModel.tier == nil && hiddenModel.refusal == nil, "S8F-L28 Standard thread + a model and a hidden stem: no speed: \(fix7aShown(hiddenModel))")
+    // Release 8f (S8F-L32): quoted content beside a speed word is not a speed name: on a Fast thread it runs at Fast, no
+    // refusal; quotes holding exactly a speed name stay hidden (T4).
+    for content in ["README의 \"standard library\" 표현 고쳐줘", "에러를 \"standard error로 출력\"으로 바꿔줘", "\"fast path\" 주석 지워줘"] {
+        let reading = fix7aRead(follow(astraFast, [content]))
+        try check(reading.refusal == nil && reading.tier == STI.fast,
+                  "S8F-L32 \(content.debugDescription) on Fast: runs at Fast, no refusal: \(fix7aShown(reading))")
+    }
+    for name in ["\"standard\"로 다시 해줘", "\"standard\" 모드로 돌려", "'패스트'는 빼고", "\"fast\" 빼고 다시", "`패스트 모드` 빼고 다시"] {
+        let reading = fix7aRead(follow(astraFast, [name]))
+        try check(reading.refusal == .unclearCorrection && reading.tier == nil,
+                  "S8F-L32 \(name.debugDescription) on Fast: T4: \(fix7aShown(reading))")
+    }
+    // R4-2: "패스트만은 쓰지 마" as a NEW request reads as in 7b (the hidden-speed rule is for corrections only; logged).
+    FileHandle.standardError.write(Data("R4-2 new request 패스트만은 쓰지 마: \(fix7aShown(fix7aRead("패스트만은 쓰지 마")))\n".utf8))
     // "표준 속도로" is not a Standard stem of this rule (표준 is a common word): it reads as today (logged).
     for text in ["표준 속도로 다시 해줘"] {
         FileHandle.standardError.write(Data("R3-2 \(text) on Fast: \(fix7aShown(fix7aRead(follow(astraFast, [text]))))\n".utf8))

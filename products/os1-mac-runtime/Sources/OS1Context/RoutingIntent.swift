@@ -825,14 +825,6 @@ extension RoutingIntent {
                     before = netCommaBefore(ns, commas, span.range.location)
                     // Release 8b (v2 path only): a list comma in the name's own words does not end its segment.
                     (after, partCount) = netJoinedFirst(ns, commas, from: NSMaxRange(span.range))
-                    // Release 8f (B3): "<provider>로 너 되냐 지금?" is a directive, not an inquiry about the route. S8F-L21 (review B
-                    // S-3): only in the owner's own words (no reported speech: "… 이라고 보냈는데") and with only adverbs or time
-                    // words before the name ("이거 코덱스로 너 되냐?" names a thing: as in 7b).
-                    if netHas(after, netLivenessDirective),
-                       !(index + 1 < clauses.count && netHas(clauses[index + 1], netReportedSpeech)),
-                       netWords(before).allSatisfy({ netAdverbs.contains($0) || netHas($0, netStatusTime) }) {
-                        inquiryMemo[key] = false; return false
-                    }
                     let segment = (before + own + after).trimmingCharacters(in: .whitespaces)
                     // 8d (R-D1): the question word stands only in an embedded clause before the name, and the name's own words are
                     // a bare imperative: the segment does not ask.
@@ -1870,12 +1862,6 @@ extension RoutingIntent {
     static let netBareDo = RIPattern(#"^\s*(?:(?:다시|이제|그냥|빨리|얼른|일단|먼저|한번|좀|그럼|이거|그거|저거|이것|그것|이것도|이거도)\s+)*(?:해|해라|하세요|해요)\s*$"#)
     static let netEmbeddedTails: Set<String> = ["맞는지", "아닌지", "있는지", "없는지", "건지", "거인지", "것인지", "중인지"]
     static let netU6Predicates: Set<String> = ["돼", "되냐", "되니", "되나", "되나요", "될까", "될까요", "되지", "되죠", "됩니까", "돼요", "되요"]
-    /// Release 8f (B3, lead decision S8F-L3): the words right after "<provider>로" are a second-person liveness clause (너 or 넌, a
-    /// U6 predicate, at most one time or manner word, an optional ? or !): "코덱스로 너 되냐 지금?" asks that check of the named
-    /// route, so the name is the owner's directive (no inquiry); its task text is the clause. Without 너/넌 ("코덱스로 되냐?",
-    /// "코덱스로 이거 되냐?") nothing changes.
-    static let netLivenessDirective = RIPattern(#"^\s*(?:너|넌)\s+(?:"# + netU6Predicates.sorted { $0.count > $1.count }.joined(separator: "|") +
-        #")(?:\s+(?:지금|이제|아직|혹시|정말|진짜|좀))?\s*[?？!]*\s*$"#)
     static let netNominalEndings: Set<String> = ["", "은", "는", "이야", "야", "이지", "지", "이니", "니", "이냐", "냐", "이에요", "예요", "에요",
                                                  "인가", "인가요", "일까", "일까요"]
     static let netReportFlags: Set<String> = ["geo", "jung", "exist", "mat", "ani", "bo", "grae", "gat", "jeok", "anh", "eval", "embedded"]
@@ -1973,12 +1959,7 @@ extension RoutingIntent {
     /// (`netOwnRequest`: "클로드 이거 요약해줘", "codex 이거 고쳐", "코덱스님 빌드 고쳐주세요"), or an arithmetic question (group 4)
     /// that compares nothing and names no other provider ("클로드 1+1은?").
     static let netAddressSpace = RIPattern(#"^\s*(?:"# + netGreeting + #")?((?:"# + netTwoWordName + "|" + netNameToken + #"))(\s?님|\s?씨)?\s+(?:(?=(이거|이것|이걸|이건|그거|그것|그걸|그건|저거|저것|저걸|저건)(?:\s|$))|(?=([0-9]+\s*[+\-*/×÷^=]\s*[0-9(][^\s]*(?<!분|초|시간|개|번|명|일|주|달|년|배|%|원|줄|행|건)(?:\s|$|[은는이가?])))|(?=(이|그|저|이런|그런|저런|이번|요번|오늘|지금|방금|아까|내일|요즘)\s))?"#)
-    // Release 8f (B5): 처리 and 진행 hold an address only in their sequential forms (처리해서, 처리하고, 진행해서, 진행하고):
-    // "야 클로드 처리해서 알려줘" is held; 8e's status nouns ("처리된 요청", "처리 상황") are untouched.
-    /// Release 8f (B5): after a greeting and a name ("야 클로드 처리해서 알려줘"), 처리 or 진행 in a sequential form leading the
-    /// name's words is the name's own task (held as every address with a task); 처리된, 처리 상황 are not.
-    static let netAddressSequentialTask = RIPattern(#"^\s*(?:처리|진행)(?:해서|하고)(?![가-힣])"#)
-    static let netAddressTaskVerb = RIPattern(#"(?<![가-힣])(?:리뷰|고쳐|고치|요약|정리|테스트|짜|만들|돌려|번역|분석|처리(?:해서|하고)|진행(?:해서|하고))"#)
+    static let netAddressTaskVerb = RIPattern(#"(?<![가-힣])(?:리뷰|고쳐|고치|요약|정리|테스트|짜|만들|돌려|번역|분석)"#)
     static let netAddressInfoVerb = RIPattern(#"(?<![가-힣])(?:설명|알려|보여)"#)
     /// The shared English task-verb lexicon (E8: ask, the with-end task start, the agent forms and the slots).
     static let netEnglishTaskVerb = #"(?:answer|explain|tell|say|reply|respond|check|look|review|fix|write|run|solve|handle|help|try|summari[sz]e|translate|compute|calculate|refactor|implement|test|debug|deploy|merge|build|commit|push|rebase|lint|format|rename|update|upgrade|add|remove|delete|clean|optimi[sz]e|document|generate|create|draft|convert|migrate|port|rewrite|rerun|re-run|retry|redo|finish|complete|continue|investigate|analy[sz]e|verify|validate|approve|triage|profile|audit|inspect|examine|design|plan|outline|edit|improve|simplify|refine|patch|resolve|address|make|show|find|give|list|describe|compare|polish|proofread|do|take)(?![a-z])"#
@@ -2619,8 +2600,7 @@ extension RoutingIntent {
                     let bracket = rule == .addressMark && ns.substring(to: nameRange.location).contains("[")
                     keep = (bracket || !netHas(name, netProductNameEnd)) && netAddressed(name, rest: rest) &&
                         !items.contains(where: { [.vocative, .mention, .addressSpace, .greetingSpace].contains($0.form) }) &&
-                        (netOwnRequest(rest, asked: asked, .subject) || netHas(rest, netTaskVerbStart) ||
-                         netHas(rest, netAddressSequentialTask)) &&
+                        (netOwnRequest(rest, asked: asked, .subject) || netHas(rest, netTaskVerbStart)) &&
                         !(bracket && (laterLine || asked || netBracketReportLine(rest)))
                 case .ask: keep = !(has(match, 2) && netHas(rest, netAskSettings)) && !netHas(rest, netAskConfig)
                 case .with: keep = !status(rest) && !netHas(rest, netWithList) && !(netHas(rest, netWithProduct) && !netHas(rest, netGuardDeictic))
