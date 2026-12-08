@@ -12012,10 +12012,10 @@ private final class SessionStore: ObservableObject {
         surface = .auto
         let retainedProvider = selectedSession?.provider.title ?? "Auto"
         statusText = isRunning
-            ? "OS-1 home · a governed task is running"
+            ? "OS-1 Home · a governed task is running"
             : (selectedSession?.provider == .auto
-                ? "OS-1 home · RCC auto routing"
-                : "OS-1 home · next turn remains \(retainedProvider)")
+                ? "OS-1 Home · RCC auto routing"
+                : "OS-1 Home · next turn remains \(retainedProvider)")
     }
 
     func linkedNativeSessionID(for provider: ProviderChoice) -> String? {
@@ -19168,8 +19168,8 @@ private struct ProviderRail: View {
             .contentShape(RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous))
         }
         .buttonStyle(.plain)
-        .help("OS-1 home")
-        .accessibilityLabel("OS-1 home")
+        .help("OS-1 Home")
+        .accessibilityLabel("OS-1 Home")
         .accessibilityValue(store.surface == .auto && !simulationVisible ? os1Tr("선택됨", "Selected") : os1Tr("선택 안 됨", "Not selected"))
         // Only OS-1 moves; Codex and Claude stay on the reference grid.
         .padding(.top, ProviderRailLayout.homeTopPadding)
