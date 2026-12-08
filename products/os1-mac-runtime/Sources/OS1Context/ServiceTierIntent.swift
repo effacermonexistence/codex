@@ -370,11 +370,34 @@ public enum ServiceTierIntent {
     static let gluedSpeed = hangulBefore + "(?:" + koUltraJoined + "|" + koUltraSpaced + "|" + koFast + ")" + speedParticle + "|" +
         latinBefore + #"(?:ultra[\s\-]?)?fast"# + speedParticle + "|" +
         hangulBefore + #"(?:스탠다드|스탠더드)(?:\s?모드)?"# + standardParticle + "|" + latinBefore + #"standard(?:\s?모드)?"# + standardParticle
+    /// Release 8f (S8F-L33): quoted or code CONTENT (a span that is not exactly a speed name) is content. Only an OUTERMOST
+    /// range of today's kinds is classified as an exact speed name (a quotation inside code or inside another quote is
+    /// content); a `gluedSpeed` or `quotedStandard` match counts unless it touches content, and every match is looked at.
+    /// Subtractive: hidden here implies hidden at ce84f5c8 for every text.
     static func hiddenSpeedWord(_ text: String) -> Bool {
-        let ns = text as NSString
-        if regex(gluedSpeed)?.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) != nil { return true }
-        if regex(quotedStandard)?.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) != nil { return true }
-        return quotedRanges(text).contains { quotedIsSpeedName(ns.substring(with: $0)) }
+        let ns = text as NSString, whole = NSRange(location: 0, length: ns.length)
+        let quoted = quotedRanges(text)
+        let single = singleQuotedRanges(text)
+        let spans = quoted + single
+        func isName(_ range: NSRange) -> Bool {
+            let inner = ns.substring(with: range)
+            if single.contains(range) && !quoted.contains(range) {
+                return inner.count >= 2 && quotedIsSpeedName(String(inner.dropFirst().dropLast()))
+            }
+            return quotedIsSpeedName(inner)
+        }
+        let outer = quoted.filter { range in !spans.contains { $0 != range && NSEqualRanges(NSUnionRange($0, range), $0) } }
+        if outer.contains(where: isName) { return true }
+        let content = spans.filter { !isName($0) }
+        for pattern in [gluedSpeed, quotedStandard] {
+            for match in regex(pattern)?.matches(in: text, range: whole) ?? [] where !inside(match.range, content) { return true }
+        }
+        return false
+    }
+    /// Release 8f (S8F-L33): a straight single-quoted span whose opening quote does not stand right after a letter or a
+    /// digit (no span in "don't", "it's"); used to recognise content only.
+    static func singleQuotedRanges(_ text: String) -> [NSRange] {
+        regex(#"(?<![A-Za-z0-9가-힣])'[^'\n]*'"#)?.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length)).map(\.range) ?? []
     }
     /// Quoted text and code (the quote forms of `RoutingIntent`'s v2 reader, without the single quote).
     static func quotedRanges(_ text: String) -> [NSRange] {

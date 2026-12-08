@@ -422,6 +422,42 @@ private func runFix7aRefusalsAndCorrections(_ check: (Bool, String) throws -> Vo
         try check(reading.refusal == .unclearCorrection && reading.tier == nil,
                   "S8F-L32 \(name.debugDescription) on Fast: T4: \(fix7aShown(reading))")
     }
+    // Release 8f (S8F-L33): quoted or code CONTENT is content: on a Fast or Ultrafast thread these corrections run at the
+    // standing speed with no refusal (as 7b); on a Standard or no-speed thread, no refusal either.
+    let fence = "예제 코드 ```\nprint(\"standard\")\n```를 재정렬해줘."
+    let contentTexts = ["\"make it fast\"를 번역해줘", "\"ISO standard\"로 표기를 바꿔줘", "\"C++ standard\"를 설명 추가해줘", "\"the standard\"는 빼줘",
+                        "\"quick and fast\"를 지워", "\"Go fast\" 이 문구 지워줘", "\"Run fast\" 나 \"Run quick\" 중에 골라줘",
+                        "\"패스트는 빠르다\" 문장 번역해줘", "문구를 \"team standard\"로 바꿔줘.", "인용문 \"standard로 기록됨\"의 오탈자만 고쳐줘.",
+                        "예제 코드 `print(\"standard\")`를 재정렬해줘.", fence,
+                        "'ISO standard'로 표기를 바꿔줘", "'패스트는 빠르다' 문장 번역해줘", "\"그는 'standard'로 썼다\" 번역해줘"]
+    for content in contentTexts {
+        for (original, tier) in [(astraFast, STI.fast), ("울트라패스트로 이거 해줘", STI.ultrafast)] {
+            let reading = fix7aRead(follow(original, [content]))
+            try check(reading.refusal == nil && reading.tier == tier,
+                      "S8F-L33 \(content.debugDescription) on \(tier): runs at the standing speed, no refusal: \(fix7aShown(reading))")
+        }
+    }
+    for content in contentTexts.prefix(3) + [fence] {
+        let standardThread = fix7aRead(follow(astraFast, ["패스트 모드 빼고 다시", content]))
+        try check(standardThread.refusal == nil && standardThread.tier == STI.standard,
+                  "S8F-L33 \(content.debugDescription) on a Standard thread: \(fix7aShown(standardThread))")
+        let none = fix7aRead(follow("이거 해줘", [content]))
+        try check(none.refusal == nil && none.tier == nil, "S8F-L33 \(content.debugDescription) on a no-speed thread: \(fix7aShown(none))")
+    }
+    // Pins: refused (T4) exactly as at ce84f5c8 on a Fast and on an Ultrafast thread.
+    for name in ["\"standard\"로 다시 해줘", "`standard`로 다시 해줘", "'standard'로 다시 해줘", "\"패스트\"는 빼고 다시 해줘",
+                 "패스트는 \"빠른 길\" 말고 다시 해줘", "\"패스트는 빠르다\"는 지우고 패스트는 빼줘", "\"패스트는 빼고 다시 해줘",
+                 "standard\"로 다시 해줘"] {
+        for original in [astraFast, "울트라패스트로 이거 해줘"] {
+            let reading = fix7aRead(follow(original, [name]))
+            try check(reading.refusal == .unclearCorrection && reading.tier == nil,
+                      "S8F-L33 \(name.debugDescription) on \(original.debugDescription): T4 as at ce84f5c8: \(fix7aShown(reading))")
+        }
+    }
+    // Pins of "no new refusal": they read as at ce84f5c8 (logged; the R5 report states what that is).
+    for text in ["'fast'라는 단어 지워줘", "\"fast-mode\" 빼고 다시 해줘", "don't make it fast는 it's slow"] {
+        FileHandle.standardError.write(Data("S8F-L33 pin \(text) on Fast: \(fix7aShown(fix7aRead(follow(astraFast, [text]))))\n".utf8))
+    }
     // R4-2: "패스트만은 쓰지 마" as a NEW request reads as in 7b (the hidden-speed rule is for corrections only; logged).
     FileHandle.standardError.write(Data("R4-2 new request 패스트만은 쓰지 마: \(fix7aShown(fix7aRead("패스트만은 쓰지 마")))\n".utf8))
     // "표준 속도로" is not a Standard stem of this rule (표준 is a common word): it reads as today (logged).
