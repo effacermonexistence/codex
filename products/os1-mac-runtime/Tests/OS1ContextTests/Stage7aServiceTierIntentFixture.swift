@@ -431,7 +431,10 @@ private func runFix7aRefusalsAndCorrections(_ check: (Bool, String) throws -> Vo
                         "예제 코드 `print(\"standard\")`를 재정렬해줘.", fence,
                         "\"그는 'standard'로 썼다\" 번역해줘",
                         // R5c: a span is a name only by its own delimiters; nested quote characters are content.
-                        "문자열 리터럴 `\"standard\"`를 그대로 출력해줘.", "```\n\"standard\"\n```를 그대로 출력해줘.", "“\"fast\"” 라는 표기를 고쳐줘"]
+                        "문자열 리터럴 `\"standard\"`를 그대로 출력해줘.", "```\n\"standard\"\n```를 그대로 출력해줘.", "“\"fast\"” 라는 표기를 고쳐줘",
+                        // R5d: invisible marks after the opening delimiter stay content; corner quotes; a prose quote over code.
+                        "다음 토큰만 풀이해줘: `\u{0301}standard`", "\"\u{200D}fast\" 표기 고쳐", "「ISO standard」로 표기 바꿔줘",
+                        "\"코드 `x`는 패스트는 아니다\"라는 문장 지워줘"]
     for content in contentTexts {
         for (original, tier) in [(astraFast, STI.fast), ("울트라패스트로 이거 해줘", STI.ultrafast)] {
             let reading = fix7aRead(follow(original, [content]))
@@ -456,7 +459,11 @@ private func runFix7aRefusalsAndCorrections(_ check: (Bool, String) throws -> Vo
                  // (the two single-quoted content texts are refused as at ce84f5c8: a known gap against 7b, 8g).
                  "“ 패스트 모드 ” 빼고 다시 해줘", "```\nfast\n``` 빼고 다시 해줘", "\"ISO standard\"는 두고 'standard'로 다시 해줘",
                  "'ISO standard'로 표기를 바꿔줘", "'패스트는 빠르다' 문장 번역해줘", "'90s 스타일로 만들되 패스트는 빼고 designers' notes도 반영해줘.",
-                 "'fast'라는 단어 지워줘", "don't make it fast는 it's slow"] {
+                 "'fast'라는 단어 지워줘", "don't make it fast는 it's slow",
+                 // R5d: code precedence (a quote character inside code pairs with nothing); a name for the exemption
+                 // (lenient: U+0301 removed); an exact name in one quote, content in the other.
+                 "머리의 `\"`는 보존하고 패스트는 빼줘. 꼬리에도 `\"`를 붙여줘.", "`\"` 다음에 \"standard\"로 다시 해줘",
+                 "\"\u{0301}fast\" 빼고 다시 해줘", "\"fast\" 말고 \"패스트는 빠르다\"로 써줘"] {
         for original in [astraFast, "울트라패스트로 이거 해줘"] {
             let reading = fix7aRead(follow(original, [name]))
             try check(reading.refusal == .unclearCorrection && reading.tier == nil,

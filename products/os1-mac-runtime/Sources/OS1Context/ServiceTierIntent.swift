@@ -366,27 +366,57 @@ public enum ServiceTierIntent {
     static let gluedSpeed = hangulBefore + "(?:" + koUltraJoined + "|" + koUltraSpaced + "|" + koFast + ")" + speedParticle + "|" +
         latinBefore + #"(?:ultra[\s\-]?)?fast"# + speedParticle + "|" +
         hangulBefore + #"(?:스탠다드|스탠더드)(?:\s?모드)?"# + standardParticle + "|" + latinBefore + #"standard(?:\s?모드)?"# + standardParticle
-    /// Release 8f (S8F-L33, R5c): hidden iff (1) some OUTERMOST quoted or code range is a speed name by its own delimiters,
-    /// or (2) some `gluedSpeed` or `quotedStandard` match (every match) touches no quoted or code range. Straight single
-    /// quotes open no span (apostrophes cannot be told from quotes). Subtractive: hidden here implies hidden at ce84f5c8.
+    /// Release 8f (S8F-L33, R5c, R5d): hidden iff (1) some OUTERMOST range of `quotedRanges` is a speed name by its own
+    /// delimiters (UTF-16 offsets, strict), or (2) some `gluedSpeed` or `quotedStandard` match (every match) touches no
+    /// CONTENT span of `contentSpans` (code first; a span that is a name by the lenient test is not content). Straight
+    /// single quotes open no span. Subtractive: hidden here implies hidden at ce84f5c8 for every text.
     static func hiddenSpeedWord(_ text: String) -> Bool {
         let ns = text as NSString, whole = NSRange(location: 0, length: ns.length), quoted = quotedRanges(text)
         let outer = quoted.filter { range in !quoted.contains { $0 != range && NSEqualRanges(NSUnionRange($0, range), $0) } }
-        if outer.contains(where: { spanIsSpeedName(ns.substring(with: $0)) }) { return true }
+        if outer.contains(where: { spanIsSpeedName(ns, $0) }) { return true }
+        let content = contentSpans(text).filter { !spanIsSpeedName(ns, $0, lenient: true) }
         for pattern in [gluedSpeed, quotedStandard] {
-            for match in regex(pattern)?.matches(in: text, range: whole) ?? [] where !inside(match.range, quoted) { return true }
+            for match in regex(pattern)?.matches(in: text, range: whole) ?? [] where !inside(match.range, content) { return true }
         }
         return false
     }
-    /// Release 8f (R5c): the span without its own delimiters (``` … ``` for a fence, otherwise one character on each side),
-    /// trimmed of whitespace and line breaks, is exactly a speed name; nested quote characters are content.
-    static func spanIsSpeedName(_ span: String) -> Bool {
-        let inner: Substring
-        if span.hasPrefix("```") && span.hasSuffix("```") && span.count >= 6 { inner = span.dropFirst(3).dropLast(3) }
-        else if span.count >= 2 { inner = span.dropFirst().dropLast() }
-        else { return false }
+    /// Release 8f (R5d-1): the span without its own delimiters, removed by UTF-16 offset (three backticks on each side for a
+    /// fence, otherwise one unit on each side), trimmed of whitespace and line breaks, is exactly a speed name; every content
+    /// scalar stays. R5d-3 (`lenient`, the exemption only): format characters (Cf) and nonspacing or enclosing marks (Mn, Me)
+    /// are removed from the inner text first.
+    static func spanIsSpeedName(_ ns: NSString, _ range: NSRange, lenient: Bool = false) -> Bool {
+        guard range.length >= 2, NSMaxRange(range) <= ns.length else { return false }
+        let tick: unichar = 0x60
+        let fence = range.length >= 6 && (0..<3).allSatisfy { ns.character(at: range.location + $0) == tick &&
+            ns.character(at: NSMaxRange(range) - 1 - $0) == tick }
+        let d = fence ? 3 : 1
+        var inner = ns.substring(with: NSRange(location: range.location + d, length: range.length - 2 * d))
+        if lenient {
+            var scalars = String.UnicodeScalarView()
+            for scalar in inner.unicodeScalars where ![.format, .nonspacingMark, .enclosingMark].contains(scalar.properties.generalCategory) {
+                scalars.append(scalar)
+            }
+            inner = String(scalars)
+        }
         let trimmed = inner.trimmingCharacters(in: .whitespacesAndNewlines)
         return regex(quotedSpeedName)?.firstMatch(in: trimmed, range: NSRange(location: 0, length: (trimmed as NSString).length)) != nil
+    }
+    /// Release 8f (R5d-2): the spans of the content exemption with CODE PRECEDENCE: the code ranges (fences, then inline code
+    /// not inside a fence), then the prose quotes searched in a copy of the text whose code units (line breaks aside) are
+    /// spaces, so a quote character inside code neither opens nor closes a prose quote. `quotedRanges` is unchanged.
+    static func contentSpans(_ text: String) -> [NSRange] {
+        let ns = text as NSString, whole = NSRange(location: 0, length: ns.length)
+        let fences = regex(#"```[\s\S]*?```"#)?.matches(in: text, range: whole).map(\.range) ?? []
+        let inline = (regex(#"`[^`\n]*`"#)?.matches(in: text, range: whole).map(\.range) ?? []).filter { !inside($0, fences) }
+        let code = fences + inline
+        var units = Array(text.utf16)
+        for range in code {
+            for index in range.location..<NSMaxRange(range) where units[index] != 0x0A { units[index] = 0x20 }
+        }
+        let blanked = String(decoding: units, as: UTF16.self)
+        let prose = [#"\"[^\"\n]*\""#, #"“[^”\n]*”"#, #"‘[^’\n]*’"#, #"「[^」\n]*」"#, #"『[^』\n]*』"#]
+            .flatMap { regex($0)?.matches(in: blanked, range: NSRange(location: 0, length: (blanked as NSString).length)).map(\.range) ?? [] }
+        return code + prose
     }
     /// Quoted text and code (the quote forms of `RoutingIntent`'s v2 reader, without the single quote).
     static func quotedRanges(_ text: String) -> [NSRange] {
