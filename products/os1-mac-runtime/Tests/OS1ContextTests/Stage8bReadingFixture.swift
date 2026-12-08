@@ -3218,6 +3218,14 @@ let stage8bMatrix: [(row: Int, group: String, text: String, expect: String, base
     (9444, "D8F/production", "코덱스로 실패 상황 알려줘", "s=codex", "s=codex named=0 words=00010"), // 8f row: S8F-L30 pin: reads as f8bd2a75 (B6, S-1 and R2-1 moved to 8g); 7b s=codex
     (9445, "D8F/production", "안녕 클로드 어제 민원 처리하고 퇴근했는데 아직도 피곤하다", "none", "none named=0 words=00000"), // 8f row: B5 (review R2 SF-5b: a statement after the name reads none); 7b none
     (9446, "D8F/production", "클로드 오늘 업데이트 진행하고 나서 답이 느려졌어", "none", "none named=0 words=00000"), // 8f row: B5 (review R2 SF-5b: a statement after the name reads none); 7b none
+    (9447, "D8F/production", "야 클로드 처리된 요청 몇 개야?", "none", "none named=0 words=00000"), // 8f row: B5 neighbour (R3: a non-sequential 처리/진행 after a greeting reads as 7b; mutant M2-3); 7b none
+    (9448, "D8F/production", "야 클로드 진행 중인 작업 있어?", "none", "none named=0 words=00000"), // 8f row: B5 neighbour (R3: a non-sequential 처리/진행 after a greeting reads as 7b; mutant M2-3); 7b none
+    (9449, "D8F/production", "야 클로드 처리 결과 알려줘", "hold:Claude|야 클로드", "none named=0 words=00000"), // 8f row: B5 neighbour (R3: a non-sequential 처리/진행 after a greeting reads as 7b; mutant M2-3); 7b hold:Claude|야 클로드
+    (9450, "D8F/production", "야 코덱스 진행이 왜 이렇게 느려?", "none", "none named=0 words=00000"), // 8f row: B5 neighbour (R3: a non-sequential 처리/진행 after a greeting reads as 7b; mutant M2-3); 7b none
+    (9451, "D8F/production", "야 클로드 처리 속도 어때?", "none", "none named=0 words=00000"), // 8f row: B5 neighbour (R3: a non-sequential 처리/진행 after a greeting reads as 7b; mutant M2-3); 7b none
+    (9452, "D8F/production", "야 클로드 진행됐어?", "none", "none named=0 words=00000"), // 8f row: B5 neighbour (R3: a non-sequential 처리/진행 after a greeting reads as 7b; mutant M2-3); 7b none
+    (9453, "D8F/production", "야 클로드 처리해줘", "hold:Claude|야 클로드", "none named=0 words=00000"), // 8f row: B5 neighbour (R3: a non-sequential 처리/진행 after a greeting reads as 7b; mutant M2-3); 7b hold:Claude|야 클로드
+    (9454, "D8F/production", "야 클로드 진행해", "hold:Claude|야 클로드", "none named=0 words=00000"), // 8f row: B5 neighbour (R3: a non-sequential 처리/진행 after a greeting reads as 7b; mutant M2-3); 7b hold:Claude|야 클로드
 ]
 
 /// The generated grid (result.final code_plan 4e): routing questions right after the name, one per verb form and
@@ -29523,7 +29531,7 @@ func runStage8bReadingChecks(knownV2: Set<String>, shipped: Set<String>, _ check
         try check(modelWordsReading == entry.base.components(separatedBy: " named=")[0],
                   "8b LEGACY row \(entry.row): parseV2ModelWords keeps 930223cc's reading too: \(entry.text) -> \(modelWordsReading)")
     }
-    try check(stage8bMatrix.count == 3160, "8b: the matrix table has its 3160 texts (\(stage8bMatrix.count))")
+    try check(stage8bMatrix.count == 3168, "8b: the matrix table has its 3168 texts (\(stage8bMatrix.count))")
     // GRID: routing questions right after the name stay inquiries.
     for text in stage8bGrid {
         let reading = code(text, knownV2), legacy = stage8bLegacy(text, knownV2)
@@ -29620,7 +29628,7 @@ func runStage8bReadingChecks(knownV2: Set<String>, shipped: Set<String>, _ check
         }
         held += 1
     }
-    try check(held == 915 && scopeCrossing == 1, "8b EXAMPLES: every held row was checked (\(held); scope-crossing \(scopeCrossing))")
+    try check(held == 918 && scopeCrossing == 1, "8b EXAMPLES: every held row was checked (\(held); scope-crossing \(scopeCrossing))")
     // Release 8c review round 1 (LEAD-RULINGS-R1 C1): the address grid, and the property: a guarded body reads the same
     // (`none`) under every address form.
     var addressChecks = 0

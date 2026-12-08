@@ -659,6 +659,14 @@ if (BASE) {
       assert.ok(held(r) || !r.tokens?.some(t => t.startsWith('law_owner_scope_v1_')), `Q${q}: no v1 scope beside a v2 reading ${r.reason}`);
     }
     assert.ok(routed > 0, 'some case binds a route');
+    // The same with the task stamped (routing_intent_policy_version) and a legacy v1 intent beside the v2 reading.
+    let stampedRouted = 0;
+    for (const q of NS) {
+      const r = routeOf(q, {v1: {exact_model: 'gpt-6.1-sol'}, v2: V2({exact_model: 'gpt-6.1-sol'}), mutate: withV1Scope(c => c)});
+      if (!held(r) && r.tokens) stampedRouted++;
+      assert.ok(held(r) || !r.tokens?.some(t => t.startsWith('law_owner_scope_v1_')), `Q${q}: a stamped task takes no v1 scope ${r.reason}`);
+    }
+    assert.ok(stampedRouted > 0, 'some stamped case binds a route');
   });
   test('8f A-1 pins: an effort in the v1 reading, a v2 marker, an invalid scope value and law_447 keep a54e3b22\'s route', () => {
     for (const q of NS) {
