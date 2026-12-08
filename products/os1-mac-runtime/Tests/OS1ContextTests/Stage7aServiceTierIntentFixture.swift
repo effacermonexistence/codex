@@ -447,7 +447,9 @@ private func runFix7aRefusalsAndCorrections(_ check: (Bool, String) throws -> Vo
     // Pins: refused (T4) exactly as at ce84f5c8 on a Fast and on an Ultrafast thread.
     for name in ["\"standard\"로 다시 해줘", "`standard`로 다시 해줘", "'standard'로 다시 해줘", "\"패스트\"는 빼고 다시 해줘",
                  "패스트는 \"빠른 길\" 말고 다시 해줘", "\"패스트는 빠르다\"는 지우고 패스트는 빼줘", "\"패스트는 빼고 다시 해줘",
-                 "standard\"로 다시 해줘"] {
+                 "standard\"로 다시 해줘",
+                 // R5b: an apostrophe pair opens no span (the closing quote is followed by a letter).
+                 "'90s 느낌 유지하고 패스트는 빼고 it's ok", "'cause 패스트는 빼고, it's late", "rock 'n' roll 패스트는 빼"] {
         for original in [astraFast, "울트라패스트로 이거 해줘"] {
             let reading = fix7aRead(follow(original, [name]))
             try check(reading.refusal == .unclearCorrection && reading.tier == nil,

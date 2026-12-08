@@ -395,9 +395,10 @@ public enum ServiceTierIntent {
         return false
     }
     /// Release 8f (S8F-L33): a straight single-quoted span whose opening quote does not stand right after a letter or a
-    /// digit (no span in "don't", "it's"); used to recognise content only.
+    /// digit and whose closing quote is not followed by a Latin letter or a digit (no span in "don't", "it's", "'90s … it's";
+    /// R5b); used to recognise content only.
     static func singleQuotedRanges(_ text: String) -> [NSRange] {
-        regex(#"(?<![A-Za-z0-9가-힣])'[^'\n]*'"#)?.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length)).map(\.range) ?? []
+        regex(#"(?<![A-Za-z0-9가-힣])'[^'\n]*'(?![A-Za-z0-9])"#)?.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length)).map(\.range) ?? []
     }
     /// Quoted text and code (the quote forms of `RoutingIntent`'s v2 reader, without the single quote).
     static func quotedRanges(_ text: String) -> [NSRange] {
