@@ -18437,7 +18437,12 @@ private struct NativePresenceRoot: View {
     @State private var installed = false
 
     var body: some View {
-        RootView(store: store)
+        RootView(store: store, enterTransparentMode: {
+            // The bottom-rail entry opens the dock, even if it was previously
+            // reduced to just the O. No task or provider selection changes.
+            presence.expanded = true
+            presence.setMode(.transparent)
+        })
             .preferredColorScheme(.dark)
             .background {
                 PresenceVoiceMount(voice: store.voiceDictation, presence: presence, surface: .window)
@@ -19336,6 +19341,7 @@ private struct BrowserToggleBar: View {
 
 private struct RootView: View {
     @ObservedObject var store: SessionStore
+    var enterTransparentMode: (() -> Void)? = nil
     @State private var profileNavigation = ProfileNavigationState()
     @StateObject private var identity = OS1IdentityModel()
     @StateObject private var profileUsage = ProfileUsageModel()
@@ -19423,7 +19429,8 @@ private struct RootView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            ProviderRail(store: store, governanceOpen: $profileNavigation.governanceOpen, simulationVisible: $simulationVisible, identity: identity, usage: profileUsage) { destination in
+            ProviderRail(store: store, governanceOpen: $profileNavigation.governanceOpen, simulationVisible: $simulationVisible,
+                         identity: identity, usage: profileUsage, enterTransparentMode: enterTransparentMode) { destination in
                 simulationVisible = false
                 profileNavigation.select(destination)
             }
@@ -19673,17 +19680,20 @@ private struct ProviderRail: View {
     @Binding var simulationVisible: Bool
     @ObservedObject var identity: OS1IdentityModel
     @ObservedObject var usage: ProfileUsageModel
+    var enterTransparentMode: (() -> Void)?
     var selectProfileDestination: (ProfileDestination) -> Void
     @State private var profileMenuOpen = false
 
     init(store: SessionStore, governanceOpen: Binding<Bool> = .constant(false),
          simulationVisible: Binding<Bool> = .constant(false), identity: OS1IdentityModel? = nil, usage: ProfileUsageModel? = nil,
+         enterTransparentMode: (() -> Void)? = nil,
          selectProfileDestination: @escaping (ProfileDestination) -> Void = { _ in }) {
         self.store = store
         self._governanceOpen = governanceOpen
         self._simulationVisible = simulationVisible
         self.identity = identity ?? OS1IdentityModel()
         self.usage = usage ?? ProfileUsageModel()
+        self.enterTransparentMode = enterTransparentMode
         self.selectProfileDestination = selectProfileDestination
     }
 
@@ -19703,7 +19713,10 @@ private struct ProviderRail: View {
 
             Spacer()
 
-            simulationButton
+            VStack(spacing: 8) {
+                if let enterTransparentMode { transparentModeButton(enterTransparentMode) }
+                simulationButton
+            }
             profileControls
         }
         .padding(.top, ProviderRailLayout.railTopPadding)
@@ -19812,6 +19825,22 @@ private struct ProviderRail: View {
         }
         Divider()
         Button(os1Tr("\(provider.title) 계정…", "\(provider.title) accounts…")) { store.accountsOpen = true }
+    }
+
+    private func transparentModeButton(_ open: @escaping () -> Void) -> some View {
+        Button(action: open) {
+            VStack(spacing: 5) {
+                Image(systemName: "macwindow").font(.system(size: 21, weight: .medium))
+                Text(os1Tr("투명창", "Transparent")).font(.system(size: 7, weight: .semibold))
+            }
+            .foregroundStyle(Color.white.opacity(0.65))
+            .frame(width: 58, height: 52)
+            .contentShape(RoundedRectangle(cornerRadius: 11))
+        }
+        .buttonStyle(.plain)
+        .help(os1Tr("투명 입력창으로 전환", "Switch to the transparent command dock"))
+        .accessibilityLabel(os1Tr("투명창", "Transparent window"))
+        .accessibilityIdentifier("os1.rail.transparent-mode")
     }
 
     private var simulationButton: some View {

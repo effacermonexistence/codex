@@ -24,6 +24,9 @@ bundled OmarAGI.png, not new logo artwork.
 
 Mode and compact preferences are local defaults. The shortcut Control-Command-O
 uses the native system hotkey path; failure is visible in the Display menu.
+In Window Mode, the left rail's Transparent button (above Simulation) switches
+to the existing dock with its input visible. The dock's Window Mode button
+returns to the same conversation and window.
 App activation is requested only for explicit interaction. Screen changes use
 window/display notifications and bounded placement. Full-screen exits and
 screen/Space changes must not be interpreted as task end.
