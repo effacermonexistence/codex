@@ -7,6 +7,22 @@ enum NativePresenceMode: String, CaseIterable {
     case window
 }
 
+enum NativePresenceCorner: String, CaseIterable {
+    case bottomRight, bottomLeft, topRight, topLeft
+
+    var label: String {
+        switch self {
+        case .bottomRight: "Bottom Right"
+        case .bottomLeft: "Bottom Left"
+        case .topRight: "Top Right"
+        case .topLeft: "Top Left"
+        }
+    }
+
+    fileprivate var isOnTop: Bool { self == .topRight || self == .topLeft }
+    fileprivate var isOnRight: Bool { self == .bottomRight || self == .topRight }
+}
+
 /// Presentation preferences are independent of any session, submission or backend state.
 @MainActor
 final class NativePresencePanels: ObservableObject {
@@ -21,6 +37,7 @@ final class NativePresencePanels: ObservableObject {
         static let expanded = "os1.nativePresence.expanded"
         static let feedVisible = "os1.nativePresence.feedVisible"
         static let opacity = "os1.nativePresence.opacity"
+        static let corner = "os1.nativePresence.corner"
     }
 
     static let opacityRange: ClosedRange<Double> = 0.28...0.90
@@ -28,6 +45,13 @@ final class NativePresencePanels: ObservableObject {
     static let shortcutLabel = "⌃⌘O"
 
     @Published private(set) var mode: NativePresenceMode
+    @Published var corner: NativePresenceCorner {
+        didSet {
+            guard oldValue != corner else { return }
+            defaults.set(corner.rawValue, forKey: Key.corner)
+            reconcile()
+        }
+    }
     @Published var expanded: Bool {
         didSet {
             guard oldValue != expanded else { return }
@@ -73,6 +97,7 @@ final class NativePresencePanels: ObservableObject {
         self.defaults = defaults
         self.enablesGlobalShortcut = enablesGlobalShortcut
         mode = defaults.string(forKey: Key.mode).flatMap(NativePresenceMode.init(rawValue:)) ?? .transparent
+        corner = defaults.string(forKey: Key.corner).flatMap(NativePresenceCorner.init(rawValue:)) ?? .bottomRight
         expanded = defaults.object(forKey: Key.expanded) as? Bool ?? true
         feedVisible = defaults.object(forKey: Key.feedVisible) as? Bool ?? true
         surfaceOpacity = Self.validOpacity(defaults.object(forKey: Key.opacity) as? Double ?? Self.defaultOpacity)
@@ -138,14 +163,13 @@ final class NativePresencePanels: ObservableObject {
     /// caller, and remain mounted as their native windows show/hide.
     func install(
         brand: AnyView, commands: AnyView, feed: AnyView,
-        brandSize: CGSize = CGSize(width: 104, height: 56),
         collapsedBrandSize: CGSize = CGSize(width: 56, height: 56),
-        commandSize: CGSize = CGSize(width: 620, height: 128),
+        commandSize: CGSize = CGSize(width: 428, height: 110),
         feedSize: CGSize = CGSize(width: 330, height: 380)
     ) {
         guard islands == nil else { return }
         islands = NativePresenceIslands(brand: brand, commands: commands, feed: feed, sizes:
-            .init(brand: brandSize, collapsedBrand: collapsedBrandSize, command: commandSize, feed: feedSize))
+            .init(collapsedBrand: collapsedBrandSize, command: commandSize, feed: feedSize))
         appObservations.observe(NSApplication.didChangeScreenParametersNotification, object: nil) { [weak self] in
             self?.reconcile()
         }
@@ -264,13 +288,15 @@ final class NativePresencePanels: ObservableObject {
 
         displayID = Self.screenID(screen)
         let frames = NativePresenceLayout.frames(in: screen.visibleFrame, sizes: islands.sizes,
-                                                expanded: expanded, feedVisible: feedVisible)
-        guard let brandFrame = frames.brand else { return }
-        // Present the mark before withdrawing the ordinary scene. There is
-        // never an intentional gap with both presentation surfaces ordered out.
-        islands.place(islands.brand, in: brandFrame)
-        guard islands.brand.isVisible else { return }
-        islands.place(islands.command, in: frames.command)
+                                                expanded: expanded, feedVisible: feedVisible, corner: corner)
+        // The expanded command panel owns its O mark; the separate mark is
+        // only the explicitly collapsed surface. Order in before ordering out
+        // so neither a mode switch nor a collapse blanks the desktop presence.
+        let primary = expanded ? islands.command : islands.brand
+        guard let frame = expanded ? frames.command : frames.brand else { return }
+        islands.place(primary, in: frame)
+        guard primary.isVisible else { return }
+        islands.place(expanded ? islands.brand : islands.command, in: nil)
         islands.place(islands.feed, in: frames.feed)
         if let standardWindow, standardWindow.isVisible { standardWindow.orderOut(nil) }
     }
@@ -293,7 +319,6 @@ final class NativePresencePanels: ObservableObject {
 
 enum NativePresenceLayout {
     struct Sizes {
-        let brand: CGSize
         let collapsedBrand: CGSize
         let command: CGSize
         let feed: CGSize
@@ -306,34 +331,39 @@ enum NativePresenceLayout {
 
     /// Rectangles, not a desktop-size hit-test view: when an island is not
     /// present, there is no native window at its previous pointer position.
-    static func frames(in visible: CGRect, sizes: Sizes, expanded: Bool, feedVisible: Bool) -> Frames {
-        guard visible.width > 0, visible.height > 0, !visible.isInfinite else {
+    static func frames(in visible: CGRect, sizes: Sizes, expanded: Bool, feedVisible: Bool,
+                       corner: NativePresenceCorner) -> Frames {
+        guard visible.width > 0, visible.height > 0, !visible.isInfinite,
+              [visible.minX, visible.maxX, visible.minY, visible.maxY].allSatisfy(\.isFinite) else {
             return .init(brand: nil, command: nil, feed: nil)
         }
         let work = visible.insetBy(dx: min(14, visible.width / 8), dy: min(14, visible.height / 8))
         let gap: CGFloat = 12
-        let brandSize = expanded ? sizes.brand : sizes.collapsedBrand
-        let brandWidth = min(work.width, max(0, brandSize.width))
-        let brandHeight = min(work.height, max(0, brandSize.height))
-        let brand = CGRect(x: work.minX, y: work.maxY - brandHeight,
-                           width: brandWidth, height: brandHeight)
-        guard expanded else { return .init(brand: nonEmpty(brand), command: nil, feed: nil) }
+        let primarySize = expanded ? sizes.command : sizes.collapsedBrand
+        let width = fitted(primarySize.width, to: work.width)
+        let height = fitted(primarySize.height, to: work.height)
+        let primary = CGRect(x: corner.isOnRight ? work.maxX - width : work.minX,
+                             y: corner.isOnTop ? work.maxY - height : work.minY,
+                             width: width, height: height)
+        guard expanded else { return .init(brand: nonEmpty(primary), command: nil, feed: nil) }
+        let command = nonEmpty(primary)
+        guard feedVisible, let command else { return .init(brand: nil, command: command, feed: nil) }
 
-        let contentTop = brandHeight > 0 ? brand.minY - gap : work.maxY
-        let commandWidth = min(work.width, max(0, sizes.command.width))
-        let commandHeight = min(max(0, contentTop - work.minY), max(0, sizes.command.height))
-        let command = CGRect(x: work.midX - commandWidth / 2, y: work.minY,
-                             width: commandWidth, height: commandHeight)
-        guard feedVisible else { return .init(brand: nonEmpty(brand), command: nonEmpty(command), feed: nil) }
+        let feedWidth = fitted(sizes.feed.width, to: work.width)
+        // Keep history on the left and near the top. If its column intersects
+        // the input, only shrink history: the command keeps its exact corner.
+        let sharesColumn = work.minX + feedWidth + gap > command.minX
+        let contentTop = sharesColumn && corner.isOnTop ? command.minY - gap : work.maxY
+        let contentBottom = sharesColumn && !corner.isOnTop ? command.maxY + gap : work.minY
+        let feedHeight = fitted(sizes.feed.height, to: max(0, contentTop - contentBottom))
+        // Don't leave a sliver of the optional feed covering underlying apps.
+        let feed = feedWidth >= 120 && feedHeight >= 96
+            ? CGRect(x: work.minX, y: contentTop - feedHeight, width: feedWidth, height: feedHeight) : nil
+        return .init(brand: nil, command: command, feed: feed)
+    }
 
-        let feedWidth = min(work.width, max(0, sizes.feed.width))
-        // The side feed can use the full left column if it clears the
-        // command panel horizontally. Otherwise it stops above the command.
-        let feedCrossesCommand = !command.isEmpty && work.minX + feedWidth + gap > command.minX
-        let feedFloor = feedCrossesCommand ? command.maxY + gap : work.minY
-        let feedHeight = min(max(0, contentTop - feedFloor), max(0, sizes.feed.height))
-        let feed = CGRect(x: work.minX, y: contentTop - feedHeight, width: feedWidth, height: feedHeight)
-        return .init(brand: nonEmpty(brand), command: nonEmpty(command), feed: nonEmpty(feed))
+    private static func fitted(_ size: CGFloat, to limit: CGFloat) -> CGFloat {
+        size.isFinite ? min(limit, max(0, size)) : 0
     }
 
     private static func nonEmpty(_ rect: CGRect) -> CGRect? { rect.isEmpty ? nil : rect }

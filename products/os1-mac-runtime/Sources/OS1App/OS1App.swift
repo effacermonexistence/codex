@@ -12385,6 +12385,15 @@ private final class SessionStore: ObservableObject {
         composer = value
     }
 
+    /// The desktop dock is ready before a conversation is selected. Create
+    /// one only on an explicit microphone/send action; never on reveal.
+    func preparePresenceInput() {
+        guard selectedSessionID == nil else { return }
+        let draft = composer
+        createSession()
+        composer = draft
+    }
+
     func toggleVoiceDictation() {
         if !voiceDictation.isActive { cancelDictationSendIntent() }
         voiceDictation.toggle(
@@ -17086,7 +17095,7 @@ private struct OS1DesktopApp: App {
             store.nativePresenceOwnsVoiceMount = true
             store.nativePresenceAcceptance = true
             _store = StateObject(wrappedValue: store)
-            let defaults = UserDefaults(suiteName: "com.omaragi.os1.presence-acceptance")!
+            let defaults = UserDefaults(suiteName: "com.omaragi.os1.presence-corner-acceptance")!
             _presence = StateObject(wrappedValue: NativePresencePanels(defaults: defaults, enablesGlobalShortcut: false))
             return
         }
@@ -17103,7 +17112,23 @@ private struct OS1DesktopApp: App {
             f.settle(a)
             for _ in 0..<120 { f.append(.received, first) }
             precondition(f.rows.count == 96 && f.rows.allSatisfy { $0.kind == .received })
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("OS1PresenceTest-" + UUID().uuidString)
+            do {
+                defer { try? FileManager.default.removeItem(at: root) }
+                let store = SessionStore(storageRoot: root, runOperation: { _, _, _, _, _ in
+                    throw RunnerError.message("The presence preparation test must not dispatch.")
+                })
+                store.selectedSessionID = nil
+                store.composer = "retained draft"
+                let originalCount = store.sessions.count
+                store.preparePresenceInput()
+                let activeID = store.selectedSessionID
+                precondition(activeID != nil && store.composer == "retained draft" && store.sessions.count == originalCount + 1)
+                store.preparePresenceInput()
+                precondition(store.selectedSessionID == activeID && store.sessions.count == originalCount + 1)
+            }
             print("Native Presence feed: dedupe, separate concurrent owners, no raw text, bounded retention PASS")
+            print("Native Presence first action: conversation prepared once, pending draft retained, no dispatch PASS")
             exit(EXIT_SUCCESS)
         }
         // Every self-test suite asserts the Korean wording; pin the language
@@ -17970,6 +17995,13 @@ private struct OS1DesktopApp: App {
                 Button("Window Mode") { presence.setMode(.window) }
                     .disabled(presence.mode == .window)
                 Button("Focus OS-1 Command") { presence.revealCommand() }
+                Menu("Dock Position") {
+                    Picker("Dock Position", selection: $presence.corner) {
+                        ForEach(NativePresenceCorner.allCases, id: \.self) { corner in
+                            Text(corner.label).tag(corner)
+                        }
+                    }
+                }
             }
             CommandMenu(os1Tr("권한", "Permissions")) {
                 Button(os1Tr("검증된 R2 복구본 폴더 연결…", "Attach verified R2 recovery folder…")) { store.importArchiveMirror() }
@@ -17984,6 +18016,10 @@ private struct OS1DesktopApp: App {
             }
             CommandMenu("Voice") {
                 Button(store.voiceDictation.isActive ? "Finish Dictation" : "Start Dictation") {
+                    if presence.mode == .transparent {
+                        presence.expanded = true
+                        store.preparePresenceInput()
+                    }
                     store.toggleVoiceDictation()
                 }
                 .keyboardShortcut(.space, modifiers: [.command, .shift])
@@ -18152,6 +18188,7 @@ private struct PresenceBrand: View {
     @ObservedObject var store: SessionStore
     @ObservedObject var presence: NativePresencePanels
     @ObservedObject var voice: VoiceDictationController
+    var embedded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var status: (String, String?) {
         if voice.isRecording { return ("Listening", "waveform") }
@@ -18173,7 +18210,7 @@ private struct PresenceBrand: View {
             Button {
                 presence.toggleExpanded()
             } label: {
-                OmarAGILogo(size: 37)
+                OmarAGILogo(size: embedded ? 25 : 37)
                     .overlay(alignment: .bottomTrailing) {
                         if let icon = status.1 {
                             Image(systemName: icon).font(.system(size: 9, weight: .semibold))
@@ -18181,7 +18218,7 @@ private struct PresenceBrand: View {
                                 .background(.black, in: Circle()).offset(x: 2, y: 2)
                         }
                     }
-                    .frame(width: 52, height: 52)
+                    .frame(width: embedded ? 31 : 52, height: embedded ? 30 : 52)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: status.1)
             }
             .buttonStyle(.plain)
@@ -18189,34 +18226,15 @@ private struct PresenceBrand: View {
             .accessibilityValue(status.0)
             .accessibilityIdentifier("os1.presence.brand")
             .help(presence.expanded ? "Collapse OS-1" : "Expand OS-1")
+            .disabled(presence.expanded && voice.isActive)
             .contextMenu {
                 Button(presence.expanded ? "Show only O" : "Show controls") { presence.toggleExpanded() }
+                    .disabled(presence.expanded && voice.isActive)
                 Button("Window Mode") { presence.setMode(.window) }
             }
 
-            if presence.expanded {
-                Menu {
-                    Button("Window Mode") { presence.setMode(.window) }
-                    Button(presence.feedVisible ? "Hide activity" : "Show activity") { presence.toggleFeed() }
-                    Button("Show only O") { presence.toggleExpanded() }
-                    Divider()
-                    Button("Less opaque") { presence.opacity = max(0.28, presence.opacity - 0.1) }
-                    Button("More opaque") { presence.opacity = min(0.90, presence.opacity + 0.1) }
-                    Button("Reset opacity") { presence.opacity = 0.64 }
-                } label: { Image(systemName: "ellipsis").frame(width: 30, height: 36) }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .accessibilityLabel("OS-1 display controls")
-                .accessibilityIdentifier("os1.presence.menu")
-            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        .background {
-            if presence.expanded {
-                RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(presence.opacity))
-            }
-        }
+        .frame(maxWidth: embedded ? nil : .infinity, maxHeight: embedded ? nil : .infinity)
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
     }
@@ -18228,18 +18246,32 @@ private struct PresenceCommands: View {
     @ObservedObject var voice: VoiceDictationController
     @FocusState private var focused: Bool
     private var canSend: Bool {
-        store.selectedSessionID != nil && !voice.isAuthorizing &&
+        !voice.isAuthorizing &&
             (!store.composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || voice.isActive)
     }
 
+    private func send() {
+        guard canSend else { return }
+        store.preparePresenceInput()
+        store.send()
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                let title = store.selectedSession?.title ?? "No conversation selected"
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                PresenceBrand(store: store, presence: presence, voice: voice, embedded: true)
+                let title = store.selectedSession?.title ?? "OS-1"
                 Text(title).lineLimit(1).font(.system(size: 12, weight: .semibold))
-                Spacer(minLength: 6)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
                 if voice.isActive {
                     Text(voice.statusLabel).font(.caption).lineLimit(1).accessibilityLabel(voice.statusLabel)
+                    Button { _ = store.cancelVoiceDictation() } label: {
+                        Image(systemName: "xmark.circle").frame(width: 23, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Cancel dictation")
+                    .accessibilityIdentifier("os1.presence.cancelVoice")
                 }
                 if store.isRunning {
                     Button("Stop", action: store.cancelSelectedRun).disabled(store.isStopping)
@@ -18253,41 +18285,58 @@ private struct PresenceCommands: View {
                 .help("Window Mode")
                 .accessibilityLabel("Window Mode")
                 .accessibilityIdentifier("os1.presence.windowMode")
+                Menu {
+                    Picker("Dock Position", selection: $presence.corner) {
+                        ForEach(NativePresenceCorner.allCases, id: \.self) { corner in
+                            Text(corner.label).tag(corner)
+                        }
+                    }
+                    Button(presence.feedVisible ? "Hide activity" : "Show activity") { presence.toggleFeed() }
+                    Button("Show only O") { presence.toggleExpanded() }.disabled(voice.isActive)
+                    Divider()
+                    Button("Less opaque") { presence.opacity -= 0.1 }
+                    Button("More opaque") { presence.opacity += 0.1 }
+                    Button("Reset opacity") { presence.opacity = NativePresencePanels.defaultOpacity }
+                } label: { Image(systemName: "ellipsis").frame(width: 24, height: 25) }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("OS-1 display controls")
+                .accessibilityIdentifier("os1.presence.menu")
             }
-            HStack(alignment: .center, spacing: 9) {
+            HStack(alignment: .center, spacing: 6) {
                 TextField("Give OS-1 a command", text: $store.composer, axis: .vertical)
                     .textFieldStyle(.plain).lineLimit(1...2).focused($focused)
-                    .font(.system(size: 16)).padding(9)
+                    .font(.system(size: 15)).padding(7)
                     .background(.black.opacity(0.40), in: RoundedRectangle(cornerRadius: 8))
-                    .onSubmit { if canSend { store.send() } }
-                    .disabled(store.selectedSessionID == nil)
+                    .onSubmit(send)
                     .accessibilityIdentifier("os1.presence.composer")
-                Button(action: store.toggleVoiceDictation) {
-                    Image(systemName: voice.isActive ? "stop.fill" : "mic")
-                        .frame(width: 29, height: 30)
+                Button {
+                    store.preparePresenceInput()
+                    store.toggleVoiceDictation()
+                } label: {
+                    Image(systemName: voice.isRecording ? "stop.fill" : voice.isActive ? "waveform" : "mic.fill")
+                        .foregroundStyle(voice.isRecording ? Color.pink : Color.white)
+                        .frame(width: 34, height: 32)
+                        .background(.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 8))
                 }
-                .buttonStyle(.plain).disabled(store.selectedSessionID == nil)
-                .accessibilityLabel(voice.isActive ? "Finish dictation" : "Start dictation")
+                .buttonStyle(.plain).disabled(voice.isAuthorizing || voice.isFinalizing)
+                .accessibilityLabel(voice.isRecording ? "Finish dictation" : "Start dictation")
                 .accessibilityIdentifier("os1.presence.mic")
-                Button { if canSend { store.send() } } label: {
+                Button(action: send) {
                     Image(systemName: "arrow.up.circle.fill").font(.system(size: 22)).frame(width: 30, height: 30)
                 }
                 .buttonStyle(.plain).disabled(!canSend)
                 .accessibilityLabel(store.isRunning ? "Queue command" : "Send command")
                 .accessibilityIdentifier("os1.presence.send")
             }
-            if store.selectedSessionID == nil {
-                Button("New task") { store.createSession() }
-            } else if let failure = store.alertMessage, !failure.isEmpty {
+            if let failure = store.alertMessage, !failure.isEmpty {
                 // Actual details remain behind the existing Window Mode alert.
                 Label("Action needs attention. Open Window Mode for details.", systemImage: "exclamationmark.circle")
                     .font(.caption).lineLimit(1)
-            } else {
-                Text(store.isRunning ? "Follow-up commands enter the same OS-1 queue." : "Voice uses your existing Codex dictation connection.")
-                    .font(.caption).foregroundStyle(.white.opacity(0.84)).lineLimit(1)
             }
         }
-        .padding(.horizontal, 13).padding(.vertical, 11)
+        .padding(.horizontal, 11).padding(.vertical, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         .modifier(PresenceSurface(presence: presence))
         .background {
@@ -18295,7 +18344,7 @@ private struct PresenceCommands: View {
         }
         .onChange(of: presence.commandFocusRequest) { _ in focused = true }
         .onExitCommand {
-            if !store.cancelVoiceDictation() { presence.toggleExpanded() }
+            if !store.cancelVoiceDictation() { focused = false }
         }
     }
 }
