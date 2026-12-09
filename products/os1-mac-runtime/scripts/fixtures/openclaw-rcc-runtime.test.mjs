@@ -3630,6 +3630,154 @@ test('native read-only cancellation requires an exact private ended receipt, not
   }
 });
 
+for (const scenario of [
+  {name: 'cancelled write, owned process exited', releaseQuota: true},
+  {name: 'cancelled write, no reported effects still retains write fence', releaseQuota: true, effects: 'none'},
+  {name: 'cancelled write, confirmed effects and measured usage', releaseQuota: true, effects: 'confirmed',
+    usage: {input_tokens: 4, output_tokens: 2}},
+  {name: 'cancelled shared write keeps all fences', shared: true},
+  {name: 'cancelled write, exit not observed', terminated: false},
+  {name: 'cancelled write, exit attestation missing', terminated: undefined},
+  {name: 'cancelled write, resumed process ownership unproven', resumed: true},
+  {name: 'write lost without owner cancellation', cancel: false},
+  {name: 'write executor crashed', cancel: false, throws: true},
+  {name: 'cancelled write, receipt missing', missingReceipt: true},
+  {name: 'cancelled write, receipt disagrees with return', tamperReceipt: true},
+  {name: 'write stopped with the Core, not owner-cancelled', stop: true, cancel: false},
+  {name: 'cancelled read-only, unchanged settlement', readOnly: true, releaseQuota: true},
+  {name: 'cancelled read-only, unchanged unobserved exit', readOnly: true, terminated: false},
+]) test('quota/workspace separation: ' + scenario.name, async t => {
+  const dir = await fixture(t), stateDir = join(dir, 'state'), started = gate(), release = gate();
+  const workspacePath = join(dir, 'workspace'); await mkdir(workspacePath, {mode: 0o700});
+  const workspace = realpathSync(workspacePath);
+  const writer = candidate('writer', 'codex', 'openai_codex', {scope: 'workspace_write', allowedPaths: ['**']});
+  const reader = candidate('reader', 'codex', 'openai_codex');
+  const first = task(workspace, scenario.name, 'auto', {write: !scenario.readOnly,
+    codexSession: scenario.resumed ? randomUUID() : null});
+  const calls = [];
+  const options = {
+    maximumReadWorkersPerPool: scenario.shared ? 2 : 1,
+    catalog: async value => ({...catalog(value, [value.host_context.require_read_only ? reader : writer]),
+      ...(scenario.shared && value.task_id === first.task_id ? {
+        owner_scope: 'workspace_write', chat_lane_eligible: false, request_class: 'writer', task_contract: {
+        coverage: 'partial', scope: 'workspace_write', objective_sha256: value.request_sha256,
+        contract_sha256: sha('shared writer contract'), context_sha256: sha(''), source_sha256: null,
+        start_tree_sha256: sha('tree'), reference_policy_sha256: value.policy_sha256,
+        valid_until_ms: Date.now() + 60_000, bindings_checked: true,
+        execution_isolation: 'codex_fresh_local_effects_v1',
+        execution_isolation_sha256: sha('shared writer isolation')}} : {})}),
+    plan: async ({task: value, catalog: offered}) => {
+      const row = offered.candidates[0];
+      return plan(value, [node('only', row.id, {scope: row.scope, ownedPaths: row.allowed_paths})]);
+    },
+    execute: async (ticket, signal) => {
+      calls.push(ticket.task_id);
+      if (ticket.task_id !== first.task_id) return execution(ticket);
+      assert.equal(ticket.native_resume_session_id !== null, scenario.resumed === true);
+      if (scenario.shared) assert.equal(ticket.execution_isolation, 'codex_fresh_local_effects_v1');
+      started.resolve(); await release.promise;
+      assert.equal(signal.aborted, scenario.cancel !== false || scenario.stop === true);
+      if (scenario.throws) throw Error('synthetic lost executor');
+      const record = await persistedCancelledExecution(stateDir, ticket, {
+        native_turn_terminated: Object.hasOwn(scenario, 'terminated') ? scenario.terminated : true,
+        side_effects: scenario.readOnly ? 'none' : scenario.effects ?? 'possible', usage: scenario.usage ?? null});
+      if (scenario.tamperReceipt)
+        await writeFile(record.native_receipt, JSON.stringify({...record, native_turn_terminated: false}), {mode: 0o600});
+      if (scenario.missingReceipt) record.native_receipt = null;
+      return record;
+    }, verifyTask: taskVerdict};
+  let runtime = await createRCCRuntime({stateDir, ...options});
+  t.after(async () => { release.resolve(); await runtime.close(); });
+  const rows = table => runtime.db.prepare(`SELECT * FROM ${table} WHERE task_id=?`).all(first.task_id);
+  await runtime.submit(first); await started.promise;
+  const job = runtime.runningTasks.get(first.task_id);
+  if (scenario.shared) {
+    assert.equal(rows('pool_claims')[0]?.shared, 1, 'the writer actually acquired a shared claim');
+    // Shared admission creates no singleton quota lease. Seed a legacy lease so its retention is non-vacuous too.
+    assert.deepEqual(rows('quota_leases'), []);
+    runtime.db.prepare('INSERT INTO quota_leases(pool_key,task_id,acquired_ms) VALUES(?,?,?)')
+      .run(rows('pool_claims')[0].pool_key, first.task_id, Date.now());
+  }
+  const original = Object.fromEntries(['pool_claims', 'quota_leases', 'write_leases'].map(table => [table, rows(table)]));
+  assert.equal(original.pool_claims.length, 1);
+  assert.equal(original.pool_claims[0].phase, 'active');
+  assert.equal(original.pool_claims[0].shared, scenario.shared ? 1 : 0);
+  assert.equal(original.quota_leases.length, 1);
+  assert.equal(original.write_leases.length, scenario.readOnly ? 0 : 1);
+  if (scenario.cancel !== false)
+    assert.equal(runtime.cancel({schema: 1, task_id: first.task_id}).state, 'cancelling');
+  const stopping = scenario.stop ? runtime.close() : null;
+  release.resolve(); await job;
+  if (stopping) { await stopping; runtime = await createRCCRuntime({stateDir, ...options}); }
+  const done = runtime.status({schema: 1, task_id: first.task_id});
+  const safeRead = scenario.readOnly && scenario.releaseQuota;
+  assert.equal(done.state, safeRead ? 'cancelled' : 'effects_uncertain');
+  assert.equal(done.error, safeRead ? 'cancelled_without_effects' : scenario.throws ? 'executor_return_unknown' :
+    scenario.cancel === false && !scenario.stop ? 'dispatched_failure_no_replay' : 'cancel_effects_uncertain');
+  assert.equal(done.children[0].state, done.state);
+  const stored = runtime._load(first.task_id), attempt = stored.children[0].attempt_history.at(-1);
+  assert.equal(attempt.turn_end_basis, scenario.releaseQuota && !scenario.readOnly ? 'cancelled_owned_process_exited' : undefined);
+  assert.equal(stored.children[0].output, null, 'cancellation/loss never adopts an answer');
+  assert.equal(stored.spent_cost_units, 1, 'the admitted cost is not refunded');
+  assert.equal(stored.native_dispatches, 1, 'the native dispatch is not refunded');
+  assert.deepEqual(attempt.usage, scenario.usage ?? null, 'unknown usage is not invented');
+  assert.deepEqual(runtime.ledger.recordsOf(first.task_id).map(record => record.usage), [scenario.usage ?? null]);
+  assert.deepEqual(rows('write_leases'), original.write_leases, 'workspace uncertainty is unchanged');
+  for (const table of ['pool_claims', 'quota_leases'])
+    assert.deepEqual(rows(table), scenario.releaseQuota ? [] : original[table], table);
+  const releaseKinds = runtime.events({schema: 1, task_id: first.task_id}).map(event => event.kind)
+    .filter(kind => kind.startsWith('quota_lease_released'));
+  assert.deepEqual(releaseKinds, scenario.releaseQuota && !scenario.readOnly ?
+    ['quota_lease_released_cancelled_owned_process_exited'] : []);
+
+  const next = task(workspace, 'Read after ' + scenario.name);
+  await runtime.submit(next); const nextResult = await wait(runtime, next);
+  assert.equal(nextResult.state, scenario.releaseQuota ? 'completed' : 'held');
+  if (!scenario.releaseQuota) assert.equal(nextResult.error, 'quota_pool_effects_uncertain');
+  assert.deepEqual(calls, scenario.releaseQuota ? [first.task_id, next.task_id] : [first.task_id]);
+  if (scenario.shared) for (const table of ['pool_claims', 'quota_leases', 'write_leases'])
+    assert.deepEqual(rows(table), original[table], table + ' survives the next admission check');
+  if (scenario.releaseQuota && !scenario.readOnly) {
+    const blocked = task(workspace, 'Do not write over uncertain files', 'auto', {write: true});
+    await runtime.submit(blocked);
+    assert.equal((await wait(runtime, blocked)).error, 'write_workspace_effects_uncertain');
+    assert.deepEqual(calls, [first.task_id, next.task_id], 'no cancelled write replay or overlapping write');
+    assert.deepEqual(rows('write_leases'), original.write_leases);
+    const other = join(dir, 'other'); await mkdir(other, {mode: 0o700});
+    const disjoint = task(other, 'Write outside the uncertain workspace', 'auto', {write: true});
+    await runtime.submit(disjoint);
+    assert.equal((await wait(runtime, disjoint)).state, 'completed');
+    assert.deepEqual(rows('write_leases'), original.write_leases);
+    await runtime.close();
+    runtime = await createRCCRuntime({stateDir, ...options});
+    assert.deepEqual(rows('write_leases'), original.write_leases, 'owner restart retains only the workspace fence');
+    assert.deepEqual(rows('pool_claims'), []);
+    assert.deepEqual(rows('quota_leases'), []);
+    const afterRestart = task(workspace, 'Read after restarting the Core');
+    await runtime.submit(afterRestart);
+    assert.equal((await wait(runtime, afterRestart)).state, 'completed');
+    assert.deepEqual(calls, [first.task_id, next.task_id, disjoint.task_id, afterRestart.task_id]);
+    // A stop between the settlement record and the release leaves both quota rows behind (the write
+    // lease is there anyway): the next owner start and claim must release them from the stored basis.
+    const claim = original.pool_claims[0], lease = original.quota_leases[0];
+    runtime.db.prepare(`INSERT INTO pool_claims(pool_key,task_id,node_id,claim_id,candidate_id,workspace,mode,shared,binding_sha256,phase,requested_ms)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(claim.pool_key, claim.task_id, claim.node_id, claim.claim_id, claim.candidate_id,
+        claim.workspace, claim.mode, claim.shared, claim.binding_sha256, claim.phase, claim.requested_ms);
+    runtime.db.prepare('INSERT INTO quota_leases(pool_key,task_id,acquired_ms) VALUES(?,?,?)')
+      .run(lease.pool_key, lease.task_id, lease.acquired_ms);
+    assert.equal(rows('pool_claims').length + rows('quota_leases').length, 2, 'the stale quota rows are back');
+    await runtime.close();
+    runtime = await createRCCRuntime({stateDir, ...options});
+    const afterStop = task(workspace, 'Read after a stop before the release');
+    await runtime.submit(afterStop);
+    assert.equal((await wait(runtime, afterStop)).state, 'completed');
+    assert.deepEqual(rows('pool_claims'), []);
+    assert.deepEqual(rows('quota_leases'), []);
+    assert.deepEqual(rows('write_leases'), original.write_leases);
+    assert.deepEqual(calls, [first.task_id, next.task_id, disjoint.task_id, afterRestart.task_id, afterStop.task_id]);
+  }
+});
+
 test('late cancellation receipt verification never rewrites a terminal uncertain task', async t => {
   const stateDir = await fixture(t), started = gate(), release = gate();
   const verifying = gate(), finishVerification = gate();

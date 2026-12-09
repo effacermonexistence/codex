@@ -8252,6 +8252,16 @@ function settledReadOnly(child, legacyBefore = null) {
   return legacyBefore !== null && last.dispatched_failure === 'no_effects' &&
     !Object.hasOwn(last, 'native_turn_terminated') && int(child.finished_at_ms, 0, legacyBefore);
 }
+/** Owner-cancelled Codex writes whose exact private receipt proved the owned
+ * process ended. Only quota is settled; possible workspace effects stay fenced.
+ * Reuse the existing turn_end_basis field, never infer this from a return alone. */
+function settledCancelledWrite(child) {
+  const config = child?.selected_config, last = child?.attempt_history?.at(-1);
+  return config?.surface === 'codex' && config.transport === 'codex_app_server' &&
+    config.scope === 'workspace_write' && config.permission_profile === 'workspace_write' &&
+    last?.state === 'effects_uncertain' && last.resumed_native_session === false &&
+    last.native_turn_terminated === true && last.turn_end_basis === 'cancelled_owned_process_exited';
+}
 /** An owner start's cutoff for a pre-attestation record (settledReadOnly):
  * its task's whole duration budget ago. */
 function legacySettleCutoff(snapshot) {
@@ -8328,18 +8338,17 @@ function poolKeyOf(config) {
   // Stage 5: keyed by family and account, so an instance's lease is its account's in every mode.
   return !plain(config) || config.quota_pool === 'none' ? null : `${poolFamily(config.quota_pool)}:${config.account_id}`;
 }
-/** Whether this child keeps its pool's lease: an attempt still running, or an
- * effects-uncertain one not settledReadOnly (a write, an outcome with no
- * returned record, or a turn not attested ended). A settled read-only attempt
- * holds no pool (shared pool peak 1 counts running turns, not remote billing
- * doubt). */
-function leaseProtectingChild(child, legacyBefore = null) {
+/** Workspace fences retain uncertain writes. Quota-only callers may also
+ * release an owner-cancelled write whose owned process verifiably exited.
+ * Shared pool peak 1 counts running turns, not remote billing doubt. */
+function leaseProtectingChild(child, legacyBefore = null, quotaOnly = false) {
   return plain(child?.selected_config) && (child.state === 'running' ||
-    (child.state === 'effects_uncertain' && !settledReadOnly(child, legacyBefore)));
+    (child.state === 'effects_uncertain' && !settledReadOnly(child, legacyBefore) &&
+      !(quotaOnly && settledCancelledWrite(child))));
 }
 /** The pools a snapshot's children still protect (leaseProtectingChild). */
 function protectedPools(snapshot, legacyBefore = null) {
-  return new Set((snapshot?.children ?? []).filter(child => leaseProtectingChild(child, legacyBefore))
+  return new Set((snapshot?.children ?? []).filter(child => leaseProtectingChild(child, legacyBefore, true))
     .map(child => poolKeyOf(child.selected_config)).filter(Boolean));
 }
 /** A pool held only by settled read-only effects-uncertain children: the
@@ -9263,7 +9272,7 @@ class RCCRuntime {
     });
   }
   /** `reconcile`: an owner start, which records why every lease it releases
-   * was stale. A routine release records only a settled read-only one. */
+   * was stale. A routine release records settled read-only or cancelled owned turns. */
   _releaseSafeLeases(taskID, {reconcile = false} = {}) {
     const snapshot = this._load(taskID);
     if (!snapshot) return;
@@ -9272,9 +9281,9 @@ class RCCRuntime {
       this.transaction(() => this.db.prepare('DELETE FROM write_leases WHERE task_id=?').run(taskID));
     }
     // A quota reservation protects only a running native attempt or an
-    // uncertain one not settled read-only (a write, no returned record, or a
-    // turn the adapter did not attest ended), not the parent verifier's think
-    // time. Preserve it across a crash when the native turn might still be
+    // uncertain one not settled read-only or cancelled with an owned-process
+    // exit receipt, not the parent verifier's think time. Preserve it across
+    // a crash when the native turn might still be
     // consuming that account pool. A settled read-only attempt's turn ended.
     // An owner start also accepts a pre-attestation record (legacySettleCutoff).
     const legacy = reconcile ? legacySettleCutoff(snapshot) : null;
@@ -9285,6 +9294,8 @@ class RCCRuntime {
       for (const row of rows) if (!kept.has(row.pool_key)) {
         this.db.prepare('DELETE FROM quota_leases WHERE pool_key=? AND task_id=?').run(row.pool_key, taskID);
         const why = settled.has(row.pool_key) ? 'settled_read_only' :
+          snapshot.children.some(c => poolKeyOf(c.selected_config) === row.pool_key && settledCancelledWrite(c)) ?
+            'cancelled_owned_process_exited' :
           !reconcile ? null : TERMINAL.has(snapshot.state) ? 'task_terminal' : 'no_running_attempt';
         if (why) this._leaseEvent(snapshot, 'quota_lease_released_' + why);
       }
@@ -9380,6 +9391,19 @@ class RCCRuntime {
     if (config.scope !== 'read_only' || config.permission_profile !== 'read_only' ||
         !['codex_app_server', 'claude_cli'].includes(config.transport) ||
         result.dispatch_stage !== 'dispatched' || result.side_effects !== 'none' ||
+        result.native_turn_terminated !== true || result.native_receipt == null) return false;
+    try { await this._verifiedNativeReceiptDigest(result); return true; }
+    catch { return false; }
+  }
+
+  /** Quota-only counterpart of read-only settlement. A fresh Codex thread
+   * runs in the Core-owned app-server; a resumed thread may be Desktop-owned.
+   * No workspace/no-effect or answer-quality conclusion follows from exit. */
+  async _settledOwnedWriteCancel(result, ticket) {
+    const config = ticket.selected_config;
+    if (config.surface !== 'codex' || config.transport !== 'codex_app_server' ||
+        config.scope !== 'workspace_write' || config.permission_profile !== 'workspace_write' ||
+        ticket.native_resume_session_id !== null || result.dispatch_stage !== 'dispatched' ||
         result.native_turn_terminated !== true || result.native_receipt == null) return false;
     try { await this._verifiedNativeReceiptDigest(result); return true; }
     catch { return false; }
@@ -10894,7 +10918,7 @@ class RCCRuntime {
         child?.state !== 'queued' || child.candidate_id !== row.candidate_id || !candidate ||
         !dispatchable(candidate, executionTask(state), Date.now()));
       const settled = row.phase === 'active' && !this.claimReservations.has(row.claim_id) &&
-        (!state || !child || !leaseProtectingChild(child));
+        (!state || !child || !leaseProtectingChild(child, null, true));
       if (waitingGone || settled) this.db.prepare('DELETE FROM pool_claims WHERE claim_id=?').run(row.claim_id);
     }
   }
@@ -10935,7 +10959,8 @@ class RCCRuntime {
       }
       const active = this.db.prepare("SELECT * FROM pool_claims WHERE phase='active'").all();
       const uncertain = active.some(row => row.pool_key === info.poolKey &&
-        this._claimChild(row)?.state === 'effects_uncertain' && !settledReadOnly(this._claimChild(row)));
+        this._claimChild(row)?.state === 'effects_uncertain' && !settledReadOnly(this._claimChild(row)) &&
+        !settledCancelledWrite(this._claimChild(row)));
       if (uncertain) return {state: 'uncertain_pool', info};
       let legacy = this.db.prepare('SELECT task_id FROM quota_leases WHERE pool_key=?').get(info.poolKey);
       if (legacy && legacy.task_id !== task.task_id) {
@@ -11040,7 +11065,7 @@ class RCCRuntime {
     this.activeWorkers -= 1;
     if (reservation.claimID && !this.closed) this.transaction(() => {
       const child = this._load(reservation.taskID)?.children.find(c => c.id === reservation.nodeID);
-      if (!child || !leaseProtectingChild(child))
+      if (!child || !leaseProtectingChild(child, null, true))
         this.db.prepare('DELETE FROM pool_claims WHERE claim_id=?').run(reservation.claimID);
     });
     if (reservation.poolKey) {
@@ -11058,8 +11083,8 @@ class RCCRuntime {
     if (reservation.poolKey && !this.closed) {
       const snapshot = this._load(reservation.taskID);
       const child = snapshot?.children.find(c => c.id === reservation.nodeID);
-      // A settled read-only attempt releases its pool even when its outcome
-      // is effects_uncertain: its process exited and it changed nothing.
+      // A settled read-only or owner-cancelled owned write releases its pool
+      // even when effects_uncertain. The latter retains its workspace fence.
       // One sibling finishing must not release the parent's fence while
       // another sibling is active or an unsettled native turn protects it.
       if (!this.poolReservations.has(reservation.poolKey) &&
@@ -11068,7 +11093,8 @@ class RCCRuntime {
           const released = this.db.prepare('DELETE FROM quota_leases WHERE pool_key=? AND task_id=?')
             .run(reservation.poolKey, reservation.taskID).changes;
           if (released && child?.state === 'effects_uncertain')
-            this._leaseEvent(snapshot, 'quota_lease_released_settled_read_only');
+            this._leaseEvent(snapshot, settledCancelledWrite(child) ?
+              'quota_lease_released_cancelled_owned_process_exited' : 'quota_lease_released_settled_read_only');
         });
       }
     }
@@ -12904,6 +12930,11 @@ class RCCRuntime {
         if (current.cancel_requested || this.stopping) {
           verifierOutcome = interrupted;
           const nativeEnded = await this._settledNativeReadOnlyCancel(result, ticket);
+          // Shared writer claims carry the overlapping-root fence; retain them (and fail closed without a claim).
+          const writeQuotaEnded = current.cancel_requested && !this.stopping && candidate.scope === 'workspace_write' &&
+            this.db.prepare("SELECT shared FROM pool_claims WHERE pool_key=? AND task_id=? AND node_id=? AND phase='active'")
+              .get(this._poolKey(candidate), taskID, node.id)?.shared === 0 &&
+            await this._settledOwnedWriteCancel(result, ticket);
           // Receipt I/O can cross a service stop or the missing-receipt grace
           // deadline. Never rewrite an already terminal task from a late read.
           if (this.closed || TERMINAL.has(this._load(taskID)?.state)) return;
@@ -12924,6 +12955,8 @@ class RCCRuntime {
             // Settled only when the adapter attests the turn ended
             // (settledReadOnly): a cancelled Codex Desktop turn may still run.
             recordTurnSettlement(child.attempt_history.at(-1), result);
+            if (writeQuotaEnded && !this.stopping)
+              child.attempt_history.at(-1).turn_end_basis = 'cancelled_owned_process_exited';
             child.usage = result.usage ?? null;
             child.attempt_history.at(-1).usage = result.usage ?? null;
             // A sibling still running reconciles its own record first: the
