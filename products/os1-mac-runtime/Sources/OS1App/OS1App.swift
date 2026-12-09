@@ -9550,6 +9550,7 @@ private enum OS1Runner {
         resultContractVersion: Int?,
         conversationID: UUID? = nil,
         submissionStartedAt: Date? = nil,
+        forbidModelGeneration: Bool = false,
         onActivity: @escaping @Sendable (RuntimeActivity) -> Void = { _ in }
     ) async throws -> AppRunSummary {
         try await Task.detached(priority: .userInitiated) {
@@ -9571,6 +9572,7 @@ private enum OS1Runner {
                 resultContractVersion: resultContractVersion,
                 conversationID: conversationID,
                 submissionStartedAt: submissionStartedAt,
+                forbidModelGeneration: forbidModelGeneration,
                 onActivity: onActivity
             )
         }.value
@@ -9627,6 +9629,7 @@ private enum OS1Runner {
         resultContractVersion: Int?,
         conversationID: UUID? = nil,
         submissionStartedAt: Date? = nil,
+        forbidModelGeneration: Bool = false,
         onActivity: @escaping @Sendable (RuntimeActivity) -> Void
     ) throws -> AppRunSummary {
         let fileManager = FileManager.default
@@ -9690,6 +9693,7 @@ private enum OS1Runner {
         arguments += nativeDispatchArguments(maxNativeDispatches)
         // K12b: and its result contract, frozen at creation the same way.
         arguments += resultContractArguments(resultContractVersion)
+        if forbidModelGeneration { arguments.append("--forbid-model-generation") }
         let savedResult = submissionID.flatMap { DeliveryOutbox().forSubmission($0.uuidString) }
         if !requireReadOnly, let storedID = deliveryID ?? savedResult?.id { arguments = ["resume-delivery", storedID] }
         else {
@@ -10590,6 +10594,22 @@ private func parallelParentCustodySelfTest() async throws {
 
 @MainActor
 private final class SessionStore: ObservableObject {
+    /// A view projection only. The original runtime journals remain authoritative.
+    var nativePresenceOwnsVoiceMount = false
+    var nativePresenceAcceptance = false
+    @Published private(set) var presenceHistory: [PresenceEntry] = []
+    private var presenceProjection = PresenceFeedProjection()
+
+    private func presenceEvent(_ kind: PresenceEventKind, session: UUID, at: Date = .now) {
+        presenceProjection.append(kind, session, at: at)
+        presenceHistory = presenceProjection.rows
+    }
+    private func observePresence(_ activity: RuntimeActivity, session: UUID, run: UUID) {
+        if presenceProjection.observe(activity, session: session, run: run) {
+            presenceHistory = presenceProjection.rows
+        }
+    }
+
     struct ActiveRun {
         let submissionID: UUID
         let started: Date
@@ -12487,6 +12507,7 @@ private final class SessionStore: ObservableObject {
             claudeCapacity: sessions[index].effectiveClaudeCapacity
         )
         submission.submittedAt = submitTimestamp
+        presenceEvent(.received, session: submission.sessionID, at: submitTimestamp)
         submission.configuredProvider = configuredProvider
         submission.routingIntentPolicyVersion = intentVersion
         // The saved surface belongs to a tile (which of its two ways to spend it runs); on Auto a provider the words name
@@ -13161,6 +13182,7 @@ private final class SessionStore: ObservableObject {
                             ActivityDisplayTiming.receive(session: submission.sessionID, submission: submission.id, activity: activity,
                                                           delivered: delivered)
                             self.activeRuns[submission.sessionID]?.activity = activity
+                            self.observePresence(activity, session: submission.sessionID, run: submission.id)
                             if let graph = activity.agentTask {
                                 self.receiveAgentTask(graph, submission: submission)
                             }
@@ -13464,6 +13486,15 @@ private final class SessionStore: ObservableObject {
                     sessions[target].lastFailure = nil
                     sessions[target].updatedAt = Date()
                     statusText = note
+                    let presenceTerminal: PresenceEventKind = switch core.state.rawValue {
+                    case "completed": core.result?.taskVerified == true ? .verified : .returned
+                    case "cancelled": .cancelled
+                    case "failed": .error
+                    case "held", "awaiting_install": .held
+                    default: .returned
+                    }
+                    presenceEvent(presenceTerminal, session: submission.sessionID)
+                    presenceProjection.settle(submission.id)
                     appendTaskEvent(conversationID: submission.sessionID, kind: "rcc_runtime_return",
                         summary: "task \(core.taskID) state \(core.state.rawValue); no independent UI replay")
                     save()
@@ -13850,6 +13881,7 @@ private final class SessionStore: ObservableObject {
                 Self.recordAttemptFeedEnd(&sessions[target], submissionID: submission.id,
                     requestSHA256: log.requestSHA256, end: log.entries.count)
             }
+            presenceProjection.settle(submission.id)
             activeRuns.removeValue(forKey: submission.sessionID); publicFeedTexts.removeValue(forKey: submission.sessionID)
             inFlightSubmissions.removeValue(forKey: submission.sessionID)
             if selectedSessionID == submission.sessionID { statusText = sessionStatuses[submission.sessionID] ?? "Ready" }
@@ -14003,6 +14035,16 @@ private final class SessionStore: ObservableObject {
     }
 
     private func appendTaskEvent(conversationID: UUID, kind: String, summary: String) {
+        let projected: PresenceEventKind? = switch kind {
+        case "objective": .prepared
+        case "adopted": .adopted
+        case "source_wait", "source_pending": .source
+        case "owner_retry", "backend_recovery", "readback_resume": .retry
+        case "workflow_blocked", "rcc_transport_preserved", "self_update_hold": .held
+        case "os1_repair_cancelled": .cancelled
+        default: nil
+        }
+        if let projected { presenceEvent(projected, session: conversationID) }
         let revision = sessions.first(where: { $0.id == conversationID })?.taskContext?.contextRevision ?? 0
         try? taskEventLog.append(TaskEvent(revision: revision, at: Date(), kind: kind, summary: String(summary.prefix(300))),
                                  conversationID: conversationID)
@@ -17003,12 +17045,67 @@ private func renderShellPreview(to output: URL) throws {
     print("Shell previews: compact/wide/empty; production views; isolated fixture; model calls 0")
 }
 
+@MainActor
+private final class OS1PresenceApplicationDelegate: NSObject, NSApplicationDelegate {
+    // A native presence must survive when the conventional window is hidden
+    // or closed. Quitting is still an explicit normal macOS app action.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}
+
 @main
 private struct OS1DesktopApp: App {
+    @NSApplicationDelegateAdaptor(OS1PresenceApplicationDelegate.self) private var applicationDelegate
     private static var liveStoreLease: OS1LiveStoreLease?
     @StateObject private var store: SessionStore
+    @StateObject private var presence = NativePresencePanels()
 
     init() {
+#if DEBUG
+        // Only the explicitly isolated diagnostic may run a staged UI.
+        // The ordinary installed-app identity and lease stay authoritative.
+        if CommandLine.arguments.contains("--native-presence-acceptance") {
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            guard home.lastPathComponent == "os1-presence-acceptance-home",
+                  FileManager.default.fileExists(atPath: home.appendingPathComponent(".isolated-os1-presence-test").path),
+                  Bundle.main.bundleURL.resolvingSymlinksInPath() == home.appendingPathComponent("Applications/OS-1 Native Presence Validation.app").resolvingSymlinksInPath() else {
+                fputs("Native presence acceptance requires the isolated installed path and marker.\n", stderr)
+                exit(EXIT_FAILURE)
+            }
+            let store = SessionStore(storageRoot: home.appendingPathComponent("native-presence-session-store"),
+                runOperation: { submission, _, _, _, onActivity in
+                    guard submission.executionRequest.range(of: #"^[0-9]{1,6}[+*-][0-9]{1,6}$"#, options: .regularExpression) != nil else {
+                        throw RunnerError.message("Acceptance permits only exact local arithmetic; no provider called.")
+                    }
+                    return try await OS1Runner.run(workspace: submission.workspace, prompt: submission.executionRequest,
+                        provider: .auto, context: "", codexSessionID: nil, claudeSessionID: nil,
+                        codexCapacity: 30, claudeCapacity: 100, submissionID: submission.id,
+                        maxNativeDispatches: 1, resultContractVersion: submission.resultContractVersion,
+                        conversationID: submission.sessionID, submissionStartedAt: submission.submittedAt,
+                        forbidModelGeneration: true, onActivity: onActivity)
+                })
+            store.nativePresenceOwnsVoiceMount = true
+            store.nativePresenceAcceptance = true
+            _store = StateObject(wrappedValue: store)
+            let defaults = UserDefaults(suiteName: "com.omaragi.os1.presence-acceptance")!
+            _presence = StateObject(wrappedValue: NativePresencePanels(defaults: defaults, enablesGlobalShortcut: false))
+            return
+        }
+#endif
+        if CommandLine.arguments.contains("--self-test-native-presence") {
+            let first = UUID(), second = UUID(), a = UUID(), b = UUID()
+            var f = PresenceFeedProjection()
+            let event = RuntimeActivity(.executing, provider: "claude", model: "claude-opus-5-5", effort: "medium",
+                publicText: "not for the visible history")
+            precondition(f.observe(event, session: first, run: a))
+            precondition(!f.observe(event, session: first, run: a))
+            precondition(f.observe(event, session: second, run: b))
+            precondition(f.rows.count == 2 && f.rows.allSatisfy { $0.metadata?.contains("not for") == false })
+            f.settle(a)
+            for _ in 0..<120 { f.append(.received, first) }
+            precondition(f.rows.count == 96 && f.rows.allSatisfy { $0.kind == .received })
+            print("Native Presence feed: dedupe, separate concurrent owners, no raw text, bounded retention PASS")
+            exit(EXIT_SUCCESS)
+        }
         // Every self-test suite asserts the Korean wording; pin the language
         // for all of them so the user's interface-language setting (English
         // by default) cannot flip the expectations. Build133's install failed
@@ -17810,7 +17907,9 @@ private struct OS1DesktopApp: App {
                     ?? NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
             }
         }
-        _store = StateObject(wrappedValue: SessionStore())
+        let liveStore = SessionStore()
+        liveStore.nativePresenceOwnsVoiceMount = true
+        _store = StateObject(wrappedValue: liveStore)
         // Signed first-run acquisition is a separate, nonblocking sidecar
         // operation. This point is after all fixture/preview exits and the
         // installed-app/live-store ownership gates. No provider credentials,
@@ -17834,9 +17933,8 @@ private struct OS1DesktopApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("OS-1") {
-            RootView(store: store)
-                .preferredColorScheme(.dark)
+        WindowGroup("OS-1", id: "os1-main") {
+            NativePresenceRoot(store: store, presence: presence)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1360, height: 760)
@@ -17860,6 +17958,18 @@ private struct OS1DesktopApp: App {
                 Button(os1Tr("현재 작업 중지", "Stop current task")) { store.cancelSelectedRun() }
                     .keyboardShortcut(".", modifiers: [.command])
                     .disabled((!store.isRunning && !store.hasPendingRCCInstallation) || store.isStopping)
+            }
+            CommandMenu("OS-1 Display") {
+                if case .registered = presence.shortcutStatus {
+                    Text("Global focus: " + NativePresencePanels.shortcutLabel)
+                } else if case .unavailable = presence.shortcutStatus {
+                    Text("Global focus shortcut unavailable")
+                }
+                Button("Transparent Mode") { presence.setMode(.transparent) }
+                    .disabled(presence.mode == .transparent)
+                Button("Window Mode") { presence.setMode(.window) }
+                    .disabled(presence.mode == .window)
+                Button("Focus OS-1 Command") { presence.revealCommand() }
             }
             CommandMenu(os1Tr("권한", "Permissions")) {
                 Button(os1Tr("검증된 R2 복구본 폴더 연결…", "Attach verified R2 recovery folder…")) { store.importArchiveMirror() }
@@ -17890,6 +18000,411 @@ private struct OS1DesktopApp: App {
             OS1SettingsView(store: store)
                 .preferredColorScheme(.dark)
         }
+    }
+}
+
+
+// MARK: - Native OS-1 presentation (no execution or account ownership)
+
+private enum PresenceEventKind: String, CaseIterable {
+    case received, prepared, routing, approval, running, verifying, recovering, toolRequested, toolReturned, toolFailed
+    case retry, returned, adopted, verified, held, cancelled, error, source, syncing
+    var label: String {
+        switch self {
+        case .received: "Command received"
+        case .prepared: "Task initialized"
+        case .routing: "Routing"
+        case .approval: "Waiting for official sign-in"
+        case .running: "Execution observed"
+        case .verifying: "Verifying"
+        case .recovering: "Reconciling prior work"
+        case .toolRequested: "Tool requested"
+        case .toolReturned: "Tool returned"
+        case .toolFailed: "Tool failed"
+        case .retry: "Retry / fallback"
+        case .returned: "Result returned"
+        case .adopted: "Task context adopted"
+        case .verified: "Task verified"
+        case .held: "Held for review"
+        case .cancelled: "Task cancelled"
+        case .error: "Execution failed"
+        case .source: "Checking source"
+        case .syncing: "Syncing conversation"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .received: "arrow.turn.down.right"
+        case .verified: "checkmark.circle"
+        case .toolFailed, .error, .held: "exclamationmark.circle"
+        case .approval: "lock.shield"
+        case .routing: "arrow.triangle.branch"
+        case .toolRequested, .toolReturned: "wrench"
+        case .cancelled: "stop.circle"
+        default: "circle.dotted"
+        }
+    }
+    var category: PresenceEventFilter {
+        switch self {
+        case .toolRequested, .toolReturned, .toolFailed: .tools
+        case .returned, .verified, .adopted, .held, .cancelled, .error: .results
+        default: .task
+        }
+    }
+    static func from(_ phase: RuntimeActivity.Phase) -> Self {
+        switch phase {
+        case .preparing: .prepared
+        case .waitingForSource, .source: .source
+        case .authorizing: .approval
+        case .routing: .routing
+        case .executing: .running
+        case .verifying: .verifying
+        case .recovering: .recovering
+        case .syncing: .syncing
+        }
+    }
+}
+private enum PresenceEventFilter: String, CaseIterable, Identifiable {
+    case all = "All", task = "Task", tools = "Tools", results = "Results"
+    var id: String { rawValue }
+}
+
+private struct PresenceEntry: Identifiable {
+    let id = UUID()
+    let sessionID: UUID
+    let date: Date
+    let kind: PresenceEventKind
+    // Only a closed metadata field is presented. Never prompts, native labels,
+    // filenames, model prose, tool arguments/results or the policy payload.
+    let metadata: String?
+}
+
+/// Bounded, presentation-only cursor over the already-owned execution stream.
+private struct PresenceFeedProjection {
+    private(set) var rows: [PresenceEntry] = []
+    private var runPhases: [UUID: String] = [:]
+    private var toolStates: [UUID: [String: NativeExecutionProgress.Step.State]] = [:]
+    private static let limit = 96
+
+    mutating func append(_ kind: PresenceEventKind, _ session: UUID, at date: Date = .now, metadata: String? = nil) {
+        rows.append(PresenceEntry(sessionID: session, date: date, kind: kind, metadata: metadata))
+        if rows.count > Self.limit { rows.removeFirst(rows.count - Self.limit) }
+    }
+
+    mutating func observe(_ value: RuntimeActivity, session: UUID, run: UUID) -> Bool {
+        let prior = rows.last?.id
+        let route = [value.provider, value.model, value.effort].compactMap(Self.safeMetadata).joined(separator: " · ")
+        let phase = value.phase.rawValue + "|" + route
+        if runPhases[run] != phase {
+            runPhases[run] = phase
+            append(PresenceEventKind.from(value.phase), session, at: value.timestamp, metadata: route.isEmpty ? nil : route)
+        }
+        for step in (value.progress?.steps ?? []).suffix(40) {
+            guard let tool = Self.safeMetadata(step.tool), step.state != .observed,
+                  toolStates[run]?[step.id] != step.state else { continue }
+            toolStates[run, default: [:]][step.id] = step.state
+            switch step.state {
+            case .requested: append(.toolRequested, session, at: step.startedAt, metadata: tool)
+            case .returned: append(.toolReturned, session, at: step.endedAt ?? value.timestamp, metadata: tool)
+            case .failed: append(.toolFailed, session, at: step.endedAt ?? value.timestamp, metadata: tool)
+            case .observed: break
+            }
+        }
+        if (toolStates[run]?.count ?? 0) > 256 {
+            let active = Set((value.progress?.steps ?? []).map(\.id))
+            toolStates[run] = toolStates[run]?.filter { active.contains($0.key) }
+        }
+        return rows.last?.id != prior
+    }
+
+    mutating func settle(_ run: UUID) {
+        runPhases.removeValue(forKey: run)
+        toolStates.removeValue(forKey: run)
+    }
+
+    private static func safeMetadata(_ value: String?) -> String? {
+        guard let value, !value.hasPrefix("sk-"), !value.hasPrefix("ghp_"),
+              value.range(of: #"^[A-Za-z0-9][A-Za-z0-9._:-]{0,44}$"#, options: .regularExpression) != nil else { return nil }
+        return value
+    }
+}
+
+private struct PresenceSurface: ViewModifier {
+    @ObservedObject var presence: NativePresencePanels
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    func body(content: Content) -> some View {
+        content
+            .foregroundStyle(Color.white)
+            .background(
+                Color.black.opacity(reduceTransparency ? 1 : (contrast == .increased ? max(0.91, presence.opacity) : presence.opacity)),
+                in: RoundedRectangle(cornerRadius: 14)
+            )
+            // A fixed thin dark text edge remains perceptible at the low-opacity
+            // end without sampling other apps or requesting Screen Recording.
+            .shadow(color: Color.black.opacity(0.8), radius: 1, x: 0, y: 1)
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.23), lineWidth: 1).allowsHitTesting(false))
+            .preferredColorScheme(.dark)
+    }
+}
+
+private struct PresenceBrand: View {
+    @ObservedObject var store: SessionStore
+    @ObservedObject var presence: NativePresencePanels
+    @ObservedObject var voice: VoiceDictationController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var status: (String, String?) {
+        if voice.isRecording { return ("Listening", "waveform") }
+        if voice.isActive { return (voice.statusLabel, "mic") }
+        if let run = store.activeRuns.values.max(by: { $0.activity.timestamp < $1.activity.timestamp }) {
+            let kind = PresenceEventKind.from(run.activity.phase)
+            return (kind.label, kind.icon)
+        }
+        switch store.presenceHistory.last?.kind {
+        case .verified?: return ("Verified", "checkmark.circle")
+        case .error?, .held?: return ("Needs attention", "exclamationmark.circle")
+        case .returned?: return ("Result returned", "arrow.down.circle")
+        default: return ("Idle", nil)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Button {
+                presence.toggleExpanded()
+            } label: {
+                OmarAGILogo(size: 37)
+                    .overlay(alignment: .bottomTrailing) {
+                        if let icon = status.1 {
+                            Image(systemName: icon).font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.white).padding(3)
+                                .background(.black, in: Circle()).offset(x: 2, y: 2)
+                        }
+                    }
+                    .frame(width: 52, height: 52)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: status.1)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("OS-1 presence")
+            .accessibilityValue(status.0)
+            .accessibilityIdentifier("os1.presence.brand")
+            .help(presence.expanded ? "Collapse OS-1" : "Expand OS-1")
+            .contextMenu {
+                Button(presence.expanded ? "Show only O" : "Show controls") { presence.toggleExpanded() }
+                Button("Window Mode") { presence.setMode(.window) }
+            }
+
+            if presence.expanded {
+                Menu {
+                    Button("Window Mode") { presence.setMode(.window) }
+                    Button(presence.feedVisible ? "Hide activity" : "Show activity") { presence.toggleFeed() }
+                    Button("Show only O") { presence.toggleExpanded() }
+                    Divider()
+                    Button("Less opaque") { presence.opacity = max(0.28, presence.opacity - 0.1) }
+                    Button("More opaque") { presence.opacity = min(0.90, presence.opacity + 0.1) }
+                    Button("Reset opacity") { presence.opacity = 0.64 }
+                } label: { Image(systemName: "ellipsis").frame(width: 30, height: 36) }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("OS-1 display controls")
+                .accessibilityIdentifier("os1.presence.menu")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .background {
+            if presence.expanded {
+                RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(presence.opacity))
+            }
+        }
+        .foregroundStyle(.white)
+        .preferredColorScheme(.dark)
+    }
+}
+
+private struct PresenceCommands: View {
+    @ObservedObject var store: SessionStore
+    @ObservedObject var presence: NativePresencePanels
+    @ObservedObject var voice: VoiceDictationController
+    @FocusState private var focused: Bool
+    private var canSend: Bool {
+        store.selectedSessionID != nil && !voice.isAuthorizing &&
+            (!store.composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || voice.isActive)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                let title = store.selectedSession?.title ?? "No conversation selected"
+                Text(title).lineLimit(1).font(.system(size: 12, weight: .semibold))
+                Spacer(minLength: 6)
+                if voice.isActive {
+                    Text(voice.statusLabel).font(.caption).lineLimit(1).accessibilityLabel(voice.statusLabel)
+                }
+                if store.isRunning {
+                    Button("Stop", action: store.cancelSelectedRun).disabled(store.isStopping)
+                        .accessibilityIdentifier("os1.presence.stop")
+                }
+                Button {
+                    // Presentation only: do not call select/create/send.
+                    presence.setMode(.window)
+                } label: { Image(systemName: "macwindow").frame(width: 21, height: 20) }
+                .buttonStyle(.plain)
+                .help("Window Mode")
+                .accessibilityLabel("Window Mode")
+                .accessibilityIdentifier("os1.presence.windowMode")
+            }
+            HStack(alignment: .center, spacing: 9) {
+                TextField("Give OS-1 a command", text: $store.composer, axis: .vertical)
+                    .textFieldStyle(.plain).lineLimit(1...2).focused($focused)
+                    .font(.system(size: 16)).padding(9)
+                    .background(.black.opacity(0.40), in: RoundedRectangle(cornerRadius: 8))
+                    .onSubmit { if canSend { store.send() } }
+                    .disabled(store.selectedSessionID == nil)
+                    .accessibilityIdentifier("os1.presence.composer")
+                Button(action: store.toggleVoiceDictation) {
+                    Image(systemName: voice.isActive ? "stop.fill" : "mic")
+                        .frame(width: 29, height: 30)
+                }
+                .buttonStyle(.plain).disabled(store.selectedSessionID == nil)
+                .accessibilityLabel(voice.isActive ? "Finish dictation" : "Start dictation")
+                .accessibilityIdentifier("os1.presence.mic")
+                Button { if canSend { store.send() } } label: {
+                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 22)).frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plain).disabled(!canSend)
+                .accessibilityLabel(store.isRunning ? "Queue command" : "Send command")
+                .accessibilityIdentifier("os1.presence.send")
+            }
+            if store.selectedSessionID == nil {
+                Button("New task") { store.createSession() }
+            } else if let failure = store.alertMessage, !failure.isEmpty {
+                // Actual details remain behind the existing Window Mode alert.
+                Label("Action needs attention. Open Window Mode for details.", systemImage: "exclamationmark.circle")
+                    .font(.caption).lineLimit(1)
+            } else {
+                Text(store.isRunning ? "Follow-up commands enter the same OS-1 queue." : "Voice uses your existing Codex dictation connection.")
+                    .font(.caption).foregroundStyle(.white.opacity(0.84)).lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 13).padding(.vertical, 11)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .modifier(PresenceSurface(presence: presence))
+        .background {
+            PresenceVoiceMount(voice: voice, presence: presence, surface: .transparent)
+        }
+        .onChange(of: presence.commandFocusRequest) { _ in focused = true }
+        .onExitCommand {
+            if !store.cancelVoiceDictation() { presence.toggleExpanded() }
+        }
+    }
+}
+
+private struct PresenceFeed: View {
+    @ObservedObject var store: SessionStore
+    @ObservedObject var presence: NativePresencePanels
+    @State private var filter: PresenceEventFilter = .all
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Execution history").font(.subheadline.weight(.semibold))
+                Spacer()
+                Button { presence.toggleFeed() } label: { Image(systemName: "sidebar.left") }
+                    .buttonStyle(.plain).accessibilityLabel("Hide execution history")
+            }
+            Picker("Event filter", selection: $filter) {
+                ForEach(PresenceEventFilter.allCases) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+            let rows = store.presenceHistory.reversed().filter { filter == .all || filter == $0.kind.category }
+            if rows.isEmpty {
+                Text("Observed task events appear here.").font(.caption)
+                    .foregroundStyle(.white.opacity(0.86)).padding(.vertical, 6)
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 7) {
+                        ForEach(rows) { row in
+                            Button {
+                                if !store.voiceDictation.isActive,
+                                   store.sessions.contains(where: { $0.id == row.sessionID && $0.archived != true }) {
+                                    if store.selectedSessionID != row.sessionID { store.select(row.sessionID) }
+                                    store.showClodexHome()
+                                }
+                                presence.setMode(.window)
+                            } label: {
+                                HStack(alignment: .top, spacing: 7) {
+                                    Image(systemName: row.kind.icon).frame(width: 14)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(row.kind.label).font(.system(size: 12, weight: .medium))
+                                        if let metadata = row.metadata {
+                                            Text(metadata).font(.caption2.monospaced()).lineLimit(1)
+                                        }
+                                    }.frame(maxWidth: .infinity, alignment: .leading)
+                                    Text(row.date.formatted(date: .omitted, time: .standard)).font(.caption2.monospacedDigit())
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                                .help("Inspect the existing conversation and evidence in Window Mode")
+                        }
+                    }.padding(.top, 3)
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .modifier(PresenceSurface(presence: presence))
+        .accessibilityIdentifier("os1.presence.history")
+    }
+}
+
+/// The two host slots share the controller's ONE native WebView. Transfer
+/// custody only while idle, never tear down/transplant a running capture.
+private struct PresenceVoiceMount: View {
+    @ObservedObject var voice: VoiceDictationController
+    @ObservedObject var presence: NativePresencePanels
+    let surface: NativePresenceMode
+
+    var body: some View {
+        PresenceVoiceAnchor(browser: voice.browserCaptureView, canAttach: presence.mode == surface && !voice.isActive)
+            .frame(width: 2, height: 2).opacity(0.001).allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+private struct PresenceVoiceAnchor: NSViewRepresentable {
+    let browser: WKWebView?
+    let canAttach: Bool
+    func makeNSView(context: Context) -> NSView { NSView(frame: NSRect(x: 0, y: 0, width: 2, height: 2)) }
+    func updateNSView(_ anchor: NSView, context: Context) {
+        guard canAttach, let browser, browser.superview !== anchor else { return }
+        browser.removeFromSuperview()
+        anchor.addSubview(browser)
+        browser.frame = anchor.bounds
+        browser.autoresizingMask = [.width, .height]
+    }
+}
+
+private struct NativePresenceRoot: View {
+    @ObservedObject var store: SessionStore
+    @ObservedObject var presence: NativePresencePanels
+    @Environment(\.openWindow) private var openWindow
+    @State private var installed = false
+
+    var body: some View {
+        RootView(store: store)
+            .preferredColorScheme(.dark)
+            .background {
+                PresenceVoiceMount(voice: store.voiceDictation, presence: presence, surface: .window)
+            }
+            .background(NativePresenceWindowAnchor(presence: presence))
+            .onAppear {
+                let opener = openWindow
+                presence.setWindowReopener { opener(id: "os1-main") }
+                guard !installed else { return }
+                installed = true
+                presence.install(
+                    brand: AnyView(PresenceBrand(store: store, presence: presence, voice: store.voiceDictation)),
+                    commands: AnyView(PresenceCommands(store: store, presence: presence, voice: store.voiceDictation)),
+                    feed: AnyView(PresenceFeed(store: store, presence: presence))
+                )
+            }
     }
 }
 
@@ -18938,8 +19453,11 @@ private struct RootView: View {
                 }
             }.background(ProfileStyle.surface).preferredColorScheme(.dark)
         }
-        .task { await identity.restoreIfNeeded() }
+        .task {
+            if !store.nativePresenceAcceptance { await identity.restoreIfNeeded() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard !store.nativePresenceAcceptance else { return }
             Task { await identity.restoreIfNeeded(force: true) }
         }
         .environment(\.openURL, OpenURLAction { url in
@@ -18971,12 +19489,14 @@ private struct RootView: View {
         }
         .ignoresSafeArea()
         .task {
+            guard !store.nativePresenceAcceptance else { return }
             // The rail's sign-in state follows whatever the governance panel
             // or the settings sheet changed, and is verified once at launch.
             store.observeAccountChanges()
             await store.refreshAccounts()
         }
         .task {
+            guard !store.nativePresenceAcceptance else { return }
             while !Task.isCancelled {
                 await store.refreshSidebarMetadata()
                 try? await Task.sleep(for: .seconds(3))
@@ -18988,7 +19508,7 @@ private struct RootView: View {
             // live store runs its own loop (it also serves a windowless
             // relaunch); with this one too the tick ran every ~1.5 s on the
             // main actor (2026-11-15). This loop serves a store without it.
-            guard !store.maintenanceLoopRunning else { return }
+            guard !store.nativePresenceAcceptance, !store.maintenanceLoopRunning else { return }
             while !Task.isCancelled {
                 store.runMaintenanceTick()
                 try? await Task.sleep(for: .seconds(3))
@@ -23470,6 +23990,7 @@ private struct VoiceDictationControl: View {
     let start: () -> Void
     let finish: () -> Void
     let cancel: () -> Void
+    var hostsBrowser = true
 
     var body: some View {
         Group {
@@ -23541,7 +24062,7 @@ private struct VoiceDictationControl: View {
         }
         .animation(.easeInOut(duration: 0.16), value: controller.isActive)
         .background {
-            if let webView = controller.browserCaptureView {
+            if hostsBrowser, let webView = controller.browserCaptureView {
                 CodexMicrophoneDocumentView(webView: webView)
                     .frame(width: 2, height: 2).opacity(0.001).allowsHitTesting(false).accessibilityHidden(true)
             }
@@ -25383,7 +25904,8 @@ private struct ComposerView: View {
                     }
                     Spacer(minLength: 4)
                     VoiceDictationControl(controller: store.voiceDictation, start: store.toggleVoiceDictation,
-                        finish: store.finishVoiceDictation, cancel: { _ = store.cancelVoiceDictation() })
+                        finish: store.finishVoiceDictation, cancel: { _ = store.cancelVoiceDictation() },
+                        hostsBrowser: !store.nativePresenceOwnsVoiceMount)
                     if store.isRunning, !store.composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Button { store.sendCorrectionToCurrentRun() } label: {
                             Image(systemName: "arrow.turn.up.right").frame(width: 28, height: 28)
@@ -25434,7 +25956,9 @@ private struct ComposerView: View {
         .frame(maxWidth: Theme.conversationWidth + 48)
         .frame(maxWidth: .infinity)
         .background(Theme.background)
-        .onDisappear { store.stopVoiceDictation() }
+        .onDisappear {
+            if !store.nativePresenceOwnsVoiceMount { store.stopVoiceDictation() }
+        }
     }
 }
 
