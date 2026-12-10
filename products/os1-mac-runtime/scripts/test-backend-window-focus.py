@@ -70,11 +70,45 @@ check('self == .always ? .explicitUserReveal : .automaticBackendWork' in main,
       'only --desktop-reveal always counts as an explicit reveal')
 check('"--desktop-reveal", "background",' in app, 'the app routes with record-only desktop visibility')
 
-# 5. OS-1 must not compensate by pinning itself above other applications.
+# 5. Ordinary app/backends may never pin themselves. The owner's explicit
+# Transparent Mode is a separate projection onto bounded, nonactivating
+# AppKit panels; constrain each of its reviewed calls to the exact role.
+presence_path = 'Sources/OS1App/NativePresencePanels.swift'
+presence = swift_sources[presence_path]
+focus_exceptions = {}
+for start, end, lines in (
+    ('private func showStandardWindow()', 'private func reconcileAfterWindowEvent()', (
+        'if #available(macOS 14.0, *) { NSApp.activate() }',
+        'else { NSApp.activate(ignoringOtherApps: true) }',
+    )),
+    ('private final class NativePresenceIsland: NSPanel', 'private final class NativePresenceHostingView', (
+        'hidesOnDeactivate = false',
+        'level = .floating',
+    )),
+    ('func place(_ panel: NSPanel', 'func orderOut()', (
+        'if !panel.isVisible { panel.orderFrontRegardless() }',
+    )),
+):
+    lo = presence.index(start)
+    hi = presence.index(end, lo)
+    for line in lines:
+        matches = [i for i, text in enumerate(presence.splitlines())
+                   if text.strip() == line]
+        check(len(matches) == 1 and any(text.strip() == line for text in presence[lo:hi].splitlines()),
+              f'Native Presence focus exception escaped its reviewed scope: {line}')
+        focus_exceptions[matches[0]] = line
+check('styleMask: [.borderless, .nonactivatingPanel]' in presence
+      and 'override var canBecomeMain: Bool { false }' in presence
+      and 'guard let frame else {' in presence and 'orderOut(nil)' in presence,
+      'transparent presence is a bounded nonactivating panel, not ordinary window pinning')
+check(all(token not in presence for token in ('NSWorkspace', 'Process(', 'CodexDesktopTransport', '/usr/bin/open')),
+      'presentation-only focus exceptions cannot be used to open backends')
 for forbidden in ['activateIgnoringOtherApps', 'orderFrontRegardless', 'NSApp.activate',
                   'NSApplication.shared.activate', 'NSWindow.Level', '.floatingPanel',
                   'level = .floating', 'hidesOnDeactivate']:
     for name, source in swift_sources.items():
+        if name == presence_path:
+            source = '\n'.join(line for i, line in enumerate(source.splitlines()) if i not in focus_exceptions)
         check(forbidden not in source, f'{name} must not pin a window above other apps ({forbidden})')
 
 # 6. Every call that can bring an application forward is a known, explicit site.
@@ -170,6 +204,6 @@ check('NSApp.hide(nil)' in helper and helper.count('stepBack()') >= 3,
       'the helper gives the front back after each panel')
 
 print(f'Backend window focus: {checks} structural checks PASS '
-      '(running owner never reopened, reveal gated on explicit intent, no always-on-top, '
+      '(running owner never reopened, reveal gated on explicit intent, no ordinary or backend window pinning; bounded nonactivating dock, '
       'no unreviewed foreground call)')
 sys.exit(0)
