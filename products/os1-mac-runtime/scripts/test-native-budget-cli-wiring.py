@@ -52,7 +52,15 @@ assert fn.index('candidateRequest.resultContractVersion = resultContractVersion'
 assert fn.index('let result = try RCCRuntimeContract.decodeSnapshot(terminal)')<fn.index('guard RCCRuntimeContract.negotiated(result, resultContractVersion: request.resultContractVersion) else {')<fn.index('var summary = RunSummary(status: result.state')
 assert pending.count('    var resultContractVersion: Int? = RCCRunBudgetOptions.appResultContractVersion\n')==1
 assert app.count('submission.resultContractVersion =')==0 and app.count('retry.resultContractVersion =')==0,'no path overrides the frozen contract'
-assert app.count('resultContractVersion: submission.resultContractVersion,')==1 and app.count('resultContractVersion: resultContractVersion,')==1
+fixture_start=app.index('#if DEBUG\n        // Only the explicitly isolated diagnostic')
+fixture_end=app.index('#endif', fixture_start)+len('#endif')
+fixture=app[fixture_start:fixture_end]
+assert '--native-presence-acceptance' in fixture and '.isolated-os1-presence-test' in fixture
+assert 'forbidModelGeneration: true, onActivity: onActivity' in fixture
+fixture_label='resultContractVersion: submission.resultContractVersion,'
+assert fixture.count(fixture_label)==1
+production=app[:fixture_start]+app[fixture_end:]
+assert production.count(fixture_label)==1 and production.count('resultContractVersion: resultContractVersion,')==1
 contract='arguments += resultContractArguments(resultContractVersion)'
 assert blocking.count(contract)==1
 line=blocking[blocking.rindex('\n',0,blocking.index(contract))+1:blocking.index(contract)]
