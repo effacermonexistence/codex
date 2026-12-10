@@ -2365,7 +2365,7 @@ GARDEN = (ROOT / "Sources/OS1App/SimulationGardenView.swift").read_text()
 SELF_UPDATE_CONTEXT = (ROOT / "Sources/OS1Context/SelfUpdate.swift").read_text()
 check("if nativeAppApproval == nil { nativeAppApproval = NativeAppApproval.pending(submissions: submissions) }" in APP and
       "let pending = NativeAppApproval.pending(submissions: submissions) { nativeAppApproval = pending }" not in APP and
-      "guard !store.maintenanceLoopRunning else { return }\n            while !Task.isCancelled {\n                store.runMaintenanceTick()" in APP and
+      "guard !store.nativePresenceAcceptance, !store.maintenanceLoopRunning else { return }\n            while !Task.isCancelled {\n                store.runMaintenanceTick()" in APP and
       "OS1SimulationGarden(snapshot: gardenSnapshot, onAction: gardenAction)" in APP and ".hidden(accentHex:" not in APP and
       "let outcome = simulationOutcomeSummary(session)\n            let latestOwnerAt = outcome.requestAt" in APP and
       "try simulationOutcomeSummarySelfTest()" in APP and
