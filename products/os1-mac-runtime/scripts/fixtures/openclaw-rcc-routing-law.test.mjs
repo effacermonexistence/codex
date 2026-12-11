@@ -4704,7 +4704,9 @@ function without8r(input) {
   prices.retrieved_on = '2026-12-02';
   const policy = input.policy.toString('utf8')
     .replace(/(^  "model_groups": \{\n    "openai_codex": \{\n      "astra": \[[^\]]*),\n        "gpt-6\.3-astra"(?=\n      \])/m, '$1')
-    .replace(/(^      "priority": \{\n        "label": "Fast",\n        "multiplier": \{[^}]*?)^          "gpt-6\.3-astra": 2,\n/m, '$1');
+    .replace(/(^      "priority": \{\n        "label": "Fast",\n        "multiplier": \{[^}]*?)^          "gpt-6\.3-astra": 2,\n/m, '$1')
+    // Release 8r second pass: the appended 2026-12-11 service_tiers.sources entries (the 6.3 Fast provenance).
+    .replace(/(?:,\n      \{\n(?:        [^\n]*\n)*?        "file": "scripts\/service-tier-sources-20261211\/[^"\n]+"\n      \})+(?=\n    \],\n    "tiers")/, '');
   // Strip only the appended profiles, including the comma before each one. Both later edits are optional.
   const profiles = input.profiles.toString('utf8')
     .replace(/(?:,\n    "cx_63astra_[^"\n]+": \{\n(?:      [^\n]*\n)*    \})+(?=\n  \},\n  "executor_contract")/, '');
@@ -5093,7 +5095,36 @@ test('8r T2: only input digests, Astra membership, new quota rows and the new Fa
       (section === 'model_groups' && key === 'openai_codex' && group === 'astra' && path.length === 4 && typeof entry === 'number') ||
       (section === 'quota' && /^codex:gpt-6\.3-astra@[^@]+$/.test(key) && added(before.quota, after.quota, key)) ||
       (section === 'service_tiers' && key === 'tiers' && group === 'priority' && entry === 'multiplier' &&
-        model === 'gpt-6.3-astra' && path.length === 5 && added(multiplier(before), multiplier(after), model));
+        model === 'gpt-6.3-astra' && path.length === 5 && added(multiplier(before), multiplier(after), model)) ||
+      // Release 8r second pass: the 6.3 Fast provenance, appended after the 2026-11-26 source entries.
+      (section === 'service_tiers' && key === 'sources' && typeof group === 'number' && path.length === 4 &&
+        group >= before.service_tiers.sources.length &&
+        after.service_tiers.sources[group].file.startsWith('scripts/service-tier-sources-20261211/'));
     assert.ok(allowed, `unexpected 8r difference at $${path.map(part => `[${JSON.stringify(part)}]`).join('')}`);
   }
+});
+
+test('8r T3: every service-tier source of the policy is a file in the tree with the recorded sha256', () => {
+  // Review note of the law step (2026-12-11): nothing compared the saved pages with the policy's entries.
+  const policy = JSON.parse(readFileSync(join(ROOT, 'scripts/routing-law-policy.json'), 'utf8'));
+  const sources = policy.service_tiers.sources;
+  assert.ok(sources.length >= 7, 'the four 2026-11-26 pages and the three 2026-12-11 pages');
+  for (const source of sources) {
+    assert.match(source.file, /^scripts\/service-tier-sources-\d{8}\/[A-Za-z0-9._-]+$/, source.file);
+    assert.equal(sha(readFileSync(join(ROOT, source.file))), source.sha256, source.file);
+    const folder = join(ROOT, dirname(source.file));
+    const listed = JSON.parse(readFileSync(join(folder, 'SOURCES.json'), 'utf8')).sources
+      .find(entry => join(folder, entry.file) === join(ROOT, source.file));
+    assert.ok(listed, `${source.file} is listed in its folder's SOURCES.json`);
+    assert.equal(listed.sha256, source.sha256, source.file);
+    assert.equal(listed.url, source.url, source.file);
+    assert.equal(listed.retrieved.slice(0, 10), source.retrieved, source.file);
+  }
+  // The 6.3 Fast multiplier is on the saved pricing page, and the page lists no Ultrafast row for the model.
+  const pricing = readFileSync(join(ROOT, 'scripts/service-tier-sources-20261211/learn.chatgpt.com_docs_pricing.md'), 'utf8');
+  const rows = pricing.split('\n').filter(line => /^\|\s*GPT-6\.3 Astra\s*\|/.test(line));
+  assert.equal(rows.length, 1, 'one speed-multiplier row names GPT-6.3 Astra');
+  assert.deepEqual(rows[0].split('|').slice(1, -1).map(cell => cell.trim()), ['GPT-6.3 Astra', '2x', '2x']);
+  assert.equal(policy.service_tiers.tiers.priority.multiplier['gpt-6.3-astra'], 2);
+  assert.ok(!Object.hasOwn(policy.service_tiers.tiers.ultrafast?.multiplier ?? {}, 'gpt-6.3-astra'));
 });

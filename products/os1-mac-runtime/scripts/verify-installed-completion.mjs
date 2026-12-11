@@ -30,13 +30,17 @@ check('Installed version/build', () => {
   assert.equal(run('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', info]).trim(), expectedVersion);
   assert.equal(run('/usr/bin/plutil', ['-extract', 'CFBundleVersion', 'raw', '-o', '-', info]).trim(), expectedBuild);
 });
+// Mirror of isSupportedEffort (Sources/OS1/main.swift): the efforts the App keeps from the native Codex list.
+// Any other listed value (for example "none", or gpt-6.3-astra's "persistent") is dropped by the App itself,
+// so it needs no executable tuple.
+const SUPPORTED_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 check('Installed executable catalog covers current visible supported models and efforts', () => {
   const config = JSON.parse(fs.readFileSync(path.join(app, 'Contents/Resources/config.json'), 'utf8'));
   const catalog = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.codex/models_cache.json'), 'utf8'));
   const profiles = Object.values(config.execution_profiles).filter(p => p.provider === 'codex');
   for (const model of catalog.models.filter(m => m.visibility === 'list')) {
     for (const level of model.supported_reasoning_levels) {
-      if (level.effort === 'none') continue;
+      if (!SUPPORTED_EFFORTS.has(level.effort)) continue;
       assert(profiles.some(p => p.model === model.slug && p.effort === level.effort),
         `Missing executable tuple ${model.slug}/${level.effort}`);
     }

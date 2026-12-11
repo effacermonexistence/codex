@@ -12,14 +12,15 @@ func runStage7aServiceTiersFixtures() throws {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let config = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("Config/production.json"))) as! [String: Any]
     let table = config["execution_profiles"] as! [String: [String: Any]]
-    // T-P2: 211 entries, 146 Standard; 41 Fast, 24 Ultrafast; each tier id is its twin's id plus the suffix.
-    try check(table.count == 211, "T-P2: 211 profiles, found \(table.count)")
+    // T-P2: 223 entries, 152 Standard; 47 Fast, 24 Ultrafast; each tier id is its twin's id plus the suffix.
+    // (7a: 211, 146, 41, 24; release 8r, 2026-12-11: + gpt-6.3-astra low..ultra, Standard and Fast.)
+    try check(table.count == 223, "T-P2: 223 profiles, found \(table.count)")
     let tiered = table.filter { $0.value["service_tier"] != nil }
-    try check(table.count - tiered.count == 146, "T-P2: 146 Standard profiles")
+    try check(table.count - tiered.count == 152, "T-P2: 152 Standard profiles")
     let fast = tiered.filter { $0.value["service_tier"] as? String == "priority" }
     let ultra = tiered.filter { $0.value["service_tier"] as? String == "ultrafast" }
-    try check(fast.count == 41 && ultra.count == 24 && fast.count + ultra.count == tiered.count,
-              "T-P2: 41 Fast and 24 Ultrafast, found \(fast.count)/\(ultra.count)/\(tiered.count)")
+    try check(fast.count == 47 && ultra.count == 24 && fast.count + ultra.count == tiered.count,
+              "T-P2: 47 Fast and 24 Ultrafast, found \(fast.count)/\(ultra.count)/\(tiered.count)")
     for (action, value) in tiered {
         let tier = value["service_tier"] as! String
         let suffix = tier == "priority" ? "_fast" : "_ultrafast"

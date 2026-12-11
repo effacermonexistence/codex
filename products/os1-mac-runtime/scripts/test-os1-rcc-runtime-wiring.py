@@ -2748,4 +2748,35 @@ check("        record.status = verified ? .succeeded : .failed\n"
       "        record.nativeTurnTerminated = true\n        returnedWriterOwned = execution.nativeWriterOwned\n" in MAIN,
       "8j J1: neither record-assembly statement is wrapped in a condition, and the returned flag is read right after "
       "the turn is marked ended")
+# Release 8r (review note, 2026-12-11): the route gateway accepts at most six efforts per model, and the live Codex
+# list offers gpt-6.3-astra seven (low..ultra plus "persistent"). That works only because the App drops every effort
+# it does not know before a catalog is built. Pinned here: isSupportedEffort accepts exactly the six efforts, and both
+# readers of the native Codex list (the app-server rows and the models_cache reader) filter with it.
+check("func isSupportedEffort(_ value: String) -> Bool {\n"
+      "    [\"low\", \"medium\", \"high\", \"xhigh\", \"max\", \"ultra\"].contains(value)\n}\n" in MAIN and
+      MAIN.count("func isSupportedEffort(") == 1 and
+      "            let efforts = values.compactMap { $0[\"reasoningEffort\"] as? String }.filter(isSupportedEffort)\n"
+      in AVAILABILITY and
+      "                .compactMap { $0 as? String }\n"
+      "                .filter { isSupportedEffort($0) && $0 != \"none\" }\n" in MAIN and
+      # The filtered list, not the raw one, is what each reader hands on (a reader that kept the filter line but passed
+      # the unfiltered efforts would still send "persistent" to the gateway).
+      MAIN.count(".filter { isSupportedEffort($0) && $0 != \"none\" }") == 1 and
+      "            guard !efforts.isEmpty, efforts.contains(model.defaultReasoningLevel) else { return nil }\n"
+      "            seen.insert(model.slug)\n"
+      "            return CodexModelCapability(\n"
+      "                slug: model.slug,\n"
+      "                defaultEffort: model.defaultReasoningLevel,\n"
+      "                supportedEfforts: efforts,\n" in MAIN and
+      "            let efforts = values.compactMap { $0[\"reasoningEffort\"] as? String }.filter(isSupportedEffort)\n"
+      "            guard !efforts.isEmpty, Set(efforts).count == efforts.count, efforts.contains(defaultEffort) else { return nil }\n"
+      "            return CodexModelCapability(slug: model, defaultEffort: defaultEffort,\n"
+      "                supportedEfforts: efforts, priority: index)\n" in AVAILABILITY and
+      # The post-install audit mirrors the same six values by hand.
+      "const SUPPORTED_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);\n"
+      in (ROOT / "scripts/verify-installed-completion.mjs").read_text() and
+      "      if (!SUPPORTED_EFFORTS.has(level.effort)) continue;\n"
+      in (ROOT / "scripts/verify-installed-completion.mjs").read_text(),
+      "8r: isSupportedEffort accepts exactly low..ultra; ModelAvailability.codexRows and the models_cache reader "
+      "filter the native Codex efforts with it and hand on the filtered list; the post-install audit mirrors the set")
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

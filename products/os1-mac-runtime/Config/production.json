@@ -1153,6 +1153,72 @@
       "model": "gpt-6-luna",
       "effort": "max",
       "service_tier": "priority"
+    },
+    "cx_63astra_low": {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "low"
+    },
+    "cx_63astra_medium": {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "medium"
+    },
+    "cx_63astra_high": {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+    },
+    "cx_63astra_xhigh": {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "xhigh"
+    },
+    "cx_63astra_max": {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "max"
+    },
+    "cx_63astra_ultra": {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "ultra"
+    },
+    "cx_63astra_low_fast": {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "low",
+      "service_tier": "priority"
+    },
+    "cx_63astra_medium_fast": {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "medium",
+      "service_tier": "priority"
+    },
+    "cx_63astra_high_fast": {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high",
+      "service_tier": "priority"
+    },
+    "cx_63astra_xhigh_fast": {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "xhigh",
+      "service_tier": "priority"
+    },
+    "cx_63astra_max_fast": {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "max",
+      "service_tier": "priority"
+    },
+    "cx_63astra_ultra_fast": {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "ultra",
+      "service_tier": "priority"
     }
   },
   "executor_contract": {

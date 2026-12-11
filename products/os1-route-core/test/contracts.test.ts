@@ -88,9 +88,9 @@ describe("strict trust-boundary contracts", () => {
 
   it("compiles the stage 7a service-tier actions with their tier and keeps every Standard action tier-free", () => {
     const tiers = ACTIONS.map(action => [action, actionServiceTier(action)] as const);
-    expect(tiers.filter(([, tier]) => tier === "priority")).toHaveLength(41);
+    expect(tiers.filter(([, tier]) => tier === "priority")).toHaveLength(47);
     expect(tiers.filter(([, tier]) => tier === "ultrafast")).toHaveLength(24);
-    expect(tiers.filter(([, tier]) => tier === undefined)).toHaveLength(146);
+    expect(tiers.filter(([, tier]) => tier === undefined)).toHaveLength(152);
     expect(actionServiceTier("cx_6astra_high_fast")).toBe("priority");
     expect(actionServiceTier("cx_62sol_ultra_ultrafast")).toBe("ultrafast");
     expect(actionServiceTier("cx_6astra_high")).toBeUndefined();
@@ -103,6 +103,9 @@ describe("strict trust-boundary contracts", () => {
     }
     expect(ACTIONS).not.toContain("cx_6luna_low_ultrafast");
     expect(ACTIONS).not.toContain("cx_56sol_low_fast");
+    // release 8r (2026-12-11): gpt-6.3-astra has Fast and no Ultrafast.
+    expect(actionServiceTier("cx_63astra_high_fast")).toBe("priority");
+    expect(ACTIONS).not.toContain("cx_63astra_low_ultrafast");
   });
 
   it("signs the 2026-10-15 Claude medium/high ladder and the effortless haiku action", () => {
@@ -110,8 +113,9 @@ describe("strict trust-boundary contracts", () => {
     // owner order 2026-11-16 (R7): + cx_61terra_low..ultra = 91;
     // stage 3a (2026-11-17): + cx_62astra/cx_62sol low..ultra, cl_fable52/cl_haiku55 low..max = 113;
     // stage 6b (2026-11-22): + the 33 Claude legacy actions = 146;
-    // stage 7a (2026-11-26): + 41 Fast and 24 Ultrafast service-tier actions = 211.
-    expect(ACTIONS).toHaveLength(211);
+    // stage 7a (2026-11-26): + 41 Fast and 24 Ultrafast service-tier actions = 211;
+    // release 8r (2026-12-11): + cx_63astra_low..ultra and their 6 Fast twins = 223.
+    expect(ACTIONS).toHaveLength(223);
     expect(new Set(ACTIONS).size).toBe(ACTIONS.length);
     for (const action of ["cl_opus55_medium", "cl_opus55_high", "cl_sonnet55_medium", "cl_sonnet55_high",
       "cl_fable51_medium", "cl_fable51_high", "cl_haiku45_none"]) {

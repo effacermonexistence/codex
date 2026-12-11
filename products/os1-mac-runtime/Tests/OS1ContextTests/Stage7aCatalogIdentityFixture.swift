@@ -10,6 +10,7 @@ import OS1Context
 ///   `catalogData` per case, or the thrown error) built from the 146 Standard profiles, and prints how many
 ///   cases differ when the 65 tier profiles are passed as plain profiles ("fails before" evidence).
 /// - otherwise: every case built with all 211 profiles must equal the golden table and the 146-profile build.
+/// These counts are release 7a's set: later releases' models (gpt-6.3-astra, release 8r) are filtered out below.
 /// Every input is a fixture value: no provider, account, gateway or live state is read.
 func runStage7aCatalogIdentityFixtures() throws {
     typealias B = RCCNativeCatalogBuilder
@@ -20,6 +21,9 @@ func runStage7aCatalogIdentityFixtures() throws {
     func profiles(includingTiers: Bool) -> [B.Profile] {
         table.compactMap { key, value -> B.Profile? in
             guard let provider = value["provider"] as? String, ["codex", "claude", "local"].contains(provider) else { return nil }
+            // Release 8r (2026-12-11): a model added after 7a is outside T-B1 (the golden was dumped from the
+            // 340ebf60 base builder on 7a's profile set), so its profiles stay out of both builds.
+            if value["model"] as? String == "gpt-6.3-astra" { return nil }
             let tier = value["service_tier"] as? String
             if tier != nil && !includingTiers { return nil }
             return stage7aProfile(action: key, provider: provider, model: value["model"] as! String,

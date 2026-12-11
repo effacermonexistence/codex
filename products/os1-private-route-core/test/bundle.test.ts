@@ -109,21 +109,24 @@ describe("private policy bundle", () => {
     // owner order 2026-11-16 (R7): + gpt-6.1-terra low..ultra = 91;
     // stage 3a (2026-11-17): + cx_62astra/cx_62sol low..ultra, cl_fable52/cl_haiku55 low..max = 113;
     // stage 6b (2026-11-22): + the Claude legacy models (cl_fable5, cl_opus5, cl_opus48, cl_opus47, cl_opus46,
-    // cl_sonnet5, cl_sonnet46) = 146; stage 7a (2026-11-26): + 41 Fast and 24 Ultrafast service-tier profiles = 211.
-    expect(Object.keys(parsed.execution_profiles)).toHaveLength(211);
+    // cl_sonnet5, cl_sonnet46) = 146; stage 7a (2026-11-26): + 41 Fast and 24 Ultrafast service-tier profiles = 211;
+    // release 8r (2026-12-11): + cx_63astra_low..ultra and their 6 Fast twins = 223.
+    expect(Object.keys(parsed.execution_profiles)).toHaveLength(223);
     expect(parsed.execution_profiles.cl_haiku45_none).toEqual({ provider: "claude", model: "claude-haiku-4-5-20251001", effort: "none" });
     expect(parsed.execution_profiles.cl_sonnet55_medium).toEqual({ provider: "claude", model: "claude-sonnet-5-5", effort: "medium" });
     expect(parsed.execution_profiles.cl_opus55_high).toEqual({ provider: "claude", model: "claude-opus-5-5", effort: "high" });
     expect(parsed.execution_profiles.cl_fable51_medium).toEqual({ provider: "claude", model: "claude-fable-5-1", effort: "medium" });
-    expect(new Set(Object.values(parsed.execution_profiles).map(p => `${p.provider}/${p.model}/${p.effort}`)).size).toBe(146);
+    expect(new Set(Object.values(parsed.execution_profiles).map(p => `${p.provider}/${p.model}/${p.effort}`)).size).toBe(152);
     expect(new Set(Object.values(parsed.execution_profiles)
-      .map(p => `${p.provider}/${p.model}/${p.effort}/${p.service_tier ?? ""}`)).size).toBe(211);
+      .map(p => `${p.provider}/${p.model}/${p.effort}/${p.service_tier ?? ""}`)).size).toBe(223);
     expect(parsed.execution_profiles.cx_6astra_high_fast).toEqual({ provider: "codex", model: "gpt-6-astra", effort: "high", service_tier: "priority" });
     expect(parsed.execution_profiles.cx_62astra_medium_ultrafast).toEqual({ provider: "codex", model: "gpt-6.2-astra", effort: "medium", service_tier: "ultrafast" });
     // A Standard profile keeps exactly three keys after parsing (no service_tier: undefined).
     expect(Object.keys(parsed.execution_profiles.cx_6astra_high!).sort()).toEqual(["effort", "model", "provider"]);
     expect(parsed.execution_profiles.cx_61terra_ultra).toEqual({ provider: "codex", model: "gpt-6.1-terra", effort: "ultra" });
     expect(parsed.execution_profiles.cx_62astra_ultra).toEqual({ provider: "codex", model: "gpt-6.2-astra", effort: "ultra" });
+    expect(parsed.execution_profiles.cx_63astra_max).toEqual({ provider: "codex", model: "gpt-6.3-astra", effort: "max" });
+    expect(parsed.execution_profiles.cx_63astra_high_fast).toEqual({ provider: "codex", model: "gpt-6.3-astra", effort: "high", service_tier: "priority" });
     expect(parsed.execution_profiles.cx_62sol_low).toEqual({ provider: "codex", model: "gpt-6.2-sol", effort: "low" });
     expect(parsed.execution_profiles.cl_fable52_max).toEqual({ provider: "claude", model: "claude-fable-5-2", effort: "max" });
     expect(parsed.execution_profiles.cl_haiku55_low).toEqual({ provider: "claude", model: "claude-haiku-5-5", effort: "low" });

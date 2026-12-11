@@ -690,6 +690,25 @@
         "retrieved": "2026-11-26",
         "sha256": "e45e847c7ce0c9533e5e74f9b02a4cbb5fdec1156bca411a6fdf5a2206533f17",
         "file": "scripts/service-tier-sources-20261126/raw.githubusercontent.com_openai_codex_main_codex-rs_protocol_src_config_types.rs"
+      },
+      {
+        "url": "https://learn.chatgpt.com/docs/pricing.md",
+        "section": "Speed multipliers",
+        "retrieved": "2026-12-11",
+        "sha256": "58ea5b1d090e863cc49632a01676678956647c23b675a8be071d2df29e3f14e8",
+        "file": "scripts/service-tier-sources-20261211/learn.chatgpt.com_docs_pricing.md"
+      },
+      {
+        "url": "https://learn.chatgpt.com/docs/whats-new/gpt-63-astra.md",
+        "retrieved": "2026-12-11",
+        "sha256": "95202ed5d9d37e2960ecb2b03878483d4e5688cad13cdd94f89a6d5921a19dfb",
+        "file": "scripts/service-tier-sources-20261211/learn.chatgpt.com_docs_whats-new_gpt-63-astra.md"
+      },
+      {
+        "url": "https://learn.chatgpt.com/docs/agent-configuration/speed.md",
+        "retrieved": "2026-12-11",
+        "sha256": "f5e3feb5bb88b9dd7d983b460aa3a2d7595017340f18a18bf9c67fadf360b16a",
+        "file": "scripts/service-tier-sources-20261211/learn.chatgpt.com_docs_agent-configuration_speed.md"
       }
     ],
     "tiers": {
@@ -697,6 +716,7 @@
         "label": "Fast",
         "multiplier": {
           "gpt-6.2-astra": 2,
+          "gpt-6.3-astra": 2,
           "gpt-6.2-sol": 2,
           "gpt-6.1-sol": 2.5,
           "gpt-6.1-terra": 2.5,

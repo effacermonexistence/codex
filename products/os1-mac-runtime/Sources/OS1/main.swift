@@ -68,7 +68,7 @@ struct RoutedExecutionProfile: Codable {
     let model: String
     let effort: String
     /// Release 7a (DESIGN-7A §2.2): "priority" (Fast) | "ultrafast"; nil is Standard. Absent decodes to nil and
-    /// nil is not encoded, so the 146 Standard profiles keep their bytes; the default keeps the 3-argument init.
+    /// nil is not encoded, so the 152 Standard profiles keep their bytes; the default keeps the 3-argument init.
     var serviceTier: String? = nil
     enum CodingKeys: String, CodingKey { case provider, model, effort; case serviceTier = "service_tier" }
 }

@@ -1083,14 +1083,14 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     var exactCooling = v2Input("use gpt-6.2-astra"); exactCooling.codexQuotaBackoffModels = ["gpt-6-astra"]
     try check((try route(B.build(exactCooling))).hasPrefix("openai_codex/gpt-6.2-astra/"), "D3: the exact id binds gpt-6.2-astra")
     // Release 8r (2026-12-11, 8R-L1): gpt-6.3-astra is held from the family word like gpt-6.2-astra. With gpt-6-astra
-    // and gpt-6.3-astra offered (synthetic rows: the API page's efforts, low..max), the family word alone binds only
+    // and gpt-6.3-astra offered (synthetic rows: the live list of 2026-12-11, low..ultra), the family word alone binds only
     // gpt-6-astra rows and never offers 6.3; the exact id binds gpt-6.3-astra.
     try check(ModelTiers.heldFromFamilyWord("gpt-6.3-astra", family: "astra") &&
               ModelTiers.heldFromFamilyWord("gpt-6.3-astra[1m]", family: "astra") &&
               !ModelTiers.heldFromFamilyWord("gpt-6-astra", family: "astra"),
               "8r: gpt-6.3-astra is held from the family word astra; gpt-6-astra is not")
     func with63(_ request: String) -> B.Input {
-        offering(v2Input(request), "codex", "gpt-6.3-astra", ["low", "medium", "high", "xhigh", "max"], rank: -3)
+        offering(v2Input(request), "codex", "gpt-6.3-astra", ["low", "medium", "high", "xhigh", "max", "ultra"], rank: -3)
     }
     let family63 = try B.build(with63("아스트라로 돌려"))
     let family63Models = Set(family63.candidates.map { $0["model"] as? String ?? "" })
@@ -2313,7 +2313,7 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     // pins that exact model (the exact-id path), in either order, Latin or
     // Korean, with or without gpt/claude: every versioned model that has a
     // profile in Config/production.json. Never another version of the family. Release 8r (2026-12-11): + gpt-6.3-astra,
-    // whose profiles ship once the owner's Codex list shows its efforts.
+    // whose profiles ship at the efforts the owner's Codex list showed that day (low..ultra, Standard and Fast).
     let shippedModels: Set<String> = ["claude-fable-5-1", "claude-fable-5-2", "claude-haiku-4-5-20251001", "claude-haiku-5-5",
         "claude-opus-5-5", "claude-sonnet-5-5", "fable", "opus", "sonnet", "gpt-5.3-codex-spark", "gpt-5.4", "gpt-5.4-mini",
         "gpt-5.5", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol",

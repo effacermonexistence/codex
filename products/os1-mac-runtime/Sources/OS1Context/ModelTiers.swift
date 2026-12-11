@@ -32,10 +32,12 @@ import Foundation
 /// - `gpt-6.3-astra` (released 2026-12-11; release 8r). OpenAI's wording,
 ///   read 2026-12-11: its API model page "Our flagship model for your hardest
 ///   projects" ("Latest", "State-of-the-art intelligence") (frontier, R7); its
-///   Codex models_cache description is added when the owner's Codex list shows
-///   the model. Release 8r ships its price and its long-context rule, and its
-///   execution profiles once the owner's Codex list shows its efforts (Standard,
-///   and Fast if the list advertises it; it has no Ultrafast). It is held KNOWN
+///   Codex models_cache description, read from the owner's Codex list on
+///   2026-12-11 (client 0.177.1), "Our most capable and intuitive model."
+///   (listed, not hidden; default effort medium). Release 8r ships its price,
+///   its long-context rule and 12 execution profiles: Standard and Fast
+///   (priority, 2x) at low, medium, high, xhigh, max and ultra, the efforts the
+///   list shows; the list advertises no Ultrafast for it. It is held KNOWN
 ///   untiered (named-only, LEAD-DECISION-3B decisions 6 and 9; 8R-L1), an
 ///   interim state: the automatic law never picks it, and an owner request that
 ///   names it binds it. Its persistent reasoning mode is no effort (8R-L6).

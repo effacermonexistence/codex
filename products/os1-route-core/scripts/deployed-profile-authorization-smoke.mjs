@@ -44,7 +44,10 @@ const actions = actionList ? actionList.split(',').filter(Boolean) : [
   // Stage 7a (2026-11-26, 146 -> 211 profiles, design §6.3 step 6): every one of the 65 service-tier tuples, and
   // Standard tuples that now have tier twins (they must keep their old action).
   ...Object.keys(config.execution_profiles).filter(action => config.execution_profiles[action].service_tier),
-  'cx_62astra_low', 'cx_62sol_medium', 'cx_61sol_high', 'cx_61terra_xhigh', 'cx_6astra_max', 'cx_6luna_low'];
+  'cx_62astra_low', 'cx_62sol_medium', 'cx_61sol_high', 'cx_61terra_xhigh', 'cx_6astra_max', 'cx_6luna_low',
+  // Release 8r (2026-12-11, 211 -> 223 profiles): the six gpt-6.3-astra Standard tuples (its Fast twins are in the
+  // service-tier line above).
+  ...efforts('cx_63astra', [...FIVE, 'ultra'])];
 // Stage 7a: tuples that must be denied (no ticket): a tier the model has no profile for, a Claude model with a
 // tier, an unknown tier value, and "default" (S7-L2: never sent to the route core).
 const denied = actionList ? [] : [
@@ -53,6 +56,8 @@ const denied = actionList ? [] : [
   { name: 'deny_unknown_tier', base: 'cx_6astra_low', service_tier: 'turbo' },
   { name: 'deny_default_tier', base: 'cx_6astra_low', service_tier: 'default' },
   { name: 'deny_56sol_priority', base: 'cx_56sol_low', service_tier: 'priority' },
+  // Release 8r: gpt-6.3-astra has no Ultrafast profile.
+  { name: 'deny_63astra_ultrafast', base: 'cx_63astra_low', service_tier: 'ultrafast' },
 ];
 const task = 'Reply with exactly PROFILE_AUTHORIZATION_OK. Do not use tools or modify any files.';
 const results = [];

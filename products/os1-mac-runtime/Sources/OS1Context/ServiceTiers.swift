@@ -21,8 +21,9 @@ public enum ServiceTiers {
     public static let provisional = true
     public static let tiers: [String: Tier] = [
         "priority": Tier(id: "priority", label: "Fast",
-                         multiplier: ["gpt-6.2-astra": 2, "gpt-6.2-sol": 2, "gpt-6.1-sol": 2.5, "gpt-6.1-terra": 2.5,
-                                      "gpt-6-astra": 2.5, "gpt-6-sol": 2.5, "gpt-6-luna": 2.5],
+                         // Release 8r (2026-12-11): gpt-6.3-astra Fast 2x (Codex pricing page, Speed multipliers).
+                         multiplier: ["gpt-6.2-astra": 2, "gpt-6.3-astra": 2, "gpt-6.2-sol": 2, "gpt-6.1-sol": 2.5,
+                                      "gpt-6.1-terra": 2.5, "gpt-6-astra": 2.5, "gpt-6-sol": 2.5, "gpt-6-luna": 2.5],
                          advertisedUnpriced: ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"], plans: nil),
         "ultrafast": Tier(id: "ultrafast", label: "Ultrafast",
                           multiplier: ["gpt-6.2-astra": 6, "gpt-6.2-sol": 6, "gpt-6-astra": 8, "gpt-6.1-sol": 8],
