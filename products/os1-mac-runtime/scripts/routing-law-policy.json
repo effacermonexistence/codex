@@ -250,7 +250,8 @@
     "openai_codex": {
       "astra": [
         "gpt-6-astra",
-        "gpt-6.2-astra"
+        "gpt-6.2-astra",
+        "gpt-6.3-astra"
       ],
       "sol": [
         "gpt-6.1-sol",

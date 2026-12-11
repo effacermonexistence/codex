@@ -134,6 +134,18 @@ public enum ContextPricingRegistry {
                              "https://developers.openai.com/api/docs/pricing"],
                 note: "API only. The input threshold includes cached input. The premium applies to the full priced request (pricing page, 2026-11-17: \"Over 272K\" applies to the full request)."))
         }
+        // Release 8r (2026-12-11): gpt-6.3-astra, its own rule with its own date, read on its API model page and the
+        // pricing page that day: 1,050,000-token context window, 922,000 maximum input, 128,000 max output; above
+        // 272,000 input tokens long-context rates apply to the entire request: $16 input, $0.80 cached input, $20
+        // cache write (30 min), $60 output per 1M against $8 / $0.40 / $10 / $40 (x2, x2, x2, x1.5; pricing page:
+        // short context up to 272K input tokens, long context above). Prices: Resources/model-price-table.json.
+        rules.append(ContextPricingRule(provider: .openAI, model: "gpt-6.3-astra",
+            maximumInputTokens: 922_000, pricingThresholdTokens: 272_000, inputMultiplier: 2, cachedInputMultiplier: 2,
+            cacheWriteMultiplier: 2, outputMultiplier: 1.5, chargingScope: .request,
+            verifiedAt: "2026-12-11",
+            sourceURLs: ["https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                         "https://developers.openai.com/api/docs/pricing"],
+            note: "API only. The premium applies to the full priced request (model page, 2026-12-11: \"Above 272,000 input tokens, long-context rates apply to the entire request.\")."))
         rules.append(ContextPricingRule(provider: .openAI, model: "gpt-5.3-codex",
             maximumInputTokens: 272_000, verifiedAt: verifiedAt,
             sourceURLs: ["https://developers.openai.com/api/docs/models/gpt-5.3-codex"],

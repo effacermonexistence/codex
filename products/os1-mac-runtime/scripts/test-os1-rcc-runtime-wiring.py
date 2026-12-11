@@ -1502,11 +1502,12 @@ known_untiered = set(re.findall(r'"([^"]+)"', section(TIERS, "public static let 
 # gpt-6-sol, gpt-5.6-sol and gpt-5.6-luna to the tier table (gpt-5.6-terra stays known untiered).
 # Stage 6b (S6-1/S6-2, 2026-11-23): + the seven Claude legacy models, known untiered first (C3); G6-T (C6) moved
 # claude-fable-5 to the tier table (frontier); the six Opus and Sonnet legacy models stay known untiered.
+# Release 8r (2026-12-11): + gpt-6.3-astra, named-only like gpt-6.2-astra (8R-L1, an interim state).
 CLAUDE_LEGACY_6B = {"claude-fable-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
                     "claude-sonnet-5", "claude-sonnet-4-6"}
-check(len(known_untiered) == 20 and not (known_untiered & tier_names) and "gpt-5.6-terra" in known_untiered and
+check(len(known_untiered) == 21 and not (known_untiered & tier_names) and "gpt-5.6-terra" in known_untiered and
       not ({"gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-luna"} & known_untiered) and
-      {"gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "claude-fable-5-2", "claude-haiku-5-5"} <= known_untiered and
+      {"gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "claude-fable-5-2", "claude-haiku-5-5", "gpt-6.3-astra"} <= known_untiered and
       {"claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2"} <= known_untiered and
       CLAUDE_LEGACY_6B - {"claude-fable-5"} <= known_untiered and "claude-fable-5" in tier_names and
       re.search(r'"claude-fable-5":\s*\.frontier', table) is not None,

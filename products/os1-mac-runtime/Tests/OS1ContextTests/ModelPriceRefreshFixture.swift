@@ -84,7 +84,9 @@ private func modelPriceRefreshChecks() async throws -> Int {
     // gained the seven Claude legacy models); SOURCES.json keeps the Claude 2026-11-17 record.
     // Release 8p (2026-12-02): the OpenAI excerpts re-cut from the pages read that day (gpt-5.6-sol's promotional
     // price ended; its row moved to the list price); SOURCES.json keeps the 2026-11-22 record.
-    let openAIPage = fixtures["openai-pricing.20261202.excerpt.html"]!, openAIMarkdown = fixtures["openai-pricing.20261202.excerpt.md"]!
+    // Release 8r (2026-12-11): the OpenAI excerpts re-cut from the pages read that day (the compiled table gained
+    // gpt-6.3-astra); SOURCES.json keeps the 2026-12-02 record.
+    let openAIPage = fixtures["openai-pricing.20261211.excerpt.html"]!, openAIMarkdown = fixtures["openai-pricing.20261211.excerpt.md"]!
     let claudePage = fixtures["claude-pricing.20261123.excerpt.html"]!, claudeMarkdown = fixtures["claude-pricing.20261123.excerpt.md"]!
 
     let compiled = ModelPriceTable.compiled
@@ -100,9 +102,9 @@ private func modelPriceRefreshChecks() async throws -> Int {
                        "claude-fable-5": "Claude Fable 5", "claude-opus-5": "Claude Opus 5", "claude-opus-4-8": "Claude Opus 4.8",
                        "claude-opus-4-7": "Claude Opus 4.7", "claude-opus-4-6": "Claude Opus 4.6", "claude-sonnet-5": "Claude Sonnet 5",
                        "claude-sonnet-4-6": "Claude Sonnet 4.6"]
-    try check(openAIModels.count == 10 && claudeNames.count == 13 && compiled.models.count == 23 &&
+    try check(openAIModels.count == 11 && claudeNames.count == 13 && compiled.models.count == 24 &&
               Set(claudeNames.keys) == Set(compiled.models.filter { $0.value.provider == "anthropic" }.keys),
-              "twenty-three compiled models (13 Claude)")
+              "twenty-four compiled models (13 Claude; release 8r: + gpt-6.3-astra)")
 
     // Parsers, each read on its own.
     let fromOpenAIPage = ModelPriceRefresh.parseOpenAIPage(openAIPage)
@@ -111,6 +113,9 @@ private func modelPriceRefreshChecks() async throws -> Int {
     try check(fromOpenAIPage.rows["gpt-6-astra"]?.input == 10, "OpenAI page: the standard tier, never batch ($5)")
     try check(fromOpenAIPage.rows["gpt-6.2-astra"]?.input == 8 && fromOpenAIPage.rows["gpt-6.2-astra"]?.cachedInput == 0.4,
               "OpenAI page: the GPT-6.2 Astra standard row ($8, cached $0.40), never batch ($4)")
+    try check(fromOpenAIPage.rows["gpt-6.3-astra"] == expected("gpt-6.3-astra") &&
+              fromOpenAIPage.rows["gpt-6.3-astra"] == .init(input: 8, cachedInput: 0.4, cacheWrite: 10, output: 40),
+              "OpenAI page: the GPT-6.3 Astra standard row ($8/$0.40/$10/$40, release 8r, 2026-12-11), never batch ($4)")
     try check(fromOpenAIPage.rows["gpt-5.6-sol"] == .init(input: 5, cachedInput: 0.5, cacheWrite: 6.25, output: 30) &&
               fromOpenAIPage.rows["gpt-5.6-terra"]?.output == 12 && fromOpenAIPage.rows["gpt-5.6-luna"]?.cacheWrite == 0.25,
               "OpenAI page: the GPT-5.6 standard rows ($5/$0.50/$6.25/$30 since 2026-12-02; Terra $12 output; Luna $0.25 30m write), never batch")
@@ -204,7 +209,7 @@ private func modelPriceRefreshChecks() async throws -> Int {
     let day = String(decoding: written, as: UTF8.self).components(separatedBy: "\"retrieved_on\":\"").dropFirst().first?.prefix(10) ?? ""
     try check(Data(String(decoding: written, as: UTF8.self)
         .replacingOccurrences(of: "\"retrieved_on\":\"\(day)\"", with: "\"retrieved_on\":\"\(compiled.retrievedOn)\"").utf8) == ModelPriceTable.compiledBytes &&
-        compiled.retrievedOn == "2026-12-02", "unchanged prices reproduce the compiled bytes except the date")
+        compiled.retrievedOn == "2026-12-11", "unchanged prices reproduce the compiled bytes except the date")
     try check(first.receipt.keptRows == nil, "every legacy row was read: nothing kept")
     try check(mode(tableURL) == 0o600 && mode(receiptURL) == 0o600 && mode(tableURL.deletingLastPathComponent()) == 0o700,
               "table and receipt are 0600 in a 0700 directory")

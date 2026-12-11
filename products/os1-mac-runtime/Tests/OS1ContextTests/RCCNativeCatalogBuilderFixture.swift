@@ -825,9 +825,9 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         try check(ModelTiers.classification(of: model) == .unclassified && ModelTiers.tier(of: model) == nil,
                   "a model in neither table is unclassified: \(model)")
     }
-    try check(ModelTiers.knownUntiered.isDisjoint(with: ModelTiers.table.keys) && ModelTiers.knownUntiered.count == 20 &&
+    try check(ModelTiers.knownUntiered.isDisjoint(with: ModelTiers.table.keys) && ModelTiers.knownUntiered.count == 21 &&
               ModelTiers.table.count == 15,
-              "the known untiered set and the tier table are disjoint (2026-11-16: gpt-6.1-terra known untiered; stage 3a 2026-11-17: + gpt-6.2-astra, gpt-6.2-sol, claude-fable-5-2, claude-haiku-5-5; stage 6 2026-11-22: + the claude-mythos-5, -5-1, -5-2 guard, and G6-T moved gpt-6-sol, gpt-5.6-sol and gpt-5.6-luna to the table; stage 6b: + the seven Claude legacy models, knownUntiered first, then G6-T moved claude-fable-5 to the table)")
+              "the known untiered set and the tier table are disjoint (2026-11-16: gpt-6.1-terra known untiered; stage 3a 2026-11-17: + gpt-6.2-astra, gpt-6.2-sol, claude-fable-5-2, claude-haiku-5-5; stage 6 2026-11-22: + the claude-mythos-5, -5-1, -5-2 guard, and G6-T moved gpt-6-sol, gpt-5.6-sol and gpt-5.6-luna to the table; stage 6b: + the seven Claude legacy models, knownUntiered first, then G6-T moved claude-fable-5 to the table; release 8r 2026-12-11: + gpt-6.3-astra)")
     func offering(_ base: B.Input, _ provider: String, _ model: String, _ efforts: [String], rank: Int) -> B.Input {
         var value = base
         for effort in efforts {
@@ -932,7 +932,9 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     try check(ModelTiers.pendingRouteCore.isEmpty && !ModelTiers.isPendingRouteCore("gpt-6.1-terra") &&
               !ModelTiers.isPendingRouteCore("gpt-6.1-terra[1m]") && !ModelTiers.isPendingRouteCore("gpt-6.2-astra"),
               "3a: no model is pending route core")
-    for model in ["gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "claude-fable-5-2", "claude-haiku-5-5", "gpt-6.2-astra[1m]"] {
+    // Release 8r (2026-12-11, 8R-L1): gpt-6.3-astra joins them, named-only like gpt-6.2-astra (an interim state).
+    for model in ["gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "claude-fable-5-2", "claude-haiku-5-5", "gpt-6.2-astra[1m]",
+                  "gpt-6.3-astra", "gpt-6.3-astra[1m]"] {
         try check(ModelTiers.classification(of: model) == .knownUntiered && ModelTiers.tier(of: model) == nil &&
                   ModelTiers.rank(model) == ModelTier.allCases.count,
                   "3a: \(model) is known untiered, never tier-routed")
@@ -1080,6 +1082,25 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     }
     var exactCooling = v2Input("use gpt-6.2-astra"); exactCooling.codexQuotaBackoffModels = ["gpt-6-astra"]
     try check((try route(B.build(exactCooling))).hasPrefix("openai_codex/gpt-6.2-astra/"), "D3: the exact id binds gpt-6.2-astra")
+    // Release 8r (2026-12-11, 8R-L1): gpt-6.3-astra is held from the family word like gpt-6.2-astra. With gpt-6-astra
+    // and gpt-6.3-astra offered (synthetic rows: the API page's efforts, low..max), the family word alone binds only
+    // gpt-6-astra rows and never offers 6.3; the exact id binds gpt-6.3-astra.
+    try check(ModelTiers.heldFromFamilyWord("gpt-6.3-astra", family: "astra") &&
+              ModelTiers.heldFromFamilyWord("gpt-6.3-astra[1m]", family: "astra") &&
+              !ModelTiers.heldFromFamilyWord("gpt-6-astra", family: "astra"),
+              "8r: gpt-6.3-astra is held from the family word astra; gpt-6-astra is not")
+    func with63(_ request: String) -> B.Input {
+        offering(v2Input(request), "codex", "gpt-6.3-astra", ["low", "medium", "high", "xhigh", "max"], rank: -3)
+    }
+    let family63 = try B.build(with63("아스트라로 돌려"))
+    let family63Models = Set(family63.candidates.map { $0["model"] as? String ?? "" })
+    try check(family63Models == ["gpt-6-astra"] && reasons(family63).isEmpty &&
+              (try route(family63)).hasPrefix("openai_codex/gpt-6-astra/"),
+              "8r: the family word alone binds only gpt-6-astra rows, never gpt-6.3-astra: \(family63Models) \(reasons(family63))")
+    let exact63 = try B.build(with63("use gpt-6.3-astra"))
+    try check(exact63.intentV2?.exactModel == "gpt-6.3-astra" && reasons(exact63).isEmpty &&
+              (try route(exact63)).hasPrefix("openai_codex/gpt-6.3-astra/"),
+              "8r: the exact id binds gpt-6.3-astra: \(reasons(exact63))")
     try check((try route(B.build(v2Input("테라로 돌려")))).hasPrefix("openai_codex/gpt-6.1-terra/"),
               "D3: terra has no tiered model, so \"테라로 돌려\" binds gpt-6.1-terra")
 
@@ -2291,13 +2312,15 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     // Follow-up of stage 3a (2026-11-17): a family named WITH its version
     // pins that exact model (the exact-id path), in either order, Latin or
     // Korean, with or without gpt/claude: every versioned model that has a
-    // profile in Config/production.json. Never another version of the family.
+    // profile in Config/production.json. Never another version of the family. Release 8r (2026-12-11): + gpt-6.3-astra,
+    // whose profiles ship once the owner's Codex list shows its efforts.
     let shippedModels: Set<String> = ["claude-fable-5-1", "claude-fable-5-2", "claude-haiku-4-5-20251001", "claude-haiku-5-5",
         "claude-opus-5-5", "claude-sonnet-5-5", "fable", "opus", "sonnet", "gpt-5.3-codex-spark", "gpt-5.4", "gpt-5.4-mini",
         "gpt-5.5", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol",
-        "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-daybreak-blue-latest", "local-deterministic"]
+        "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-daybreak-blue-latest", "local-deterministic"]
     func shipped(_ text: String) -> C.RoutingIntentV2 { RoutingIntent.parseV2(text, knownModelIDs: shippedModels) }
     let versioned: [(id: String, family: String, korean: String, version: String, provider: String)] = [
+        ("gpt-6.3-astra", "astra", "아스트라", "6.3", "gpt"),
         ("gpt-6.2-astra", "astra", "아스트라", "6.2", "gpt"), ("gpt-6-astra", "astra", "아스트라", "6", "gpt"),
         ("gpt-6.2-sol", "sol", "솔", "6.2", "gpt"), ("gpt-6.1-sol", "sol", "솔", "6.1", "gpt"),
         ("gpt-6-sol", "sol", "솔", "6", "gpt"), ("gpt-5.6-sol", "sol", "솔", "5.6", "gpt"),
@@ -2342,7 +2365,7 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     }
     // The named version has no profile: never another version; the
     // exact-id path leaves the intent unresolved (the catalog build refuses it).
-    for text in ["sonnet 5로 돌려", "use opus 4.8 for this", "페이블 5로 돌려", "gpt 6.3 astra로 돌려", "6.0 sol로 돌려"] {
+    for text in ["sonnet 5로 돌려", "use opus 4.8 for this", "페이블 5로 돌려", "gpt 6.4 astra로 돌려", "6.0 sol로 돌려"] {
         let parsed = shipped(text)
         try check(parsed.state == "unresolved" && parsed.exactModel == nil && parsed.modelFamily == nil,
                   "an unknown version is never another version of the family: \(text) \(parsed.state)")

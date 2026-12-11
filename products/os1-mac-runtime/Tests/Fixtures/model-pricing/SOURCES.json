@@ -12,31 +12,31 @@
       "from": "https://platform.claude.com/docs/en/about-claude/pricing.md",
       "sha256": "83f7ee09000d351b67f3e39a961e265c8a1809a0b95a23aa3c393113047142d5"
     },
-    "openai-pricing.20261202.excerpt.html": {
-      "bytes": 6295,
-      "cut": "the TextTokenPricingTables astro-island start tags of the standard and batch tiers, verbatim and in page order, each followed by a newline (release 8p, 2026-12-02: the same recipe as 20261122; only the gpt-5.6-sol cells of the two islands, the islands' uid attributes and the page's build id and script name differ from the 20261122 excerpt)",
+    "openai-pricing.20261211.excerpt.html": {
+      "bytes": 6406,
+      "cut": "the TextTokenPricingTables astro-island start tags of the standard and batch tiers, verbatim and in page order, each followed by a newline (release 8r, 2026-12-11: the same recipe as 20261202; the page now also has a fast-tier island, which the recipe leaves out as before it left out the other tiers; the standard and batch islands gained the gpt-6.3-astra row)",
       "from": "https://developers.openai.com/api/docs/pricing",
-      "sha256": "d8f66c7fb8593a413af027284a08e9c4a5349d80e66fe778e8b8d225fe09da3e"
+      "sha256": "58003e7e2ca9cb2ed288699e7316ed7fdf30e9ee12a135d195ca2796a05c5599"
     },
-    "openai-pricing.20261202.excerpt.md": {
-      "bytes": 2501,
-      "cut": "lines 31-46 (Standard pricing data table through its gpt-5.5-pro row) and 77-86 (Batch table, head and first rows), verbatim, sections separated by one blank line (release 8p, 2026-12-02: the same recipe as 20261122; only the standard gpt-5.6-sol row differs from the 20261122 excerpt)",
+    "openai-pricing.20261211.excerpt.md": {
+      "bytes": 2625,
+      "cut": "lines 31-47 (Standard pricing data table through its gpt-5.5-pro row) and 157-168 (Batch pricing data heading, its '#### Batch' sub-heading, the Batch table head and its first six rows), verbatim, sections separated by one blank line (release 8r, 2026-12-11: the 20261202 recipe with the page lines moved: the Standard table gained the gpt-6.3-astra row, a Fast section now sits before Batch, and the Batch section has a sub-heading)",
       "from": "https://developers.openai.com/api/docs/pricing.md",
-      "sha256": "06b53b26d45ee43603bf3a998c55940167edc74e2528532a4ae0c8be2110380e"
+      "sha256": "5c243233bd07d988d204fbce0bab657f63f25726d193d2c8a25142eee6d56be3"
     }
   },
-  "note": "Minimal verbatim excerpts of the providers' own pricing pages for the os1 pricing refresh parser fixtures. Stage 6b (2026-11-23) re-cut the Claude excerpts from the pages read that day at 00:06Z (a second independent read at 00:06Z parsed to the same rows, and both equal the 6b prep's reads of 2026-11-22; the Markdown reads are byte-identical); the compiled table gained the seven Claude legacy models. Release 8p re-cut the OpenAI excerpts from the pages read 2026-12-02 at 09:19Z (a second independent read at 09:19Z was byte-identical; gpt-5.6-sol's promotional price ended and the compiled row moved to its list price). Stage 6a cut the previous OpenAI excerpts from the pages read 2026-11-22 at 17:03Z ('previous_20261122'). The full pages are not kept here; their hashes identify the copies the excerpts were cut from (stage6-20261122/impl-6b/c3/prices/fetch-1 for Claude, stage8p/evidence/fetch-1 for OpenAI; stage6-20261122/impl-6a/fetch/prices-1 for the previous OpenAI copies). Earlier records: 'previous_claude_20261117' (Claude, 2026-11-17), 'previous_20261117' (OpenAI, 2026-11-17) and 'previous' (2026-10-27).",
+  "note": "Minimal verbatim excerpts of the providers' own pricing pages for the os1 pricing refresh parser fixtures. Stage 6b (2026-11-23) re-cut the Claude excerpts from the pages read that day at 00:06Z (a second independent read at 00:06Z parsed to the same rows, and both equal the 6b prep's reads of 2026-11-22; the Markdown reads are byte-identical); the compiled table gained the seven Claude legacy models. Release 8r re-cut the OpenAI excerpts from the pages read 2026-12-11 at 21:34Z (a second independent read three seconds later was byte-identical; the compiled table gained gpt-6.3-astra). Release 8p cut the previous OpenAI excerpts from the pages read 2026-12-02 at 09:19Z ('previous_20261202'; gpt-5.6-sol's promotional price ended and the compiled row moved to its list price). Stage 6a cut the previous OpenAI excerpts from the pages read 2026-11-22 at 17:03Z ('previous_20261122'). The full pages are not kept here; their hashes identify the copies the excerpts were cut from (stage6-20261122/impl-6b/c3/prices/fetch-1 for Claude, stage8r/prep1/fetch-1 for OpenAI; stage8p/evidence/fetch-1 for the 2026-12-02 OpenAI copies; stage6-20261122/impl-6a/fetch/prices-1 for the previous OpenAI copies). Earlier records: 'previous_claude_20261117' (Claude, 2026-11-17), 'previous_20261117' (OpenAI, 2026-11-17) and 'previous' (2026-10-27).",
   "pages": [
     {
-      "bytes": 648002,
-      "fetched_at": "2026-12-02T09:19:46Z",
-      "sha256": "a60f5e1c6a74026a4e9ea7acd002eaf20660840461498b56d8ac338476af2f13",
+      "bytes": 615013,
+      "fetched_at": "2026-12-11T21:34:03Z",
+      "sha256": "96577d6f5eb9daf163b3a7befba812c65454b1898c77b4add9d5eb7a0aa0d01b",
       "url": "https://developers.openai.com/api/docs/pricing"
     },
     {
-      "bytes": 25446,
-      "fetched_at": "2026-12-02T09:19:46Z",
-      "sha256": "432daad44eba4b9fab3ced8bd72d58c15bbb28080d4e4742dfa0a8644f87e00d",
+      "bytes": 26593,
+      "fetched_at": "2026-12-11T21:34:04Z",
+      "sha256": "ef75d84d8233d755e80910cc81d6f05c202838b5d26b461b6af98aeb2a438270",
       "url": "https://developers.openai.com/api/docs/pricing.md"
     },
     {
@@ -196,6 +196,37 @@
         "bytes": 24263,
         "fetched_at": "2026-11-22T17:03:34Z",
         "sha256": "88f7825ffddb006fefea4d3838831bd3deaed6f72df6914ad79aefa021d51355",
+        "url": "https://developers.openai.com/api/docs/pricing.md"
+      }
+    ]
+  },
+  "previous_20261202": {
+    "excerpts": {
+      "openai-pricing.20261202.excerpt.html": {
+        "bytes": 6295,
+        "cut": "the TextTokenPricingTables astro-island start tags of the standard and batch tiers, verbatim and in page order, each followed by a newline (release 8p, 2026-12-02: the same recipe as 20261122; only the gpt-5.6-sol cells of the two islands, the islands' uid attributes and the page's build id and script name differ from the 20261122 excerpt)",
+        "from": "https://developers.openai.com/api/docs/pricing",
+        "sha256": "d8f66c7fb8593a413af027284a08e9c4a5349d80e66fe778e8b8d225fe09da3e"
+      },
+      "openai-pricing.20261202.excerpt.md": {
+        "bytes": 2501,
+        "cut": "lines 31-46 (Standard pricing data table through its gpt-5.5-pro row) and 77-86 (Batch table, head and first rows), verbatim, sections separated by one blank line (release 8p, 2026-12-02: the same recipe as 20261122; only the standard gpt-5.6-sol row differs from the 20261122 excerpt)",
+        "from": "https://developers.openai.com/api/docs/pricing.md",
+        "sha256": "06b53b26d45ee43603bf3a998c55940167edc74e2528532a4ae0c8be2110380e"
+      }
+    },
+    "note": "The OpenAI excerpts and pages of release 8p (2026-12-02), unreferenced since release 8r re-cut the OpenAI excerpts from the pages read 2026-12-11 (the compiled table gained gpt-6.3-astra at $8 input, $0.40 cached input, $10 30m write, $40 output). The Claude excerpts are still the 2026-11-23 ones (no Claude row changed in release 8r; the Claude Markdown page read 2026-12-11 matched all 13 compiled rows).",
+    "pages": [
+      {
+        "bytes": 648002,
+        "fetched_at": "2026-12-02T09:19:46Z",
+        "sha256": "a60f5e1c6a74026a4e9ea7acd002eaf20660840461498b56d8ac338476af2f13",
+        "url": "https://developers.openai.com/api/docs/pricing"
+      },
+      {
+        "bytes": 25446,
+        "fetched_at": "2026-12-02T09:19:46Z",
+        "sha256": "432daad44eba4b9fab3ced8bd72d58c15bbb28080d4e4742dfa0a8644f87e00d",
         "url": "https://developers.openai.com/api/docs/pricing.md"
       }
     ]

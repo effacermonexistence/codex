@@ -29,6 +29,16 @@ import Foundation
 ///   prices but holds both KNOWN untiered (named-only) until stage 3b merges
 ///   their evidence and switches the Codex reference: the automatic law never
 ///   picks them, and an owner request that names one binds it.
+/// - `gpt-6.3-astra` (released 2026-12-11; release 8r). OpenAI's wording,
+///   read 2026-12-11: its API model page "Our flagship model for your hardest
+///   projects" ("Latest", "State-of-the-art intelligence") (frontier, R7); its
+///   Codex models_cache description is added when the owner's Codex list shows
+///   the model. Release 8r ships its price and its long-context rule, and its
+///   execution profiles once the owner's Codex list shows its efforts (Standard,
+///   and Fast if the list advertises it; it has no Ultrafast). It is held KNOWN
+///   untiered (named-only, LEAD-DECISION-3B decisions 6 and 9; 8R-L1), an
+///   interim state: the automatic law never picks it, and an owner request that
+///   names it binds it. Its persistent reasoning mode is no effort (8R-L6).
 /// - `gpt-6-luna`: "Fast and affordable model for easier tasks." (fast)
 /// - Every `gpt-5.x` model before 5.6 (older generations), `gpt-5.6-terra`
 ///   (below) and `gpt-daybreak-blue-latest` (a specialized cyber model, not a
@@ -185,6 +195,8 @@ public enum ModelTiers {
         "gpt-6.1-terra",
         // pending stage 3b (evidence merge and reference switch): frontier / workhorse by OpenAI's wording
         "gpt-6.2-astra", "gpt-6.2-sol",
+        // release 8r (2026-12-11, 8R-L1): frontier by OpenAI's wording, named-only like gpt-6.2-astra (interim)
+        "gpt-6.3-astra",
         // stage 3a (2026-11-17): signed (cl_fable52_*, cl_haiku55_*) but not listed by the shipped Claude CLI
         // 2.1.290; held named-only until stage 3b (CLI switch, evidence, reference switch) tiers them
         "claude-fable-5-2", "claude-haiku-5-5",
@@ -253,8 +265,11 @@ public enum ModelTiers {
     /// a family word binds (at c83f4896 none of them had a profile); the
     /// exact id or a version-qualified name binds them. Terra has no tiered
     /// model, so "terra" keeps gpt-6.1-terra. Older untiered siblings
-    /// (gpt-6-sol, gpt-5.6-*) keep their c83f4896 behaviour.
-    public static let heldFromFamilyWords: Set<String> = ["gpt-6.2-astra", "gpt-6.2-sol", "claude-fable-5-2", "claude-haiku-5-5"]
+    /// (gpt-6-sol, gpt-5.6-*) keep their c83f4896 behaviour. Release 8r
+    /// (2026-12-11): gpt-6.3-astra likewise, so "astra" alone keeps binding
+    /// gpt-6-astra (or R9's stand-in).
+    public static let heldFromFamilyWords: Set<String> = ["gpt-6.2-astra", "gpt-6.2-sol", "claude-fable-5-2", "claude-haiku-5-5",
+                                                          "gpt-6.3-astra"]
 
     public static func heldFromFamilyWord(_ model: String, family: String) -> Bool {
         guard heldFromFamilyWords.contains(suffixBase(model) ?? model), tier(of: model) == nil else { return false }

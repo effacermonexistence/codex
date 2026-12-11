@@ -368,7 +368,7 @@ func runRCCNativeAttemptOutcomeFixtures() throws {
                   "ownedWriterExitObserved(interrupted: \(row.interrupted), returned: \(row.returned), " +
                   "write: \(row.write)) is \(row.expected)")
     }
-    // The full chain through writerOwned: 8 x 32 combinations.
+    // The full chain through writerOwned: 8 x 16 = 128 combinations (every input of both functions).
     for interrupted in [false, true] { for returned in [false, true] { for write in [false, true] {
         for dispatched in [false, true] { for codexRow in [false, true] { for terminated in [false, true] {
             for staged in [false, true] {

@@ -46,6 +46,25 @@ func runContextBudgetFixtures() throws {
         }
         check(at(272_000) == .belowOrAtThreshold && at(272_001) == .crossedMeasured, "\(model): 272,000 standard, 272,001 premium")
     }
+    // Release 8r (2026-12-11): gpt-6.3-astra carries its own rule, read on its own model page that day (not the
+    // 6.2 loop's 2026-11-17 date); 272,000 input tokens is not over the threshold, 272,001 is.
+    let astra63 = ContextPricingRegistry.rule(provider: .openAI, model: "gpt-6.3-astra")
+    check(astra63?.maximumInputTokens == 922_000 && astra63?.pricingThresholdTokens == 272_000 && astra63?.comparison == .greaterThan &&
+          astra63?.inputMultiplier == 2 && astra63?.cachedInputMultiplier == 2 && astra63?.cacheWriteMultiplier == 2 &&
+          astra63?.outputMultiplier == 1.5 && astra63?.chargingScope == .request && astra63?.verifiedAt == "2026-12-11" &&
+          astra63?.sourceURLs.first == "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+          "gpt-6.3-astra has its own verified long-context rule")
+    func astra63At(_ count: Int) -> ContextPremiumStatus {
+        ContextBudgetPolicy.evaluate(provider: .openAI, model: "gpt-6.3-astra", billingScope: .api,
+            measured: measured(count, model: "gpt-6.3-astra"), resumable: false, configuration: ample).premiumStatus
+    }
+    check(astra63At(272_000) == .belowOrAtThreshold && astra63At(272_001) == .crossedMeasured,
+          "gpt-6.3-astra: 272,000 standard, 272,001 premium")
+    if let price = ModelPriceTable.compiled.models["gpt-6.3-astra"], let rule = astra63 {
+        check(price.input * rule.inputMultiplier == 16 && price.cachedInput * rule.cachedInputMultiplier == 0.8 &&
+              price.cacheWrite * rule.cacheWriteMultiplier == 20 && price.output * rule.outputMultiplier == 60,
+              "gpt-6.3-astra over 272K: $16 / $0.80 / $20 / $60 per 1M, the pricing page's long-context row")
+    } else { check(false, "gpt-6.3-astra is priced") }
     // Stage 3a: Claude Fable 5.2 has no long-context premium; Claude Haiku 5.5 is priced by prompt length,
     // x5 on every component above 100,000 prompt tokens (100,000 standard, 100,001 premium).
     let fable52 = ContextPricingRegistry.rule(provider: .anthropic, model: "claude-fable-5-2")
