@@ -198,6 +198,8 @@ node "$script_dir/routing-law-table.mjs" check
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-routing-law.test.mjs"
 # Release 7a: Core accepts, prices and tickets a Codex service tier (T-K1, T-K3, T-K4).
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-stage7a-service-tier.test.mjs"
+# Audit 2026-12-08: the pool observation side log (never read by routing)
+node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-pool-observations.test.mjs"
 # R9 reference succession (release 3c Part C): Core keys on the builder's explicit
 # reference_succession field; dormant, Claude flip and Codex hypothetical routes.
 node --test --test-timeout=180000 "$script_dir/fixtures/openclaw-rcc-routing-law-r9.test.mjs"

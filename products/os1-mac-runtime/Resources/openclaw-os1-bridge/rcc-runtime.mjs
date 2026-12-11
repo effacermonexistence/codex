@@ -6225,6 +6225,76 @@ export function readLawReceipt(law, stateDir) {
   } catch { return {...law, candidates_evidence: 'side_file_unavailable_or_invalid'}; }
 }
 
+/** Audit 2026-12-08: private quota observations only; never read by routing.
+ * JSON.stringify preserves the caller's field order (unlike stable). Oversized
+ * lines, including their newline, are dropped with false; unsafe paths throw.
+ * Read it offline only (kappa, outside use, pacing, plan percent per attempt). */
+export function openPoolObservationLog(stateDir, {maxBytes = 2_097_152} = {}) {
+  assert(typeof stateDir === 'string' && isAbsolute(stateDir) &&
+    int(maxBytes, 1, 2_097_152), 'pool_observation_log_invalid');
+  const directory = join(stateDir, 'quota-observations');
+  const current = join(directory, 'pool-observations.jsonl');
+  const rotated = join(directory, 'pool-observations.1.jsonl');
+  function privateDirectory() {
+    mkdirSync(directory, {recursive: true, mode: 0o700});
+    const st = lstatSync(directory);
+    assert(st.isDirectory() && !st.isSymbolicLink() && st.uid === process.getuid() &&
+      (st.mode & 0o077) === 0, 'pool_observation_directory_not_private');
+  }
+  function privateFile(fd) {
+    const st = fstatSync(fd);
+    assert(st.isFile() && st.uid === process.getuid() && st.nlink === 1, 'pool_observation_file_invalid');
+    return st;
+  }
+  function writeAll(fd, buffer) {
+    for (let offset = 0; offset < buffer.length;) {
+      const written = writeSync(fd, buffer, offset, buffer.length - offset);
+      assert(int(written, 1, buffer.length - offset), 'pool_observation_short_write');
+      offset += written;
+    }
+  }
+  function checkRotated() {
+    let fd;
+    try { fd = openSync(rotated, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+    catch (error) { if (error.code === 'ENOENT') return; throw error; }
+    try {
+      const st = privateFile(fd);
+      assert((st.mode & 0o077) === 0, 'pool_observation_file_not_private');
+    } finally { closeSync(fd); }
+  }
+  const append = record => {
+    assert(plain(record), 'pool_observation_record_invalid');
+    const line = Buffer.from(JSON.stringify(record) + '\n');
+    if (line.length > 4_096 || line.length > maxBytes) return false;
+    privateDirectory();
+    // Do not overwrite a foreign or special previous generation, even on rotation.
+    checkRotated();
+    const flags = constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+    let fd = openSync(current, flags, 0o600);
+    try {
+      const st = privateFile(fd);
+      fchmodSync(fd, 0o600);
+      let separator = false;
+      if (st.size > 0) {
+        const last = Buffer.alloc(1);
+        separator = readSync(fd, last, 0, 1, st.size - 1) !== 1 || last[0] !== 0x0a;
+      }
+      if (st.size + line.length + (separator ? 1 : 0) > maxBytes) {
+        closeSync(fd); fd = null;
+        renameSync(current, rotated);
+        fd = openSync(current, flags | constants.O_EXCL, 0o600);
+        privateFile(fd); fchmodSync(fd, 0o600);
+      } else if (separator) {
+        // Preserve a torn earlier write, but never let it swallow this record.
+        writeAll(fd, Buffer.from('\n'));
+      }
+      writeAll(fd, line); // no fsync: a measurement log; a lost last line is acceptable, a blocked request is not
+      return true;
+    } finally { if (fd !== null) closeSync(fd); }
+  };
+  return Object.freeze({append, path: current, rotatedPath: rotated, directory});
+}
+
 export function openRoutingLedger(stateDir, {maxBytes = MAX_LEDGER_BYTES} = {}) {
   assert(typeof stateDir === 'string' && isAbsolute(stateDir) &&
     int(maxBytes, MAX_LEDGER_RECORD_BYTES, MAX_LEDGER_BYTES), 'routing_ledger_invalid');
@@ -8544,6 +8614,7 @@ class RCCRuntime {
     this.calibratedRouteFixture = calibratedRouteFixture;
     this.descentPolicy = descentPolicy;
     this.ledger = ledger; this.ledgerLog = ledgerLog;
+    this.poolObservationLog = null; this.poolObservationTimes = new Map();
     // Build 448 (DESIGN-8 step 5, ledger p_fail learning): the judged law
     // descents of this Core's routing ledger settled after the table's
     // committed snapshot (table.p_fail.through_ms), key model@effort|family ->
@@ -8575,6 +8646,39 @@ class RCCRuntime {
     this.spreadProbes = new Map();
     this.activeWorkers = 0; this.closed = false; this.stopping = false;
     this.quiescing = false;
+  }
+
+  /** Best-effort audit side channel: only validated pool facts, never labels or
+   * task data. Failed writes remain retryable; no routing path reads this log. */
+  _recordPoolObservations(catalog) {
+    try {
+      if (this.closed) return;
+      for (const [pool, observation] of Object.entries(catalog.routing_law?.pools ?? {})) {
+        try {
+          if (observation === null) continue;
+          const last = this.poolObservationTimes.get(pool);
+          if (last !== undefined && observation.observed_at_ms <= last) continue;
+          const record = {schema: 1, logged_at_ms: Date.now(), pool,
+            observed_at_ms: observation.observed_at_ms, valid_until_ms: observation.valid_until_ms,
+            ...(Object.hasOwn(observation, 'plan') ? {plan: observation.plan} : {}),
+            ...(Object.hasOwn(observation, 'plan_source') ? {plan_source: observation.plan_source} : {}),
+            ...(Object.hasOwn(observation, 'ordinary_usage_allowed') ?
+              {ordinary_usage_allowed: observation.ordinary_usage_allowed} : {}),
+            windows: observation.windows.map(window => ({window_minutes: window.window_minutes,
+              used_percent: window.used_percent, resets_at_ms: window.resets_at_ms,
+              ...(Object.hasOwn(window, 'bucket') ? {bucket: window.bucket} : {}),
+              ...(Object.hasOwn(window, 'applies_to') ? {applies_to: window.applies_to} : {}),
+              ...(Object.hasOwn(window, 'share_of_weekly') ? {share_of_weekly: window.share_of_weekly} : {})}))};
+          this.poolObservationLog ??= openPoolObservationLog(this.stateDir);
+          if (this.poolObservationLog.append(record)) {
+            // A bounded memory of what was written: past 64 pool identities it starts again (a repeated line is
+            // harmless; the offline reader keys on pool and observed_at_ms).
+            if (this.poolObservationTimes.size >= 64 && !this.poolObservationTimes.has(pool)) this.poolObservationTimes.clear();
+            this.poolObservationTimes.set(pool, observation.observed_at_ms);
+          }
+        } catch { /* An unavailable observation log must not affect any pool or task. */ }
+      }
+    } catch { /* Audit only: never change catalog binding or runtime lifecycle. */ }
   }
 
   _load(taskID) {
@@ -10243,6 +10347,7 @@ class RCCRuntime {
         this._refuseCatalog(taskID, refusal, task.mode === 'explicit_routing_test'); return;
       }
       catalog = validateCatalog(built, task);
+      this._recordPoolObservations(catalog);
     } catch (error) {
       const reason = error instanceof RCCRuntimeError ? error.code : 'catalog_failed';
       if (task.mode === 'explicit_routing_test') this._holdExplicitRoutes(taskID, reason);
@@ -10293,6 +10398,7 @@ class RCCRuntime {
         const refusal = hostCatalogRefusal(built);
         if (refusal) { this._refuseCatalog(taskID, refusal, false); return; }
         full = validateCatalog(built, task);
+        this._recordPoolObservations(full);
       } catch (error) { this._hold(taskID, error instanceof RCCRuntimeError ? error.code : 'catalog_failed'); return; }
       if (catalogProbesDeferred(full)) { this._hold(taskID, 'catalog_probes_deferred_twice'); return; }
       if (this._load(taskID).cancel_requested) { this._markCancelled(taskID); return; }
@@ -10762,6 +10868,7 @@ class RCCRuntime {
       const refusal = hostCatalogRefusal(built);
       if (refusal) throw refreshRefusalError(refusal, hostRefusalAfterDispatch(built));
       fresh = validateCatalog(built, executionTask(prior));
+      this._recordPoolObservations(fresh);
     } catch (error) {
       if (error instanceof RCCRuntimeError && error.refusal) throw error;
       throw new RCCRuntimeError(error.code ?? 'catalog_refresh_failed');
