@@ -2621,9 +2621,114 @@ check(_close.count("processExitObserved = !process.isRunning") == 1 and
       MAIN.count("processExitObserved = !process.isRunning") == 1 and MAIN.count("processExitObserved = true") == 0,
       "8i H3: close() attests only an orderly exit (after stdin EOF, before SIGTERM or SIGKILL)")
 _attest = "rejection.nativeWriterOwned = appServer.ownsThreadWriter && appServer.processExitObserved"
-check(MAIN.count(_attest) == 1 and MAIN.count("nativeWriterOwned = ") == 2 and
+# 8j J1: three assignments now (the interrupted rejection, the success-path record, the failure record).
+check(MAIN.count(_attest) == 1 and MAIN.count("nativeWriterOwned = ") == 3 and
       "appServer.close()" in MAIN[MAIN.index("if rejection.nativeTurnTerminated == true {"):MAIN.index(_attest)] and
       MAIN.index(_attest) - MAIN.index("if rejection.nativeTurnTerminated == true {") < 400 and
       "RCCNativeAttemptOutcome.writerOwned(" in MAIN,
       "8i H3: the attestation is set once, after appServer.close(), for an owned writer whose orderly exit was seen")
+# 8j J1 (LEAD-DECISIONS-8J.md 8J-L1): a stop in the last second of a Codex write turn. The SUCCESS path captures the
+# same attestation right after it closed its own app-server writer (between the "turn_completed" and "writer_closed"
+# marks, after appServer.close()), carries it on the returned execution (and so on every rejection built from that
+# execution), and the record assembly reads a returned execution's attestation for a workspace-write row only.
+_capture = "codexWriterOwned = appServer.ownsThreadWriter && appServer.processExitObserved"
+_success = section(MAIN, 'AttemptLatencyTrace.mark("turn_completed")', 'AttemptLatencyTrace.mark("writer_closed")')
+check(_capture in _success and "appServer.close()" in _success and
+      _success.index("appServer.close()") < _success.index(_capture) and
+      MAIN.count(_capture) == 1 and MAIN.count("codexWriterOwned = ") == 2 and
+      "    var codexWriterOwned = false\n" in MAIN and
+      MAIN.count("nativeWriterOwned: codexWriterOwned") == 1 and
+      "nativeWriterOwned: codexWriterOwned" in section(MAIN, "    let candidate = ProviderExecution(",
+                                                       'AttemptLatencyTrace.mark("candidate_built")') and
+      "nativeToolBreakdowns: nativeToolBreakdowns, nativeWriterOwned: nativeWriterOwned)" in
+      section(MAIN, "    func appendingOutput(_ note: String) -> ProviderExecution {", "let selfRepairFailurePrefix") and
+      "    var nativeWriterOwned: Bool = false\n" in section(MAIN, "struct ProviderExecution {",
+                                                           "    func appendingOutput("),
+      "8j J1: the Codex success path captures the owned-writer attestation right after its own close() and carries "
+      "it on the returned execution (and through appendingOutput)")
+# 8j J1: the Desktop-run branch, the Claude branch and interruptedExecution never set it.
+_desktop = section(MAIN, "executedDesktopVisibility = codexExecutionDesktopVisibility(ownsThreadWriter: false)",
+                   "            // No alternate turn is dispatched after an ambiguous failure.")
+_claude = section(MAIN, "        // Release 3c (B4/B8): the run uses the pinned binary that listed the\n",
+                  "    let candidate = ProviderExecution(")
+_interrupted = section(MAIN, "private func interruptedExecution(ticket: Ticket,", "\n}\n")
+check(all("WriterOwned" not in part for part in (_desktop, _claude, _interrupted)) and
+      "codexWriterOwned" not in MAIN[MAIN.index("    let candidate = ProviderExecution("):].split(
+          "nativeWriterOwned: codexWriterOwned", 1)[1].split("\n}\n", 1)[0],
+      "8j J1: the Desktop-run branch, the Claude branch and interruptedExecution do not assign the attestation")
+# 8j J1: the pure combination rule, and its two record-assembly calls (the write-scope condition on both).
+_OUTCOME = (ROOT / "Sources/OS1Context/RCCNativeAttemptOutcome.swift").read_text()
+check("public static func ownedWriterExitObserved(interruptedAttested: Bool, returnedAttested: Bool," in _OUTCOME and
+      "interruptedAttested || (returnedAttested && workspaceWrite)" in _OUTCOME and
+      MAIN.count("RCCNativeAttemptOutcome.ownedWriterExitObserved(") == 2 and
+      "returnedWriterOwned = execution.nativeWriterOwned" in
+      section(MAIN, "        record.nativeTurnTerminated = true\n", "        if isFullAccess,") and
+      "ownedWriterExitObserved: RCCNativeAttemptOutcome.ownedWriterExitObserved(interruptedAttested: false,\n"
+      "                returnedAttested: returnedWriterOwned, workspaceWrite: t.selectedConfig.scope == .workspaceWrite)," in MAIN and
+      "                interruptedAttested: rejected?.nativeWriterOwned == true,\n"
+      "                returnedAttested: returnedWriterOwned || rejected?.execution.nativeWriterOwned == true,\n"
+      "                workspaceWrite: t.selectedConfig.scope == .workspaceWrite)," in MAIN and
+      "ownedWriterExitObserved: rejected?.nativeWriterOwned == true, stagedTransaction" not in MAIN,
+      "8j J1: the record assembly combines the interrupted attestation (any scope) with a returned execution's "
+      "(workspace-write only) through RCCNativeAttemptOutcome.ownedWriterExitObserved")
+# 8j J1 (review of 12-11, tests lens): ORDER and uniqueness. The success-path attestation reads record.dispatchStage,
+# so it must come after that assignment; the returned flag is assigned exactly once; no other ProviderExecution
+# construction passes the field; and the RCC adapter's execute call passes no memoryTurn (the one throw after the
+# writer closed that would lose the attestation, MemoryPaging.archiveNative, runs only with a memory turn).
+_succ = section(MAIN, "        record.nativeTurnTerminated = true\n", "        record.output = a.output; record.executionVerified = verified")
+_adapter = MAIN[MAIN.index("private func rccNativeAdapter(_ bytes: Data) async throws -> Data {"):]
+_adapter = _adapter[:_adapter.index("\n}\n")]
+check("record.dispatchStage = dispatched ? .dispatched : .unknown" in _succ and
+      "RCCNativeAttemptOutcome.ownedWriterExitObserved(interruptedAttested: false" in _succ and
+      _succ.index("record.dispatchStage = dispatched ? .dispatched : .unknown") <
+      _succ.index("RCCNativeAttemptOutcome.ownedWriterExitObserved(interruptedAttested: false") and
+      _succ.index("returnedWriterOwned = execution.nativeWriterOwned") <
+      _succ.index("RCCNativeAttemptOutcome.ownedWriterExitObserved(interruptedAttested: false") and
+      MAIN.count("returnedWriterOwned = ") == 2 and MAIN.count("    var returnedWriterOwned = false\n") == 1 and
+      # two declarations (ProviderExecution, RejectedProviderExecution) and two construction arguments, no more
+      MAIN.count("nativeWriterOwned: ") == 4 and MAIN.count("    var nativeWriterOwned: Bool = false\n") == 2 and
+      MAIN.count("nativeWriterOwned: nativeWriterOwned)") == 1 and MAIN.count("nativeWriterOwned: codexWriterOwned") == 1 and
+      "memoryTurn:" not in _adapter,
+      "8j J1: the success-path attestation follows the dispatch-stage assignment, the returned flag is assigned once, "
+      "no other construction passes the field, and the RCC adapter passes no memory turn")
+# 8j J1 (mutation run of 12-11, survivor W31): both attestation lines are pinned as WHOLE lines, so a condition
+# appended to either (which would silently narrow or change the attestation) fails here.
+check("\n        " + _capture + "\n" in _success and "\n                " + _attest + "\n" in MAIN,
+      "8j J1: the success-path capture and the interrupted-path attestation are whole lines with nothing appended")
+# 8j J1 (critic of the mutation run, 12-11): the checks above are substring and count tests, so a term appended to
+# an assignment or argument ("|| true"), or another argument of the two statements changed (for example
+# stagedTransaction: false), passed them. Each such edit would attest a turn that must not be attested. The two
+# record-assembly statements, the carried argument, the returned flag and the pure rule are pinned verbatim here.
+_success_statement = (
+    "        record.nativeWriterOwned = RCCNativeAttemptOutcome.writerOwned(\n"
+    "            dispatched: dispatched && record.dispatchStage == .dispatched,\n"
+    "            codexAppServerRow: t.selectedConfig.surface == .codex && t.selectedConfig.transport == .codexAppServer,\n"
+    "            turnTerminated: record.nativeTurnTerminated == true,\n"
+    "            ownedWriterExitObserved: RCCNativeAttemptOutcome.ownedWriterExitObserved(interruptedAttested: false,\n"
+    "                returnedAttested: returnedWriterOwned, workspaceWrite: t.selectedConfig.scope == .workspaceWrite),\n"
+    "            stagedTransaction: stagedTransaction != nil)\n")
+_failure_statement = (
+    "        record.nativeWriterOwned = RCCNativeAttemptOutcome.writerOwned(\n"
+    "            dispatched: dispatched && record.dispatchStage == .dispatched,\n"
+    "            codexAppServerRow: t.selectedConfig.surface == .codex && t.selectedConfig.transport == .codexAppServer,\n"
+    "            turnTerminated: record.nativeTurnTerminated == true,\n"
+    "            // 8j J1: the interrupted path's attestation, unchanged in any scope; a returned\n"
+    "            // execution's (or a rejection's execution's) for a workspace-write row only.\n"
+    "            ownedWriterExitObserved: RCCNativeAttemptOutcome.ownedWriterExitObserved(\n"
+    "                interruptedAttested: rejected?.nativeWriterOwned == true,\n"
+    "                returnedAttested: returnedWriterOwned || rejected?.execution.nativeWriterOwned == true,\n"
+    "                workspaceWrite: t.selectedConfig.scope == .workspaceWrite),\n"
+    "            stagedTransaction: stagedTransaction != nil)\n")
+check(_success_statement in _succ and MAIN.count(_success_statement) == 1 and MAIN.count(_failure_statement) == 1 and
+      MAIN.count("record.nativeWriterOwned = ") == 2 and
+      MAIN.count("            stagedTransaction: stagedTransaction != nil)\n") == 2,
+      "8j J1: both record-assembly statements are verbatim (every argument, nothing appended)")
+check('        nativeWriterOwned: codexWriterOwned\n    )\n    AttemptLatencyTrace.mark("candidate_built")' in MAIN and
+      MAIN.count("        returnedWriterOwned = execution.nativeWriterOwned\n") == 1 and
+      MAIN.count("returnedWriterOwned = execution.nativeWriterOwned") == 1 and
+      "    var codexWriterOwned = false\n" in MAIN and
+      "                                               workspaceWrite: Bool) -> Bool {\n"
+      "        interruptedAttested || (returnedAttested && workspaceWrite)\n    }\n" in _OUTCOME and
+      _OUTCOME.count("interruptedAttested || (returnedAttested && workspaceWrite)") == 1,
+      "8j J1: the carried argument, the returned flag and the pure rule are whole lines with nothing appended")
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

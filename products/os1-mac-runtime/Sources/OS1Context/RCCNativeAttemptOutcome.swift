@@ -167,6 +167,22 @@ public enum RCCNativeAttemptOutcome {
         dispatched && codexAppServerRow && turnTerminated && ownedWriterExitObserved && !stagedTransaction ? true : nil
     }
 
+    /// 8j J1: the `ownedWriterExitObserved` input of `writerOwned`, from its
+    /// two sources. `interruptedAttested`: an interrupted turn's rejection
+    /// (`RejectedProviderExecution.nativeWriterOwned`, 8i H3), in any scope,
+    /// unchanged. `returnedAttested`: the Codex SUCCESS path's own close of
+    /// its app-server writer after the turn COMPLETED
+    /// (`ProviderExecution.nativeWriterOwned`), carried by a returned
+    /// execution or by a rejection built from one; it counts only for a
+    /// workspace-write row (`workspaceWrite`), so a read-only answer's record
+    /// never gains the key. A stop pressed in the last second of a write turn
+    /// then still settles: the finished (or post-processed failed) record
+    /// carries the attestation.
+    public static func ownedWriterExitObserved(interruptedAttested: Bool, returnedAttested: Bool,
+                                               workspaceWrite: Bool) -> Bool {
+        interruptedAttested || (returnedAttested && workspaceWrite)
+    }
+
     /// The typed error a FINISHED attempt carries beside its answer when a
     /// tool call of the model's own broke down and was never recovered
     /// (`ExecutionStream.mainToolBreakdownsUnrecovered`: declined, or a

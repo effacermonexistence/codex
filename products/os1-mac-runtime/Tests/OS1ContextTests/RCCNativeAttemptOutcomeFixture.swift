@@ -350,5 +350,67 @@ func runRCCNativeAttemptOutcomeFixtures() throws {
                       "exit observed: \(exitObserved), staged: \(staged)) is \(String(describing: expected))")
         } }
     } } }
+    // ---- 8j J1: the owned-writer attestation of a COMPLETED write turn -----
+    // The interrupted path's attestation counts in any scope (unchanged); the
+    // success path's (a returned execution, or a rejection built from one)
+    // only for a workspace-write row. All 8 combinations, each with its
+    // expected value written out (not the rule restated).
+    let attestationTable: [(interrupted: Bool, returned: Bool, write: Bool, expected: Bool)] = [
+        (false, false, false, false), (false, false, true, false),
+        (false, true, false, false), (false, true, true, true),
+        (true, false, false, true), (true, false, true, true),
+        (true, true, false, true), (true, true, true, true),
+    ]
+    for row in attestationTable {
+        let observed = O.ownedWriterExitObserved(interruptedAttested: row.interrupted, returnedAttested: row.returned,
+                                                 workspaceWrite: row.write)
+        try check(observed == row.expected,
+                  "ownedWriterExitObserved(interrupted: \(row.interrupted), returned: \(row.returned), " +
+                  "write: \(row.write)) is \(row.expected)")
+    }
+    // The full chain through writerOwned: 8 x 32 combinations.
+    for interrupted in [false, true] { for returned in [false, true] { for write in [false, true] {
+        for dispatched in [false, true] { for codexRow in [false, true] { for terminated in [false, true] {
+            for staged in [false, true] {
+                let owned = O.writerOwned(dispatched: dispatched, codexAppServerRow: codexRow, turnTerminated: terminated,
+                    ownedWriterExitObserved: O.ownedWriterExitObserved(interruptedAttested: interrupted,
+                        returnedAttested: returned, workspaceWrite: write),
+                    stagedTransaction: staged)
+                let expected: Bool? = dispatched && codexRow && terminated && !staged &&
+                    (interrupted || (returned && write)) ? true : nil
+                try check(owned == expected && owned != false,
+                          "chain(interrupted: \(interrupted), returned: \(returned), write: \(write), dispatched: \(dispatched), " +
+                          "codex: \(codexRow), terminated: \(terminated), staged: \(staged)) is \(String(describing: expected))")
+            }
+        } } }
+    } } }
+    // A read-only answer's returned attestation never reaches the record.
+    try check(O.writerOwned(dispatched: true, codexAppServerRow: true, turnTerminated: true,
+        ownedWriterExitObserved: O.ownedWriterExitObserved(interruptedAttested: false, returnedAttested: true,
+                                                           workspaceWrite: false),
+        stagedTransaction: false) == nil, "a returned read-only Codex execution's attestation adds no key")
+    // The contract accepts the key on a SUCCEEDED and on a post-completion
+    // FAILED dispatched Codex write record (nothing refuses it by status).
+    let codexWrite = C.ExactConfig(surface: .codex, transport: .codexAppServer, accountID: "acct-codex", model: "gpt-6-astra",
+        effort: .medium, tools: ["read", "write", "execute"], scope: .workspaceWrite, permissionProfile: .workspaceWrite,
+        quotaPool: .openAICodex, allowedPaths: ["**"], configurationSHA256: hash)
+    for status in [C.ExecutionStatus.succeeded, .failed] {
+        var finished = C.ExecutionRecord(taskID: "task-fixture", nodeID: "n", attemptID: "attempt-1",
+            candidateID: "cfg-fixture", configurationSHA256: hash, selectedConfig: codexWrite,
+            acknowledgedConfig: codexWrite, observedConfig: nil, status: status, output: "done",
+            executionVerified: status == .succeeded, taskVerified: false,
+            taskQuality: status == .succeeded ? .executionOnly : .failed, parityState: .unverified,
+            nativeReceipt: "/private/fixture/receipt.json", sideEffects: .confirmed, usage: nil,
+            error: nil, dispatchStage: .dispatched)
+        finished.nativeTurnTerminated = true
+        finished.nativeWriterOwned = O.writerOwned(dispatched: true, codexAppServerRow: true, turnTerminated: true,
+            ownedWriterExitObserved: O.ownedWriterExitObserved(interruptedAttested: false, returnedAttested: true,
+                                                               workspaceWrite: true),
+            stagedTransaction: false)
+        try check(finished.nativeWriterOwned == true, "a completed owned Codex write turn carries the key (\(status))")
+        try C.validate(finished); checks += 1
+        try check(try C.decodeRecord(C.encode(finished)) == finished,
+                  "the \(status) write record with native_writer_owned round-trips through the strict decoder")
+    }
     print("RCC native attempt outcome: \(checks) checks OK; model calls 0")
 }

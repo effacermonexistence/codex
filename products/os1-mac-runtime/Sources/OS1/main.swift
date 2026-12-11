@@ -1687,6 +1687,14 @@ struct ProviderExecution {
     /// recovered (`ExecutionStream.mainToolBreakdownsUnrecovered`); 0 when not
     /// observed. A transport observation, never a task verdict.
     var nativeToolBreakdowns: Int = 0
+    /// 8j J1: the Codex app-server branch only, set by its SUCCESS path right
+    /// after its own close(): the completed turn ran in OS-1's OWN app-server
+    /// writer and that process was observed gone after an orderly exit
+    /// (`CodexAppServerClient.processExitObserved`). Never set by a
+    /// Desktop-run turn, the Claude branch or the local branch. The RCC
+    /// adapter reads it only for a workspace-write row
+    /// (`RCCNativeAttemptOutcome.ownedWriterExitObserved`).
+    var nativeWriterOwned: Bool = false
 
     /// The same execution with OS-1's own completion note appended to the
     /// answer, before the artifact is hashed and delivered.
@@ -1701,7 +1709,7 @@ struct ProviderExecution {
         return ProviderExecution(artifact: artifact, sessionID: sessionID, nativeRecord: nativeRecord, surface: surface,
                                  driftApplication: driftApplication, preDispatchGovernanceReceipt: preDispatchGovernanceReceipt,
                                  os1ChangeRequired: os1ChangeRequired, os1FullAccessRequired: os1FullAccessRequired,
-                                 nativeToolBreakdowns: nativeToolBreakdowns)
+                                 nativeToolBreakdowns: nativeToolBreakdowns, nativeWriterOwned: nativeWriterOwned)
     }
 }
 
@@ -10098,6 +10106,9 @@ private func execute(
     var os1FullAccessRequired = false
     // Unrecovered tool breakdowns of the model's own, as the native stream observed them.
     var nativeToolBreakdowns = 0
+    // 8j J1: set ONLY by the Codex success path, right after it closed its
+    // own app-server writer (`ProviderExecution.nativeWriterOwned`).
+    var codexWriterOwned = false
     let hasPreloadedR2Evidence = preloadedR2Evidence != nil
     let evidenceDirective = sourceExecutionDirective(preloadedR2Evidence, required: sourceUseRequired)
     let presentationDirective = nativePresentationDirective(objective: lockedObjective, provider: ticket.provider,
@@ -10357,6 +10368,11 @@ private func execute(
         AttemptLatencyTrace.mark("turn_completed")
         let writerStderr = appServer.stderr()
         appServer.close()
+        // 8j J1: the completed turn ran in this OWN app-server writer and
+        // close() observed its orderly exit. False for a Desktop-run turn
+        // (`ownsThreadWriter` false). Carried on the returned execution and,
+        // through it, on every rejection built from that execution.
+        codexWriterOwned = appServer.ownsThreadWriter && appServer.processExitObserved
         AttemptLatencyTrace.mark("writer_closed")
         do {
             // A live writer's in-memory turn list is not persistence evidence.
@@ -10955,7 +10971,8 @@ private func execute(
         driftApplication: driftApplication,
         preDispatchGovernanceReceipt: preDispatchGovernanceReceipt,
         os1ChangeRequired: os1ChangeRequired, os1FullAccessRequired: os1FullAccessRequired,
-        nativeToolBreakdowns: nativeToolBreakdowns
+        nativeToolBreakdowns: nativeToolBreakdowns,
+        nativeWriterOwned: codexWriterOwned
     )
     AttemptLatencyTrace.mark("candidate_built")
     do { try validateCandidate?() }
@@ -23031,6 +23048,10 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
     var sourceConfined = false
     var readOnlyProtection: OS1SourceConfinement.ReadOnlyProtection?
     var observedWorkspaceFingerprints: (before: String?, after: String?) = (nil, nil)
+    // 8j J1: the RETURNED execution's owned-writer attestation
+    // (`ProviderExecution.nativeWriterOwned`), kept for a failure after
+    // execute returned that is no RejectedProviderExecution.
+    var returnedWriterOwned = false
     var protectedSourceAtDispatch: OS1SourceWatch?
     var sourceBeforeClean = false
     // What the native attempt spent, as its provider recorded it. Kept for a
@@ -23433,6 +23454,7 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         observedWorkspaceFingerprints = (a.workspaceBeforeHash, a.workspaceAfterHash)
         // execute returned: the native turn ended (a finished answer).
         record.nativeTurnTerminated = true
+        returnedWriterOwned = execution.nativeWriterOwned
         if isFullAccess, let continuation = t.continuation,
            gitHead(continuation.protectedRoot) != continuation.sourceHead ||
             OS1SourceWatch.fingerprint(root: continuation.protectedRoot) != continuation.protectedSourceSHA256 {
@@ -23445,6 +23467,16 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         let exact = publicDeterministicExpression(t.instruction).map { a.output.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines) == $0 } ?? false
         record.status = verified ? .succeeded : .failed
         record.dispatchStage = dispatched ? .dispatched : .unknown
+        // 8j J1: a finished Codex WRITE turn whose own writer the success path closed carries the
+        // owned-writer attestation (true or omitted), so an owner's stop that landed in its last
+        // second still settles in Core. Never on a read-only row or a staged writer.
+        record.nativeWriterOwned = RCCNativeAttemptOutcome.writerOwned(
+            dispatched: dispatched && record.dispatchStage == .dispatched,
+            codexAppServerRow: t.selectedConfig.surface == .codex && t.selectedConfig.transport == .codexAppServer,
+            turnTerminated: record.nativeTurnTerminated == true,
+            ownedWriterExitObserved: RCCNativeAttemptOutcome.ownedWriterExitObserved(interruptedAttested: false,
+                returnedAttested: returnedWriterOwned, workspaceWrite: t.selectedConfig.scope == .workspaceWrite),
+            stagedTransaction: stagedTransaction != nil)
         record.output = a.output; record.executionVerified = verified
         record.taskVerified = verified && exact
         record.taskQuality = verified ? (exact ? .taskVerified : .executionOnly) : .failed
@@ -23816,7 +23848,13 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
             dispatched: dispatched && record.dispatchStage == .dispatched,
             codexAppServerRow: t.selectedConfig.surface == .codex && t.selectedConfig.transport == .codexAppServer,
             turnTerminated: record.nativeTurnTerminated == true,
-            ownedWriterExitObserved: rejected?.nativeWriterOwned == true, stagedTransaction: stagedTransaction != nil)
+            // 8j J1: the interrupted path's attestation, unchanged in any scope; a returned
+            // execution's (or a rejection's execution's) for a workspace-write row only.
+            ownedWriterExitObserved: RCCNativeAttemptOutcome.ownedWriterExitObserved(
+                interruptedAttested: rejected?.nativeWriterOwned == true,
+                returnedAttested: returnedWriterOwned || rejected?.execution.nativeWriterOwned == true,
+                workspaceWrite: t.selectedConfig.scope == .workspaceWrite),
+            stagedTransaction: stagedTransaction != nil)
         if let transaction = stagedTransaction, dispatched, !stagedDiscarded {
             transaction.observeNative(terminated: record.nativeTurnTerminated == true,
                 localOnlyVerified: false, profileSHA256: nil)

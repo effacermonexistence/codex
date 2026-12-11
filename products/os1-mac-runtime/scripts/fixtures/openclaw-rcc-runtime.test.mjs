@@ -4411,3 +4411,191 @@ test('a one-node plan dispatches the request; a decomposition keeps the planner 
   assert.ok(!splitRuntime.events({schema: 1, task_id: split.task_id}).find(event => event.kind === 'plan_admitted')
     .snapshot.children.some(child => child.routing_decision?.reason.includes('instruction_host_locked')));
 });
+
+// 8j J1 (LEAD-DECISIONS-8J.md 8J-L1): a stop that lands in about the last
+// second of a Codex WRITE turn. The turn has already completed inside the
+// adapter, so the record that comes back is the normal finished record
+// (succeeded) or a failed one from the adapter's own post-processing after the
+// turn completed. The fixed adapter attests the owned writer on both (its
+// success path closes its own app-server and observes the orderly exit). These
+// scenarios pin how the UNCHANGED Core treats those records: with the
+// attestation the cancel settles (pool and folder free, task still
+// effects_uncertain); without it (a turn Codex Desktop ran, a Claude write)
+// every fence stays; and without a cancel the key changes nothing.
+async function persistedLateRecord(stateDir, ticket, overrides) {
+  const directory = join(stateDir, 'native-receipts');
+  await mkdir(directory, {recursive: true, mode: 0o700});
+  await chmod(directory, 0o700);
+  const path = join(directory, randomUUID() + '.json');
+  const record = execution(ticket, {native_receipt: path, ...overrides});
+  await writeFile(path, JSON.stringify(record), {flag: 'wx', mode: 0o600});
+  return record;
+}
+/** The finished record of a completed write turn, with the field values the installed adapter returned in the live
+ * reproduction of 2026-12-11 (measure/late-before-s4-d800: succeeded, side effects possible, execution verified). */
+const LATE_SUCCEEDED = {status: 'succeeded', dispatch_stage: 'dispatched', side_effects: 'possible',
+  output: 'done', execution_verified: true, task_verified: false,
+  task_quality: 'execution_only', native_turn_terminated: true};
+/** The failed record of the second live reproduction (measure/late-before-s2-d700): the stop was noticed after the
+ * turn had completed, so the adapter's own post-processing reported failed with NO error code. */
+const LATE_FAILED = {status: 'failed', dispatch_stage: 'dispatched', side_effects: 'possible',
+  output: 'done', execution_verified: false, task_verified: false,
+  task_quality: 'failed', error: null, native_turn_terminated: true};
+/** A failed post-completion record that names an error code (a post-check that did not adopt the answer). */
+const LATE_FAILED_CODED = {status: 'failed', dispatch_stage: 'dispatched', side_effects: 'possible',
+  output: 'The bounded write finished; a post-check did not adopt it', execution_verified: false, task_verified: false,
+  task_quality: 'failed', usage: null, error: 'native_outcome_uncertain_preserved', native_turn_terminated: true};
+
+for (const scenario of [
+  {name: 'S1 succeeded record, fresh thread, owned writer attested', record: LATE_SUCCEEDED, owned: true},
+  {name: 'S2 failed post-completion record (no error code, as measured), fresh thread, owned writer attested', record: LATE_FAILED, owned: true},
+  {name: 'S2b failed post-completion record with an error code, fresh thread, owned writer attested', record: LATE_FAILED_CODED, owned: true},
+  {name: 'S3 succeeded record, resumed thread, owned writer attested', record: LATE_SUCCEEDED, owned: true, resumed: true},
+  // The two S4 rows kill different mutants: the Codex row fails if the Core starts to settle ANY finished write record
+  // (a status-based rule); the Claude row fails only if the rule's surface and transport condition is dropped as well.
+  {name: 'S4 succeeded Codex record without the attestation (a turn Codex Desktop ran)', record: LATE_SUCCEEDED},
+  {name: 'S4 succeeded Claude write record without the attestation', record: LATE_SUCCEEDED, claude: true},
+  // Mutation run of 12-11 (survivors C14, C19): two guards of the settlement that no scenario pinned. An attested
+  // record still settles NOTHING when it does not say the attempt was dispatched, or when the task's active pool
+  // claim row is gone (the rule fails closed). `fenced` rows carry the attestation and expect every fence to stay.
+  {name: 'S6 attested failed record whose dispatch stage is unknown (no settlement)',
+    record: {...LATE_FAILED, dispatch_stage: 'unknown'}, owned: true, fenced: true},
+  {name: 'S7 attested succeeded record, the active pool claim row is gone (fails closed)',
+    record: LATE_SUCCEEDED, owned: true, fenced: true, dropClaim: true},
+]) test('8j last-second write cancel: ' + scenario.name, async t => {
+  const dir = await fixture(t), stateDir = join(dir, 'state'), started = gate(), release = gate();
+  const workspacePath = join(dir, 'workspace'); await mkdir(workspacePath, {mode: 0o700});
+  const workspace = realpathSync(workspacePath);
+  const surface = scenario.claude ? 'claude' : 'codex', pool = scenario.claude ? 'anthropic_shared' : 'openai_codex';
+  const writer = candidate('writer', surface, pool, {scope: 'workspace_write', allowedPaths: ['**']});
+  const reader = candidate('reader', surface, pool);
+  const otherAccountWriter = candidate('other-account-writer', 'codex', 'openai_codex',
+    {scope: 'workspace_write', allowedPaths: ['**'], account: 'account-2'});
+  const otherAccountRequests = new Set(), onDispatch = new Map(), calls = [];
+  const first = task(workspace, scenario.name, 'auto', {write: true, codexSession: scenario.resumed ? randomUUID() : null});
+  let returned = null;
+  const runtime = await createRCCRuntime({stateDir, cancelGraceMs: LONG_CANCEL_GRACE_MS,
+    catalog: async value => catalog(value, [otherAccountRequests.has(value.task_id) ? otherAccountWriter :
+      value.host_context.require_read_only ? reader : writer]),
+    plan: async ({task: value, catalog: offered}) => {
+      const row = offered.candidates[0];
+      return plan(value, [node('only', row.id, {scope: row.scope, ownedPaths: row.allowed_paths})]);
+    },
+    execute: async (ticket, signal) => {
+      calls.push(ticket.task_id);
+      if (ticket.task_id !== first.task_id) { onDispatch.get(ticket.task_id)?.(ticket); return execution(ticket); }
+      assert.equal(ticket.native_resume_session_id !== null, scenario.resumed === true);
+      started.resolve(); await release.promise;
+      assert.equal(signal.aborted, true, 'the owner cancel reached the running attempt');
+      if (scenario.dropClaim) runtime.db.prepare('DELETE FROM pool_claims WHERE task_id=?').run(first.task_id);
+      returned = await persistedLateRecord(stateDir, ticket, {...scenario.record, ...(scenario.owned ? OWNED_WRITER : {})});
+      return returned;
+    }, verifyTask: taskVerdict});
+  t.after(async () => { release.resolve(); await runtime.close(); });
+  const rows = table => runtime.db.prepare(`SELECT * FROM ${table} WHERE task_id=?`).all(first.task_id);
+  await runtime.submit(first); await within(started.promise, 'the write attempt starts');
+  const job = runtime.runningTasks.get(first.task_id);
+  const original = Object.fromEntries(LEASE_TABLES.map(table => [table, rows(table)]));
+  assert.deepEqual(leaseCounts(runtime, first.task_id), [1, 1, 1], 'the running writer holds claim, quota lease and folder');
+  assert.equal(runtime.cancel({schema: 1, task_id: first.task_id}).state, 'cancelling');
+  release.resolve(); await within(job, 'the cancelled task ends');
+  assert.equal(returned.status, scenario.record.status, 'the executor returned the intended record');
+  assert.equal(Object.hasOwn(returned, 'native_writer_owned'), scenario.owned === true);
+  const done = runtime.status({schema: 1, task_id: first.task_id});
+  assert.equal(done.state, 'effects_uncertain');
+  assert.equal(done.error, 'cancel_effects_uncertain', 'the record reached the cancel branch, not the normal path');
+  const stored = runtime._load(first.task_id), child = stored.children[0], attempt = child.attempt_history.at(-1);
+  assert.equal(child.state, 'effects_uncertain');
+  assert.equal(attempt.state, 'effects_uncertain');
+  assert.equal(attempt.native_receipt, returned.native_receipt, 'the cancel branch recorded this exact receipt');
+  assert.equal(attempt.native_turn_terminated, true);
+  assert.equal(attempt.resumed_native_session, scenario.resumed === true);
+  assert.equal(child.output, null, 'nothing of a cancelled write is adopted, succeeded record included');
+  const kinds = eventKinds(runtime, first.task_id);
+  const at = kind => kinds.indexOf(kind);
+  assert.ok(at('cancel_requested') >= 0 && at('cancel_reconciled') > at('cancel_requested'),
+    'event order: the cancel request, then the cancel branch reconciled the returned record: ' + kinds.join(','));
+  const releaseKinds = kinds.filter(kind => kind.startsWith('quota_lease_released'));
+  if (scenario.owned && !scenario.fenced) {
+    assert.equal(attempt.turn_end_basis, 'cancelled_owned_process_exited');
+    assert.equal(attempt.native_writer_owned, true);
+    assert.deepEqual(releaseKinds, ['quota_lease_released_cancelled_owned_process_exited']);
+    assert.ok(at('quota_lease_released_cancelled_owned_process_exited') > at('cancel_requested'));
+    assert.deepEqual(rows('pool_claims'), []);
+    assert.deepEqual(rows('quota_leases'), []);
+    assert.deepEqual(leaseCounts(runtime, first.task_id), [0, 0, 1],
+      'right after the cancel the pool is free and the write lease row is still there (the live trial reads 0 0 1)');
+    // A follow-up write in the same folder runs; the cancelled task's write lease row goes at its admission.
+    const later = task(workspace, 'Write after ' + scenario.name, 'auto', {write: true}), seen = [];
+    onDispatch.set(later.task_id, ticket => seen.push(writerView(runtime, ticket, first.task_id)));
+    await runtime.submit(later);
+    const result = await wait(runtime, later);
+    assert.equal(result.state, 'completed', `the folder is free for the next writer, not ${result.error}`);
+    assert.deepEqual(seen, [{...UNFENCED_VIEW, leaseOwner: later.task_id}]);
+    assert.deepEqual(leaseCounts(runtime, first.task_id), [0, 0, 0], 'no write lease of the cancelled task is left');
+    assert.deepEqual(runtime._load(first.task_id), stored, 'the cancelled task is untouched');
+    assert.deepEqual(calls, [first.task_id, later.task_id]);
+  } else {
+    // Today's behaviour, pinned: no basis, pool and folder protected. Fails if the Core starts to settle it.
+    assert.equal(attempt.turn_end_basis, undefined);
+    assert.equal(attempt.native_writer_owned, undefined);
+    assert.deepEqual(releaseKinds, []);
+    // S7 removed the claim row itself; the quota lease and the folder's write lease must still be there.
+    const kept = scenario.dropClaim ? LEASE_TABLES.filter(table => table !== 'pool_claims') : LEASE_TABLES;
+    for (const table of kept) assert.deepEqual(rows(table), original[table], table + ' stays');
+    const later = task(workspace, 'Write after ' + scenario.name, 'auto', {write: true}), seen = [];
+    otherAccountRequests.add(later.task_id);
+    onDispatch.set(later.task_id, ticket => seen.push(writerView(runtime, ticket, first.task_id)));
+    await runtime.submit(later);
+    const result = await wait(runtime, later);
+    assert.equal(result.state, 'held');
+    assert.equal(result.error, 'write_workspace_effects_uncertain', 'the folder stays fenced for a writer on any account');
+    assert.deepEqual(seen, [], 'never dispatched');
+    const next = task(workspace, 'Read after ' + scenario.name);
+    await runtime.submit(next);
+    const nextResult = await wait(runtime, next);
+    if (!scenario.dropClaim) {
+      assert.equal(nextResult.state, 'held');
+      assert.equal(nextResult.error, 'quota_pool_effects_uncertain', 'the pool stays fenced');
+    }
+    for (const table of kept) assert.deepEqual(rows(table), original[table], table + ' remains');
+    assert.deepEqual(calls.slice(0, 1), [first.task_id]);
+    assert.ok(!calls.includes(later.task_id), 'the later writer was never dispatched');
+  }
+});
+
+test('8j S5: without a cancel, a succeeded write record with native_writer_owned completes exactly like one without', async t => {
+  const dir = await fixture(t);
+  const outcome = async keyed => {
+    const stateDir = join(dir, keyed ? 'keyed' : 'plain');
+    const workspacePath = join(dir, 'workspace-' + (keyed ? 'keyed' : 'plain')); await mkdir(workspacePath, {mode: 0o700});
+    const writer = candidate('writer', 'codex', 'openai_codex', {scope: 'workspace_write', allowedPaths: ['**']});
+    const request = task(realpathSync(workspacePath), 'Write one bounded change', 'auto', {write: true});
+    let returned = null;
+    const runtime = await createRCCRuntime({stateDir, cancelGraceMs: LONG_CANCEL_GRACE_MS,
+      catalog: async value => catalog(value, [writer]),
+      plan: async ({task: value}) => plan(value, [node('only', 'writer', WRITE_SCOPE)]),
+      execute: async (ticket, signal) => {
+        assert.equal(signal.aborted, false);
+        returned = await persistedLateRecord(stateDir, ticket, {...LATE_SUCCEEDED, ...(keyed ? OWNED_WRITER : {})});
+        return returned;
+      }, verifyTask: taskVerdict});
+    t.after(async () => { await runtime.close(); });
+    await runtime.submit(request);
+    const done = await wait(runtime, request);
+    assert.equal(Object.hasOwn(returned, 'native_writer_owned'), keyed);
+    const child = runtime._load(request.task_id).children[0], attempt = child.attempt_history.at(-1);
+    assert.equal(attempt.turn_end_basis, undefined, 'no cancel basis on the normal path');
+    assert.equal(attempt.native_writer_owned, undefined, 'the key is not stored on the normal path');
+    return {state: done.state, error: done.error ?? null, child: child.state, attempt: attempt.state,
+      output: child.output, kinds: eventKinds(runtime, request.task_id), leases: leaseCounts(runtime, request.task_id)};
+  };
+  const plain = await outcome(false), keyed = await outcome(true);
+  assert.deepEqual(keyed, plain, 'the attestation changes nothing on the normal path');
+  assert.equal(plain.state, 'completed', 'the finished write completes: ' + plain.error);
+  assert.equal(plain.child, 'completed');
+  assert.equal(plain.output, 'done', 'the answer is delivered');
+  assert.ok(plain.kinds.includes('child_returned'), 'the normal return path ran: ' + plain.kinds.join(','));
+  assert.deepEqual(plain.leases, [0, 0, 0], 'the finished write released its claim, quota lease and folder');
+  assert.ok(!plain.kinds.includes('cancel_requested') && !plain.kinds.includes('cancel_reconciled'));
+});
