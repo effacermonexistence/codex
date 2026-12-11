@@ -76,16 +76,27 @@ test('T-K4: the Ultrafast allowance guard (S7-L4) over every open general window
   const row6 = {model: 'gpt-6.2-astra', service_tier: 'ultrafast'};   // m = 6
   const two = {rate: 2, basis: 'observed_window', provisional: false, binding: {kappa: 1, remaining: 0.5},
     service_tier_windows: [{kappa: 1, remaining: 0.5}, {kappa: 2, remaining: 0.12}]};
-  // The second (non-binding) window decides: 2 x 0.005 x 2 x 6 = 0.12 is admitted (equality), 0.0051 is refused.
-  assert.equal(lawServiceTierRate(TABLE, row6, two, 0.005).basis, 'observed_window_service_tier_ultrafast');
-  assert.equal(lawServiceTierRate(TABLE, row6, two, 0.0051).rate, Infinity);
-  // A window with an unknown kappa is judged with the largest known kappa (never skipped).
-  const unknown = {...two, service_tier_windows: [{kappa: 1, remaining: 0.5}, {kappa: null, remaining: 0.01}]};
-  assert.equal(lawServiceTierRate(TABLE, row6, unknown, 0.001).rate, Infinity, '2 x 0.001 x 1 x 6 > 0.01');
+  // kappa is in percent of the window per API-list dollar, so a row's share of a window is usd x kappa x m / 100
+  // (audit of 2026-12-08: both sides of the guard are shares). The second (non-binding) window decides:
+  // 2 x (0.5 x 2 x 6 / 100) = 0.12 is admitted (equality), 0.51 dollars is refused.
+  assert.equal(lawServiceTierRate(TABLE, row6, two, 0.5).basis, 'observed_window_service_tier_ultrafast');
+  assert.equal(lawServiceTierRate(TABLE, row6, two, 0.51).rate, Infinity);
+  // A window with an unknown kappa is never skipped and never estimated from another window: the guard cannot vouch
+  // for the row, however small its cost and however much of the window is left (the largest known kappa would have
+  // admitted 0.05 dollars here: 2 x (0.05 x 1 x 6 / 100) = 0.006).
+  const refused = r => r.rate === Infinity && r.basis === 'service_tier_allowance_guard';
+  for (const remaining of [0.01, 0.9, 1]) {
+    const unknown = {...two, service_tier_windows: [{kappa: 1, remaining: 0.5}, {kappa: null, remaining}]};
+    for (const usd of [0.1, 0.05, 0.000001]) assert.ok(refused(lawServiceTierRate(TABLE, row6, unknown, usd)), `unknown kappa at ${remaining}, ${usd}`);
+  }
+  // A kappa that is no positive number is no known kappa either.
+  for (const kappa of [0, -1, Number.NaN, Infinity, undefined])
+    assert.ok(refused(lawServiceTierRate(TABLE, row6, {...two, service_tier_windows: [{kappa: 1, remaining: 0.5}, {kappa, remaining: 0.9}]}, 0.001)),
+      'kappa ' + kappa);
   const rate = {rate: 2, basis: 'observed_window', provisional: false, binding: {kappa: 1, remaining: 0.1}};
   const row = {model: 'gpt-6.2-astra', service_tier: 'ultrafast'};
-  assert.equal(lawServiceTierRate(TABLE, row, rate, 0.01).rate, Infinity, '2 x 0.01 x 1 x 6 > 0.1');
-  assert.equal(lawServiceTierRate(TABLE, row, rate, 0.001).rate, 2 * 6, '2 x 0.001 x 6 < 0.1');
+  assert.equal(lawServiceTierRate(TABLE, row, rate, 1).rate, Infinity, '2 x (1 x 1 x 6 / 100) > 0.1');
+  assert.equal(lawServiceTierRate(TABLE, row, rate, 0.1).rate, 2 * 6, '2 x (0.1 x 1 x 6 / 100) < 0.1');
   assert.equal(lawServiceTierRate(TABLE, {...row, service_tier: 'priority'}, rate, 1).rate, 2 * 2, 'Fast has no guard');
   // Release 7b (S7-L44): the guard cannot vouch for an Ultrafast row without a cost estimate or a known rate: T11.
   const guard = r => r.rate === Infinity && r.basis === 'service_tier_allowance_guard';
@@ -98,6 +109,48 @@ test('T-K4: the Ultrafast allowance guard (S7-L4) over every open general window
   // Fast keeps its 7a pricing in the same cases (S7-L4 guards Ultrafast only).
   assert.equal(lawServiceTierRate(TABLE, {...row, service_tier: 'priority'}, rate, null).rate, 2 * 2, 'Fast without a cost estimate');
   assert.equal(lawServiceTierRate(TABLE, {...row, service_tier: 'priority'}, {...rate, rate: null}, null).rate, null, 'Fast with no twin rate');
+});
+
+// Audit of 2026-12-08: the guard's two sides are shares of one window. On the compiled table's own kappa, multiplier
+// and cost cells an Ultrafast row is admitted while the window has room for twice its expected share and refused when
+// it has not. (With the percent compared against the fraction, the agentic row was refused at every remaining share.)
+test('T-K4 (units): the guard compares a share with a share on the compiled table\'s numbers', () => {
+  assert.ok(TABLE.quota_kappa.unit.startsWith('%'), 'kappa is a percent of the window per API-list dollar');
+  const kappa = TABLE.quota_kappa.plans['codex:promax'].windows['all/10080'].astra.k;
+  const m = TABLE.service_tiers.tiers.ultrafast.multiplier['gpt-6-astra'];
+  const cell = TABLE.quota['codex:gpt-6-astra@max'];
+  const row = {model: 'gpt-6-astra', service_tier: 'ultrafast'};
+  const at = remaining => ({rate: kappa, basis: 'observed_window', provisional: true, binding: {kappa, remaining},
+    service_tier_windows: [{kappa, remaining}]});
+  const admitted = r => r.basis === 'observed_window_service_tier_ultrafast' && r.rate === kappa * m;
+  const guarded = r => r.rate === Infinity && r.basis === 'service_tier_allowance_guard';
+  for (const shape of ['agentic', 'answer']) {
+    const usd = cell[shape].usd, share = usd * kappa * m / 100;   // the fraction of the week one run is expected to take
+    assert.ok(usd > 0 && share > 0 && share < 0.5, shape + ': the expected share is a fraction below one half');
+    assert.ok(admitted(lawServiceTierRate(TABLE, row, at(1), usd)), shape + ': an untouched window admits the row');
+    assert.ok(admitted(lawServiceTierRate(TABLE, row, at(2 * share * 1.01), usd)), shape + ': room for twice the share');
+    assert.ok(guarded(lawServiceTierRate(TABLE, row, at(2 * share * 0.99), usd)), shape + ': less room than twice the share');
+  }
+  // The production path: lawRowRate hands the guard every open general window of the pool's observation. On Pro 500
+  // the table prices the week: with the week alone the rule is share against share on the real cells ...
+  const now = 1_800_000_000_000;
+  const week = used => ({used_percent: used, resets_at_ms: now + 6 * 86_400_000, window_minutes: 10080});
+  const catalogOf = windows => ({routing_law: {pools: {openai_codex: {observed_at_ms: now - 1000, valid_until_ms: now + 600_000,
+    plan: 'codex:promax', windows}}}});
+  const candidate = {quota_pool: 'openai_codex', model: 'gpt-6-astra', service_tier: 'ultrafast'};
+  const through = (windows, usd) => lawServiceTierRate(TABLE, candidate, lawRowRate(catalogOf(windows), TABLE, candidate, now), usd);
+  assert.deepEqual(lawRowRate(catalogOf([week(10)]), TABLE, candidate, now).service_tier_windows, [{kappa, remaining: 0.9}]);
+  const agentic = cell.agentic.usd * kappa * m / 100, answer = cell.answer.usd * kappa * m / 100;
+  assert.ok(2 * agentic > 0.1 && 2 * agentic < 0.2 && 2 * answer < 0.01, 'the two shares on the compiled cells');
+  assert.equal(through([week(10)], cell.agentic.usd).basis, 'observed_window_service_tier_ultrafast', 'agentic: 0.9 of the week left');
+  assert.ok(guarded(through([week(90)], cell.agentic.usd)), 'agentic: 0.1 of the week left is less than twice its share');
+  assert.equal(through([week(90)], cell.answer.usd).basis, 'observed_window_service_tier_ultrafast', 'answer: 0.1 of the week left');
+  // ... and a general window the table does not price (a 5-hour window on this plan) arrives with no kappa: the guard
+  // cannot vouch for either row, even when that window is untouched.
+  const short = used => ({used_percent: used, resets_at_ms: now + 3_600_000, window_minutes: 300});
+  assert.deepEqual(lawRowRate(catalogOf([week(10), short(0)]), TABLE, candidate, now).service_tier_windows,
+    [{kappa, remaining: 0.9}, {kappa: null, remaining: 1}]);
+  for (const shape of ['agentic', 'answer']) assert.ok(guarded(through([week(10), short(0)], cell[shape].usd)), shape + ': an unpriced open window');
 });
 
 // Release 7b (S7-L44): no fallback path dispatches a row the guard excluded, in the owner's words too (9a's explicit

@@ -3698,8 +3698,10 @@ export function lawKappa(table, planKey, group, cls, share = null) {
 }
 /** Release 7a (DESIGN-7A §4.3, T-K3/T-K4): a Fast/Ultrafast row is priced at its twin's rate times the published
  * multiplier `m` (provisional, basis suffixed); a tier with no multiplier for the model is unpriced. S7-L4: an
- * Ultrafast row is inadmissible (rate Infinity) when twice its estimated share `usd x kappa x m` exceeds the
- * remaining share of its binding open window. Standard and `default` rows are returned unchanged. */
+ * Ultrafast row is inadmissible (rate Infinity) when twice its estimated share of a window exceeds that window's
+ * remaining share. Both sides are fractions of the window: kappa is in percent of the window per API-list dollar
+ * (`quota_kappa.unit`), so the estimated share is `usd x kappa x m / 100`; `remaining` is 1 - used_percent / 100.
+ * Standard and `default` rows are returned unchanged. */
 export function lawServiceTierRate(table, candidate, rate, usd = null) {
   const tier = candidate.service_tier;
   if (tier !== 'priority' && tier !== 'ultrafast') return rate;
@@ -3710,15 +3712,14 @@ export function lawServiceTierRate(table, candidate, rate, usd = null) {
   const guarded = {...rate, rate: Infinity, basis: 'service_tier_allowance_guard'};
   if (rate.rate === null || !Number.isFinite(rate.rate)) return tier === 'ultrafast' ? guarded : rate;
   // S7-L4, exactly as applied (lead on Q-C1): an Ultrafast row is inadmissible when, for ANY open general window w,
-  // 2 x usd x kappa_w x m > remaining_w; a window whose kappa is unknown is judged with the largest known kappa of the
-  // row's windows (never skipped), so the rule refuses at least what S7-L4 refuses. Equality is admitted.
+  // 2 x (usd x kappa_w x m / 100) > remaining_w (share against share). Equality is admitted. A window whose kappa is
+  // unknown is never skipped and never estimated from another window (a window's length alone does not bound its
+  // kappa), so the guard cannot vouch for the row (S7-L44) until the table prices that window.
   const windows = rate.service_tier_windows ??
     (Number.isFinite(rate.binding?.kappa) ? [{kappa: rate.binding.kappa, remaining: rate.binding.remaining}] : []);
-  const known = windows.map(w => w.kappa).filter(Number.isFinite);
-  const kmax = known.length ? Math.max(...known) : null;
-  if (tier === 'ultrafast' && (typeof usd !== 'number' || !Number.isFinite(usd) || usd < 0 || kmax === null ||
-      windows.length === 0 || windows.some(w => !Number.isFinite(w.remaining) ||
-        2 * usd * (Number.isFinite(w.kappa) ? w.kappa : kmax) * m > w.remaining)))
+  if (tier === 'ultrafast' && (typeof usd !== 'number' || !Number.isFinite(usd) || usd < 0 || windows.length === 0 ||
+      windows.some(w => !Number.isFinite(w.remaining) || !Number.isFinite(w.kappa) || !(w.kappa > 0) ||
+        2 * usd * w.kappa * m / 100 > w.remaining)))
     return guarded;
   return {...rate, rate: rate.rate * m, basis: rate.basis + '_service_tier_' + tier, provisional: true};
 }
