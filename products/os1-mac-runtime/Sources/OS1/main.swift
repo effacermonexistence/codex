@@ -1746,6 +1746,11 @@ struct RejectedProviderExecution: Error, CustomStringConvertible {
     /// false when unproven, e.g. a Desktop turn whose observation failed or
     /// whose interrupt was best effort (`RCCNativeAttemptOutcome.turnTerminated`).
     var nativeTurnTerminated: Bool = false
+    /// 8i H3: the Codex app-server branch only, set after its own close():
+    /// the turn ran in OS-1's OWN app-server writer and that process was
+    /// observed gone (`CodexAppServerClient.processExitObserved`). Never
+    /// derived from a Desktop observation (`RCCNativeAttemptOutcome.writerOwned`).
+    var nativeWriterOwned: Bool = false
     var description: String { String(describing: cause) }
 }
 
@@ -7674,6 +7679,10 @@ final class CodexAppServerClient: @unchecked Sendable {
     private var nextRequestID = 1
     private var closed = false
     private(set) var ownsThreadWriter = false
+    /// 8i H3: close() saw this app-server process gone after its stdin EOF,
+    /// before any signal (an orderly exit); false before close(), while it
+    /// still runs, and when it had to be ended by SIGTERM or SIGKILL.
+    private(set) var processExitObserved = false
     /// A new thread's title is cosmetic (Codex Desktop's list) and cost
     /// ≈0.5 s before the turn (2026-09-24 trace); it is sent right after the
     /// turn starts, and its reply is ignored like any non-turn message.
@@ -8220,6 +8229,11 @@ final class CodexAppServerClient: @unchecked Sendable {
         // to finish outstanding writes before escalating to signals.
         let gracefulDeadline = Date().addingTimeInterval(3)
         while process.isRunning && Date() < gracefulDeadline { Thread.sleep(forTimeInterval: 0.05) }
+        // 8i H3: only an ORDERLY exit is attested: the app-server was seen
+        // gone after stdin EOF, before any signal. A writer that had to be
+        // signalled may leave a tool child of its turn running (macOS does
+        // not end a child with its parent), so that exit attests nothing.
+        processExitObserved = !process.isRunning
         if process.isRunning {
             process.terminate()
             let deadline = Date().addingTimeInterval(1)
@@ -10325,6 +10339,9 @@ private func execute(
             // Desktop turn without a terminal status may still be running.
             if rejection.nativeTurnTerminated == true {
                 appServer.close()
+                // 8i H3: the turn ran in this OWN app-server writer and close()
+                // observed its process gone. Never from the Desktop observation.
+                rejection.nativeWriterOwned = appServer.ownsThreadWriter && appServer.processExitObserved
                 if let usage = codexAttemptUsage(threadID: actualSessionID, rolloutPath: currentPath,
                                                  turnID: appServer.lastStartedTurnID, since: attemptRecordsSince) {
                     onUsage?(usage)
@@ -23793,6 +23810,13 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         // (A failure after execute returned keeps that attestation.)
         record.nativeTurnTerminated = record.nativeTurnTerminated == true || RCCNativeAttemptOutcome.turnTerminated(
             dispatched: dispatched, transportAttested: rejected?.nativeTurnTerminated == true)
+        // 8i H3: the owned-writer attestation (true or omitted), never on a staged writer. Dispatched
+        // means the record's own stage too: a refusal before work reports not_dispatched.
+        record.nativeWriterOwned = RCCNativeAttemptOutcome.writerOwned(
+            dispatched: dispatched && record.dispatchStage == .dispatched,
+            codexAppServerRow: t.selectedConfig.surface == .codex && t.selectedConfig.transport == .codexAppServer,
+            turnTerminated: record.nativeTurnTerminated == true,
+            ownedWriterExitObserved: rejected?.nativeWriterOwned == true, stagedTransaction: stagedTransaction != nil)
         if let transaction = stagedTransaction, dispatched, !stagedDiscarded {
             transaction.observeNative(terminated: record.nativeTurnTerminated == true,
                 localOnlyVerified: false, profileSHA256: nil)

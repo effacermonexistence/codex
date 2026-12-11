@@ -430,6 +430,61 @@ func runRCCRuntimeContractFixture() throws {
               RCCNativeAttemptOutcome.turnTerminated(dispatched: true, transportAttested: true) &&
               !RCCNativeAttemptOutcome.turnTerminated(dispatched: true, transportAttested: false),
               "a dispatched turn is attested ended only by its transport")
+    // 8i H3: the owned-writer attestation (native_writer_owned) is true or
+    // absent, on a dispatched Codex app-server record whose turn ended only.
+    var codexWriteConfig = config
+    codexWriteConfig.surface = .codex; codexWriteConfig.scope = .workspaceWrite; codexWriteConfig.permissionProfile = .workspaceWrite
+    var interruptedWrite = record
+    interruptedWrite.selectedConfig = codexWriteConfig; interruptedWrite.acknowledgedConfig = codexWriteConfig
+    interruptedWrite.observedConfig = nil; interruptedWrite.status = .failed; interruptedWrite.output = nil
+    interruptedWrite.executionVerified = false; interruptedWrite.taskVerified = false; interruptedWrite.taskQuality = .failed
+    interruptedWrite.sideEffects = .possible; interruptedWrite.error = "native_outcome_uncertain_preserved"
+    interruptedWrite.nativeTurnTerminated = true
+    try C.validate(interruptedWrite)
+    var ownedWrite = interruptedWrite; ownedWrite.nativeWriterOwned = true
+    let ownedBytes = try C.encode(ownedWrite), unownedBytes = try C.encode(interruptedWrite)
+    try check(String(decoding: ownedBytes, as: UTF8.self).contains("\"native_writer_owned\":true") &&
+              (try C.decodeRecord(ownedBytes)) == ownedWrite && (try C.decodeRecord(ownedBytes)).nativeWriterOwned == true &&
+              (try C.encode(C.decodeRecord(ownedBytes))) == ownedBytes,
+              "the owned-writer attestation round-trips as true")
+    try check(!String(decoding: unownedBytes, as: UTF8.self).contains("native_writer_owned") &&
+              (try C.decodeRecord(unownedBytes)).nativeWriterOwned == nil &&
+              String(decoding: ownedBytes, as: UTF8.self).replacingOccurrences(of: "\"native_writer_owned\":true,", with: "") ==
+                String(decoding: unownedBytes, as: UTF8.self) &&
+              (try C.encode(record)) == olderBytes,
+              "an absent attestation is omitted: the record's bytes are exactly those without the key")
+    var falseOwned = interruptedWrite; falseOwned.nativeWriterOwned = false
+    try reject("the owned-writer attestation is never false") { try C.validate(falseOwned) }
+    let unownedObject = try JSONSerialization.jsonObject(with: unownedBytes) as! [String: Any]
+    for (label, value) in [("false", false as Any), ("null", NSNull() as Any), ("a string", "true" as Any),
+                           ("a number", 1 as Any), ("an object", ["owned": true] as Any)] {
+        var wire = unownedObject; wire["native_writer_owned"] = value
+        try reject("the owned-writer attestation on the wire is never \(label)") {
+            _ = try C.decodeRecord(JSONSerialization.data(withJSONObject: wire))
+        }
+    }
+    var claudeWriteConfig = codexWriteConfig
+    claudeWriteConfig.surface = .claude; claudeWriteConfig.transport = .claudeCLI; claudeWriteConfig.quotaPool = .anthropicShared
+    var claudeWrite = interruptedWrite; claudeWrite.selectedConfig = claudeWriteConfig; claudeWrite.acknowledgedConfig = claudeWriteConfig
+    try C.validate(claudeWrite)
+    claudeWrite.nativeWriterOwned = true
+    try reject("a Claude record never carries the owned-writer attestation") { try C.validate(claudeWrite) }
+    var chatRecord = record; chatRecord.nativeTurnTerminated = true
+    try C.validate(chatRecord)
+    chatRecord.nativeWriterOwned = true
+    try reject("only a Codex surface row carries the owned-writer attestation") { try C.validate(chatRecord) }
+    for terminated in [false, nil] as [Bool?] {
+        var unterminated = interruptedWrite; unterminated.nativeTurnTerminated = terminated
+        try C.validate(unterminated)
+        unterminated.nativeWriterOwned = true
+        try reject("an unterminated turn never carries the owned-writer attestation") { try C.validate(unterminated) }
+    }
+    for stage in [C.DispatchStage.notDispatched, .unknown] {
+        var undispatched = interruptedWrite; undispatched.dispatchStage = stage; undispatched.sideEffects = .none
+        try C.validate(undispatched)
+        undispatched.nativeWriterOwned = true
+        try reject("an undispatched record never carries the owned-writer attestation") { try C.validate(undispatched) }
+    }
     var badRecord = record; badRecord.observedConfig = nil
     try check(try C.decodeRecord(C.encode(badRecord), ticket: ticket).observedConfig == nil,
               "unexposed provider settings remain unknown while execution receipt is verified")

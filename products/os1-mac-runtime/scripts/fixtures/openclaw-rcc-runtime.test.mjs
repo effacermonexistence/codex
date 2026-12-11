@@ -3647,8 +3647,15 @@ const LEASE_TABLES = ['pool_claims', 'quota_leases', 'write_leases'];
 const leaseRowsOf = (runtime, taskID) => Object.fromEntries(LEASE_TABLES.map(table =>
   [table, runtime.db.prepare(`SELECT * FROM ${table} WHERE task_id=?`).all(taskID)]));
 const leaseCounts = (runtime, taskID) => LEASE_TABLES.map(table => leaseRowsOf(runtime, taskID)[table].length);
-const writeLeaseEvents = (runtime, taskID) => runtime.events({schema: 1, task_id: taskID})
-  .map(event => event.kind).filter(kind => kind.startsWith('write_lease_'));
+/** The kinds of every durable event of a task, in order: a later admission
+ * that writes nothing on the cancelled task leaves this list as it was. */
+const eventKinds = (runtime, taskID) => runtime.events({schema: 1, task_id: taskID}).map(event => event.kind);
+/** 8i H3: the adapter's attestation that the cancelled turn ran in its OWN
+ * app-server writer and that it observed that process gone after closing it. */
+const OWNED_WRITER = {native_writer_owned: true};
+/** Fixture cancel grace for the scenarios whose record returns at once: long
+ * enough that machine load can never trip the Core's cancel timer first. */
+const LONG_CANCEL_GRACE_MS = 30_000;
 /** What a writer sees of the folder inside its own execute hook: its
  * reservation's overlap mark, the rows `staleTaskID` still has there, and the
  * task that owns the workspace's write lease. */
@@ -3662,23 +3669,57 @@ const writerView = (runtime, ticket, staleTaskID) => {
       .get(realpathSync(ticket.host_context.workspace))?.task_id};
 };
 const UNFENCED_VIEW = {mode: 'write', writeOverlap: false, staleWriteLeases: 0, staleState: 'effects_uncertain'};
+/** An unclean stop: with the Core closed, put lease rows back on its state
+ * file through a separate handle, as a stop before any release left them (a
+ * row still on disk stays as it is). Afterwards the file holds exactly them. */
+const insertLeaseRows = (stateDir, rowsByTable) => {
+  const disk = new DatabaseSync(join(stateDir, 'rcc-runtime.sqlite'));
+  try {
+    for (const claim of rowsByTable.pool_claims)
+      disk.prepare(`INSERT OR IGNORE INTO pool_claims(seq,pool_key,task_id,node_id,claim_id,candidate_id,workspace,mode,shared,binding_sha256,phase,requested_ms)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(claim.seq, claim.pool_key, claim.task_id, claim.node_id, claim.claim_id, claim.candidate_id,
+          claim.workspace, claim.mode, claim.shared, claim.binding_sha256, claim.phase, claim.requested_ms);
+    for (const lease of rowsByTable.quota_leases)
+      disk.prepare('INSERT OR IGNORE INTO quota_leases(pool_key,task_id,acquired_ms) VALUES(?,?,?)').run(lease.pool_key, lease.task_id, lease.acquired_ms);
+    for (const write of rowsByTable.write_leases)
+      disk.prepare('INSERT OR IGNORE INTO write_leases(workspace,task_id,acquired_ms) VALUES(?,?,?)').run(write.workspace, write.task_id, write.acquired_ms);
+    const meaning = row => ({...row});
+    const taskIDs = new Set(LEASE_TABLES.flatMap(table => rowsByTable[table].map(row => row.task_id)));
+    for (const taskID of taskIDs) for (const table of LEASE_TABLES)
+      assert.deepEqual(disk.prepare(`SELECT * FROM ${table} WHERE task_id=?`).all(taskID).map(meaning),
+        rowsByTable[table].filter(row => row.task_id === taskID).map(meaning), table + ' rows are on disk as given');
+  } finally { disk.close(); }
+};
 const TERMINAL_STATES = new Set(['completed', 'returned_unverified', 'awaiting_install', 'held', 'failed', 'cancelled', 'effects_uncertain']);
 
+// 8i H3: one rule for a fresh and a resumed thread. Every write scenario
+// carries the adapter's owned-writer attestation unless it says otherwise
+// (`owned`: absent = no key, any other value = that value on the record), so
+// each one tests the condition it names, not a missing attestation.
 for (const scenario of [
   {name: 'cancelled write, owned process exited', releaseQuota: true},
   {name: 'cancelled write, no reported effects', releaseQuota: true, effects: 'none'},
   {name: 'cancelled write, confirmed effects and measured usage', releaseQuota: true, effects: 'confirmed',
     usage: {input_tokens: 4, output_tokens: 2}},
+  {name: 'cancelled write, resumed thread, owned writer exited', resumed: true, releaseQuota: true},
+  {name: 'cancelled write, fresh thread without the owned-writer attestation', owned: 'absent'},
+  {name: 'cancelled write, resumed thread without the owned-writer attestation', resumed: true, owned: 'absent'},
+  {name: 'cancelled write, attestation false is refused', owned: false, invalid: true},
+  {name: 'cancelled write, attestation null is refused', owned: null, invalid: true},
+  {name: 'cancelled write, attestation as a string is refused', owned: 'true', invalid: true},
+  {name: 'cancelled write, attestation as a number is refused', owned: 1, invalid: true},
+  {name: 'cancelled write, attestation returned but absent from the persisted receipt', receiptOwned: 'absent'},
+  {name: 'cancelled write, attestation in the persisted receipt but not returned', owned: 'absent', receiptOwned: true},
   {name: 'cancelled shared write keeps all fences', shared: true},
   {name: 'cancelled Claude write keeps all fences', claude: true},
   {name: 'cancelled write, exit not observed', terminated: false},
   {name: 'cancelled write, exit attestation missing', terminated: undefined},
-  {name: 'cancelled write, resumed process ownership unproven', resumed: true},
   {name: 'write lost without owner cancellation', cancel: false},
   {name: 'write executor crashed', cancel: false, throws: true},
   {name: 'cancelled write, receipt missing', missingReceipt: true},
   {name: 'cancelled write, receipt disagrees with return', tamperReceipt: true},
   {name: 'write stopped with the Core, not owner-cancelled', stop: true, cancel: false},
+  {name: 'owner cancel in flight when the Core stops before the record returns', stop: true},
   {name: 'cancelled read-only, unchanged settlement', readOnly: true, releaseQuota: true},
   {name: 'cancelled read-only, unchanged unobserved exit', readOnly: true, terminated: false},
 ]) test('quota/workspace separation: ' + scenario.name, async t => {
@@ -3696,7 +3737,7 @@ for (const scenario of [
     codexSession: scenario.resumed ? randomUUID() : null});
   const calls = [];
   const options = {
-    maximumReadWorkersPerPool: scenario.shared ? 2 : 1,
+    maximumReadWorkersPerPool: scenario.shared ? 2 : 1, cancelGraceMs: LONG_CANCEL_GRACE_MS,
     catalog: async value => ({...catalog(value, [otherAccountRequests.has(value.task_id) ? otherAccountWriter :
       value.host_context.require_read_only ? reader : writer]),
       ...(scenario.shared && value.task_id === first.task_id ? {
@@ -3719,11 +3760,18 @@ for (const scenario of [
       started.resolve(); await release.promise;
       assert.equal(signal.aborted, scenario.cancel !== false || scenario.stop === true);
       if (scenario.throws) throw Error('synthetic lost executor');
+      const owned = scenario.readOnly || scenario.owned === 'absent' ? {} :
+        {native_writer_owned: Object.hasOwn(scenario, 'owned') ? scenario.owned : true};
       const record = await persistedCancelledExecution(stateDir, ticket, {
         native_turn_terminated: Object.hasOwn(scenario, 'terminated') ? scenario.terminated : true,
-        side_effects: scenario.readOnly ? 'none' : scenario.effects ?? 'possible', usage: scenario.usage ?? null});
+        side_effects: scenario.readOnly ? 'none' : scenario.effects ?? 'possible', usage: scenario.usage ?? null, ...owned});
       if (scenario.tamperReceipt)
         await writeFile(record.native_receipt, JSON.stringify({...record, native_turn_terminated: false}), {mode: 0o600});
+      if (Object.hasOwn(scenario, 'receiptOwned')) {
+        const {native_writer_owned: _, ...persisted} = record;
+        await writeFile(record.native_receipt, JSON.stringify(scenario.receiptOwned === 'absent' ? persisted :
+          {...persisted, native_writer_owned: scenario.receiptOwned}), {mode: 0o600});
+      }
       if (scenario.missingReceipt) record.native_receipt = null;
       return record;
     }, verifyTask: taskVerdict};
@@ -3757,10 +3805,14 @@ for (const scenario of [
   const settledWrite = scenario.releaseQuota === true && !scenario.readOnly;
   assert.equal(done.state, safeRead ? 'cancelled' : 'effects_uncertain');
   assert.equal(done.error, safeRead ? 'cancelled_without_effects' : scenario.throws ? 'executor_return_unknown' :
+    scenario.invalid ? 'execution_receipt_invalid' :
     scenario.cancel === false && !scenario.stop ? 'dispatched_failure_no_replay' : 'cancel_effects_uncertain');
   assert.equal(done.children[0].state, done.state);
   const stored = runtime._load(first.task_id), attempt = stored.children[0].attempt_history.at(-1);
   assert.equal(attempt.turn_end_basis, settledWrite ? 'cancelled_owned_process_exited' : undefined);
+  assert.equal(attempt.native_writer_owned, settledWrite ? true : undefined,
+    'the attestation is stored on the attempt entry beside the basis, and only there');
+  assert.equal(attempt.resumed_native_session, scenario.resumed === true);
   assert.equal(stored.children[0].output, null, 'cancellation/loss never adopts an answer');
   assert.equal(stored.spent_cost_units, 1, 'the admitted cost is not refunded');
   assert.equal(stored.native_dispatches, 1, 'the native dispatch is not refunded');
@@ -3786,7 +3838,7 @@ for (const scenario of [
   const expectedCalls = [first.task_id];
   if (settledWrite) {
     // The later writer meets the stale row itself (no admission ran since the cancel).
-    const later = followUp('Write after ' + scenario.name);
+    const later = followUp('Write after ' + scenario.name), kindsBefore = eventKinds(runtime, first.task_id);
     await runtime.submit(later.value);
     const result = await wait(runtime, later.value);
     assert.equal(result.state, 'completed', `the folder is free for the next writer, not ${result.error}`);
@@ -3795,7 +3847,8 @@ for (const scenario of [
     assert.deepEqual(rows('write_leases'), [], 'the stale row does not come back');
     assert.deepEqual(runtime._load(first.task_id), stored,
       'the cancelled task is untouched: still effects_uncertain, no output, same cost and dispatch counts');
-    assert.deepEqual(writeLeaseEvents(runtime, first.task_id), [], 'no takeover: the row was purged as any stale row is');
+    assert.deepEqual(eventKinds(runtime, first.task_id), kindsBefore,
+      'no takeover: the row was purged as any stale row is, nothing was written on the cancelled task');
     expectedCalls.push(later.value.task_id);
   }
   const next = task(workspace, 'Read after ' + scenario.name);
@@ -3838,30 +3891,27 @@ for (const scenario of [
     assert.equal((await wait(runtime, afterRestart)).state, 'completed');
     expectedCalls.push(disjoint.task_id, afterRestart.task_id);
     assert.deepEqual(calls, expectedCalls);
-    // A stop right after the settlement record (before any release or admission) leaves all three
-    // rows behind: the next owner start and admission must judge them from the stored basis alone.
-    const claim = original.pool_claims[0], lease = original.quota_leases[0], write = original.write_leases[0];
-    runtime.db.prepare(`INSERT INTO pool_claims(pool_key,task_id,node_id,claim_id,candidate_id,workspace,mode,shared,binding_sha256,phase,requested_ms)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(claim.pool_key, claim.task_id, claim.node_id, claim.claim_id, claim.candidate_id,
-        claim.workspace, claim.mode, claim.shared, claim.binding_sha256, claim.phase, claim.requested_ms);
-    runtime.db.prepare('INSERT INTO quota_leases(pool_key,task_id,acquired_ms) VALUES(?,?,?)')
-      .run(lease.pool_key, lease.task_id, lease.acquired_ms);
-    runtime.db.prepare('INSERT INTO write_leases(workspace,task_id,acquired_ms) VALUES(?,?,?)')
-      .run(write.workspace, write.task_id, write.acquired_ms);
-    assert.deepEqual(LEASE_TABLES.map(table => rows(table).length), [1, 1, 1], 'the stale rows are back');
+    // An unclean stop right after the settlement record (before any release or admission) leaves all three
+    // rows behind: the Core is gone (closed, no owner), the rows are on disk. The next owner start and admission
+    // must judge them from the stored basis alone.
     await runtime.close();
+    insertLeaseRows(stateDir, original);
     runtime = await createRCCRuntime({stateDir, ...options});
+    // The owner start releases the claim and the quota lease (the stored basis), naming why; the folder row
+    // stays until the next admission purges it as any stale row.
+    assert.deepEqual(leaseCounts(runtime, first.task_id), [0, 0, 1], 'what the owner start releases');
     assert.deepEqual(rows('write_leases'), original.write_leases, 'the stale write lease row is still there after the restart');
+    assert.equal(eventKinds(runtime, first.task_id).at(-1), 'quota_lease_released_cancelled_owned_process_exited');
     const restarted = runtime._load(first.task_id);
     assert.deepEqual(restarted, stored, 'the stored record is all the next admission has: unchanged by the restarts');
-    const afterStop = followUp('Write after a stop before the release');
+    const afterStop = followUp('Write after a stop before the release'), kindsAfterStart = eventKinds(runtime, first.task_id);
     await runtime.submit(afterStop.value);
     const stopResult = await wait(runtime, afterStop.value);
     assert.equal(stopResult.state, 'completed', `the stored basis frees pool and folder, not ${stopResult.error}`);
     assert.deepEqual(afterStop.seen, [{...UNFENCED_VIEW, leaseOwner: afterStop.value.task_id}]);
     for (const table of LEASE_TABLES) assert.deepEqual(rows(table), [], table);
     assert.deepEqual(runtime._load(first.task_id), restarted, 'the admission never rewrites the cancelled task');
-    assert.deepEqual(writeLeaseEvents(runtime, first.task_id), []);
+    assert.deepEqual(eventKinds(runtime, first.task_id), kindsAfterStart);
     expectedCalls.push(afterStop.value.task_id);
     assert.deepEqual(calls, expectedCalls, 'the cancelled write is never replayed');
   }
@@ -3887,14 +3937,14 @@ for (const scenario of [
   const first = task(dir, 'Cancel this writer: ' + scenario.name, 'auto', {write: true});
   const queued = task(dir, 'The next instruction for the same folder', 'auto', {write: true});
   const calls = [], seen = [];
-  const runtime = await createRCCRuntime({stateDir,
+  const runtime = await createRCCRuntime({stateDir, cancelGraceMs: LONG_CANCEL_GRACE_MS,
     catalog: async value => catalog(value, [value.task_id === first.task_id ? writer : queuedWriter]),
     plan: async ({task: value, catalog: offered}) => plan(value, [node('only', offered.candidates[0].id, WRITE_SCOPE)]),
     execute: async ticket => {
       calls.push(ticket.task_id);
       if (ticket.task_id !== first.task_id) { seen.push(writerView(runtime, ticket, first.task_id)); return execution(ticket); }
       started.resolve(); await release.promise;
-      return persistedCancelledExecution(stateDir, ticket, {side_effects: 'possible'});
+      return persistedCancelledExecution(stateDir, ticket, {side_effects: 'possible', ...OWNED_WRITER});
     }, verifyTask: taskVerdict});
   t.after(async () => { release.resolve(); await runtime.close(); });
   const firstState = () => runtime.status({schema: 1, task_id: first.task_id}).state;
@@ -3921,7 +3971,7 @@ for (const scenario of [
   assert.equal(TERMINAL_STATES.has(runtime.status({schema: 1, task_id: queued.task_id}).state), false, 'it waits, it is not held');
   assert.deepEqual(leaseCounts(runtime, first.task_id), [1, 1, 1]);
   release.resolve(); await within(job, 'the cancelled task ends');
-  const settled = runtime._load(first.task_id);
+  const settled = runtime._load(first.task_id), kindsSettled = eventKinds(runtime, first.task_id);
   assert.equal(settled.state, 'effects_uncertain');
   assert.equal(settled.children[0].attempt_history.at(-1).turn_end_basis, 'cancelled_owned_process_exited');
   const result = await wait(runtime, queued);
@@ -3937,7 +3987,7 @@ for (const scenario of [
   assert.deepEqual(leaseCounts(runtime, first.task_id), [0, 0, 0]);
   assert.deepEqual(leaseCounts(runtime, queued.task_id), [0, 0, 0]);
   assert.deepEqual(runtime._load(first.task_id), settled, 'nothing of the cancelled task is adopted, replayed or rewritten');
-  assert.deepEqual(writeLeaseEvents(runtime, first.task_id), []);
+  assert.deepEqual(eventKinds(runtime, first.task_id), kindsSettled, 'the queued write wrote nothing on the cancelled task');
 });
 
 // Two nodes of one task: a cancelled writer and a parallel READ-ONLY sibling
@@ -3957,7 +4007,7 @@ for (const readerSettles of [false, true]) for (const restart of [false, true]) 
   const first = task(dir, 'A writer and a reader are cancelled together', 'auto', {write: true});
   const calls = [], seen = [];
   let runtime;
-  const options = {
+  const options = {cancelGraceMs: LONG_CANCEL_GRACE_MS,
     catalog: async value => catalog(value, value.task_id === first.task_id ? pair : [probe]),
     plan: async ({task: value}) => value.task_id === first.task_id ? plan(value, pair.map(row =>
       node(row.id, row.id, {scope: row.scope, ownedPaths: row.allowed_paths})), null) :
@@ -3967,7 +4017,7 @@ for (const readerSettles of [false, true]) for (const restart of [false, true]) 
       if (ticket.task_id !== first.task_id) { seen.push(writerView(runtime, ticket, first.task_id)); return execution(ticket); }
       const i = ticket.node_id === 'a' ? 0 : 1;
       started[i].resolve(); await release[i].promise;
-      return persistedCancelledExecution(stateDir, ticket, i === 0 ? {side_effects: 'possible', native_turn_terminated: true} :
+      return persistedCancelledExecution(stateDir, ticket, i === 0 ? {side_effects: 'possible', native_turn_terminated: true, ...OWNED_WRITER} :
         {side_effects: 'none', native_turn_terminated: readerSettles});
     }, verifyTask: taskVerdict};
   runtime = await createRCCRuntime({stateDir, ...options});
@@ -4011,6 +4061,7 @@ for (const readerSettles of [false, true]) for (const restart of [false, true]) 
     assert.deepEqual(runtime._load(first.task_id), snapshot, 'and never rewrites the cancelled task');
   }
   const later = task(dir, 'Write after the two-node cancellation', 'auto', {write: true});
+  const kindsBefore = eventKinds(runtime, first.task_id);
   await runtime.submit(later);
   const result = await wait(runtime, later);
   if (readerSettles) {
@@ -4024,7 +4075,7 @@ for (const readerSettles of [false, true]) for (const restart of [false, true]) 
     assert.deepEqual(leaseRowsOf(runtime, first.task_id), retained, 'an unsettled reader keeps every row of its task');
   }
   assert.deepEqual(runtime._load(first.task_id), snapshot, 'the admission never rewrites the cancelled task');
-  assert.deepEqual(writeLeaseEvents(runtime, first.task_id), []);
+  assert.deepEqual(eventKinds(runtime, first.task_id), kindsBefore, 'the later write wrote nothing on the cancelled task');
   assert.deepEqual(calls.slice(0, 2).sort(), [[first.task_id, 'a'], [first.task_id, 'b']]);
   assert.deepEqual(calls.slice(2), readerSettles ? [[later.task_id, 'only']] : []);
 });
@@ -4033,25 +4084,31 @@ for (const readerSettles of [false, true]) for (const restart of [false, true]) 
 // next writer as overlapping; a provider refusal before work then left it
 // effects_uncertain with its pool and folder fenced for good). The follow-up
 // of a settled owner cancel is an ordinary writer: the same refusal ends
-// exactly as on a folder that never had a cancelled task.
-test('quota/workspace separation: a provider refusal before work of the follow-up writer ends as on a fresh folder, no lasting fence', async t => {
+// exactly as on a folder that never had a cancelled task. 8i: also for a
+// follow-up in the PARENT folder of the cancelled one (an exclusive writer
+// whose root contains the cancelled root): admitted without the overlap mark.
+for (const where of ['same', 'parent']) test('quota/workspace separation: a provider refusal before work of the follow-up writer ' +
+  (where === 'parent' ? 'in the parent folder of the cancelled folder ' : '') + 'ends as on a fresh folder, no lasting fence', async t => {
   const run = async cancelledBefore => {
     const dir = await fixture(t), stateDir = join(dir, 'state'), started = gate(), release = gate();
+    const inner = join(dir, 'work', 'inner'); await mkdir(inner, {recursive: true, mode: 0o700});
+    const firstFolder = where === 'parent' ? realpathSync(inner) : dir;
+    const followFolder = where === 'parent' ? realpathSync(join(dir, 'work')) : dir;
     const writer = candidate('writer', 'codex', 'openai_codex', {scope: 'workspace_write', allowedPaths: ['**']});
     const alternate = candidate('alternate', 'codex', 'openai_codex',
       {scope: 'workspace_write', allowedPaths: ['**'], account: 'account-2'});
     const reader = candidate('reader', 'codex', 'openai_codex');
-    const first = task(dir, 'Cancel this writer before the refused follow-up', 'auto', {write: true});
-    const follow = task(dir, 'The follow-up writer is refused before work', 'auto', {write: true});
+    const first = task(firstFolder, 'Cancel this writer before the refused follow-up', 'auto', {write: true});
+    const follow = task(followFolder, 'The follow-up writer is refused before work', 'auto', {write: true});
     const dispatched = [], seen = [];
-    const runtime = await createRCCRuntime({stateDir,
+    const runtime = await createRCCRuntime({stateDir, cancelGraceMs: LONG_CANCEL_GRACE_MS,
       catalog: async value => catalog(value, value.host_context.require_read_only ? [reader] : [writer, alternate]),
       plan: async ({task: value, repair}) => plan(value, value.host_context.require_read_only ? [node('only', reader.id)] :
         [node('only', repair ? alternate.id : writer.id, WRITE_SCOPE)]),
       execute: async ticket => {
         if (ticket.task_id === first.task_id) {
           started.resolve(); await release.promise;
-          return persistedCancelledExecution(stateDir, ticket, {side_effects: 'possible'});
+          return persistedCancelledExecution(stateDir, ticket, {side_effects: 'possible', ...OWNED_WRITER});
         }
         if (ticket.task_id !== follow.task_id) return execution(ticket);
         dispatched.push(ticket.candidate_id);
@@ -4072,6 +4129,7 @@ test('quota/workspace separation: a provider refusal before work of the follow-u
       assert.deepEqual(leaseCounts(runtime, first.task_id), [0, 0, 1], 'the follow-up meets the stale row itself');
     }
     const settled = cancelledBefore ? runtime._load(first.task_id) : null;
+    const kindsSettled = cancelledBefore ? eventKinds(runtime, first.task_id) : null;
     await runtime.submit(follow);
     const result = await wait(runtime, follow);
     const child = runtime._load(follow.task_id).children[0];
@@ -4088,7 +4146,7 @@ test('quota/workspace separation: a provider refusal before work of the follow-u
     outcome.readAfter = (await wait(runtime, read)).state;
     if (cancelledBefore) {
       assert.deepEqual(runtime._load(first.task_id), settled, 'the cancelled task is untouched');
-      assert.deepEqual(writeLeaseEvents(runtime, first.task_id), []);
+      assert.deepEqual(eventKinds(runtime, first.task_id), kindsSettled, 'the follow-up wrote nothing on the cancelled task');
     }
     return {outcome, seen};
   };
@@ -4104,6 +4162,122 @@ test('quota/workspace separation: a provider refusal before work of the follow-u
     child: {state: 'completed', candidate: 'alternate',
       attempts: [['verified_not_dispatched', 'provider_quota_rejected_before_execution'], ['completed', null]]},
     refusalKinds: ['safe_subset_replanned'], leases: [0, 0, 0], allLeases: [0, 0, 0], readAfter: 'completed'});
+});
+
+// 8i (8I-L8, decision 2): the Core's cancel grace is the record deadline. A
+// verified, attested record of a cancelled Codex write that returns after it
+// is dropped: the task already ended effects_uncertain (no terminal receipt),
+// no basis is recorded, pool and folder stay fenced for a writer on any account.
+test('quota/workspace separation: an attested write-cancel record that returns after the cancel grace settles nothing', async t => {
+  const dir = await fixture(t), stateDir = join(dir, 'state'), started = gate(), release = gate(), returned = gate();
+  const writer = candidate('writer', 'codex', 'openai_codex', {scope: 'workspace_write', allowedPaths: ['**']});
+  const otherAccountWriter = candidate('other-account-writer', 'codex', 'openai_codex',
+    {scope: 'workspace_write', allowedPaths: ['**'], account: 'account-2'});
+  const first = task(dir, 'A write cancel whose record outlives the grace', 'auto', {write: true});
+  const later = task(dir, 'Write after the late record', 'auto', {write: true});
+  const calls = [];
+  const runtime = await createRCCRuntime({stateDir, cancelGraceMs: 100,
+    catalog: async value => catalog(value, [value.task_id === first.task_id ? writer : otherAccountWriter]),
+    plan: async ({task: value, catalog: offered}) => plan(value, [node('only', offered.candidates[0].id, WRITE_SCOPE)]),
+    execute: async ticket => {
+      calls.push(ticket.task_id);
+      if (ticket.task_id !== first.task_id) return execution(ticket);
+      started.resolve(); await release.promise;
+      const record = await persistedCancelledExecution(stateDir, ticket, {side_effects: 'possible', ...OWNED_WRITER});
+      returned.resolve();
+      return record;
+    }, verifyTask: taskVerdict});
+  t.after(async () => { release.resolve(); await runtime.close(); });
+  await runtime.submit(first); await within(started.promise, 'the writer starts');
+  const job = runtime.runningTasks.get(first.task_id), original = leaseRowsOf(runtime, first.task_id);
+  assert.deepEqual(leaseCounts(runtime, first.task_id), [1, 1, 1]);
+  assert.equal(runtime.cancel({schema: 1, task_id: first.task_id}).state, 'cancelling');
+  const timedOut = await wait(runtime, first);
+  assert.equal(timedOut.state, 'effects_uncertain');
+  assert.equal(timedOut.error, 'cancel_no_terminal_receipt', 'the grace ended the task before any record');
+  release.resolve(); await within(returned.promise, 'the late record returns'); await within(job, 'the cancelled task ends');
+  const stored = runtime._load(first.task_id), attempt = stored.children[0].attempt_history.at(-1);
+  assert.equal(stored.error, 'cancel_no_terminal_receipt', 'the late record never rewrites the terminal task');
+  assert.equal(attempt.turn_end_basis, undefined, 'no basis from a record past the grace');
+  assert.equal(attempt.native_writer_owned, undefined);
+  assert.equal(eventKinds(runtime, first.task_id).includes('cancel_reconciled'), false);
+  assert.deepEqual(leaseRowsOf(runtime, first.task_id), original, 'pool claim, quota lease and folder lease all stay');
+  await runtime.submit(later);
+  const result = await wait(runtime, later);
+  assert.equal(result.state, 'held');
+  assert.equal(result.error, 'write_workspace_effects_uncertain', 'the folder is held for a writer on another account');
+  assert.deepEqual(calls, [first.task_id], 'never dispatched, and the cancelled write is never replayed');
+  assert.deepEqual(leaseRowsOf(runtime, first.task_id), original);
+});
+
+// 8i H3: the previous build (8h) recorded the basis only for a fresh thread
+// and without the attestation key. Such a stored settlement stays settled: an
+// owner start after an unclean stop releases its claim and quota lease, and
+// the next writer for the folder runs. The same entry on a resumed thread
+// (which 8h never wrote) is no settlement without the key. Stated through
+// the stored snapshot itself, written with the Core closed.
+for (const resumed of [false, true]) test('quota/workspace separation: a write-cancel settlement stored by the previous build ' +
+  `(${resumed ? 'resumed thread' : 'fresh thread'}, basis, no attestation key) ${resumed ? 'is no settlement' : 'stays settled'}`, async t => {
+  const dir = await fixture(t), stateDir = join(dir, 'state'), started = gate(), release = gate();
+  const writer = candidate('writer', 'codex', 'openai_codex', {scope: 'workspace_write', allowedPaths: ['**']});
+  const otherAccountWriter = candidate('other-account-writer', 'codex', 'openai_codex',
+    {scope: 'workspace_write', allowedPaths: ['**'], account: 'account-2'});
+  const first = task(dir, 'Cancelled under the previous build', 'auto', {write: true});
+  const otherAccount = new Set(), calls = [];
+  const options = {cancelGraceMs: LONG_CANCEL_GRACE_MS,
+    catalog: async value => catalog(value, [otherAccount.has(value.task_id) ? otherAccountWriter : writer]),
+    plan: async ({task: value, catalog: offered}) => plan(value, [node('only', offered.candidates[0].id, WRITE_SCOPE)]),
+    execute: async ticket => {
+      calls.push(ticket.task_id);
+      if (ticket.task_id !== first.task_id) return execution(ticket);
+      started.resolve(); await release.promise;
+      return persistedCancelledExecution(stateDir, ticket, {side_effects: 'possible', ...OWNED_WRITER});
+    }, verifyTask: taskVerdict};
+  let runtime = await createRCCRuntime({stateDir, ...options});
+  t.after(async () => { release.resolve(); await runtime.close(); });
+  await runtime.submit(first); await within(started.promise, 'the writer starts');
+  const job = runtime.runningTasks.get(first.task_id), original = leaseRowsOf(runtime, first.task_id);
+  assert.equal(runtime.cancel({schema: 1, task_id: first.task_id}).state, 'cancelling');
+  release.resolve(); await within(job, 'the cancelled task ends');
+  assert.equal(runtime._load(first.task_id).children[0].attempt_history.at(-1).turn_end_basis, 'cancelled_owned_process_exited');
+  await runtime.close();
+  // The snapshot the previous build could have written, and an unclean stop that left every row.
+  const disk = new DatabaseSync(join(stateDir, 'rcc-runtime.sqlite'));
+  try {
+    const snapshot = JSON.parse(disk.prepare('SELECT snapshot FROM tasks WHERE task_id=?').get(first.task_id).snapshot);
+    const entry = snapshot.children[0].attempt_history.at(-1);
+    assert.equal(entry.native_writer_owned, true);
+    delete entry.native_writer_owned;
+    entry.resumed_native_session = resumed;
+    disk.prepare('UPDATE tasks SET snapshot=? WHERE task_id=?').run(JSON.stringify(snapshot), first.task_id);
+  } finally { disk.close(); }
+  insertLeaseRows(stateDir, original);
+  runtime = await createRCCRuntime({stateDir, ...options});
+  const stored = runtime._load(first.task_id), entry = stored.children[0].attempt_history.at(-1);
+  assert.equal(Object.hasOwn(entry, 'native_writer_owned'), false);
+  assert.equal(entry.resumed_native_session, resumed);
+  assert.equal(entry.turn_end_basis, 'cancelled_owned_process_exited');
+  if (!resumed) {
+    assert.deepEqual(leaseCounts(runtime, first.task_id), [0, 0, 1], 'the owner start releases claim and quota lease');
+    assert.equal(eventKinds(runtime, first.task_id).at(-1), 'quota_lease_released_cancelled_owned_process_exited');
+  } else assert.deepEqual(leaseRowsOf(runtime, first.task_id), original, 'every row stays');
+  const kindsBefore = eventKinds(runtime, first.task_id);
+  const later = task(dir, 'Write after the stored settlement', 'auto', {write: true});
+  if (resumed) otherAccount.add(later.task_id);
+  await runtime.submit(later);
+  const result = await wait(runtime, later);
+  if (!resumed) {
+    assert.equal(result.state, 'completed', `the stored 8h settlement frees pool and folder, not ${result.error}`);
+    assert.deepEqual(leaseCounts(runtime, first.task_id), [0, 0, 0]);
+    assert.deepEqual(calls, [first.task_id, later.task_id]);
+  } else {
+    assert.equal(result.state, 'held');
+    assert.equal(result.error, 'write_workspace_effects_uncertain');
+    assert.deepEqual(leaseRowsOf(runtime, first.task_id), original);
+    assert.deepEqual(calls, [first.task_id]);
+  }
+  assert.deepEqual(runtime._load(first.task_id), stored, 'the admission never rewrites the cancelled task');
+  assert.deepEqual(eventKinds(runtime, first.task_id), kindsBefore);
 });
 
 test('late cancellation receipt verification never rewrites a terminal uncertain task', async t => {

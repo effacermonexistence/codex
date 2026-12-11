@@ -33,10 +33,25 @@ async function verifyNative() {
   return file;
 }
 
+/** The cancel ladder of one native operation: after the marker, the native
+ * CLI gets NATIVE_CANCEL_GRACE_MS to end by itself, then SIGTERM, then
+ * SIGKILL after NATIVE_CANCEL_KILL_MS more. */
+export const NATIVE_CANCEL_GRACE_MS = 6_000;
+export const NATIVE_CANCEL_KILL_MS = 2_000;
+/** Margin for the marker fsync, the exit and close, the stderr file, the
+ * receipt re-read and the event loop. */
+export const CORE_CANCEL_MARGIN_MS = 2_000;
+/** 8i: the Core's cancel grace (how long a cancelled attempt's record may take
+ * to return) sits ABOVE the whole ladder, so a record the CLI returns inside
+ * its own grace is never dropped; and below the Swift observer, which gives
+ * up 15 s after it decided to cancel. 10 s leaves 4.5 s for the cancel RPC
+ * and one status read. The Core's own default (5 s) stays for other hosts. */
+export const CORE_CANCEL_GRACE_MS = NATIVE_CANCEL_GRACE_MS + NATIVE_CANCEL_KILL_MS + CORE_CANCEL_MARGIN_MS;
+
 /** One exact native transport operation. No shell, PATH command resolution,
  * fallback account, routing decision, API key, or autonomous retry. */
 export async function nativeOperation(operation, payload, signal,
-                                      {cancelGraceMs = 6_000, cancelKillMs = 2_000} = {}) {
+                                      {cancelGraceMs = NATIVE_CANCEL_GRACE_MS, cancelKillMs = NATIVE_CANCEL_KILL_MS} = {}) {
   if (!['rcc-intent', 'rcc-catalog', 'rcc-adapter', 'rcc-stage', 'rcc-install-status',
     'rcc-install-cancel', 'rcc-quality-decision', 'rcc-task-verify', 'rcc-owner-control',
     'rcc-owner-control-retained'].includes(operation)) throw Error('native_operation_denied');
@@ -783,6 +798,7 @@ export function registerRCCRuntime(api) {
           lifetimeSignal: () => plannerLifetime?.signal ?? null, stateDir}),
         maximumWorkers: 4,
         maximumReadWorkersPerPool: 4,
+        cancelGraceMs: CORE_CANCEL_GRACE_MS,
         resolveIntent: routingIntentResolver({stateDir,
           complete: request => plannerScope.runInAsyncScope(() => api.runtime.llm.complete(request)),
           lifetimeSignal: () => plannerLifetime?.signal ?? null}),

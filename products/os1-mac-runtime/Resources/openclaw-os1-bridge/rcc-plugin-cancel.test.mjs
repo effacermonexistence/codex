@@ -4,7 +4,8 @@ import {chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile} from 'nod
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {nativeOperation} from './rcc-plugin.mjs';
+import {CORE_CANCEL_GRACE_MS, CORE_CANCEL_MARGIN_MS, NATIVE_CANCEL_GRACE_MS, NATIVE_CANCEL_KILL_MS,
+  nativeOperation} from './rcc-plugin.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -109,3 +110,17 @@ test(`${command}: noncooperative exact direct child receives bounded TERM/KILL; 
     assert.throws(() => process.kill(pid, 0), {code: 'ESRCH'});
   });
 }
+
+// 8i (8I-L8, decision 2): the grace the host passes the Core lies above the
+// whole native cancel ladder (the CLI's grace, then SIGTERM, then SIGKILL
+// after the kill delay) and stays within the Core's bounds and under the
+// Swift cancel observer's 15 s (at most 10.5 s, so 4.5 s remain for the
+// cancel RPC and one status read).
+test('the Core cancel grace the host passes exceeds the native cancel ladder and stays under the observer', () => {
+  assert.equal(NATIVE_CANCEL_GRACE_MS, 6_000);
+  assert.equal(NATIVE_CANCEL_KILL_MS, 2_000);
+  assert.equal(CORE_CANCEL_GRACE_MS, NATIVE_CANCEL_GRACE_MS + NATIVE_CANCEL_KILL_MS + CORE_CANCEL_MARGIN_MS);
+  assert.ok(CORE_CANCEL_MARGIN_MS > 0);
+  assert.ok(CORE_CANCEL_GRACE_MS > NATIVE_CANCEL_GRACE_MS + NATIVE_CANCEL_KILL_MS);
+  assert.ok(CORE_CANCEL_GRACE_MS >= 100 && CORE_CANCEL_GRACE_MS <= 10_500);
+});

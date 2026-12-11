@@ -119,8 +119,8 @@ enum LocalRouterBridge {
                 "OS1_RCC_NATIVE_SHA256": nativeHash, "OS1_RCC_NATIVE_HOME": FileManager.default.homeDirectoryForCurrentUser.path,
                 "OS1_RCC_PUBLIC_POLICY": publicPolicy])
     }
-    static let rccRuntimeModuleSHA256 = "c7e2c58e3cce2f9560c2a7d8180cc3e7537f63d446276a53f2e6eb9af659a06f"
-    static let rccRuntimePluginSHA256 = "412f0e2f825f9c57ef12c5b451315d6d1290aff4ab72a5d3c45cf9e6826b4ac7"
+    static let rccRuntimeModuleSHA256 = "877896ebfa36d3041d86a31a4f0ae5dac258a092c036abbea5487d37376d47ac"
+    static let rccRuntimePluginSHA256 = "5e407aceb7026f10aec8c21a775ef02cf2fd98c3d2392d38c2ace11d93e54686"
     static let rccResourceUsageSHA256 = "d8c34361d9b0a7453e88691ab7166e9bbc165909d1c14345083f84c38813435f"
     // Exact reviewed companion bytes; any resource change requires a new source pin.
     static let rccAdaptivePlanHostSHA256 = "505efa83b161119da5bf2446288cad7a0dcba6b9bd4834ce11b4dc7bae1f29c8"
@@ -129,7 +129,7 @@ enum LocalRouterBridge {
     static let rccLocalPlanPlannerSHA256 = "7f9203eddab2d3eb3b450ee8c87b0087add3cd83d21c94e81dda621641c759f6"
     static let rccLocalPlanProposalSHA256 = "5d80a4bdf78d56bee82881dd2e0f9e9bb403e2f3605240a038d4ec3324e16f19"
     static let rccRoutingOutcomeSHA256 = "c2ff271ef5d71204f8787232451c10733961c36b79e987c88fabdbe7edc03ec1"
-    static let rccRoutingOutcomeCaptureSHA256 = "6beb1dbdd0914c3f3d695912b949143f52b2b6c7089184bf5d90b2907f26c5aa"
+    static let rccRoutingOutcomeCaptureSHA256 = "01684eb98e7cd609bc0ecc0fec06277625db503c74e3b8e267f987bf59b4d034"
     static let rccFrozenRouteArtifactsSHA256 = "87bbc5b0b6d7671bd88a727cd8f257b828a4c80d725632aec2362848bdb6bb93"
     static let rccFrozenRoutePredictorSHA256 = "3269bcc3ba23786cf3f4da01a80a41d063a238c30d5043099b4f7208fce14827"
     static let rccOfflineRouteCalibrationSHA256 = "daea7cbd2614c6b892eccba850c90ca5924252e1d907930bf2b7606d730b1659"

@@ -152,6 +152,21 @@ public enum RCCNativeAttemptOutcome {
         !dispatched || transportAttested
     }
 
+    /// 8i H3: the owned-writer attestation of an interrupted attempt's record
+    /// (`ExecutionRecord.nativeWriterOwned`): true only when the attempt was
+    /// dispatched on a Codex app-server row, the record attests the turn
+    /// ended, the Codex transport itself reported that the turn ran in its
+    /// OWN app-server writer and that it observed that process gone after
+    /// closing it (`ownedWriterExitObserved`), and no staged-writer
+    /// transaction is in play (a held clone is settled by its own stage).
+    /// Otherwise nil, so the key is omitted: never false. OpenClaw Core
+    /// grants an owner-cancelled write's settlement (pool and folder) only
+    /// with it, for a fresh and a resumed thread alike.
+    public static func writerOwned(dispatched: Bool, codexAppServerRow: Bool, turnTerminated: Bool,
+                                   ownedWriterExitObserved: Bool, stagedTransaction: Bool) -> Bool? {
+        dispatched && codexAppServerRow && turnTerminated && ownedWriterExitObserved && !stagedTransaction ? true : nil
+    }
+
     /// The typed error a FINISHED attempt carries beside its answer when a
     /// tool call of the model's own broke down and was never recovered
     /// (`ExecutionStream.mainToolBreakdownsUnrecovered`: declined, or a

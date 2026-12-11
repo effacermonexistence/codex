@@ -14,7 +14,8 @@ const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
 const REQUIRED = ['schema', 'task_id', 'node_id', 'attempt_id', 'candidate_id', 'configuration_sha256',
   'selected_config', 'status', 'dispatch_stage', 'side_effects', 'execution_verified', 'task_verified', 'task_quality', 'parity_state'];
 const OPTIONAL = ['acknowledged_config', 'observed_config', 'output', 'native_receipt', 'usage', 'error',
-  'native_summary', 'handback', 'repair_source', 'native_turn_terminated', 'operational_quality', 'staged_writer', 'configured_input_observation'];
+  'native_summary', 'handback', 'repair_source', 'native_turn_terminated', 'operational_quality', 'staged_writer', 'configured_input_observation',
+  'native_writer_owned'];
 const CONFIG = ['surface', 'transport', 'account_id', 'model', 'effort', 'tools', 'scope', 'permission_profile',
   'quota_pool', 'allowed_paths', 'configuration_sha256'];
 const IDENTITY = ['task_id', 'node_id', 'attempt_id', 'candidate_id', 'request_sha256', 'source_fingerprint',

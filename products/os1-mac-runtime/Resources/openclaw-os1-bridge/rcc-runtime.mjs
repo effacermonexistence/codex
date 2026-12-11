@@ -8327,12 +8327,19 @@ function settledReadOnly(child, legacyBefore = null) {
  * process ended. Such a child protects nothing any more: neither its pool nor
  * its workspace (8i; the turn's tool process ends with the cancel). The task
  * stays effects_uncertain: nothing of it is adopted or replayed.
- * Reuse the existing turn_end_basis field, never infer this from a return alone. */
+ * Reuse the existing turn_end_basis field, never infer this from a return alone.
+ * 8i H3: the basis is recorded only with the adapter's attestation that the
+ * turn ran in its OWN app-server writer and that process was observed gone
+ * (native_writer_owned, stored beside the basis), fresh or resumed thread
+ * alike. An entry with the basis and no attestation counts only when it was a
+ * fresh thread: the previous build (8h) recorded the basis for those alone,
+ * without the key; its stored settlements stay settled. */
 function settledCancelledWrite(child) {
   const config = child?.selected_config, last = child?.attempt_history?.at(-1);
   return config?.surface === 'codex' && config.transport === 'codex_app_server' &&
     config.scope === 'workspace_write' && config.permission_profile === 'workspace_write' &&
-    last?.state === 'effects_uncertain' && last.resumed_native_session === false &&
+    last?.state === 'effects_uncertain' &&
+    (last.native_writer_owned === true || last.resumed_native_session === false) &&
     last.native_turn_terminated === true && last.turn_end_basis === 'cancelled_owned_process_exited';
 }
 /** An owner start's cutoff for a pre-attestation record (settledReadOnly):
@@ -9505,16 +9512,19 @@ class RCCRuntime {
   }
 
   /** The write counterpart of read-only settlement: the owned app-server
-   * process of an owner-cancelled turn verifiably ended. A fresh Codex thread
-   * runs in the Core-owned app-server; a resumed thread may be Desktop-owned.
-   * The settlement ends the attempt's quota and (8i) workspace fences
-   * (leaseProtectingChild). No no-effect or answer-quality conclusion follows
-   * from the exit: the task stays effects_uncertain. */
+   * process of an owner-cancelled turn verifiably ended. 8i H3: one rule for a
+   * fresh and a resumed thread: the adapter attests (native_writer_owned) that
+   * the turn ran in its OWN app-server writer and that it observed that process
+   * gone after closing it; a turn Codex Desktop ran never carries the
+   * attestation. The receipt re-read covers the key (the whole record is
+   * compared). The settlement ends the attempt's quota and (8i) workspace
+   * fences (leaseProtectingChild). No no-effect or answer-quality conclusion
+   * follows from the exit: the task stays effects_uncertain. */
   async _settledOwnedWriteCancel(result, ticket) {
     const config = ticket.selected_config;
     if (config.surface !== 'codex' || config.transport !== 'codex_app_server' ||
         config.scope !== 'workspace_write' || config.permission_profile !== 'workspace_write' ||
-        ticket.native_resume_session_id !== null || result.dispatch_stage !== 'dispatched' ||
+        result.native_writer_owned !== true || result.dispatch_stage !== 'dispatched' ||
         result.native_turn_terminated !== true || result.native_receipt == null) return false;
     try { await this._verifiedNativeReceiptDigest(result); return true; }
     catch { return false; }
@@ -11743,7 +11753,7 @@ class RCCRuntime {
       'execution_verified', 'task_verified', 'task_quality', 'parity_state'];
     const optional = ['acknowledged_config', 'observed_config', 'output', 'native_receipt',
       'usage', 'error', 'native_summary', 'handback', 'repair_source', 'native_turn_terminated', 'operational_quality', 'staged_writer', 'configured_input_observation',
-      'cli_identity', 'write_refusal'];
+      'cli_identity', 'write_refusal', 'native_writer_owned'];
     assert(plain(result) && required.every(key => Object.hasOwn(result, key)) &&
       Object.keys(result).every(key => required.includes(key) || optional.includes(key)) &&
       result.schema === 1 &&
@@ -11764,7 +11774,9 @@ class RCCRuntime {
       validUsage(result.usage) &&
       (result.error == null || boundedText(result.error, 1_024)) &&
       (result.native_summary == null || boundedText(result.native_summary, MAX_NATIVE_SUMMARY_BYTES)) &&
-      (result.native_turn_terminated == null || typeof result.native_turn_terminated === 'boolean'),
+      (result.native_turn_terminated == null || typeof result.native_turn_terminated === 'boolean') &&
+      // 8i H3: the owned-writer attestation is either absent or exactly true.
+      (!Object.hasOwn(result, 'native_writer_owned') || result.native_writer_owned === true),
     'execution_receipt_invalid');
     if (result.configured_input_observation != null)
       validateConfiguredInputObservation(result.configured_input_observation, {identity: ticket, selectedConfig: ticket.selected_config});
@@ -13071,7 +13083,8 @@ class RCCRuntime {
             // (settledReadOnly): a cancelled Codex Desktop turn may still run.
             recordTurnSettlement(child.attempt_history.at(-1), result);
             if (writeQuotaEnded && !this.stopping)
-              child.attempt_history.at(-1).turn_end_basis = 'cancelled_owned_process_exited';
+              Object.assign(child.attempt_history.at(-1),
+                {turn_end_basis: 'cancelled_owned_process_exited', native_writer_owned: true});
             child.usage = result.usage ?? null;
             child.attempt_history.at(-1).usage = result.usage ?? null;
             // A sibling still running reconciles its own record first: the

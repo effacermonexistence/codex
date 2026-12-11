@@ -1484,6 +1484,13 @@ public enum RCCRuntimeContract {
         /// Part W: the host's workspace attestation of a write refused before
         /// any work (provider_quota_rejected_before_execution); nil otherwise.
         public var writeRefusal: WriteRefusal? = nil
+        /// 8i H3: true only on the record of a dispatched, interrupted Codex
+        /// app-server turn that ran in the adapter's OWN writer, after the
+        /// adapter closed that writer and observed its process gone
+        /// (`RCCNativeAttemptOutcome.writerOwned`). Never false, never null on
+        /// the wire: absent (nil) otherwise, a Codex Desktop turn included.
+        /// Core grants an owner-cancelled write's settlement only with it.
+        public var nativeWriterOwned: Bool? = nil
         public init(schema: Int = 1, taskID: String, nodeID: String, attemptID: String, candidateID: String,
                     configurationSHA256: String, selectedConfig: ExactConfig, acknowledgedConfig: ExactConfig?,
                     observedConfig: ExactConfig?, status: ExecutionStatus, output: String?, executionVerified: Bool,
@@ -1517,6 +1524,7 @@ public enum RCCRuntimeContract {
             case configuredInputObservation = "configured_input_observation"
             case cliIdentity = "cli_identity"
             case writeRefusal = "write_refusal"
+            case nativeWriterOwned = "native_writer_owned"
         }
     }
     /// Why the OpenClaw Core host bound this exact row (2026-10-13). The local
@@ -2566,6 +2574,13 @@ public enum RCCRuntimeContract {
               value.nativeSummary.map({ $0.utf8.count <= 512_000 && !$0.contains("\0") }) ?? true,
               value.error.map({ text($0, max: 8_192) }) ?? true else { throw Rejection.invalidExecutionRecord }
         try value.configuredInputObservation?.validate(ticket: ticket, record: value)
+        // 8i H3: the owned-writer attestation is true or absent, and only on a
+        // dispatched Codex app-server turn the adapter attested ended.
+        if let owned = value.nativeWriterOwned {
+            guard owned, value.selectedConfig.surface == .codex, value.selectedConfig.transport == .codexAppServer,
+                  value.nativeTurnTerminated == true, value.dispatchStage == .dispatched
+            else { throw Rejection.invalidExecutionRecord }
+        }
         if let staged = value.stagedWriter {
             guard value.selectedConfig.surface == .codex, value.selectedConfig.scope == .workspaceWrite,
                   text(staged.receiptPath, max: 4_096), staged.receiptPath.hasPrefix("/"), isHash(staged.receiptSHA256),
@@ -3056,7 +3071,7 @@ public enum RCCRuntimeContract {
     private static let stagedWriterShape = Shape.object(["state", "receipt_path", "receipt_sha256"])
     private static let configuredBytesShape = Shape.object(["sha256", "utf8_bytes"])
     private static let configuredInputShape = Shape.object(["schema", "kind", "task_id", "node_id", "attempt_id", "candidate_id", "request_sha256", "source_fingerprint", "original_source_fingerprint", "policy_sha256", "policy_source_sha256", "configuration_sha256", "selected_config_sha256", "renderer_id", "harness_sha256", "launch_entry_sha256", "native_binary_sha256", "native_binary_basis", "catalog_sha256", "catalog_observed_at_ms", "prepared_at_ms", "catalog_basis", "channel", "session_state", "delegated_input", "provider_input", "instructions", "base_instructions", "execution_configuration_sha256", "execution_configuration_basis", "input_coverage", "capture_state", "backend_inclusion_verified", "quality_certified", "execution_authorized", "tokenizer_id", "input_tokens", "context_window_tokens", "family", "capacity_upper_bound"], ["delegated_input": configuredBytesShape, "provider_input": configuredBytesShape, "instructions": configuredBytesShape, "base_instructions": configuredBytesShape])
-    private static let recordShape = Shape.object(["schema", "task_id", "node_id", "attempt_id", "candidate_id", "configuration_sha256", "selected_config", "acknowledged_config", "observed_config", "status", "output", "execution_verified", "task_verified", "task_quality", "parity_state", "native_receipt", "side_effects", "usage", "error", "dispatch_stage", "native_summary", "handback", "repair_source", "native_turn_terminated", "operational_quality", "staged_writer", "configured_input_observation", "cli_identity", "write_refusal"], ["selected_config": configShape, "acknowledged_config": configShape, "observed_config": configShape, "usage": usageShape, "handback": handbackShape, "repair_source": repairSourceShape, "operational_quality": operationalQualityShape, "staged_writer": stagedWriterShape, "configured_input_observation": configuredInputShape, "cli_identity": .object(["claude_cli_version", "claude_cli_sha256", "requested_model", "reported", "reported_models", "model_substituted"]),
+    private static let recordShape = Shape.object(["schema", "task_id", "node_id", "attempt_id", "candidate_id", "configuration_sha256", "selected_config", "acknowledged_config", "observed_config", "status", "output", "execution_verified", "task_verified", "task_quality", "parity_state", "native_receipt", "side_effects", "usage", "error", "dispatch_stage", "native_summary", "handback", "repair_source", "native_turn_terminated", "operational_quality", "staged_writer", "configured_input_observation", "cli_identity", "write_refusal", "native_writer_owned"], ["selected_config": configShape, "acknowledged_config": configShape, "observed_config": configShape, "usage": usageShape, "handback": handbackShape, "repair_source": repairSourceShape, "operational_quality": operationalQualityShape, "staged_writer": stagedWriterShape, "configured_input_observation": configuredInputShape, "cli_identity": .object(["claude_cli_version", "claude_cli_sha256", "requested_model", "reported", "reported_models", "model_substituted"]),
         // Fix round 2 (G2): Part W's attestation, decoded as strictly as the rest.
         "write_refusal": .object(["schema", "basis", "workspace_before_sha256", "workspace_after_sha256"])])
     private static let partialShape = Shape.object(["coverage", "parent", "nodes"], ["coverage": .object(["completed_node_ids", "unresolved_node_ids"]), "parent": .object(["task_id", "request_sha256", "revision"]), "nodes": .array(.object(["node_id", "attempt_id", "output_sha256", "native_receipt_sha256"]))])
@@ -3190,7 +3205,15 @@ public enum RCCRuntimeContract {
         return x
     }
     public static func decodeTicket(_ data: Data, candidate: Candidate? = nil, request: Request? = nil) throws -> ExecutionTicket { let x = try decode(ExecutionTicket.self, data: data, shape: ticketShape); try validate(x, candidate: candidate, request: request); return x }
-    public static func decodeRecord(_ data: Data, ticket: ExecutionTicket? = nil) throws -> ExecutionRecord { let x = try decode(ExecutionRecord.self, data: data, shape: recordShape); try validate(x, ticket: ticket); return x }
+    public static func decodeRecord(_ data: Data, ticket: ExecutionTicket? = nil) throws -> ExecutionRecord {
+        let x = try decode(ExecutionRecord.self, data: data, shape: recordShape)
+        // 8i H3: a JSON null decodes to nil; the attestation is true or absent, never null on the wire.
+        if x.nativeWriterOwned == nil, data.range(of: Data("\"native_writer_owned\"".utf8)) != nil,
+           (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["native_writer_owned"] != nil {
+            throw Rejection.invalidExecutionRecord
+        }
+        try validate(x, ticket: ticket); return x
+    }
     public static func decodeResourceUsageSummary(_ data: Data) throws -> ResourceUsageSummary {
         let x = try decode(ResourceUsageSummary.self, data: data, shape: resourceUsageShape)
         try validate(x); return x

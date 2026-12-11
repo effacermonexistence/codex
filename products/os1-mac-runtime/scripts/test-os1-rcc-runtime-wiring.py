@@ -2575,4 +2575,55 @@ check(_FALLBACK in READER and READER.index("        if let reading { return read
       "6d (S6D-L13, fix design T4-D2): the effort-only fallback reads the newest segment that names any effort; two or more cancel; "
       "when no segment speaks about the model, read() returns the legacy reading v1Reading passes, with the newest effort "
       "(S6D-L13 as A-08 amends it; known limit, open question 3: the legacy family may come from a quoted id; T8 C14)")
+# 8i (LEAD-DECISIONS-8I.md 8I-L8, decision 2): the host passes the Core a cancel grace above its own native
+# cancel ladder (the CLI's grace, then SIGTERM, then SIGKILL after the kill delay), so a record the CLI returns
+# inside the ladder is never dropped; and at or below 10.5 s, under the Swift observer that gives up 15 s after
+# it decided to cancel (RCCRuntimeGatewayClient: min(15, limits.rpc + 2)).
+_ladder = {name: int(value.replace("_", "")) for name, value in re.findall(
+    r"^export const (NATIVE_CANCEL_GRACE_MS|NATIVE_CANCEL_KILL_MS|CORE_CANCEL_MARGIN_MS) = ([0-9_]+);$", PLUGIN, re.M)}
+check(sorted(_ladder) == ["CORE_CANCEL_MARGIN_MS", "NATIVE_CANCEL_GRACE_MS", "NATIVE_CANCEL_KILL_MS"] and
+      "export const CORE_CANCEL_GRACE_MS = NATIVE_CANCEL_GRACE_MS + NATIVE_CANCEL_KILL_MS + CORE_CANCEL_MARGIN_MS;" in PLUGIN and
+      "{cancelGraceMs = NATIVE_CANCEL_GRACE_MS, cancelKillMs = NATIVE_CANCEL_KILL_MS} = {}) {" in PLUGIN and
+      PLUGIN.count("cancelGraceMs: CORE_CANCEL_GRACE_MS,") == 1 and
+      "cancelGraceMs: CORE_CANCEL_GRACE_MS," in section(PLUGIN, "starting = createRCCRuntime({ stateDir,", "hostAutoPlan: true,"),
+      "8i: the host passes the Core its cancel grace, derived from the native cancel ladder's own constants")
+_core_grace = _ladder["NATIVE_CANCEL_GRACE_MS"] + _ladder["NATIVE_CANCEL_KILL_MS"] + _ladder["CORE_CANCEL_MARGIN_MS"]
+check(_core_grace > _ladder["NATIVE_CANCEL_GRACE_MS"] + _ladder["NATIVE_CANCEL_KILL_MS"] and _core_grace <= 10_500 and
+      "Date().addingTimeInterval(min(15, limits.rpc + 2))" in CLIENT,
+      f"8i: the Core's cancel grace ({_core_grace} ms) exceeds the native ladder and stays at or below 10.5 s, under the "
+      "Swift cancel observer's 15 s")
+check("cancelGraceMs = 5_000" in RUNTIME or "cancelGraceMs = 5000" in RUNTIME,
+      "8i: the Core's own default cancel grace stays 5 s; the host passes its own")
+# 8i H3 (8I-L8, decision 1): one rule for fresh and resumed Codex write cancels: the adapter's owned-writer
+# attestation (native_writer_owned, true or absent) is named in all four strict lists, and the Core requires it.
+_CONTRACT = (ROOT / "Sources/OS1Context/RCCRuntimeContract.swift").read_text()
+_CAPTURE = (PLUGIN_ROOT / "routing-outcome-capture.mjs").read_text()
+check("'cli_identity', 'write_refusal', 'native_writer_owned'];" in RUNTIME and
+      "(!Object.hasOwn(result, 'native_writer_owned') || result.native_writer_owned === true)" in RUNTIME and
+      "'native_writer_owned'];" in _CAPTURE and
+      'case nativeWriterOwned = "native_writer_owned"' in _CONTRACT and '"native_writer_owned"' in
+      section(_CONTRACT, "static let recordShape", "\n"),
+      "8i H3: native_writer_owned is named in the Core, capture, Swift CodingKeys and recordShape lists")
+_owned_cancel = section(RUNTIME, "  async _settledOwnedWriteCancel(result, ticket) {", "  _authorizeHandback(")
+check("result.native_writer_owned !== true" in _owned_cancel and "native_resume_session_id" not in _owned_cancel and
+      "{turn_end_basis: 'cancelled_owned_process_exited', native_writer_owned: true});" in RUNTIME and
+      "(last.native_writer_owned === true || last.resumed_native_session === false) &&" in
+      section(RUNTIME, "function settledCancelledWrite(child) {", "\n}\n"),
+      "8i H3: the write-cancel basis needs the adapter's attestation, fresh or resumed; stored 8h entries keep theirs")
+# 8i H3 (lead, after the review of 2026-12-11): the adapter's side of the attestation is pinned too. Only an ORDERLY
+# exit of the own app-server counts (seen gone after stdin EOF, before any signal: a writer that had to be signalled
+# may leave a tool child of its turn running), and the fact is read only after close(), for an owned writer.
+_close = MAIN[MAIN.index("private(set) var processExitObserved = false"):]
+_close = _close[_close.index("    func close() {"):_close.index("func stderr() -> Data {")]
+check(_close.count("processExitObserved = !process.isRunning") == 1 and
+      _close.index("processExitObserved = !process.isRunning") < _close.index("process.terminate()") and
+      _close.index("try? input.fileHandleForWriting.close()") < _close.index("processExitObserved = !process.isRunning") and
+      MAIN.count("processExitObserved = !process.isRunning") == 1 and MAIN.count("processExitObserved = true") == 0,
+      "8i H3: close() attests only an orderly exit (after stdin EOF, before SIGTERM or SIGKILL)")
+_attest = "rejection.nativeWriterOwned = appServer.ownsThreadWriter && appServer.processExitObserved"
+check(MAIN.count(_attest) == 1 and MAIN.count("nativeWriterOwned = ") == 2 and
+      "appServer.close()" in MAIN[MAIN.index("if rejection.nativeTurnTerminated == true {"):MAIN.index(_attest)] and
+      MAIN.index(_attest) - MAIN.index("if rejection.nativeTurnTerminated == true {") < 400 and
+      "RCCNativeAttemptOutcome.writerOwned(" in MAIN,
+      "8i H3: the attestation is set once, after appServer.close(), for an owned writer whose orderly exit was seen")
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

@@ -337,5 +337,18 @@ func runRCCNativeAttemptOutcomeFixtures() throws {
         try C.validate(held); checks += 1
         try check(try C.decodeRecord(C.encode(held)) == held, "RO confirmed-effect HOLD survives strict record encoding")
     }
+    // ---- 8i H3: the owned-writer attestation ------------------------------
+    // True only when every condition holds; otherwise nil (the key is
+    // omitted), never false. All 32 combinations.
+    for dispatched in [false, true] { for codexRow in [false, true] { for terminated in [false, true] {
+        for exitObserved in [false, true] { for staged in [false, true] {
+            let owned = O.writerOwned(dispatched: dispatched, codexAppServerRow: codexRow, turnTerminated: terminated,
+                                      ownedWriterExitObserved: exitObserved, stagedTransaction: staged)
+            let expected: Bool? = dispatched && codexRow && terminated && exitObserved && !staged ? true : nil
+            try check(owned == expected && owned != false,
+                      "writerOwned(dispatched: \(dispatched), codex: \(codexRow), terminated: \(terminated), " +
+                      "exit observed: \(exitObserved), staged: \(staged)) is \(String(describing: expected))")
+        } }
+    } } }
     print("RCC native attempt outcome: \(checks) checks OK; model calls 0")
 }

@@ -92,7 +92,7 @@ with tempfile.TemporaryDirectory(prefix='os1-ipc-') as temp:
 print('PASS: 5 Desktop transport cases (fragmentation, discovery, correlation, disconnect, size, error, deadline)')
 
 # Fresh managed threads cannot require an already-open Desktop renderer.
-branch=main[main.index('if appServer.ownsThreadWriter {'):main.index('if appServer.ownsThreadWriter {')+1800]
+branch=main[main.index('if appServer.ownsThreadWriter {'):main.index('if appServer.ownsThreadWriter {')+3600]
 assert 'appServer.runTurn(' in branch
 assert 'runCodexDesktopTurn(' in branch
 assert 'submissionID: ExecutionSteering.currentSubmission' in main
