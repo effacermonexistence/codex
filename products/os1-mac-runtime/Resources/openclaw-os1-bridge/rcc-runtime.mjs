@@ -8253,7 +8253,9 @@ function settledReadOnly(child, legacyBefore = null) {
     !Object.hasOwn(last, 'native_turn_terminated') && int(child.finished_at_ms, 0, legacyBefore);
 }
 /** Owner-cancelled Codex writes whose exact private receipt proved the owned
- * process ended. Only quota is settled; possible workspace effects stay fenced.
+ * process ended. Such a child protects nothing any more: neither its pool nor
+ * its workspace (8i; the turn's tool process ends with the cancel). The task
+ * stays effects_uncertain: nothing of it is adopted or replayed.
  * Reuse the existing turn_end_basis field, never infer this from a return alone. */
 function settledCancelledWrite(child) {
   const config = child?.selected_config, last = child?.attempt_history?.at(-1);
@@ -8338,17 +8340,18 @@ function poolKeyOf(config) {
   // Stage 5: keyed by family and account, so an instance's lease is its account's in every mode.
   return !plain(config) || config.quota_pool === 'none' ? null : `${poolFamily(config.quota_pool)}:${config.account_id}`;
 }
-/** Workspace fences retain uncertain writes. Quota-only callers may also
- * release an owner-cancelled write whose owned process verifiably exited.
+/** Whether this child keeps its task's leases (pool and workspace): an attempt
+ * still running, or an effects-uncertain one that is neither settledReadOnly
+ * nor an owner-cancelled write whose owned process verifiably exited.
  * Shared pool peak 1 counts running turns, not remote billing doubt. */
-function leaseProtectingChild(child, legacyBefore = null, quotaOnly = false) {
+function leaseProtectingChild(child, legacyBefore = null) {
   return plain(child?.selected_config) && (child.state === 'running' ||
     (child.state === 'effects_uncertain' && !settledReadOnly(child, legacyBefore) &&
-      !(quotaOnly && settledCancelledWrite(child))));
+      !settledCancelledWrite(child)));
 }
 /** The pools a snapshot's children still protect (leaseProtectingChild). */
 function protectedPools(snapshot, legacyBefore = null) {
-  return new Set((snapshot?.children ?? []).filter(child => leaseProtectingChild(child, legacyBefore, true))
+  return new Set((snapshot?.children ?? []).filter(child => leaseProtectingChild(child, legacyBefore))
     .map(child => poolKeyOf(child.selected_config)).filter(Boolean));
 }
 /** A pool held only by settled read-only effects-uncertain children: the
@@ -9396,9 +9399,12 @@ class RCCRuntime {
     catch { return false; }
   }
 
-  /** Quota-only counterpart of read-only settlement. A fresh Codex thread
+  /** The write counterpart of read-only settlement: the owned app-server
+   * process of an owner-cancelled turn verifiably ended. A fresh Codex thread
    * runs in the Core-owned app-server; a resumed thread may be Desktop-owned.
-   * No workspace/no-effect or answer-quality conclusion follows from exit. */
+   * The settlement ends the attempt's quota and (8i) workspace fences
+   * (leaseProtectingChild). No no-effect or answer-quality conclusion follows
+   * from the exit: the task stays effects_uncertain. */
   async _settledOwnedWriteCancel(result, ticket) {
     const config = ticket.selected_config;
     if (config.surface !== 'codex' || config.transport !== 'codex_app_server' ||
@@ -10918,7 +10924,7 @@ class RCCRuntime {
         child?.state !== 'queued' || child.candidate_id !== row.candidate_id || !candidate ||
         !dispatchable(candidate, executionTask(state), Date.now()));
       const settled = row.phase === 'active' && !this.claimReservations.has(row.claim_id) &&
-        (!state || !child || !leaseProtectingChild(child, null, true));
+        (!state || !child || !leaseProtectingChild(child));
       if (waitingGone || settled) this.db.prepare('DELETE FROM pool_claims WHERE claim_id=?').run(row.claim_id);
     }
   }
@@ -11065,7 +11071,7 @@ class RCCRuntime {
     this.activeWorkers -= 1;
     if (reservation.claimID && !this.closed) this.transaction(() => {
       const child = this._load(reservation.taskID)?.children.find(c => c.id === reservation.nodeID);
-      if (!child || !leaseProtectingChild(child, null, true))
+      if (!child || !leaseProtectingChild(child))
         this.db.prepare('DELETE FROM pool_claims WHERE claim_id=?').run(reservation.claimID);
     });
     if (reservation.poolKey) {
@@ -11084,7 +11090,8 @@ class RCCRuntime {
       const snapshot = this._load(reservation.taskID);
       const child = snapshot?.children.find(c => c.id === reservation.nodeID);
       // A settled read-only or owner-cancelled owned write releases its pool
-      // even when effects_uncertain. The latter retains its workspace fence.
+      // even when effects_uncertain (8i: such a write keeps no workspace fence
+      // either; its stale lease row is purged at the next admission).
       // One sibling finishing must not release the parent's fence while
       // another sibling is active or an unsettled native turn protects it.
       if (!this.poolReservations.has(reservation.poolKey) &&
