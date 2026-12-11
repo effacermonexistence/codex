@@ -4697,8 +4697,21 @@ function without7a(input) {
     'release 7a: the pre-7a policy and profile bytes are recovered');
   return {...input, policy: Buffer.from(basePolicy), profiles: Buffer.from(baseProfiles)};
 }
+/** Release 8r: recover the 8i input bytes without reserializing the policy or profiles. */
+function without8r(input) {
+  const prices = JSON.parse(input.prices);
+  delete prices.models['gpt-6.3-astra'];
+  prices.retrieved_on = '2026-12-02';
+  const policy = input.policy.toString('utf8')
+    .replace(/(^  "model_groups": \{\n    "openai_codex": \{\n      "astra": \[[^\]]*),\n        "gpt-6\.3-astra"(?=\n      \])/m, '$1')
+    .replace(/(^      "priority": \{\n        "label": "Fast",\n        "multiplier": \{[^}]*?)^          "gpt-6\.3-astra": 2,\n/m, '$1');
+  // Strip only the appended profiles, including the comma before each one. Both later edits are optional.
+  const profiles = input.profiles.toString('utf8')
+    .replace(/(?:,\n    "cx_63astra_[^"\n]+": \{\n(?:      [^\n]*\n)*    \})+(?=\n  \},\n  "executor_contract")/, '');
+  return {...input, prices: Buffer.from(canonical(prices)), policy: Buffer.from(policy), profiles: Buffer.from(profiles)};
+}
 function inputs6b() {
-  const input = without7a(readInputs()), prices = JSON.parse(input.prices);
+  const input = without7a(without8r(readInputs())), prices = JSON.parse(input.prices);
   prices.models['gpt-5.6-sol'] = {...prices.models['gpt-5.6-sol'], ...PRICE_ROW_6B};
   prices.retrieved_on = '2026-11-23';
   return {...input, prices: Buffer.from(canonical(prices)), quota: readFileSync(join(ROOT, 'scripts/routing-law-quota-20261122.json'))};
@@ -4991,11 +5004,12 @@ test('release 8p: the rebuilt 6b inputs compile the shipped 6b table byte for by
 
 test('release 8p: only the twelve gpt-5.6-sol and Daybreak cells move, only their usd, by the list-row ratios', () => {
   // Release 7a: 8p's change is measured on the pre-7a policy and profiles; 7a's own (T-G1) is asserted below.
-  const base = compileTable(inputs6b()), now = compileTable(without7a(readInputs()));
+  const input = without8r(readInputs());
+  const base = compileTable(inputs6b()), now = compileTable(without7a(input));
   const differs = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(key => canonical(a[key]) !== canonical(b[key])).sort();
   assert.deepEqual(differs(base, now), ['inputs', 'quota']);
   // Release 7a T-G1: the service tiers add exactly the `service_tiers` key; no quota or admission cell moves.
-  const shipped = compileTable(readInputs());
+  const shipped = compileTable(input);
   assert.deepEqual(differs(now, shipped), ['inputs', 'service_tiers']);
   assert.deepEqual(differs(now.inputs, shipped.inputs), ['policy', 'profiles']);
   assert.deepEqual(differs(base.inputs, now.inputs), ['prices', 'quota']);
@@ -5044,4 +5058,42 @@ test('release 8p: the 20261202 quota snapshot differs from 20261122 only in the 
   for (const key of new Set([...Object.keys(q22), ...Object.keys(q02)]))
     if (key !== 'cells') assert.ok(canonical(q22[key]) === canonical(q02[key]) || key === 'sources', key);
   assert.notEqual(canonical(q22.sources), canonical(q02.sources));
+});
+
+// ---- Release 8r: GPT-6.3 Astra ------------------------------------------------
+test('8r T1: removing 8r inputs reproduces the shipped 8i table byte for byte', () => {
+  assert.equal(sha(canonical(compileTable(without8r(readInputs())))),
+    'b5e5e7f3ffd288e5a02a533769822dfc8c9620f6e0f305a3e383d2ac335372f6');
+});
+
+function* differingLeaves(before, after, path = []) {
+  if (Object.is(before, after)) return;
+  const kind = value => Array.isArray(value) ? 'array' : value !== null && typeof value === 'object' ? 'object' : null;
+  const left = kind(before), right = kind(after);
+  if ((left || right) && (left === right || before === undefined || after === undefined)) {
+    const a = before ?? {}, b = after ?? {};
+    const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
+    if (keys.length || left === right) {
+      for (const key of keys) yield* differingLeaves(Object.hasOwn(a, key) ? a[key] : undefined,
+        Object.hasOwn(b, key) ? b[key] : undefined, [...path, (left ?? right) === 'array' ? Number(key) : key]);
+      return;
+    }
+  }
+  // Empty containers added or removed, and type changes, also count as differences.
+  yield path;
+}
+
+test('8r T2: only input digests, Astra membership, new quota rows and the new Fast multiplier may differ', () => {
+  const input = readInputs(), before = compileTable(without8r(input)), after = compileTable(input);
+  const added = (a, b, key) => !Object.hasOwn(a, key) && Object.hasOwn(b, key);
+  const multiplier = table => table.service_tiers.tiers.priority.multiplier;
+  for (const path of differingLeaves(before, after)) {
+    const [section, key, group, entry, model] = path;
+    const allowed = (section === 'inputs' && path.length >= 2) ||
+      (section === 'model_groups' && key === 'openai_codex' && group === 'astra' && path.length === 4 && typeof entry === 'number') ||
+      (section === 'quota' && /^codex:gpt-6\.3-astra@[^@]+$/.test(key) && added(before.quota, after.quota, key)) ||
+      (section === 'service_tiers' && key === 'tiers' && group === 'priority' && entry === 'multiplier' &&
+        model === 'gpt-6.3-astra' && path.length === 5 && added(multiplier(before), multiplier(after), model));
+    assert.ok(allowed, `unexpected 8r difference at $${path.map(part => `[${JSON.stringify(part)}]`).join('')}`);
+  }
 });
