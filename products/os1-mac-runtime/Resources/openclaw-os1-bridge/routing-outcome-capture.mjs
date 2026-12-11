@@ -15,7 +15,10 @@ const REQUIRED = ['schema', 'task_id', 'node_id', 'attempt_id', 'candidate_id', 
   'selected_config', 'status', 'dispatch_stage', 'side_effects', 'execution_verified', 'task_verified', 'task_quality', 'parity_state'];
 const OPTIONAL = ['acknowledged_config', 'observed_config', 'output', 'native_receipt', 'usage', 'error',
   'native_summary', 'handback', 'repair_source', 'native_turn_terminated', 'operational_quality', 'staged_writer', 'configured_input_observation',
-  'native_writer_owned'];
+  'cli_identity', 'write_refusal', 'native_writer_owned'];
+// Core-only: recordOnlyCliIdentity swaps an unacceptable cli_identity for this
+// marker before the capture runs. Allowed on the result, never in the receipt.
+const RESULT_ONLY = ['cli_identity_dropped'];
 const CONFIG = ['surface', 'transport', 'account_id', 'model', 'effort', 'tools', 'scope', 'permission_profile',
   'quota_pool', 'allowed_paths', 'configuration_sha256'];
 const IDENTITY = ['task_id', 'node_id', 'attempt_id', 'candidate_id', 'request_sha256', 'source_fingerprint',
@@ -30,6 +33,18 @@ const digest = x => createHash('sha256').update(x).digest('hex');
 const objectSHA = x => digest(stableJSON(x));
 const copy = x => JSON.parse(JSON.stringify(x));
 const freeze = x => { if (x && typeof x === 'object') { for (const v of Object.values(x)) freeze(v); Object.freeze(x); } return x; };
+const sansCliIdentity = ({cli_identity, cli_identity_dropped, ...rest}) => rest;
+function cliIdentityProjects(receipt, result) {
+  if (Object.hasOwn(receipt, 'cli_identity_dropped')) return false;
+  const raw = receipt.cli_identity;
+  if (Object.hasOwn(result, 'cli_identity_dropped'))
+    return result.cli_identity_dropped === 'invalid' && !Object.hasOwn(result, 'cli_identity') && raw != null;
+  if (!Object.hasOwn(result, 'cli_identity')) return raw == null;
+  const out = result.cli_identity;
+  if (out === null) return raw === null;
+  return plain(raw) && plain(out) && Object.keys(raw).every(k => Object.hasOwn(out, k)) &&
+    Object.keys(out).every(k => stableJSON(out[k]) === stableJSON(raw[k] ?? null));
+}
 function need(value, reason) { if (!value) throw Object.assign(new Error(reason), {code: reason}); }
 
 // JSON.parse is used only after a bounded key walk rejects duplicate keys
@@ -167,7 +182,7 @@ export function captureRoutingOutcome({stateDir, identity, selectedConfig, resul
     need(exact(selectedConfig, CONFIG) && selectedConfig.configuration_sha256 === identity.configuration_sha256,
       'capture_selected_config_invalid');
     need(plain(result) && REQUIRED.every(k => Object.hasOwn(result, k)) &&
-      Object.keys(result).every(k => [...REQUIRED, ...OPTIONAL].includes(k)) && result.schema === 1 &&
+      Object.keys(result).every(k => [...REQUIRED, ...OPTIONAL, ...RESULT_ONLY].includes(k)) && result.schema === 1 &&
       ['task_id', 'node_id', 'attempt_id', 'candidate_id', 'configuration_sha256'].every(k => result[k] === identity[k]) &&
       stableJSON(result.selected_config) === stableJSON(selectedConfig), 'capture_result_identity_or_selected_mismatch');
     for (const key of ['acknowledged_config', 'observed_config'])
@@ -175,7 +190,12 @@ export function captureRoutingOutcome({stateDir, identity, selectedConfig, resul
     const read = readExactReceipt(stateDir, result.native_receipt);
     capture = {...capture, adapter_receipt_path: read.path, adapter_receipt_sha256: read.sha256,
       adapter_receipt_bytes: read.bytes, frozen_identity_basis: 'core_supplied_request_source_policy_plus_receipt_task_node_attempt_config'};
-    need(stableJSON(read.receipt) === stableJSON(result), 'capture_receipt_result_mismatch');
+    // The record-only Claude CLI identity is the ONE field Core rewrites
+    // (rcc-runtime.mjs recordOnlyCliIdentity): absent keys become null, an
+    // unacceptable identity becomes cli_identity_dropped. Compare everything
+    // else exactly; the identity only as that projection of the receipt's.
+    need(stableJSON(sansCliIdentity(read.receipt)) === stableJSON(sansCliIdentity(result)) &&
+      cliIdentityProjects(read.receipt, result), 'capture_receipt_result_mismatch');
     // Same exact task/attempt receipt read; no sidecar scan or stale protected
     // host-record substitution. Kept in Core's durable routing_outcome capture.
     capture.configured_input_observation = read.receipt.configured_input_observation == null ? null :

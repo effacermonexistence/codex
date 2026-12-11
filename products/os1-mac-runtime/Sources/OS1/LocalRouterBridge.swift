@@ -129,7 +129,7 @@ enum LocalRouterBridge {
     static let rccLocalPlanPlannerSHA256 = "7f9203eddab2d3eb3b450ee8c87b0087add3cd83d21c94e81dda621641c759f6"
     static let rccLocalPlanProposalSHA256 = "5d80a4bdf78d56bee82881dd2e0f9e9bb403e2f3605240a038d4ec3324e16f19"
     static let rccRoutingOutcomeSHA256 = "c2ff271ef5d71204f8787232451c10733961c36b79e987c88fabdbe7edc03ec1"
-    static let rccRoutingOutcomeCaptureSHA256 = "01684eb98e7cd609bc0ecc0fec06277625db503c74e3b8e267f987bf59b4d034"
+    static let rccRoutingOutcomeCaptureSHA256 = "d050fb0093a82dee456d8faf0560daf5cd61b098e80f0fc4f98cce53d2825ecd"
     static let rccFrozenRouteArtifactsSHA256 = "87bbc5b0b6d7671bd88a727cd8f257b828a4c80d725632aec2362848bdb6bb93"
     static let rccFrozenRoutePredictorSHA256 = "3269bcc3ba23786cf3f4da01a80a41d063a238c30d5043099b4f7208fce14827"
     static let rccOfflineRouteCalibrationSHA256 = "daea7cbd2614c6b892eccba850c90ca5924252e1d907930bf2b7606d730b1659"

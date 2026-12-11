@@ -251,3 +251,111 @@ test('same SQLite Core preserves fresh prepared inputs in its existing settled o
   assert.deepEqual(runtime._load(q.task_id).children[0].attempt_history[0].routing_outcome.capture.configured_input_observation,
     f.result.configured_input_observation); assert.equal(dispatches,1);
 });
+
+// Stage 8r cap1: the Core's record-only Claude CLI identity and the write
+// refusal attestation were absent from the capture's key list, so every such
+// attempt was quarantined. The Core passes recordOnlyCliIdentity's projection
+// (absent keys as null, an unacceptable identity as cli_identity_dropped).
+function claudeShape(f) {
+  Object.assign(f.config, {surface: 'claude', transport: 'claude_cli', quota_pool: 'anthropic_shared'});
+  f.result.selected_config = f.config; f.result.acknowledged_config = structuredClone(f.config); f.result.native_summary = null;
+}
+const fullIdentity = () => ({claude_cli_version: '2.1.3', claude_cli_sha256: sha('cli'), requested_model: 'claude-fixture',
+  reported: 'known', reported_models: ['claude-fixture'], model_substituted: false});
+const runWith = (f, result) => capture({...f.args, result});
+test('Claude record with a fully populated cli_identity is captured; identity is not copied into the outcome', t => {
+  const f = setup(t); claudeShape(f); f.result.cli_identity = fullIdentity(); f.save(); const r = f.run();
+  assert.equal(r.status, 'captured', r.reason); assert.equal(r.record.native.provider, 'anthropic');
+  assert.equal(JSON.stringify(r.record).includes('claude_cli_version'), false);
+  assert.equal(JSON.stringify(r.record).includes('cli_identity'), false);
+});
+test('unpinned/unreported receipt identity matches the Core projection with nulls', t => {
+  const f = setup(t); claudeShape(f);
+  f.result.cli_identity = {claude_cli_version: 'unpinned', requested_model: 'claude-fixture', reported: 'unknown'}; f.save();
+  const result = {...f.result, cli_identity: {claude_cli_version: 'unpinned', claude_cli_sha256: null,
+    requested_model: 'claude-fixture', reported: 'unknown', reported_models: null}};
+  const r = runWith(f, result); assert.equal(r.status, 'captured', r.reason);
+});
+test('invalid receipt identity replaced by cli_identity_dropped in the Core result is captured', t => {
+  const f = setup(t); claudeShape(f); f.result.cli_identity = {requested_model: 'bad model@x'}; f.save();
+  const {cli_identity, ...rest} = f.result; const r = runWith(f, {...rest, cli_identity_dropped: 'invalid'});
+  assert.equal(r.status, 'captured', r.reason); assert.equal(JSON.stringify(r.record).includes('cli_identity'), false);
+});
+test('workspace_write refusal before work (write_refusal) is captured as a not-dispatched failure', t => {
+  const f = setup(t); Object.assign(f.config, {scope: 'workspace_write', permission_profile: 'workspace_write'});
+  f.result.selected_config = f.config; f.result.acknowledged_config = null; f.result.native_summary = null;
+  Object.assign(f.result, {status: 'failed', dispatch_stage: 'not_dispatched', side_effects: 'none', execution_verified: false,
+    task_quality: 'failed', output: null, usage: null, error: 'provider_quota_rejected_before_execution',
+    write_refusal: {schema: 1, basis: 'workspace_unchanged', workspace_before_sha256: sha('ws'), workspace_after_sha256: sha('ws')}});
+  f.save(); const r = f.run(); assert.equal(r.status, 'captured', r.reason);
+  assert.equal(r.record.result.dispatch_stage, 'not_dispatched'); assert.equal(r.record.result.error_code, 'provider_quota_rejected_before_execution');
+  assert.equal(JSON.stringify(r.record).includes('workspace_unchanged'), false);
+});
+for (const [name, mutate] of [
+  ['unknown key on both sides', f => { f.result.unexpected_key = 1; f.save(); return f.result; }],
+  ['cli_identity_dropped inside the receipt', f => { claudeShape(f); f.result.cli_identity_dropped = 'invalid'; f.save(); return f.result; }],
+  ['receipt carries both an identity and the Core-only dropped marker', f => { claudeShape(f); f.result.cli_identity = {x: 1};
+    f.result.cli_identity_dropped = 'invalid'; f.save(); const {cli_identity, ...rest} = f.result; return rest; }],
+  ['dropped marker with any other value', f => { claudeShape(f); f.result.cli_identity = {x: 1}; f.save();
+    const {cli_identity, ...rest} = f.result; return {...rest, cli_identity_dropped: 'other'}; }],
+  ['dropped marker but receipt had no identity', f => { claudeShape(f); f.save(); return {...f.result, cli_identity_dropped: 'invalid'}; }],
+  ['identity together with an output that differs from the receipt', f => { claudeShape(f); f.result.cli_identity = fullIdentity(); f.save();
+    return {...f.result, output: 'not in receipt'}; }],
+  ['identity together with a write_refusal absent from the receipt', f => { claudeShape(f); f.result.cli_identity = fullIdentity(); f.save();
+    return {...f.result, write_refusal: {schema: 1, basis: 'workspace_unchanged', workspace_before_sha256: sha('a'), workspace_after_sha256: sha('a')}}; }],
+  ['result identity value differs from receipt', f => { claudeShape(f); f.result.cli_identity = fullIdentity(); f.save();
+    return {...f.result, cli_identity: {...fullIdentity(), requested_model: 'claude-other'}}; }],
+  ['result invents a sha the receipt lacks', f => { claudeShape(f);
+    f.result.cli_identity = {claude_cli_version: 'unpinned', requested_model: 'claude-fixture', reported: 'unknown'}; f.save();
+    return {...f.result, cli_identity: {claude_cli_version: 'unpinned', claude_cli_sha256: sha('invented'),
+      requested_model: 'claude-fixture', reported: 'unknown', reported_models: null}}; }],
+  ['result drops a receipt identity key', f => { claudeShape(f); f.result.cli_identity = fullIdentity(); f.save();
+    const {model_substituted, ...less} = fullIdentity(); return {...f.result, cli_identity: less}; }],
+  ['result has identity, receipt has none', f => { claudeShape(f); f.save(); return {...f.result, cli_identity: fullIdentity()}; }],
+  ['receipt has identity, result has none', f => { claudeShape(f); f.result.cli_identity = fullIdentity(); f.save();
+    const {cli_identity, ...rest} = f.result; return rest; }],
+]) test('cap1 quarantine: ' + name, t => {
+  const f = setup(t), result = mutate(f), r = runWith(f, result);
+  assert.equal(r.status, 'quarantined'); assert.equal(r.record, null);
+});
+
+for (const [label, identity, expectLedger] of [
+  ['unpinned identity (Core adds null sha/reported_models)', {claude_cli_version: 'unpinned', requested_model: 'gpt-fixture', reported: 'unknown'}, 'cli_identity'],
+  ['unacceptable identity (Core swaps in cli_identity_dropped)', {requested_model: 'bad model@x'}, 'cli_identity_dropped'],
+]) test('same SQLite Core stores a captured routing outcome for a Claude record with ' + label, async t => {
+  const {createRCCRuntime, hostContextFingerprint} = await import('../../Resources/openclaw-os1-bridge/rcc-runtime.mjs');
+  const f = setup(t), policy = 'Synthetic observation: not route authority'; let dispatches = 0;
+  f.config.allowed_paths = []; Object.assign(f.config, {surface: 'claude', transport: 'claude_cli', quota_pool: 'anthropic_shared'});
+  f.result.selected_config = f.config; f.result.acknowledged_config = structuredClone(f.config); f.result.native_summary = null;
+  const host = {workspace: f.root, context: null, provider_preference: 'auto', codex_session_id: null, claude_session_id: null,
+    require_read_only: true, owner_policy: null};
+  const q = {schema:1,task_id:randomUUID(),request:'Explain the supplied fixture boundary.',objective:'Explain the supplied fixture boundary.',
+    request_sha256:sha('Explain the supplied fixture boundary.'),source_fingerprint:hostContextFingerprint(host),policy_sha256:sha(policy),
+    mode:'auto',material_refs:[],host_context:host,policy:{source_sha256:sha('synthetic policy source'),projection_sha256:sha(policy),text:policy},
+    budget:{max_attempts:1,max_parallel:1,max_cost_units:null,max_duration_ms:10000}};
+  const now = Date.now(), candidate = {id:f.identity.candidate_id,...f.config,availability:'available',
+    availability_observed_at_ms:now-1,availability_valid_until_ms:now+60000,quota_remaining_fraction:.8,
+    quota_observed_at_ms:now-1,quota_valid_until_ms:now+60000,estimated_cost_units:1,quality_state:'policy_admitted'};
+  const adaptivePolicy = {schema:1,mode:'shadow',policy_id:'cap1-claude-identity-fixture',version:'1',rcc_source_sha256:q.policy.source_sha256,
+    projection_sha256:q.policy_sha256,reference_policy_sha256:null,allowed_workload_classes:['readonly_lookup'],max_nodes:1,max_parallel:1,
+    max_plan_revisions:0,max_planner_calls:1,planner_input_bytes:64000,planner_output_tokens:256,
+    requires_live_reference_fallback:true,adoption_manifest_sha256:null};
+  const runtime = await createRCCRuntime({stateDir:f.args.stateDir,adaptiveRoutingPolicy:adaptivePolicy,proposeLocalPlan:async()=>null,
+    catalog:async task=>({schema:1,task_id:task.task_id,request_sha256:task.request_sha256,candidates:[candidate]}),
+    plan:async({task})=>({schema:1,task_id:task.task_id,request_sha256:task.request_sha256,nodes:[{
+      id:'node-fixture',kind:'agent',candidate_id:candidate.id,instruction:task.request,dependencies:[],scope:'read_only',owned_paths:[],context_refs:[]}]}),
+    execute:async ticket=>{dispatches++;
+      for(const key of ['task_id','node_id','attempt_id','candidate_id','configuration_sha256']) f.result[key]=ticket[key];
+      f.result.cli_identity=structuredClone(identity); f.save(); return structuredClone(f.result);
+    }});
+  t.after(async()=>runtime.close()); await runtime.submit(q);
+  const out=await runtime.wait({schema:1,task_id:q.task_id},{timeoutMs:4000});
+  assert.equal(out.state,'returned_unverified', JSON.stringify(out)); assert.equal(dispatches,1);
+  for (let i=0;i<50 && !runtime._load(q.task_id).children[0].attempt_history[0].routing_outcome;i++)
+    await new Promise(resolve=>setTimeout(resolve,10));
+  const cap=runtime._load(q.task_id).children[0].attempt_history[0].routing_outcome;
+  assert.equal(cap.status,'captured', cap.reason); assert.equal(cap.record.native.provider,'anthropic');
+  assert.equal(JSON.stringify(cap.record).includes('cli_identity'), false);
+  // Precondition of the regression: the receipt on disk differs from what the Core passed (the Core rewrote the identity).
+  assert.equal(JSON.stringify(JSON.parse(readFileSync(f.path,'utf8'))).includes(expectLedger === 'cli_identity' ? 'claude_cli_sha256' : 'cli_identity_dropped'), false);
+});
