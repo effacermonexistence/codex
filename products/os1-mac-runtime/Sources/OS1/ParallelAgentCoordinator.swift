@@ -1112,6 +1112,9 @@ private func parallelAgentCoordinatorEndToEndSelfTest(root: URL) async throws ->
           while not os.path.exists(os.environ['OS1_CANCEL_FILE']): time.sleep(.02)
           sys.exit(130)
         time.sleep(.65 if 'independently B' in instruction else .12)
+        if mode=='success' and 'independently B' in instruction:
+          hold=time.time()+8
+          while not os.path.exists(os.path.join(barrier,'join.started')) and time.time()<hold: time.sleep(.02)
         open(os.path.join(barrier,sid+'.finished'),'x').write(str(time.time()))
       else:
         if len([n for n in os.listdir(barrier) if n.endswith('.finished')])<1: sys.exit(8)
@@ -1218,6 +1221,9 @@ private func parallelAgentCoordinatorEndToEndSelfTest(root: URL) async throws ->
     let finishes = try names.filter { $0.hasSuffix(".finished") }.map { Double(try String(contentsOf: barrier.appendingPathComponent($0)))! }
     let join = Double(try String(contentsOf: barrier.appendingPathComponent("join.started")))!
     try check(starts.count == 2 && starts.max()! < finishes.min()!, "automatic DAG readers really overlapped")
+    // In success mode B holds its finish until C's start file exists (at most 8 s), so a slow process launch under
+    // memory pressure does not fail this ordering check (a release build lost 70 minutes to it on 2026-12-10); a
+    // coordinator that launches C only after the whole wave ended still fails it.
     try check(join >= finishes.min()! && join < finishes.max()!, "dependency-ready C launches after A and overlaps still-running B")
     try check(Set(snapshot.nodes.compactMap(\.workerSubmissionID)).count == 3, "coordinator bound unique worker submissions")
     let graphPath = successRoot.appendingPathComponent("graphs").appendingPathComponent(submission.uuidString + ".json").path
