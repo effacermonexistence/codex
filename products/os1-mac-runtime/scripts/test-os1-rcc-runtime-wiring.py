@@ -2732,4 +2732,20 @@ check('        nativeWriterOwned: codexWriterOwned\n    )\n    AttemptLatencyTra
       "        interruptedAttested || (returnedAttested && workspaceWrite)\n    }\n" in _OUTCOME and
       _OUTCOME.count("interruptedAttested || (returnedAttested && workspaceWrite)") == 1,
       "8j J1: the carried argument, the returned flag and the pure rule are whole lines with nothing appended")
+# 8j J1 (Codex reader of d6a6b037, 2026-12-11): the success-path statement must not sit inside a condition. Wrapped
+# in `if verified { ... }` it would lose the key on the record that failed after the turn ended (the measured second
+# variant), and every check above would still pass. The lines around it are pinned as one block: the status, the
+# dispatch stage, the statement, then the output line, with nothing between them.
+check("        record.status = verified ? .succeeded : .failed\n"
+      "        record.dispatchStage = dispatched ? .dispatched : .unknown\n"
+      "        // 8j J1: a finished Codex WRITE turn whose own writer the success path closed carries the\n"
+      "        // owned-writer attestation (true or omitted), so an owner's stop that landed in its last\n"
+      "        // second still settles in Core. Never on a read-only row or a staged writer.\n"
+      + _success_statement +
+      "        record.output = a.output; record.executionVerified = verified\n" in MAIN and
+      "        // means the record's own stage too: a refusal before work reports not_dispatched.\n" + _failure_statement +
+      "        if let transaction = stagedTransaction, dispatched, !stagedDiscarded {\n" in MAIN and
+      "        record.nativeTurnTerminated = true\n        returnedWriterOwned = execution.nativeWriterOwned\n" in MAIN,
+      "8j J1: neither record-assembly statement is wrapped in a condition, and the returned flag is read right after "
+      "the turn is marked ended")
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")
