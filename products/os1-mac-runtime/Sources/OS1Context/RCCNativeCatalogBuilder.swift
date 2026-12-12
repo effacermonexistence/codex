@@ -177,6 +177,9 @@ public enum RCCNativeCatalogBuilder {
         /// (`RoutingLaw.references`, keyed by provider). Always that map in
         /// production; fixtures inject one to keep the pin under test.
         public var policyReferences: [String: String] = RoutingLaw.references
+        /// Release 8r (8R-L13): the named-only models (`ModelTiers.namedOnlyGate`). Always that set in production (the
+        /// host never sets it); a fixture passes [] to build the ungated catalog as its oracle.
+        public var namedOnlyGate: Set<String> = ModelTiers.namedOnlyGate
         public var providerPreference: String
         public var requireReadOnly: Bool
         public var hasMaterialRefs: Bool
@@ -1267,6 +1270,10 @@ public enum RCCNativeCatalogBuilder {
     /// the build must know, whatever one account's Claude cooldown. The
     /// default is the probe set: a cooled account is still never probed.
     public static func providersToProbe(_ input: Input, claudeCooldown: Bool = true) -> Set<String> {
+        providersToProbeUngated(namedOnlyGated(input), claudeCooldown: claudeCooldown)
+    }
+    /// The probe set on an input the named-only gate has already applied (`providersToProbe` only).
+    private static func providersToProbeUngated(_ input: Input, claudeCooldown: Bool) -> Set<String> {
         let intent = intent(input), v2 = intentV2(input)
         var probe = Set(input.profiles.filter {
             staticAdmission($0, input, intent, v2: v2, claudeCooldown: claudeCooldown, serviceTierGates: false) == .admitted }.map(\.provider))
@@ -1331,6 +1338,65 @@ public enum RCCNativeCatalogBuilder {
         return (RoutingIntent(effort: intent.effort, modelFamily: nil), relaxed)
     }
 
+    // MARK: Named-only gate (release 8r)
+
+    // Lead decision 8R-L13 (route neutrality by construction): a named-only model (`Input.namedOnlyGate`, in production
+    // `ModelTiers.namedOnlyGate`) has rows, probes and law facts only for a request whose own words engage it. Every
+    // other request is built, probed and given its zero-model facts on the input release 8j's host gave for a listed
+    // model without a profile, so the model's offered rows can never change that request's decisions (pool prices and
+    // validity, speed checks, hold reasons, probe sets). The gate is the first step of the three entry points the host
+    // calls with an input (`build`, `providersToProbe`, `pinsRefusalZeroModel`), and engagement is decided on the full
+    // input, never on the gated one. The readers of the owner's words (`intentV2`, `v1Reading`, `lawReadingText`, the
+    // host's sentences) keep the full input: they decide what is named, never which rows exist.
+
+    /// Whether `text` names `model` in a spelling a reader could bind: its id (a "[...]" suffix after it still counts; a
+    /// longer id such as "<id>-preview" does not), or a version-qualified family name in either order, Latin or Korean,
+    /// rewritten to the id by the readers' own rewrite (`RoutingIntent.versionQualifiedModelIDs`). Never narrower than
+    /// the readers: the id ends where their id token ends (`RoutingIntent.modelIDToken`'s trailing boundary) and may
+    /// start anywhere, as their route patterns allow ("codex-<id>로"); and the rewrite is tried on the raw text and on
+    /// the v2 reader's body (`RoutingIntent.netBody`: quotes and fences removed, which can bring a version and its
+    /// family word together). Wider is safe: an engaged request keeps the full input.
+    static func textNames(_ model: String, _ text: String, known: Set<String>) -> Bool {
+        let pattern = NSRegularExpression.escapedPattern(for: model.lowercased()) + #"(?![a-z0-9]|[.\-][a-z0-9])"#
+        let bodies = [text.precomposedStringWithCanonicalMapping.lowercased(), RoutingIntent.netBody(text, knownModelIDs: known)]
+        return bodies.contains { body in
+            RoutingIntent.versionQualifiedModelIDs(body, knownModelIDs: known)
+                .range(of: pattern, options: .regularExpression) != nil
+        }
+    }
+    /// Whether the request engages `model`: some text the builder reads names it (`textNames` on the request, the text
+    /// without its speed words and every explicit route's own text), or a structured route reading names it as its exact
+    /// model. Decided on the full input. No differential reading: a request that names the model keeps the full input.
+    public static func engagesNamedOnly(_ model: String, _ input: Input) -> Bool {
+        let known = knownModelIDs(input)
+        let texts = [input.request] + (input.intentText.map { [$0] } ?? []) + (input.explicitRouteInstructions ?? [])
+        if texts.contains(where: { textNames(model, $0, known: known) }) { return true }
+        return (input.explicitRouteIntents ?? []).contains { route in
+            route.exactModel.map { (ModelTiers.suffixBase($0) ?? $0).lowercased() == model.lowercased() } == true
+        }
+    }
+    /// `input` as release 8j's host gave it for a listed model without a profile (main.swift `executableCodexCatalog`
+    /// dropped it): no profile, no executable Codex model, no exhausted mark, no cooldown (a suffixed id is the same
+    /// model). The raw list (`codexNativeIDs`, R9's delisting check), the advertised tiers, the quota snapshot and the
+    /// informational unprofiled inventory stay as the host passes them.
+    static func removingNamedOnly(_ model: String, from input: Input) -> Input {
+        func same(_ id: String) -> Bool { (ModelTiers.suffixBase(id) ?? id) == model }
+        var out = input
+        out.profiles.removeAll { same($0.model) }
+        out.codexModels.removeAll { same($0.slug) }
+        out.codexQuotaExhaustedModels = out.codexQuotaExhaustedModels.filter { !same($0) }
+        out.codexQuotaBackoffModels = out.codexQuotaBackoffModels.filter { !same($0) }
+        return out
+    }
+    /// The input without every named-only model the request does not engage (`engagesNamedOnly`, on `input` itself).
+    static func namedOnlyGated(_ input: Input) -> Input {
+        var out = input
+        for model in input.namedOnlyGate.sorted() where !engagesNamedOnly(model, input) {
+            out = removingNamedOnly(model, from: out)
+        }
+        return out
+    }
+
     // MARK: Build
 
     /// Lead decision D-C (2026-11-17): an owner request that names a model
@@ -1346,6 +1412,10 @@ public enum RCCNativeCatalogBuilder {
     /// refusal `Failure.claudePinsUnverified`; Auto, with Codex admitted,
     /// simply has no Claude row and routes to Codex.
     public static func build(_ input: Input) throws -> Output {
+        try buildUngated(namedOnlyGated(input))
+    }
+    /// The build on an input the named-only gate has already applied (`build` only).
+    private static func buildUngated(_ input: Input) throws -> Output {
         let v2 = intentV2(input)
         if input.routingIntentPolicyVersion != nil {
             guard let v2, v2.valid else { throw Failure.intentPolicyUnavailable }
@@ -1447,6 +1517,10 @@ public enum RCCNativeCatalogBuilder {
     /// reading) or the host carries no routing law (Core then has no
     /// zero-model answer under a tile, and no ask-back or check-in).
     public static func pinsRefusalZeroModel(_ input: Input) throws -> [String: Any]? {
+        try pinsRefusalZeroModelUngated(namedOnlyGated(input))
+    }
+    /// The zero-model law facts on an input the named-only gate has already applied (`pinsRefusalZeroModel` only).
+    private static func pinsRefusalZeroModelUngated(_ input: Input) throws -> [String: Any]? {
         let intent = intent(input), v2 = intentV2(input)
         guard intent.modelFamily == nil, intent.exactModel == nil, v2?.modelFamily == nil, v2?.exactModel == nil,
               let facts = admissionFacts(input), let law = facts.routingLaw else { return nil }

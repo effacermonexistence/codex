@@ -10,7 +10,14 @@ import OS1Context
 ///   `catalogData` per case, or the thrown error) built from the 146 Standard profiles, and prints how many
 ///   cases differ when the 65 tier profiles are passed as plain profiles ("fails before" evidence).
 /// - otherwise: every case built with all 211 profiles must equal the golden table and the 146-profile build.
-/// These counts are release 7a's set: later releases' models (gpt-6.3-astra, release 8r) are filtered out below.
+/// These counts are release 7a's set: later releases' models (gpt-6.3-astra, release 8r) are filtered out of
+/// these two columns.
+/// Release 8r (lead decision 8R-L13), the with-6.3 columns: the same 210 cases built with gpt-6.3-astra PRESENT
+/// (first in the native Codex inventory, efforts low..ultra, its 6 Standard profiles in the Standard set and all 12
+/// in the full set) must also equal the golden byte for byte. None of the 35 requests names gpt-6.3-astra, so this
+/// proves at the builder that the named-only gate (`RCCNativeCatalogBuilder.namedOnlyGated`) makes an un-named
+/// request's catalog exactly the one built without the model: its offered rows cannot change Auto, a family word,
+/// a provider word, an effort word or another exact model. It is the release's main neutrality proof at the builder.
 /// Every input is a fixture value: no provider, account, gateway or live state is read.
 func runStage7aCatalogIdentityFixtures() throws {
     typealias B = RCCNativeCatalogBuilder
@@ -18,12 +25,12 @@ func runStage7aCatalogIdentityFixtures() throws {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let config = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("Config/production.json"))) as! [String: Any]
     let table = (config["execution_profiles"] as! [String: [String: Any]]).sorted { $0.key < $1.key }
-    func profiles(includingTiers: Bool) -> [B.Profile] {
+    func profiles(includingTiers: Bool, with63: Bool = false) -> [B.Profile] {
         table.compactMap { key, value -> B.Profile? in
             guard let provider = value["provider"] as? String, ["codex", "claude", "local"].contains(provider) else { return nil }
-            // Release 8r (2026-12-11): a model added after 7a is outside T-B1 (the golden was dumped from the
-            // 340ebf60 base builder on 7a's profile set), so its profiles stay out of both builds.
-            if value["model"] as? String == "gpt-6.3-astra" { return nil }
+            // Release 8r (2026-12-11): a model added after 7a is outside T-B1's first two columns (the golden was
+            // dumped from the 340ebf60 base builder on 7a's profile set); the with-6.3 columns keep its profiles.
+            if value["model"] as? String == "gpt-6.3-astra" && !with63 { return nil }
             let tier = value["service_tier"] as? String
             if tier != nil && !includingTiers { return nil }
             return stage7aProfile(action: key, provider: provider, model: value["model"] as! String,
@@ -34,6 +41,12 @@ func runStage7aCatalogIdentityFixtures() throws {
     guard all.count - standard.count == 65 else {
         throw NSError(domain: "Stage7aCatalogIdentity", code: 2,
                       userInfo: [NSLocalizedDescriptionKey: "profile census: standard \(standard.count), all \(all.count)"])
+    }
+    // Release 8r: the same sets with gpt-6.3-astra's 12 profiles (6 Standard, 6 Fast) present.
+    let standard63 = profiles(includingTiers: false, with63: true), all63 = profiles(includingTiers: true, with63: true)
+    guard standard63.count == standard.count + 6, all63.count - standard63.count == 71 else {
+        throw NSError(domain: "Stage7aCatalogIdentity", code: 3,
+                      userInfo: [NSLocalizedDescriptionKey: "with-6.3 census: standard \(standard63.count), all \(all63.count)"])
     }
 
     // Native inventories derived from the Standard profiles (one row per model, profiled efforts, fixed order).
@@ -47,6 +60,15 @@ func runStage7aCatalogIdentityFixtures() throws {
             .sorted { (effortOrder.firstIndex(of: $0) ?? 99, $0) < (effortOrder.firstIndex(of: $1) ?? 99, $1) }
     }
     let codexModels = codexModelIDs.enumerated().map { B.CodexModel(slug: $1, supportedEfforts: efforts("codex", $1), priority: $0) }
+    // Release 8r: the native Codex list as the owner's account shows it, gpt-6.3-astra first (the other priorities
+    // do not move; priority never reaches the catalog bytes).
+    let efforts63 = Array(Set(standard63.filter { $0.model == "gpt-6.3-astra" }.map(\.effort)))
+        .sorted { (effortOrder.firstIndex(of: $0) ?? 99, $0) < (effortOrder.firstIndex(of: $1) ?? 99, $1) }
+    guard efforts63 == ["low", "medium", "high", "xhigh", "max", "ultra"] else {
+        throw NSError(domain: "Stage7aCatalogIdentity", code: 4,
+                      userInfo: [NSLocalizedDescriptionKey: "gpt-6.3-astra efforts \(efforts63)"])
+    }
+    let codexModels63 = [B.CodexModel(slug: "gpt-6.3-astra", supportedEfforts: efforts63, priority: -1)] + codexModels
     let claudeModelIDs = Array(Set(standard.filter { $0.provider == "claude" }.map(\.model))).sorted()
     let claudeModels = claudeModelIDs.map { B.ClaudeModel(model: $0, supportedEfforts: efforts("claude", $0)) }
 
@@ -76,11 +98,12 @@ func runStage7aCatalogIdentityFixtures() throws {
         "Ultra effort로 아스트라", "quick question: what is 2+2?", "빨리 답해줘 1+1", "코덱스로 테스트",
         "gpt-6.2-sol로 Sources/App.swift 고쳐줘", "Use Codex with gpt-6-luna low to explain this",
     ]
-    func input(_ request: String, _ config: Config, _ profiles: [B.Profile]) -> B.Input {
+    func input(_ request: String, _ config: Config, _ profiles: [B.Profile], with63: Bool = false) -> B.Input {
         var value = B.Input(taskID: "task-7a-tb1", requestSHA256: C.digest(Data(request.utf8)), request: request,
             providerPreference: "auto", requireReadOnly: config.readOnly, hasMaterialRefs: false, capacityPlan: nil,
             executorContractSHA256: String(repeating: "c", count: 64), now: now, showCodex: true, chatLaneEligible: config.chat,
             profiles: profiles)
+        let codexModels = with63 ? codexModels63 : codexModels
         value.codexModels = codexModels; value.claudeModels = claudeModels
         value.codexNativeIDs = codexModels.map(\.slug); value.claudeNativeIDs = claudeModelIDs
         value.auth = ["codex": .subscription, "claude": .subscription]
@@ -129,4 +152,11 @@ func runStage7aCatalogIdentityFixtures() throws {
         return
     }
     try stage7aCheckTB1(cases.map { ($0.0, outcome($0.1), outcome($0.2)) })
+    // Release 8r: the with-6.3 columns.
+    var cases63: [(String, String, String)] = []
+    for config in configs { for (index, request) in requests.enumerated() {
+        cases63.append(("\(config.name)#\(index)", outcome(input(request, config, standard63, with63: true)),
+                        outcome(input(request, config, all63, with63: true))))
+    } }
+    try stage7aCheckTB1With63(cases63)
 }

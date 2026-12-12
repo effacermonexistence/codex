@@ -1101,6 +1101,282 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     try check(exact63.intentV2?.exactModel == "gpt-6.3-astra" && reasons(exact63).isEmpty &&
               (try route(exact63)).hasPrefix("openai_codex/gpt-6.3-astra/"),
               "8r: the exact id binds gpt-6.3-astra: \(reasons(exact63))")
+    // Release 8r (lead decision 8R-L13): the named-only gate. A request that does not name gpt-6.3-astra is built on the
+    // input release 8j's host gave (no 6.3 profile, Codex model, exhausted mark or cooldown): byte for byte the 8j
+    // oracle, also with a 6.3-scoped quota window, when only 6.3 advertises Fast and when every other Codex model cools.
+    // A request that names it keeps 8r's full input (byte for byte the ungated build, `Input.namedOnlyGate = []`).
+    // With OS1_FIXTURE_COLLECT_FAILURES=1 every failing gate check is listed.
+    func runNamedOnlyGateChecks() throws {
+        let m63 = "gpt-6.3-astra", e63 = ["low", "medium", "high", "xhigh", "max", "ultra"]
+        let collect = ProcessInfo.processInfo.environment["OS1_FIXTURE_COLLECT_FAILURES"] == "1"
+        var missed = 0
+        func gate(_ pass: Bool, _ label: @autoclosure () -> String) throws {
+            if pass || !collect { return try check(pass, "8r gate: " + label()) }
+            missed += 1; FileHandle.standardError.write(Data("FAILED CHECK [8r gate] \(label())\n".utf8))
+        }
+        // The 8j oracle: the input without the model, written here independently of the builder's own removal.
+        func without63(_ value: B.Input) -> B.Input {
+            var out = value
+            out.profiles.removeAll { $0.model == m63 }
+            out.codexModels.removeAll { $0.slug == m63 }
+            out.codexQuotaExhaustedModels.remove(m63); out.codexQuotaBackoffModels.remove(m63)
+            return out
+        }
+        func ungated(_ value: B.Input) -> B.Input { var out = value; out.namedOnlyGate = []; return out }
+        // The catalog bytes, or the thrown error.
+        func bytes(_ value: B.Input) -> String {
+            do {
+                let output = try B.build(value)
+                return String(decoding: try B.catalogData(output, taskID: value.taskID, requestSHA256: value.requestSHA256), as: UTF8.self)
+            } catch { return "error:\(error)" }
+        }
+        // As the host does: one speed reading with the profiles' model ids.
+        func speedRead(_ value: B.Input) -> B.Input {
+            var out = value
+            let speed = ServiceTierIntent.read(value.request, knownModelIDs: Set(value.profiles.map(\.model)))
+            out.intentText = speed.intentText == value.request ? nil : speed.intentText
+            out.serviceTierReading = speed.tier; out.serviceTierRefusal = speed.refusal?.rawValue
+            return out
+        }
+        // gpt-6.3-astra offered (first in the native list, as the owner's account shows it), the raw list as the host
+        // passes it; `scoped` adds a 6.3-only window that resets in a minute (8j dropped it from the pool state).
+        func with63Base(_ request: String, v2: Bool, law: Bool = false, scoped: Bool = true) -> B.Input {
+            var value = offering(v2 ? v2Input(request) : lineupInput(request), "codex", m63, e63, rank: -3)
+            value.codexNativeIDs = value.codexModels.map(\.slug)
+            value.codexQuota = .init(accountID: "acct-codex", observedAt: now.addingTimeInterval(-5), source: .codexNative,
+                windows: [.init(bucket: "primary", usedPercent: 40, resetsAt: now.addingTimeInterval(48 * 3600), windowMinutes: 10_080)] +
+                    (scoped ? [.init(bucket: "astra63.primary", usedPercent: 99, resetsAt: now.addingTimeInterval(60), model: m63,
+                                     windowMinutes: 300)] : []))
+            if law {
+                value.ownerScope = .readOnly
+                value.capabilityTable = ModelCapabilityTable.compiled
+                value.priceTable = ModelPriceTable.compiled
+                value.priceTableSHA256 = ModelPriceTable.compiledSHA256
+                value.routingLaw = C.RoutingLaw(tableSHA256: String(repeating: "a", count: 64), reader: "local_llm:qwen3.5:9b",
+                    reading: .init(taskType: "explain", difficulty: "light", needsTools: "none", domain: "general"))
+            }
+            return speedRead(value)
+        }
+        // The Fast twins of gpt-6-astra and gpt-6.3-astra, and the tiers Codex advertises.
+        func withFast(_ value: B.Input, advertised: [String: [String]]) -> B.Input {
+            var out = value
+            for (model, efforts) in [("gpt-6-astra", ["medium", "max"]), (m63, e63)] {
+                for effort in efforts {
+                    out.profiles.append(.init(action: "fast_\(model)_\(effort)", provider: "codex", model: model, effort: effort,
+                                              serviceTier: "priority"))
+                }
+            }
+            out.codexServiceTiers = advertised
+            return speedRead(out)
+        }
+        func fanOut(_ value: B.Input, _ texts: [String]) -> B.Input {
+            var out = value
+            out.explicitRouteSurfaces = ["codex", "claude"]
+            out.explicitRouteInstructions = texts
+            out.explicitRouteIntents = texts.map { RoutingIntent.parse($0) }
+            return out
+        }
+        // (vi) Invariants of the set.
+        let successors = Set(RoutingLaw.referenceSuccessors.values.flatMap { $0 })
+        try gate(ModelTiers.namedOnlyGate == [m63] && ModelTiers.namedOnlyGate.isSubset(of: ModelTiers.knownUntiered) &&
+                 ModelTiers.namedOnlyGate.isSubset(of: ModelTiers.heldFromFamilyWords) &&
+                 ModelTiers.namedOnlyGate.isDisjoint(with: successors) &&
+                 ModelTiers.namedOnlyGate.isDisjoint(with: Set(RoutingLaw.references.values)) &&
+                 !ModelTiers.namedOnlyGate.contains("gpt-6.2-astra") &&
+                 ModelTiers.namedOnlyGate.allSatisfy { ModelTiers.tier(of: $0) == nil },
+                 "the set is gpt-6.3-astra: known untiered, held from its family word, untiered, no reference or successor, never gpt-6.2-astra")
+        try gate(B.Input(taskID: "t", requestSHA256: "s", request: "r", providerPreference: "auto", requireReadOnly: false,
+                         hasMaterialRefs: false, capacityPlan: nil, executorContractSHA256: contract, now: now, showCodex: true,
+                         chatLaneEligible: false, profiles: []).namedOnlyGate == ModelTiers.namedOnlyGate,
+                 "Input.namedOnlyGate defaults to ModelTiers.namedOnlyGate")
+
+        // engagesNamedOnly truth rows (neutral sentences written for this fixture).
+        let engageRows: [(String, Bool)] = [
+            ("gpt-6.3-astra로 이 함수 설명해줘", true), ("please use gpt-6.3-astra for this", true),
+            ("gpt-6.3-astra[1m]로 요약해줘", true), ("6.3 아스트라로 정리해줘", true), ("아스트라 6.3으로 정리해줘", true),
+            ("use 6.3 astra here", true), ("try astra 6.3 on this file", true), ("GPT-6.3-ASTRA로 해줘", true),
+            ("codex-gpt-6.3-astra로 해줘", true), ("chatgpt-6.3-astra로 해줘", true), ("openai.gpt-6.3-astra로 해줘", true),
+            ("gpt-6.3-astra_로 해줘", true),
+            ("gpt-6.3-astra-preview로 설명해줘", false), ("버전 6.3에서 바뀐 점을 아스트라로 정리해줘", false),
+            ("6.3% 늘어난 이유를 astra 문서에서 찾아줘", false), ("아스트라로 이 함수 정리해줘", false), ("use astra for this", false),
+            ("gpt-6.2-astra로 설명해줘", false), ("6.2 아스트라로 정리해줘", false), ("gpt-6-sol로 정리해줘", false),
+            ("Summarize what the parser module does", false),
+        ]
+        for (text, expected) in engageRows {
+            try gate(B.engagesNamedOnly(m63, with63Base(text, v2: true)) == expected &&
+                     B.engagesNamedOnly(m63, with63Base(text, v2: false)) == expected,
+                     "engagesNamedOnly(\"\(text)\") == \(expected)")
+        }
+        let routeNames = fanOut(with63Base("두 경로로 이 함수 설명해줘", v2: false), ["gpt-6.3-astra로 설명해줘", "클로드로 설명해줘"])
+        try gate(B.engagesNamedOnly(m63, routeNames), "a fan-out whose route instruction names the id engages it")
+        var structured = fanOut(with63Base("두 경로로 이 함수 설명해줘", v2: false), ["코덱스로 설명해줘", "클로드로 설명해줘"])
+        try gate(!B.engagesNamedOnly(m63, structured), "a fan-out whose routes name no model does not engage it")
+        structured.explicitRouteIntents = [RoutingIntent(exactModel: m63), RoutingIntent()]
+        structured.explicitRouteInstructions = nil
+        try gate(B.engagesNamedOnly(m63, structured), "a structured route reading with exactModel gpt-6.3-astra engages it")
+        structured.explicitRouteIntents = [RoutingIntent(exactModel: "GPT-6.3-ASTRA[1m]"), RoutingIntent()]
+        try gate(B.engagesNamedOnly(m63, structured), "a structured exactModel with upper case and a [1m] suffix engages it")
+        try gate(B.engagesNamedOnly(m63, with63Base("6.3 아스트라로 정리해줘".decomposedStringWithCanonicalMapping, v2: true)),
+                 "a decomposed (NFD) Korean form engages it")
+
+        // (i) Un-named forms: the 8j catalog, byte for byte, on the v1, v2 and law paths, with the 6.3-scoped window.
+        let unnamed = ["Summarize what the parser module does", "아스트라로 이 함수 정리해줘", "use astra for this",
+                       "코덱스로 테스트 하나 추가해줘", "gpt로 이 오류 설명해줘", "fast로 이 함수 설명해줘", "패스트 모드로 이 함수 설명해줘",
+                       "gpt-6-sol로 정리해줘",
+                       "6.3% 늘어난 이유를 astra 문서에서 찾아줘", "버전 6.3에서 바뀐 점을 아스트라로 정리해줘"]
+        var bases: [(String, B.Input)] = []
+        for text in unnamed {
+            bases += [("v1 \(text)", with63Base(text, v2: false)), ("v2 \(text)", with63Base(text, v2: true)),
+                      ("law \(text)", with63Base(text, v2: true, law: true)), ("v2-plain \(text)", with63Base(text, v2: true, scoped: false))]
+        }
+        bases.append(("fan-out", fanOut(with63Base("두 경로로 이 함수 설명해줘", v2: false), ["코덱스로 설명해줘", "클로드로 설명해줘"])))
+        var differsUngated = 0
+        for (label, value) in bases {
+            let gated = bytes(value), oracle = bytes(without63(value))
+            if gated != bytes(ungated(value)) { differsUngated += 1 }
+            try gate(gated == oracle, "(i) \(label): the catalog equals the 8j input's byte for byte")
+            try gate(!gated.contains(m63), "(i) \(label): the catalog never mentions gpt-6.3-astra")
+            if let output = try? B.build(value) {
+                try gate(!output.candidates.contains { $0["model"] as? String == m63 } &&
+                         !output.exclusions.contains { $0.models?.contains(m63) == true } &&
+                         output.modelExclusionReasons[m63] == nil && output.quotaScores[m63] == nil &&
+                         output.nativeReferenceEfforts["codex"]?[m63] == nil &&
+                         (output.admission?.routingLaw?.pools?["openai_codex"]?.windows ?? []).allSatisfy { !($0.appliesTo ?? []).contains(m63) },
+                         "(i) \(label): no row, exclusion, reason, score, reference effort or pool window of gpt-6.3-astra")
+            }
+            try gate(!B.engagesNamedOnly(m63, value), "(i) \(label): not engaged")
+            try gate(B.providersToProbe(value) == B.providersToProbe(without63(value)), "(i) \(label): the probe set is the 8j input's")
+        }
+        // The scoped window matters to the ungated build (else the rows above would prove nothing).
+        try gate(differsUngated > 0, "(i) the ungated build differs from the gated one on some un-named form (\(differsUngated))")
+        // (ii) Speed: only gpt-6.3-astra advertises Fast. 8j refused (T8, terminal); the gate keeps that refusal.
+        for text in ["패스트 모드로 이 함수 설명해줘", "아스트라 fast로 이 함수 설명해줘"] {
+            let value = withFast(with63Base(text, v2: true), advertised: [m63: ["priority"]])
+            var refused = false
+            do { _ = try B.build(value) } catch B.Failure.serviceTierUnavailable { refused = true } catch {}
+            try gate(value.serviceTierReading == "priority" && refused && bytes(value) == bytes(without63(value)),
+                     "(ii) \"\(text)\" with Fast advertised only for gpt-6.3-astra is the 8j speed refusal: \(bytes(value).prefix(160))")
+        }
+        // (iii) Every other Codex model cooling, Claude signed out: no Codex row, no Codex reference entry, the 8j catalog.
+        for v2 in [false, true] {
+            var value = with63Base("Summarize what the parser module does", v2: v2)
+            value.codexQuotaBackoffModels = Set(value.codexModels.map(\.slug)).subtracting([m63])
+            value.auth["claude"] = nil
+            let output = try? B.build(value)
+            try gate(bytes(value) == bytes(without63(value)) &&
+                     output.map { out in !out.candidates.contains { $0["quota_pool"] as? String == "openai_codex" } &&
+                                  out.referenceModels["openai_codex"] == nil } ?? true &&
+                     B.providersToProbe(value) == B.providersToProbe(without63(value)),
+                     "(iii) v2=\(v2): every other Codex model cooling builds and probes the 8j input's catalog: \(bytes(value).prefix(200))")
+            try gate(bytes(value) != bytes(ungated(value)), "(iii) v2=\(v2): the ungated build differs (6.3 alone would be offered)")
+            try gate(B.providersToProbe(ungated(value)) != B.providersToProbe(value) &&
+                     B.providersToProbe(value, claudeCooldown: false) == B.providersToProbe(without63(value), claudeCooldown: false),
+                     "(iii) v2=\(v2): the ungated probe set differs; the claudeCooldown:false set is the 8j input's")
+        }
+        // pinsRefusalZeroModel: an un-named request's zero-model law facts are the 8j input's (no 6.3-scoped pool window).
+        func facts(_ value: B.Input) -> String {
+            guard let object = (try? B.pinsRefusalZeroModel(value)) ?? nil,
+                  let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return "nil" }
+            return String(decoding: data, as: UTF8.self)
+        }
+        let lawFacts = with63Base("Summarize what the parser module does", v2: true, law: true)
+        try gate(facts(lawFacts) != "nil" && facts(lawFacts) == facts(without63(lawFacts)) && !facts(lawFacts).contains(m63) &&
+                 facts(lawFacts) != facts(ungated(lawFacts)),
+                 "pinsRefusalZeroModel: the un-named facts equal the 8j input's, never mention gpt-6.3-astra and differ from the ungated facts")
+        // The host's informational unprofiled list is left as passed (8R-L13: the one known difference from 8j's bytes
+        // lives in the host, which no longer lists a profiled model there).
+        var hostShaped = with63Base("Summarize what the parser module does", v2: true, law: true)
+        hostShaped.unprofiledNativeModels["codex"] = []
+        try gate(bytes(hostShaped) == bytes(without63(hostShaped)) && !bytes(hostShaped).contains(m63),
+                 "a host-shaped input (empty unprofiled list) builds the 8j input's catalog")
+        hostShaped.unprofiledNativeModels["codex"] = [m63]
+        try gate(bytes(hostShaped) == bytes(without63(hostShaped)) && bytes(hostShaped).contains(m63),
+                 "the gate leaves the host's unprofiled list as passed")
+
+        // (iv) Named forms keep 8r's full input: byte for byte the ungated build, and they bind gpt-6.3-astra.
+        let named: [(String, B.Input)] = [
+            ("use gpt-6.3-astra", with63Base("use gpt-6.3-astra", v2: true)),
+            ("gpt-6.3-astra로 이 파일 고쳐줘", with63Base("gpt-6.3-astra로 이 파일 고쳐줘", v2: true)),
+            ("astra 6.3 high로 돌려", with63Base("astra 6.3 high로 돌려", v2: true)),
+            ("6.3 아스트라 써줘", with63Base("6.3 아스트라 써줘", v2: true)),
+            ("legacy gpt-6.3-astra로 설명해줘", with63Base("gpt-6.3-astra로 설명해줘", v2: false)),
+        ]
+        for (label, value) in named {
+            let output = try? B.build(value)
+            try gate(B.engagesNamedOnly(m63, value) && bytes(value) == bytes(ungated(value)) &&
+                     output?.candidates.isEmpty == false && output?.candidates.allSatisfy { $0["model"] as? String == m63 } == true &&
+                     ((try? route(output!)) ?? "").hasPrefix("openai_codex/\(m63)/"),
+                     "(iv) \"\(label)\" is engaged, equals the ungated build and binds gpt-6.3-astra: \(bytes(value).prefix(200))")
+        }
+        let fastNamed = withFast(with63Base("아스트라 6.3 fast로 설명해줘", v2: true), advertised: [m63: ["priority"], "gpt-6-astra": ["priority"]])
+        let fastNamedOut = try? B.build(fastNamed)
+        try gate(B.engagesNamedOnly(m63, fastNamed) && bytes(fastNamed) == bytes(ungated(fastNamed)) &&
+                 fastNamedOut?.candidates.isEmpty == false &&
+                 fastNamedOut?.candidates.allSatisfy { $0["model"] as? String == m63 && $0["service_tier"] as? String == "priority" } == true,
+                 "(iv) \"아스트라 6.3 fast로\" binds the gpt-6.3-astra Fast twin: \(bytes(fastNamed).prefix(200))")
+        let suffixed = with63Base("gpt-6.3-astra[1m]로 설명해줘", v2: true)
+        try gate(B.engagesNamedOnly(m63, suffixed) && bytes(suffixed) == bytes(ungated(suffixed)),
+                 "(iv) the [1m] form is engaged and keeps 8r's own build")
+        let correction = with63Base(ExecutionSteering.continuation(original: "이 함수 설명해줘", correction: "그게 아니라 gpt-6.3-astra로 해줘"), v2: false)
+        let correctionOut = try? B.build(correction)
+        try gate(B.engagesNamedOnly(m63, correction) && bytes(correction) == bytes(ungated(correction)) &&
+                 correctionOut?.candidates.contains { $0["model"] as? String == m63 } == true,
+                 "(iv) a correction naming gpt-6.3-astra after an Auto original keeps its rows: \(B.v1Reading(correction)) \(bytes(correction).prefix(200))")
+        let routeOut = try? B.build(routeNames)
+        try gate(bytes(routeNames) == bytes(ungated(routeNames)) && routeOut?.explicitRouteIntents?.first?.exactModel == m63 &&
+                 routeOut?.explicitRouteIntents?.last?.exactModel == nil,
+                 "(iv) a fan-out whose codex route names gpt-6.3-astra keeps it on that route only: \(bytes(routeNames).prefix(200))")
+        let ultra = speedRead(with63Base("gpt-6.3-astra ultrafast로 설명해줘", v2: true))
+        var ultraRefusal = ""
+        do { _ = try B.build(ultra) } catch B.Failure.serviceTierUnavailable(let message) { ultraRefusal = message } catch {}
+        try gate(ultra.serviceTierReading == "ultrafast" && ultraRefusal.contains(m63) && ultraRefusal.contains("Ultrafast") &&
+                 bytes(ultra) == bytes(ungated(ultra)),
+                 "(iv) \"gpt-6.3-astra ultrafast\" keeps its terminal no-Ultrafast sentence: \(ultraRefusal)")
+        // (v) A question that only mentions the id is engaged (no differential reading): 8r's full input.
+        for text in ["gpt-6.3-astra는 어떤 모델이야?", "What is gpt-6.3-astra good at?"] {
+            let value = with63Base(text, v2: true)
+            try gate(B.engagesNamedOnly(m63, value) && bytes(value) == bytes(ungated(value)),
+                     "(v) \"\(text)\" is engaged and equals the ungated build")
+        }
+        // No false negative against the readers: whenever the UNGATED build binds gpt-6.3-astra (it has rows and every
+        // row is that model's), the request is engaged and the gated build is the ungated one, byte for byte. A grid
+        // of spellings: joined words, quotes, fences, spacing, case, particles, effort and speed words; v1 and v2.
+        let gridHeads = ["gpt-6.3-astra", "GPT-6.3-Astra", "codex-gpt-6.3-astra", "chatgpt-6.3-astra", "openai.gpt-6.3-astra",
+                         "gpt 6.3 astra", "6.3 astra", "astra 6.3", "6.3-astra", "astra-6.3", "6.3 아스트라", "아스트라 6.3",
+                         "\"gpt-6.3-astra\"", "`gpt-6.3-astra`", "6.3 `x` 아스트라", "6.3 \"x\" astra", "gpt-6.3-astra[1m]"]
+        let gridTails = ["로 이 함수 설명해줘", "으로 이 함수 설명해줘", " high로 설명해줘", " 써서 설명해줘", "", " please explain this function"]
+        let gridFronts = ["", "use ", "model: ", "이번엔 "]
+        var gridBound = 0, gridSize = 0
+        for front in gridFronts {
+            for head in gridHeads {
+                for tail in gridTails {
+                    for v2 in [false, true] {
+                        let value = with63Base(front + head + tail, v2: v2)
+                        gridSize += 1
+                        guard let out = try? B.build(ungated(value)), !out.candidates.isEmpty,
+                              out.candidates.allSatisfy({ $0["model"] as? String == m63 }) else { continue }
+                        gridBound += 1
+                        try gate(B.engagesNamedOnly(m63, value) && bytes(value) == bytes(ungated(value)),
+                                 "reader consistency: \"\(front + head + tail)\" v2=\(v2) binds gpt-6.3-astra ungated, so it is engaged and built ungated")
+                    }
+                }
+            }
+        }
+        FileHandle.standardError.write(Data("8r gate reader-consistency grid: \(gridBound) of \(gridSize) spellings bind gpt-6.3-astra ungated\n".utf8))
+        try gate(gridBound >= 12, "reader consistency: \(gridBound) of \(gridSize) grid spellings bind gpt-6.3-astra (at least 12 expected)")
+        // R9: gpt-6.2-astra is not gated; with gpt-6-astra delisted an un-named request still offers it.
+        var r9 = with63Base("Summarize what the parser module does", v2: true)
+        r9.codexNativeIDs = r9.codexNativeIDs?.filter { $0 != "gpt-6-astra" }
+        let r9Out = try? B.build(r9)
+        try gate(r9Out?.candidates.contains { $0["model"] as? String == "gpt-6.2-astra" } == true &&
+                 r9Out?.candidates.contains { $0["model"] as? String == m63 } == false,
+                 "R9: gpt-6.2-astra stays offered, gpt-6.3-astra is not, with gpt-6-astra delisted")
+        if missed > 0 {
+            throw NSError(domain: "RCCNativeCatalogBuilderFixture", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "8r gate: \(missed) failing checks (listed above)"])
+        }
+    }
+    try runNamedOnlyGateChecks()
     try check((try route(B.build(v2Input("테라로 돌려")))).hasPrefix("openai_codex/gpt-6.1-terra/"),
               "D3: terra has no tiered model, so \"테라로 돌려\" binds gpt-6.1-terra")
 

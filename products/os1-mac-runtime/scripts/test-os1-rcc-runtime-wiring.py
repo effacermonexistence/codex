@@ -2779,4 +2779,37 @@ check("func isSupportedEffort(_ value: String) -> Bool {\n"
       in (ROOT / "scripts/verify-installed-completion.mjs").read_text(),
       "8r: isSupportedEffort accepts exactly low..ultra; ModelAvailability.codexRows and the models_cache reader "
       "filter the native Codex efforts with it and hand on the filtered list; the post-install audit mirrors the set")
+# Release 8r (lead decision 8R-L13, route neutrality by construction): the named-only gate is the first step of the
+# three builder entry points the host calls with an input; their ungated bodies are private and called once each; the
+# host never reaches the gate's parts; the set is exactly gpt-6.3-astra.
+for public, private in [
+        ("    public static func build(_ input: Input) throws -> Output {\n"
+         "        try buildUngated(namedOnlyGated(input))\n    }\n", "buildUngated("),
+        ("    public static func providersToProbe(_ input: Input, claudeCooldown: Bool = true) -> Set<String> {\n"
+         "        providersToProbeUngated(namedOnlyGated(input), claudeCooldown: claudeCooldown)\n    }\n",
+         "providersToProbeUngated("),
+        ("    public static func pinsRefusalZeroModel(_ input: Input) throws -> [String: Any]? {\n"
+         "        try pinsRefusalZeroModelUngated(namedOnlyGated(input))\n    }\n", "pinsRefusalZeroModelUngated(")]:
+    check(BUILDER.count(public) == 1,
+          "8r gate: the public entry point calls the named-only gate first: " + public.splitlines()[0].strip())
+    check(BUILDER.count("    private static func " + private) == 1 and BUILDER.count(private) == 2,
+          "8r gate: the ungated body " + private + " is private and called exactly once (by its public entry point)")
+check(BUILDER.count("namedOnlyGated(") == 4 and "    static func namedOnlyGated(_ input: Input) -> Input {\n" in BUILDER and
+      "for model in input.namedOnlyGate.sorted() where !engagesNamedOnly(model, input) {" in BUILDER and
+      "public var namedOnlyGate: Set<String> = ModelTiers.namedOnlyGate\n" in BUILDER,
+      "8r gate: namedOnlyGated is defined once (engagement decided on the full input), used only by the three entry points; "
+      "Input.namedOnlyGate defaults to ModelTiers.namedOnlyGate")
+# Every host and reader source (the CLI, the App and the libraries), not only main.swift: the App builds an Input too
+# (OS1App.swift), and a host file that set the gate set to [] would switch the gate off where no Swift fixture can see it.
+GATE_SOURCES = [p for d in ("Sources/OS1", "Sources/OS1App", "Sources/OS1Context", "Sources/OS1Checkout",
+                            "Sources/OS1HookSupport", "Sources/OS1System")
+                for p in sorted((ROOT / d).rglob("*.swift")) if p.name not in ("RCCNativeCatalogBuilder.swift", "ModelTiers.swift")]
+check(len(GATE_SOURCES) >= 20 and (ROOT / "Sources/OS1/main.swift") in GATE_SOURCES and
+      (ROOT / "Sources/OS1App/OS1App.swift") in GATE_SOURCES and
+      all(not any(name in p.read_text() for name in ("namedOnlyGate", "buildUngated", "removingNamedOnly", "Ungated("))
+          for p in GATE_SOURCES),
+      "8r gate: no host or reader source sets the gate set, builds ungated or removes a named-only model itself")
+check(re.findall(r"public static let namedOnlyGate: Set<String> = (\[[^\]]*\])\n", TIERS) == ['["gpt-6.3-astra"]'] and
+      TIERS.count("namedOnlyGate") == TIERS.count("public static let namedOnlyGate: Set<String> = [") + TIERS.count("`RCCNativeCatalogBuilder.namedOnlyGated`"),
+      "8r gate: ModelTiers.namedOnlyGate is exactly [\"gpt-6.3-astra\"] on one line (never gpt-6.2-astra, no union or append)")
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

@@ -273,6 +273,15 @@ public enum ModelTiers {
     public static let heldFromFamilyWords: Set<String> = ["gpt-6.2-astra", "gpt-6.2-sol", "claude-fable-5-2", "claude-haiku-5-5",
                                                           "gpt-6.3-astra"]
 
+    /// Release 8r (lead decision 8R-L13, route neutrality by construction): the models whose rows exist only for a
+    /// request whose own words name them (`RCCNativeCatalogBuilder.namedOnlyGated`). For every other request the
+    /// builder drops them from its input before it reads anything, so it builds what release 8j built on an account
+    /// whose Codex list shows the model without a profile (one difference: 8j's host listed the model in its
+    /// informational unprofiled inventory, this host does not). Each is known untiered and held from its family word; never
+    /// a reference or a reference successor, so never gpt-6.2-astra (R9's stand-in for gpt-6-astra, offered in Auto
+    /// since 2026-11-17). A model leaves this set when it is tiered (OS1ContextTests checks every one of these).
+    public static let namedOnlyGate: Set<String> = ["gpt-6.3-astra"]
+
     public static func heldFromFamilyWord(_ model: String, family: String) -> Bool {
         guard heldFromFamilyWords.contains(suffixBase(model) ?? model), tier(of: model) == nil else { return false }
         return table.keys.contains { RoutingIntent.model($0, belongsTo: family) }
