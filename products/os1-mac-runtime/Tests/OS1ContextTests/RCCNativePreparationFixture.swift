@@ -158,6 +158,27 @@ func runRCCNativePreparationFixtures() throws {
     let boundedFile = try bounded.persist(root: root, receiptPersisted: false, executionStatus: "failed", executionVerified: false)
     try check(try decoder.decode(RCCNativePreparationTiming.Record.self, from: Data(contentsOf: boundedFile)).marks.count == 32,
               "diagnostic mark count cannot grow unbounded")
+    // 8s 8S-L3: the two writer-close phases round-trip under their frozen names, in their order; the 32-mark cap
+    // and the 8,192-byte cap are unchanged by them.
+    let writer = try timing()
+    for phase in [RCCNativePreparationTiming.Phase.executeStarted, .writerCloseStarted, .writerClosed, .executeReturned] {
+        writer.mark(phase)
+    }
+    let writerBytes = try Data(contentsOf: try writer.persist(root: root, receiptPersisted: true,
+        executionStatus: "succeeded", executionVerified: true))
+    let writerMarks = (try JSONSerialization.jsonObject(with: writerBytes) as! [String: Any])["marks"] as! [[String: Any]]
+    let writerRecord = try decoder.decode(RCCNativePreparationTiming.Record.self, from: writerBytes)
+    try check(writerMarks.compactMap { $0["phase"] as? String } ==
+              ["adapter_entered", "execute_started", "writer_close_started", "writer_closed", "execute_returned"] &&
+              writerRecord.marks.map(\.phase) == [.adapterEntered, .executeStarted, .writerCloseStarted, .writerClosed, .executeReturned],
+              "writer_close_started and writer_closed round-trip in order with their frozen names")
+    let writerBounded = try timing()
+    for _ in 0..<40 { writerBounded.mark(.writerCloseStarted); writerBounded.mark(.writerClosed) }
+    let writerBoundedBytes = try Data(contentsOf: try writerBounded.persist(root: root, receiptPersisted: false,
+        executionStatus: "failed", executionVerified: false))
+    let writerBoundedRecord = try decoder.decode(RCCNativePreparationTiming.Record.self, from: writerBoundedBytes)
+    try check(writerBoundedBytes.count <= 8_192 && writerBoundedRecord.marks.count == 32,
+              "writer-close marks stay within the unchanged 32-mark and 8,192-byte caps")
     let failureCases: [(RCCNativePreparationTiming.Phase, RCCNativePreparationTiming.ErrorCategory, Int?, Int)] = [
         (.inventoryStarted, .localCheck, nil, 1),
         (.credentialStarted, .localCheck, nil, 2),

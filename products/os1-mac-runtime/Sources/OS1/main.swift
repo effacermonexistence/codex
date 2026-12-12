@@ -1245,9 +1245,25 @@ private func nativeSurfaceAuthMode(provider: String, status: [String: Any],
     return (.subscription, .includedSubscription)
 }
 
+/// 8s 8S-L1: the Codex branch of observeNativeSurfaceAuth on an already-built
+/// app-server client (a self-test hands it a shell peer). One deadline of
+/// `window` (finite and positive, or the default 12 s) bounds initialize,
+/// account/read and config/read together; nil on any failure.
+private func observeCodexSurfaceAuth(_ client: CodexAppServerClient, window: TimeInterval, environment: [String: String])
+    -> (mode: (LocalSurfaceRouting.AuthenticationMode, LocalSurfaceRouting.BillingMode), signedIn: Bool?)? {
+    let deadline = Date().addingTimeInterval(window.isFinite && window > 0 ? window : 12)
+    guard (try? client.initialize(deadline: deadline)) != nil,
+          let facts = try? client.surfaceAuthenticationMetadata(deadline: deadline) else { return nil }
+    return (nativeSurfaceAuthMode(provider: "codex", status: facts.account, configuration: facts.configuration, environment: environment),
+            facts.account.keys.contains("account") ? facts.account["account"] is [String: Any] : nil)
+}
+
 /// Stage 5: `dispatchAccount` observes that Claude account under its own home.
+/// 8s 8S-L1: `window` bounds the Codex probe only (default 12 s, as before);
+/// the Claude branch keeps its own 12 s.
 private func observeNativeSurfaceAuth(provider: String, workspace: String, book: BackendAccountBook,
-                                      account dispatchAccount: BackendAccount? = nil) -> NativeSurfaceAuth? {
+                                      account dispatchAccount: BackendAccount? = nil,
+                                      window: TimeInterval = 12) -> NativeSurfaceAuth? {
     let account = dispatchAccount ?? BackendAccounts.active(provider: provider, in: book)
     let overrides = dispatchAccount.map(BackendAccounts.environment(for:)) ?? BackendAccounts.environment(provider: provider, in: book)
     let effective = ProcessInfo.processInfo.environment.merging(overrides) { _, new in new }
@@ -1257,11 +1273,9 @@ private func observeNativeSurfaceAuth(provider: String, workspace: String, book:
         guard let executable = try? findExecutable("codex"),
               let client = try? CodexAppServerClient(executable: executable, workspace: workspace) else { return nil }
         defer { client.close() }
-        let deadline = Date().addingTimeInterval(12)
-        guard (try? client.initialize(deadline: deadline)) != nil,
-              let facts = try? client.surfaceAuthenticationMetadata(deadline: deadline) else { return nil }
-        mode = nativeSurfaceAuthMode(provider: provider, status: facts.account, configuration: facts.configuration, environment: effective)
-        signedIn = facts.account.keys.contains("account") ? facts.account["account"] is [String: Any] : nil
+        guard let observed = observeCodexSurfaceAuth(client, window: window, environment: effective) else { return nil }
+        mode = observed.mode
+        signedIn = observed.signedIn
     } else {
         guard let executable = ClaudeCLIHost.primaryExecutable(),
               let response = try? commandOutput(executable, ["auth", "status", "--json"], timeout: 12,
@@ -10000,6 +10014,20 @@ func rccReadOnlyAdditionalProtectedPaths(_ paths: [String]) -> [String] {
     Array(Set(paths)).sorted()
 }
 
+/// 8s 8S-L3: the RCC native adapter's own timing, bound only around its
+/// execute() call (nil everywhere else), so the completed-turn and interrupted
+/// paths can mark the close of OS-1's own app-server writer in native-timings.
+private enum RCCNativeWriterTiming { @TaskLocal static var current: RCCNativePreparationTiming? }
+
+/// 8s 8S-L4: the persisted-turn reader of a completed Codex turn. Once the
+/// owner's stop is set (`ExecutionCancellation.isCancelled`) no reader process
+/// starts: the cancel error the reader's initialize would throw is thrown here,
+/// so the persistence takes the same "unverified" outcome class as before.
+private func codexPersistedTurnReader(_ start: () throws -> CodexAppServerClient) throws -> CodexAppServerClient {
+    if ExecutionCancellation.isCancelled { throw OS1Error.backendBlocked(.cancelled) }
+    return try start()
+}
+
 private func execute(
     ticket: Ticket,
     // Release 7a (S7-L23): the signed service tier this turn sends (`serviceTierForTurn`); nil sends no key.
@@ -10349,10 +10377,13 @@ private func execute(
             // ended (writer stopped first, so its records are complete); a
             // Desktop turn without a terminal status may still be running.
             if rejection.nativeTurnTerminated == true {
+                if appServer.ownsThreadWriter { RCCNativeWriterTiming.current?.mark(.writerCloseStarted) }
                 appServer.close()
                 // 8i H3: the turn ran in this OWN app-server writer and close()
                 // observed its process gone. Never from the Desktop observation.
                 rejection.nativeWriterOwned = appServer.ownsThreadWriter && appServer.processExitObserved
+                // 8s 8S-L3: the own writer's close is timed (RCC native adapter only), as on the completed-turn path.
+                if appServer.ownsThreadWriter { RCCNativeWriterTiming.current?.mark(.writerClosed) }
                 if let usage = codexAttemptUsage(threadID: actualSessionID, rolloutPath: currentPath,
                                                  turnID: appServer.lastStartedTurnID, since: attemptRecordsSince) {
                     onUsage?(usage)
@@ -10367,17 +10398,22 @@ private func execute(
         var codexUsageReported = false
         AttemptLatencyTrace.mark("turn_completed")
         let writerStderr = appServer.stderr()
+        // 8s 8S-L3: the close of OS-1's own writer is timed (RCC native adapter only; nil elsewhere).
+        if appServer.ownsThreadWriter { RCCNativeWriterTiming.current?.mark(.writerCloseStarted) }
         appServer.close()
         // 8j J1: the completed turn ran in this OWN app-server writer and
         // close() observed its orderly exit. False for a Desktop-run turn
         // (`ownsThreadWriter` false). Carried on the returned execution and,
         // through it, on every rejection built from that execution.
         codexWriterOwned = appServer.ownsThreadWriter && appServer.processExitObserved
+        if appServer.ownsThreadWriter { RCCNativeWriterTiming.current?.mark(.writerClosed) }
         AttemptLatencyTrace.mark("writer_closed")
         do {
             // A live writer's in-memory turn list is not persistence evidence.
             // This new process only reads; it never resumes/starts another turn.
-            let reader = try CodexAppServerClient(executable: codex, workspace: codexWorkspace)
+            // 8s 8S-L4: once the owner's stop is set no reader process starts; the same cancel error its
+            // initialize would throw gives the existing "unverified" persistence below.
+            let reader = try codexPersistedTurnReader { try CodexAppServerClient(executable: codex, workspace: codexWorkspace) }
             defer { reader.close() }
             // Owner order 2026-11-08: this readback is app-server metadata
             // too, so it shares rccNativeMetadataTimeout. Its fixed 20 s let a
@@ -16503,6 +16539,119 @@ func steeringProtocolSelfTest() throws {
     print("Steering protocol: \(checks) checks passed; native stdio ACK/reject/wrong-turn/EOF/persistence/dedup; model calls 0")
 }
 
+/// 8s 8S-L1: the Codex sign-in probe's window, on shell peers handed to the
+/// probe's seam (never the installed Codex, an account, a model or the
+/// network): an account/read answered after 1.5 s is not observed within a
+/// 1 s window and is observed within a 3 s window; an account/read with no
+/// account reads as signed out at once, whatever the window.
+func codexSignInProbeWindowSelfTest() throws {
+    var checks = 0
+    func check(_ ok: Bool, _ message: String) throws {
+        guard ok else { throw OS1Error.message("Codex sign-in probe window: " + message) }; checks += 1
+    }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("os1-signin-probe-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: root) }
+    func peer(_ name: String, delay: String, account: String) throws -> URL {
+        let path = root.appendingPathComponent(name + ".sh")
+        try Data("""
+        #!/bin/sh
+        IFS= read -r initialize || exit 0
+        printf '%s\\n' '{"id":1,"result":{}}'
+        IFS= read -r initialized || exit 0
+        IFS= read -r account || exit 0
+        sleep \(delay)
+        printf '%s\\n' '{"id":2,"result":{"account":\(account),"requiresOpenaiAuth":true}}'
+        IFS= read -r config || exit 0
+        printf '%s\\n' '{"id":3,"result":{"config":{}}}'
+        while IFS= read -r ignored; do :; done
+        """.utf8).write(to: path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path.path)
+        return path
+    }
+    let slow = try peer("slow", delay: "1.5", account: #"{"type":"chatgpt"}"#)
+    let signedOut = try peer("signed-out", delay: "0", account: "null")
+    func probe(_ executable: URL, window: TimeInterval) throws -> (observed: Bool, signedIn: Bool?, subscription: Bool, seconds: TimeInterval) {
+        let client = try CodexAppServerClient(executable: executable.path, workspace: root.path)
+        defer { client.close() }
+        let began = Date()
+        let result = observeCodexSurfaceAuth(client, window: window, environment: [:])
+        return (result != nil, result?.signedIn ?? nil, result?.mode.0 == .subscription, Date().timeIntervalSince(began))
+    }
+    let short = try probe(slow, window: 1)
+    try check(!short.observed && short.seconds < 1.5, "a 1 s window observed an account/read answered after 1.5 s")
+    let long = try probe(slow, window: 3)
+    try check(long.observed && long.signedIn == true && long.subscription && long.seconds < 3,
+              "a 3 s window did not observe an account/read answered after 1.5 s")
+    let out = try probe(signedOut, window: 30)
+    try check(out.observed && out.signedIn == false && out.seconds < 3,
+              "an account/read with no account did not read as signed out at once")
+    print("Codex sign-in probe window: \(checks) checks passed; shell peers only; Codex, account, model and network calls 0")
+}
+
+/// 8s 8S-L4: once the owner's stop is set after a completed turn's writer was
+/// closed, no persisted-turn reader process starts, the writer's orderly exit
+/// is still observed (the attestation's input), and the persistence carries the
+/// same "unverified" text a started reader's initialize gives under the stop.
+/// Shell peers and an isolated stop marker only (no Codex, account or model).
+func codexStoppedReadbackSelfTest() throws {
+    var checks = 0
+    func check(_ ok: Bool, _ message: String) throws {
+        guard ok else { throw OS1Error.message("Codex stopped readback: " + message) }; checks += 1
+    }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("os1-stopped-readback-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let started = root.appendingPathComponent("reader-started")
+    let writerPeer = root.appendingPathComponent("writer.sh"), readerPeer = root.appendingPathComponent("reader.sh")
+    try Data("#!/bin/sh\nwhile IFS= read -r ignored; do :; done\n".utf8).write(to: writerPeer)
+    try Data("#!/bin/sh\n: > '\(started.path)'\nwhile IFS= read -r ignored; do :; done\n".utf8).write(to: readerPeer)
+    for path in [writerPeer, readerPeer] {
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path.path)
+    }
+    let marker = root.appendingPathComponent("cancel-request")
+    let old = ProcessInfo.processInfo.environment["OS1_CANCEL_FILE"]
+    setenv("OS1_CANCEL_FILE", marker.path, 1)
+    defer { if let old { setenv("OS1_CANCEL_FILE", old, 1) } else { unsetenv("OS1_CANCEL_FILE") } }
+    // No stop: the reader starts exactly as before.
+    var launches = 0
+    let unstopped = try codexPersistedTurnReader {
+        launches += 1; return try CodexAppServerClient(executable: readerPeer.path, workspace: root.path)
+    }
+    // 8s 8S-L12: a loaded Mac may schedule the reader's shell late; wait for its marker (up to 5 s) before closing.
+    let startedBy = Date().addingTimeInterval(5)
+    while !FileManager.default.fileExists(atPath: started.path) && Date() < startedBy { Thread.sleep(forTimeInterval: 0.05) }
+    unstopped.close()
+    try check(launches == 1 && FileManager.default.fileExists(atPath: started.path), "without a stop the reader did not start")
+    try FileManager.default.removeItem(at: started)
+    // The owner's stop is set, then the completed turn's writer is closed.
+    FileManager.default.createFile(atPath: marker.path, contents: nil)
+    let writer = try CodexAppServerClient(executable: writerPeer.path, workspace: root.path)
+    writer.close()
+    try check(writer.processExitObserved, "the writer's orderly exit was not observed under the stop")
+    let began = Date()
+    var stoppedLaunches = 0
+    var persistence = "verified"
+    do {
+        let reader = try codexPersistedTurnReader {
+            stoppedLaunches += 1; return try CodexAppServerClient(executable: readerPeer.path, workspace: root.path)
+        }
+        defer { reader.close() }
+        try reader.initialize(deadline: Date().addingTimeInterval(5))
+    } catch { persistence = "unverified: \(error)" }
+    let skippedSeconds = Date().timeIntervalSince(began)
+    try check(stoppedLaunches == 0 && !FileManager.default.fileExists(atPath: started.path) && skippedSeconds < 0.5,
+              "a set stop still started the persisted-turn reader")
+    // 8r's path under the same stop: the reader starts and its initialize throws.
+    var startedReaderPersistence = "verified"
+    let legacy = try CodexAppServerClient(executable: readerPeer.path, workspace: root.path)
+    do { try legacy.initialize(deadline: Date().addingTimeInterval(5)) } catch { startedReaderPersistence = "unverified: \(error)" }
+    legacy.close()
+    try check(persistence.hasPrefix("unverified: ") && persistence == startedReaderPersistence,
+              "the skipped readback's persistence differs from a started reader's under the stop")
+    print("Codex stopped readback: \(checks) checks passed; no reader process after a set stop; shell peers only; model calls 0")
+}
+
 /// The runtime's per-attempt wiring for a HOME write task (build 320), on
 /// real flock leases: a Claude attempt beside a repair takes no lease; a
 /// contended "auto" first attempt is re-routed to Claude instead of waiting;
@@ -17117,6 +17266,9 @@ func selfTest() throws {
     }
     print("GitHub credential path: local read only, network probes 0, account switches 0, malformed credentials rejected")
     try steeringProtocolSelfTest()
+    // 8s 8S-L1 and 8S-L4: the sign-in probe's window and the stopped readback, on shell peers.
+    try codexSignInProbeWindowSelfTest()
+    try codexStoppedReadbackSelfTest()
     try claudeSteeringSelfTest()
     for request in ["인스타그램 가격 버그 손봐줘", "파일을 수정해. 서버를 변경하지 마.",
                     "Create auto-review-probe.txt and verify its exact bytes",
@@ -21319,6 +21471,11 @@ struct OS1Main {
                 try claudeSteeringSelfTest()
             case "self-test-claude-pins":
                 try claudePinsHostSelfTest()
+            case "self-test-codex-probe-close":
+                // 8s 8S-L1 and 8S-L4 alone (also part of `self-test`): shell peers, no Codex, account or model.
+                LiveRunEnvironment.detachCurrentProcess()
+                try codexSignInProbeWindowSelfTest()
+                try codexStoppedReadbackSelfTest()
             case "full-access-handback-self-test":
                 try await fullAccessHandBackSelfTest()
             case "self-test-source-input":
@@ -22280,10 +22437,18 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         _ = await pinsResolution?.value
         return ModelAvailability.claudeQuotaObservation(workspace: host.workspace)
     } : nil
+    // 8s 8S-L1: the probes' start, for the discovery monitor's capped wait below.
+    let authProbesStarted = ProcessInfo.processInfo.systemUptime
     let authProbes = probe.sorted().filter { !multiClaude || $0 != "claude" }.map { provider in
-        (provider, Task.detached { () async -> NativeSurfaceAuth? in
+        (provider, Task.detached { () async -> (auth: NativeSurfaceAuth?, ms: Int) in
             if provider == "claude" { _ = await pinsResolution?.value }
-            return observeNativeSurfaceAuth(provider: provider, workspace: host.workspace, book: book)
+            // 8s 8S-L2: the probe's own elapsed time, measured here, not where the binding loop awaits it.
+            let started = ProcessInfo.processInfo.systemUptime
+            // 8s 8S-L1: the Codex sign-in probe gets the catalog's reading window, as the Codex model
+            // probe above does; observeNativeSurfaceAuth reads `window` in its Codex branch only.
+            let auth = observeNativeSurfaceAuth(provider: provider, workspace: host.workspace, book: book,
+                                                window: readingDeadline.maximum)
+            return (auth, Int(max(0, (ProcessInfo.processInfo.systemUptime - started) * 1_000).rounded()))
         })
     }
     // Stage 5: each Claude account's inventory and sign-in under its own home
@@ -22309,11 +22474,18 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // Mark completion even while readsFirst awaits the reader. Waiting to
     // mark it below that await would incorrectly spend the full 30 seconds.
     let discoveryMonitor = Task.detached {
-        _ = await cooledPinsResolution?.value   // 8a E: "discovery finished" still means nothing is left to wait for
+        _ = await cooledPinsResolution?.value   // 8a E: discovery also waits for the cooled pins
         _ = await codexProbe?.value
         _ = await claudeProbe?.value
         _ = await quotaProbe?.value
-        for (_, auth) in authProbes { _ = await auth.value }
+        // 8s 8S-L1/8S-L8: the mark no longer means that nothing is left to wait for. Discovery is marked when every
+        // probe has returned or, for the Codex sign-in probe only, once it has run 12 s from the probes' start; that
+        // probe keeps running (it is never cancelled) and only the binding loop awaits its full result, up to the
+        // reading window. The reading's cutoff and the probe deferral read this mark: a zero-model first reading that
+        // arrives after the mark while the Codex sign-in probe still runs is not deferred; it binds and waits for it.
+        for (provider, auth) in authProbes {
+            if provider == "codex" { await rccAwaitProbe(auth, until: authProbesStarted + 12) } else { _ = await auth.value }
+        }
         for probe in accountProbes { _ = await probe.inventory.value; _ = await probe.auth.value }
         _ = await accountQuotaProbe?.value
         readingDeadline.discoveryFinished()
@@ -22455,7 +22627,13 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // Authentication is provider state, not per-model state. Observe each
     // probed native account once per catalog snapshot.
     for (provider, authProbe) in authProbes where !probesDeferred {
-        guard let observed = await authProbe.value else { continue }
+        // 8s 8S-L2: the probe's outcome and its own elapsed time, written BEFORE the guard that skips a nil
+        // observation (no account data). A present observation that does not say signed out is signed_in, as the
+        // builder reads it. For Claude, probe_returned_nothing also covers a real sign-out (its status exits 1).
+        let probed = await authProbe.value
+        let outcome = probed.auth.map { $0.signedIn == false ? "signed_out" : "signed_in" } ?? "probe_returned_nothing"
+        FileHandle.standardError.write(Data("os1 rcc-catalog: sign-in probe \(provider) \(outcome) \(probed.ms) ms\n".utf8))
+        guard let observed = probed.auth else { continue }
         input.auth[provider] = observed.signedIn == false ? .signedOut
             : observed.mode == .subscription && observed.billing == .includedSubscription ? .subscription : .nonSubscription
     }
@@ -22691,6 +22869,29 @@ func rccClaudeRefusedModels(account: String, native: [NativeClaudeModel]?) -> Se
     guard let native, !account.isEmpty else { return [] }
     return ClaudeModelUnavailable.unavailableModels(account: account,
         rows: native.map { (model: $0.model, resolved: $0.resolvedModel ?? $0.model, binaryVersion: $0.binary?.version) })
+}
+
+/// 8s 8S-L7: the capped probe wait's once-guard (the first of its two waiters
+/// to claim it resumes the continuation). At file scope because a type cannot
+/// be nested in a generic function.
+private final class RCCProbeWaitOnce: @unchecked Sendable {
+    private let lock = NSLock(); private var done = false
+    func claim() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
+}
+
+/// 8s 8S-L1: waits for `task` until it returns or the system uptime reaches
+/// `deadline`, whichever comes first. The task is not cancelled: it keeps
+/// running, and its full result is awaited elsewhere (the binding loop).
+private func rccAwaitProbe<Value: Sendable>(_ task: Task<Value, Never>, until deadline: TimeInterval) async {
+    let once = RCCProbeWaitOnce()
+    await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+        Task.detached { _ = await task.value; if once.claim() { resume.resume() } }
+        Task.detached {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            if remaining > 0 { try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
+            if once.claim() { resume.resume() }
+        }
+    }
 }
 
 /// Owner order 2026-11-05: a catalog build that binds without its provider
@@ -23408,6 +23609,8 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
         try await OS1FullAccessContinuation.$sessionID.withValue(isFullAccess ? t.nativeResumeSessionID : nil) {
         try await OS1FullAccessContinuation.$protectedPaths.withValue(isFullAccess ? protected : []) {
         try await OS1ChangeEscalation.$available.withValue(!h.requireReadOnly && t.selectedConfig.scope == .workspaceWrite && sourceRoot != nil) {
+        // 8s 8S-L3: this attempt's timing marks its own writer's close inside execute (no other caller binds it).
+        try await RCCNativeWriterTiming.$current.withValue(timing) {
         // K13: every Core-dispatched native attempt is managed; typed
         // delegation is reserved until a native adapter enforces it before
         // dispatch (the contract already refuses the flag).
@@ -23439,6 +23642,7 @@ private func rccNativeAdapter(_ bytes: Data) async throws -> Data {
                     rccFleetReadOnlySessionOneShot(hostWorkspace: h.workspace, scope: t.selectedConfig.scope,
                         continuing: t.continuation != nil || t.nativeResumeSessionID != nil),
                 delegatedChild: true, claudeAccount: claudeAccount)
+        }
         }
         }
         }

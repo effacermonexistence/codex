@@ -50,6 +50,8 @@ public final class RCCNativePreparationTiming: @unchecked Sendable {
         case ticketVerificationStarted = "ticket_verification_started", ticketVerified = "ticket_verified"
         case workspaceHashStarted = "workspace_hash_started", workspaceHashReady = "workspace_hash_ready"
         case executeStarted = "execute_started", executeReturned = "execute_returned"
+        // 8s 8S-L3: just before and just after the close of OS-1's own Codex app-server writer (timing only).
+        case writerCloseStarted = "writer_close_started", writerClosed = "writer_closed"
         case attemptFailed = "attempt_failed"
         case receiptPersistStarted = "receipt_persist_started", receiptPersisted = "receipt_persisted"
         case receiptPersistFailed = "receipt_persist_failed"

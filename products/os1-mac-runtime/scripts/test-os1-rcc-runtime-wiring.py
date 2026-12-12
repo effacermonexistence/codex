@@ -2812,4 +2812,202 @@ check(len(GATE_SOURCES) >= 20 and (ROOT / "Sources/OS1/main.swift") in GATE_SOUR
 check(re.findall(r"public static let namedOnlyGate: Set<String> = (\[[^\]]*\])\n", TIERS) == ['["gpt-6.3-astra"]'] and
       TIERS.count("namedOnlyGate") == TIERS.count("public static let namedOnlyGate: Set<String> = [") + TIERS.count("`RCCNativeCatalogBuilder.namedOnlyGated`"),
       "8r gate: ModelTiers.namedOnlyGate is exactly [\"gpt-6.3-astra\"] on one line (never gpt-6.2-astra, no union or append)")
+# Release 8s part H (DESIGN-8S.md 8S-L1 to 8S-L5, writers W1 and W2; pins W4, 2026-12-12). Frozen strings: the stderr
+# line `os1 rcc-catalog: sign-in probe <provider> <outcome> <N> ms`, the phases writer_close_started / writer_closed,
+# the Gateway mark rpc_worker_ready. Built killers (self-tests, fixture rows) are pinned here only as present.
+# Swift source lines that are code, not comments (a pin on the statements between two anchors).
+
+
+def _code_lines(text):
+    return [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("//")]
+
+
+# 8s 8S-L1: the sign-in probe's window defaults to 12 s and only its Codex branch reads it, through the seam that one
+# deadline of the window bounds; the Claude branch keeps its own timeout 12.
+_auth_fn = section(MAIN, "private func observeNativeSurfaceAuth(", "\n}\n")
+_auth_codex = section(_auth_fn, '    if provider == "codex" {\n', "    } else {\n")
+_auth_claude = section(_auth_fn, "    } else {\n", "    let after = BackendAccounts.load()")
+check("                                      account dispatchAccount: BackendAccount? = nil,\n"
+      "                                      window: TimeInterval = 12) -> NativeSurfaceAuth? {\n" in MAIN and
+      MAIN.count("window: TimeInterval = 12)") == 1 and
+      "        defer { client.close() }\n"
+      "        guard let observed = observeCodexSurfaceAuth(client, window: window, environment: effective) else { return nil }\n"
+      in _auth_codex and "addingTimeInterval" not in _auth_fn and "window" not in _auth_claude and
+      'let response = try? commandOutput(executable, ["auth", "status", "--json"], timeout: 12,' in _auth_claude,
+      "8s 8S-L1: the sign-in probe's window defaults to 12 s; only the Codex branch reads it (through the seam); "
+      "the Claude branch keeps timeout 12")
+_auth_seam = section(MAIN, "private func observeCodexSurfaceAuth(_ client: CodexAppServerClient, window: TimeInterval,"
+                     " environment: [String: String])", "\n}\n")
+check(MAIN.count("func observeCodexSurfaceAuth(") == 1 and _auth_seam.count("addingTimeInterval(") == 1 and
+      "    let deadline = Date().addingTimeInterval(window.isFinite && window > 0 ? window : 12)\n"
+      "    guard (try? client.initialize(deadline: deadline)) != nil,\n"
+      "          let facts = try? client.surfaceAuthenticationMetadata(deadline: deadline) else { return nil }\n"
+      in _auth_seam and "close()" not in _auth_seam,
+      "8s 8S-L1: one deadline of the window (finite and positive, else 12 s) bounds initialize, account/read and "
+      "config/read; the seam leaves the client's close to its caller")
+# 8s 8S-L11: the seam's return expression, exactly: the Codex mode, and signed in only when `account` is an object
+# (an `"account":null` answer reads signed out; no `account` key gives nil).
+check(_code_lines(_auth_seam)[-2:] ==
+      ['return (nativeSurfaceAuthMode(provider: "codex", status: facts.account, configuration: facts.configuration, '
+       'environment: environment),',
+       'facts.account.keys.contains("account") ? facts.account["account"] is [String: Any] : nil)'] and
+      _auth_seam.count("    return (") == 1,
+      "8s 8S-L11: the seam returns the Codex mode and signed in only when account/read's `account` is an object")
+# 8s 8S-L1: the RCC catalog host passes the reading window; the legacy caller and the multi-Claude accounts keep 12 s.
+_auth_tasks = section(catalog_fn, "    let authProbes = probe.sorted()", "    // Stage 5: each Claude account's inventory")
+check("            let auth = observeNativeSurfaceAuth(provider: provider, workspace: host.workspace, book: book,\n"
+      "                                                window: readingDeadline.maximum)\n" in _auth_tasks and
+      _auth_tasks.count("observeNativeSurfaceAuth(") == 1 and MAIN.count("window: readingDeadline.maximum)") == 1 and
+      MAIN.count("observeNativeSurfaceAuth(") == 4 and
+      MAIN.count("observeNativeSurfaceAuth(provider: provider, workspace: workspace, book: book)\n") == 1 and
+      MAIN.count('return observeNativeSurfaceAuth(provider: "claude", workspace: host.workspace, book: book, account: account)\n')
+      == 1,
+      "8s 8S-L1: the catalog's sign-in probe tasks pass readingDeadline.maximum; every other caller keeps the default")
+# 8s 8S-L1: discovery (whose mark the reading's cutoff and the probe deferral read) waits for the Codex sign-in probe
+# no longer than 12 s from the probes' start; the probe is never cancelled; only the binding loop awaits its result.
+_discovery = section(catalog_fn, "    let discoveryMonitor = Task.detached {\n", "    defer { discoveryMonitor.cancel() }")
+# 8s 8S-L11: the monitor's whole body is pinned as exact code lines (trailing comments ignored), so no second, uncapped
+# await of the Codex sign-in probe can come back anywhere in it.
+_discovery_code = [re.sub(r"\s+//.*$", "", line) for line in _code_lines(_discovery)]
+check("    let authProbesStarted = ProcessInfo.processInfo.systemUptime\n    let authProbes = probe.sorted()" in catalog_fn and
+      MAIN.count("authProbesStarted") == 2 and
+      _discovery_code == ["_ = await cooledPinsResolution?.value", "_ = await codexProbe?.value",
+                          "_ = await claudeProbe?.value", "_ = await quotaProbe?.value",
+                          "for (provider, auth) in authProbes {",
+                          'if provider == "codex" { await rccAwaitProbe(auth, until: authProbesStarted + 12) } '
+                          "else { _ = await auth.value }",
+                          "}",
+                          "for probe in accountProbes { _ = await probe.inventory.value; _ = await probe.auth.value }",
+                          "_ = await accountQuotaProbe?.value", "readingDeadline.discoveryFinished()", "}"] and
+      MAIN.count("readingDeadline.discoveryFinished()") == 1 and MAIN.count("rccAwaitProbe(") == 1 and
+      "for (_, auth) in authProbes" not in MAIN,
+      "8s 8S-L1/8S-L11: the discovery monitor's wait for the Codex sign-in probe is capped at 12 s from the probes' "
+      "start, and the monitor's body is exactly these code lines (no second, uncapped await)")
+_await_probe = section(MAIN, "private func rccAwaitProbe<Value: Sendable>(_ task: Task<Value, Never>, until deadline: TimeInterval)"
+                       " async {", "\n}\n")
+check(".cancel()" not in _await_probe and _await_probe.count("if once.claim() { resume.resume() }") == 2 and
+      "        Task.detached { _ = await task.value; if once.claim() { resume.resume() } }\n" in _await_probe and
+      "            let remaining = deadline - ProcessInfo.processInfo.systemUptime\n"
+      "            if remaining > 0 { try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }\n"
+      in _await_probe and MAIN.count("func rccAwaitProbe<") == 1,
+      "8s 8S-L1: the capped wait ends when the probe returns or at the uptime deadline, whichever is first, and never "
+      "cancels the probe")
+check("class " not in _await_probe and "struct " not in _await_probe and "enum " not in _await_probe and
+      "    let once = RCCProbeWaitOnce()\n" in _await_probe and MAIN.count("RCCProbeWaitOnce") == 2 and
+      MAIN.count("private final class RCCProbeWaitOnce: @unchecked Sendable {") == 1,
+      "8s 8S-L7: the capped wait's once-flag is a file-scope class (a type cannot be nested in a generic function; "
+      "only a build would show it)")
+_auth_binding = section(catalog_fn, "    for (provider, authProbe) in authProbes where !probesDeferred {\n", "    // Build 441 part 2:")
+check("        let probed = await authProbe.value\n" in _auth_binding and "rccAwaitProbe" not in _auth_binding,
+      "8s 8S-L1: the binding loop awaits each sign-in probe's full result")
+# 8s 8S-L1 and 8S-L4: their built killers (the shell-peer self-tests) stay in `os1 self-test` and in their command.
+_self_test = section(MAIN, "\nfunc selfTest() throws {", "\n}\n")
+check(MAIN.count("try codexSignInProbeWindowSelfTest()") == 2 and MAIN.count("try codexStoppedReadbackSelfTest()") == 2 and
+      "    try codexSignInProbeWindowSelfTest()\n    try codexStoppedReadbackSelfTest()\n" in _self_test and
+      '            case "self-test-codex-probe-close":\n' in MAIN and
+      "    let short = try probe(slow, window: 1)\n" in MAIN and "    let long = try probe(slow, window: 3)\n" in MAIN and
+      "    let out = try probe(signedOut, window: 30)\n" in MAIN and
+      "        let result = observeCodexSurfaceAuth(client, window: window, environment: [:])\n" in MAIN and
+      "    try check(stoppedLaunches == 0 && !FileManager.default.fileExists(atPath: started.path) && skippedSeconds < 0.5,\n"
+      in MAIN,
+      "8s 8S-L1/8S-L4: the sign-in window and stopped-readback self-tests run in self-test and self-test-codex-probe-close")
+# 8s 8S-L2: the frozen stderr line, once, with its three outcome tokens and no account data, written BEFORE the guard
+# that skips a nil observation; the milliseconds are the probe's own, measured inside its task.
+_signin_line = r'FileHandle.standardError.write(Data("os1 rcc-catalog: sign-in probe \(provider) \(outcome) \(probed.ms) ms\n".utf8))'
+_signin_outcome = ('let outcome = probed.auth.map { $0.signedIn == false ? "signed_out" : "signed_in" } '
+                   '?? "probe_returned_nothing"')
+check(MAIN.count(_signin_line) == 1 and _signin_line in _auth_binding and MAIN.count("os1 rcc-catalog: sign-in probe ") == 1 and
+      MAIN.count(_signin_outcome) == 1 and _signin_outcome in _auth_binding and
+      all(MAIN.count('"' + token + '"') == 1 for token in ("signed_in", "signed_out", "probe_returned_nothing")),
+      "8s 8S-L2: the sign-in probe line has the frozen format and its three outcome tokens, exactly once")
+check(_code_lines(_auth_binding)[:4] == ["let probed = await authProbe.value", _signin_outcome, _signin_line,
+                                         "guard let observed = probed.auth else { continue }"] and
+      sum("guard " in line for line in _code_lines(_auth_binding)) == 1 and _auth_binding.count("continue") == 1 and
+      "guard let observed = await authProbe.value" not in MAIN,
+      "8s 8S-L2/8S-L11: the line is written for every probed provider, unconditionally, BEFORE the guard that skips a "
+      "nil observation (the loop's first four code lines, exactly)")
+check("        (provider, Task.detached { () async -> (auth: NativeSurfaceAuth?, ms: Int) in\n" in _auth_tasks and
+      _auth_tasks.index('if provider == "claude" { _ = await pinsResolution?.value }') <
+      _auth_tasks.index("            let started = ProcessInfo.processInfo.systemUptime\n") <
+      _auth_tasks.index("let auth = observeNativeSurfaceAuth(") <
+      _auth_tasks.index("            return (auth, Int(max(0, (ProcessInfo.processInfo.systemUptime - started) * 1_000).rounded()))\n")
+      and "systemUptime" not in _auth_binding,
+      "8s 8S-L2: the elapsed milliseconds are measured inside the probe task, around the probe only")
+# 8s 8S-L3: the two frozen phases; the mark caps (32 marks, 8,192 bytes) and the contract's lists unchanged.
+_timing_phase = section(PREPARATION, "    public enum Phase: String, Codable, Sendable {\n", "\n    }\n")
+check('        case writerCloseStarted = "writer_close_started", writerClosed = "writer_closed"\n' in _timing_phase and
+      PREPARATION.count('"writer_close_started"') == 1 and PREPARATION.count('"writer_closed"') == 1 and
+      "        guard marks.count < 32 else { return }\n" in PREPARATION and
+      "        guard data.count <= 8_192 else { throw RCCNativePreparation.Failure.timingWrite }" in PREPARATION and
+      "writer_close" not in _CONTRACT and "writerClose" not in _CONTRACT,
+      "8s 8S-L3: the Phase enum names writer_close_started and writer_closed; caps and contract lists unchanged")
+# 8s 8S-L3: each close of OS-1's own writer (interrupted path, completed-turn path) is surrounded by the two marks, in
+# order, with nothing but the attestation between them; no other close() is surrounded.
+_mark_start = "if appServer.ownsThreadWriter { RCCNativeWriterTiming.current?.mark(.writerCloseStarted) }"
+_mark_end = "if appServer.ownsThreadWriter { RCCNativeWriterTiming.current?.mark(.writerClosed) }"
+
+check(_code_lines(section(MAIN, "            if rejection.nativeTurnTerminated == true {\n", "                if let usage = codexAttemptUsage("))
+      == [_mark_start, "appServer.close()", _attest, _mark_end],
+      "8s 8S-L3: the interrupted path's own-writer close is surrounded by writer_close_started and writer_closed")
+check(_code_lines(section(MAIN, "        let writerStderr = appServer.stderr()\n", '        AttemptLatencyTrace.mark("writer_closed")\n'))
+      == [_mark_start, "appServer.close()", _capture, _mark_end] and MAIN.count("let writerStderr = appServer.stderr()") == 1,
+      "8s 8S-L3: the completed turn's own-writer close is surrounded by the two marks, before the writer_closed latency mark")
+check(MAIN.count(_mark_start) == 2 and MAIN.count(_mark_end) == 2 and MAIN.count("RCCNativeWriterTiming.current") == 4 and
+      MAIN.count(".writerCloseStarted") == 2 and MAIN.count(".writerClosed)") == 2 and
+      MAIN.count(_mark_start + "\n                appServer.close()\n") == 1 and
+      MAIN.count(_mark_start + "\n        appServer.close()\n") == 1,
+      "8s 8S-L3: only the two own-writer closes are surrounded; no other close() is timed")
+check("private enum RCCNativeWriterTiming { @TaskLocal static var current: RCCNativePreparationTiming? }\n" in MAIN and
+      MAIN.count("RCCNativeWriterTiming.$current") == 1 and
+      "        try await RCCNativeWriterTiming.$current.withValue(timing) {\n" in native and
+      native.index("RCCNativeWriterTiming.$current.withValue(timing)") < native.index("try execute(ticket: signed,"),
+      "8s 8S-L3: the writer timing is a task-local, nil by default, bound only by the RCC native adapter around execute")
+_prep_fixture = (ROOT / "Tests/OS1ContextTests/RCCNativePreparationFixture.swift").read_text()
+check('["adapter_entered", "execute_started", "writer_close_started", "writer_closed", "execute_returned"]' in _prep_fixture
+      and "writerBoundedBytes.count <= 8_192 && writerBoundedRecord.marks.count == 32" in _prep_fixture,
+      "8s 8S-L3: the preparation fixture round-trips the two phases in order and keeps the caps (built killer present)")
+# 8s 8S-L4: once the owner's stop is set after the completed turn's writer was closed, no persisted-turn reader starts:
+# the check throws the cancel error before the reader is built, inside the readback's `do`, so the existing catch gives
+# the "unverified" persistence; the attestation is captured before it and is unchanged.
+_reader_gate = ("private func codexPersistedTurnReader(_ start: () throws -> CodexAppServerClient) throws -> CodexAppServerClient {\n"
+                "    if ExecutionCancellation.isCancelled { throw OS1Error.backendBlocked(.cancelled) }\n"
+                "    return try start()\n}\n")
+_reader_line = ("let reader = try codexPersistedTurnReader { try CodexAppServerClient(executable: codex,"
+                " workspace: codexWorkspace) }")
+_readback = section(MAIN, '        AttemptLatencyTrace.mark("writer_closed")\n', '            persistence = "unverified: \\(error)"\n')
+check(MAIN.count(_reader_gate) == 1 and MAIN.count("func codexPersistedTurnReader(") == 1 and MAIN.count(_reader_line) == 1 and
+      MAIN.count("CodexAppServerClient(executable: codex, workspace: codexWorkspace)") == 1 and
+      MAIN.count("try codexPersistedTurnReader {") == 3,
+      "8s 8S-L4: the stop check comes before the reader is built and throws the cancel error; it is the only way the "
+      "completed turn's reader is built")
+check(_code_lines(_readback.split(_reader_line, 1)[0]) == ["do {"] and
+      _readback.index(_reader_line) < _readback.index("            defer { reader.close() }\n") <
+      _readback.index("            try reader.initialize(deadline: readDeadline)\n") and
+      _code_lines(_readback)[-1] == "} catch {" and _readback.count("} catch {") == 1,
+      "8s 8S-L4: the stop check is the readback do's first statement, so its throw takes the existing unverified catch")
+_execute_fn = section(MAIN, "private func execute(\n", "\n}\n")
+check(_execute_fn.count("codexPersistedTurnReader") == 1 and
+      MAIN.index("        " + _capture + "\n") < MAIN.index(_mark_end + '\n        AttemptLatencyTrace.mark("writer_closed")\n') <
+      MAIN.index(_reader_line) and
+      "codexPersistedTurnReader" not in section(MAIN, "            if rejection.nativeTurnTerminated == true {\n", "            throw rejection\n"),
+      "8s 8S-L4: the check stands after the completed turn's writer close and attestation, before the reader; the "
+      "interrupted path has none")
+# 8s 8S-L5: one timing-only mark when a worker first turns ready inside rpcThroughWorker's wait loop; no deadline change.
+_rpc_call = section(CLIENT, "    private static func rpcThroughWorker(", "    private static func readinessWitnessURL(")
+_rpc_wait = section(_rpc_call, "        while !finished() && worker.process.isRunning && Date() < deadline {\n", "\n        }\n")
+check(_code_lines(_rpc_wait) ==
+      ['if readyMarkPending && worker.ready { readyMarkPending = false; AttemptLatencyTrace.mark("rpc_worker_ready") }',
+       "if cancelled() { workers.retire(); throw CancellationError() }",
+       "if fileSize(output) > maximumResponseBytes || worker.errorBytes - errorStart > 1_048_576 {",
+       "workers.retire(); throw Failure.rpcFailed", "}", "Thread.sleep(forTimeInterval: 0.02)"] and
+      "        let deadline = boundedObserverDeadline ?? Date().addingTimeInterval(timeout + 2)\n" in _rpc_call and
+      _rpc_call.count("        var readyMarkPending = !worker.ready\n") == 1 and _rpc_call.count("readyMarkPending") == 3 and
+      _rpc_call.index("var readyMarkPending = !worker.ready") < _rpc_call.index("        while !finished() && worker.process.isRunning"),
+      "8s 8S-L5/8S-L11: rpcThroughWorker's wait loop marks rpc_worker_ready once, when a worker that was not ready "
+      "turns ready; the loop's body is otherwise exactly 8r's (no added break, sleep or control flow)")
+check(CLIENT.count("rpc_worker_ready") == 1 and
+      all("rpc_worker_ready" not in path.read_text() for path in sorted((ROOT / "Sources").rglob("*.swift"))
+          if path.name != "RCCRuntimeGatewayClient.swift") and
+      "rpc_worker_ready" not in RUNTIME + PLUGIN + INDEX,
+      "8s 8S-L5: the rpc_worker_ready mark is written in rpcThroughWorker's ready branch and nowhere else")
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

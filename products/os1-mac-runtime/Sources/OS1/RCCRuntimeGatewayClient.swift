@@ -1185,7 +1185,12 @@ enum RCCRuntimeGatewayClient {
         let errorStart = worker.errorBytes
         // The CLI's own watchdog: the shared readiness deadline, else timeout + 2.
         let deadline = boundedObserverDeadline ?? Date().addingTimeInterval(timeout + 2)
+        // 8s 8S-L5: timing only. The moment a worker that was not ready when
+        // this wait began turns ready is marked once; `ready` latches, so a
+        // worker is marked at most once and never if it never turns ready.
+        var readyMarkPending = !worker.ready
         while !finished() && worker.process.isRunning && Date() < deadline {
+            if readyMarkPending && worker.ready { readyMarkPending = false; AttemptLatencyTrace.mark("rpc_worker_ready") }
             if cancelled() { workers.retire(); throw CancellationError() }
             if fileSize(output) > maximumResponseBytes || worker.errorBytes - errorStart > 1_048_576 {
                 workers.retire(); throw Failure.rpcFailed
