@@ -28,8 +28,8 @@
   ],
   "vars": {
     "RCC_SERVICE_ID": "os1-rcc-v26-private-v30",
-    "POLICY_BUNDLE_KEY": "os1/policies/67c2172b8054ae22d2680a7143ad340fdc177b1f593069ff6a92aeb0d55e1c1b.json",
-    "POLICY_BUNDLE_SHA256": "67c2172b8054ae22d2680a7143ad340fdc177b1f593069ff6a92aeb0d55e1c1b",
+    "POLICY_BUNDLE_KEY": "os1/policies/fe84d4da315ebd1bd8c7b772eff7c5cc1c62ed54820ccf1f1af26a4e8643ffee.json",
+    "POLICY_BUNDLE_SHA256": "fe84d4da315ebd1bd8c7b772eff7c5cc1c62ed54820ccf1f1af26a4e8643ffee",
     "MAX_POLICY_BUNDLE_BYTES": "65536",
     "MAX_ROUTE_STARTS_PER_HOUR": "1200",
     "ROUTING_BUDGET_EPOCH": "rcc-v5"
