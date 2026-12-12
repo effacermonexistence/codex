@@ -322,6 +322,7 @@ for (const [name, mutate] of [
 for (const [label, identity, expectLedger] of [
   ['unpinned identity (Core adds null sha/reported_models)', {claude_cli_version: 'unpinned', requested_model: 'gpt-fixture', reported: 'unknown'}, 'cli_identity'],
   ['unacceptable identity (Core swaps in cli_identity_dropped)', {requested_model: 'bad model@x'}, 'cli_identity_dropped'],
+  ['nullable model_substituted (Core drops the key)', {claude_cli_version: 'unpinned', requested_model: 'gpt-fixture', reported: 'unknown', model_substituted: null}, 'cli_identity'],
 ]) test('same SQLite Core stores a captured routing outcome for a Claude record with ' + label, async t => {
   const {createRCCRuntime, hostContextFingerprint} = await import('../../Resources/openclaw-os1-bridge/rcc-runtime.mjs');
   const f = setup(t), policy = 'Synthetic observation: not route authority'; let dispatches = 0;
@@ -358,4 +359,75 @@ for (const [label, identity, expectLedger] of [
   assert.equal(JSON.stringify(cap.record).includes('cli_identity'), false);
   // Precondition of the regression: the receipt on disk differs from what the Core passed (the Core rewrote the identity).
   assert.equal(JSON.stringify(JSON.parse(readFileSync(f.path,'utf8'))).includes(expectLedger === 'cli_identity' ? 'claude_cli_sha256' : 'cli_identity_dropped'), false);
+});
+
+// Stage 8r cap2: the capture compares the result with the Core's EXACT
+// projection of the receipt (recordOnlyCliIdentity over ledgerCliIdentity),
+// mirrored in the capture module without importing the Core.
+const coreURL = new URL('../../Resources/openclaw-os1-bridge/rcc-runtime.mjs', import.meta.url);
+const captureURL = new URL('../../Resources/openclaw-os1-bridge/routing-outcome-capture.mjs', import.meta.url);
+function functionText(source, header) {
+  const start = source.indexOf(header);
+  assert.ok(start >= 0, 'missing ' + header); assert.equal(source.indexOf(header, start + 1), -1, 'duplicate ' + header);
+  const eol = source.indexOf('\n', start), line = source.slice(start, eol);
+  if (line.endsWith('}')) return line;
+  const end = source.indexOf('\n}\n', start); assert.ok(end > start); return source.slice(start, end + 2);
+}
+for (const header of ['function plain(value) {', 'function ledgerCliIdentity(value) {', 'function recordOnlyCliIdentity(result) {'])
+  test('cap2 pin: the capture mirror of ' + header + ' is the Core text verbatim', () => {
+    const core = readFileSync(coreURL, 'utf8'), mirror = readFileSync(captureURL, 'utf8');
+    assert.equal(functionText(mirror, header), functionText(core, header));
+  });
+test('cap2 pin: HASH is the Core regex, the comparison uses the mirror, and the capture does not import the Core', () => {
+  const core = readFileSync(coreURL, 'utf8'), mirror = readFileSync(captureURL, 'utf8'), line = 'const HASH = /^[a-f0-9]{64}$/;';
+  assert.ok(core.split('\n').includes(line)); assert.equal(mirror.split('\n').filter(l => l.includes('const HASH')).join('\n'), line);
+  assert.ok(functionText(core, 'function recordOnlyCliIdentity(result) {').includes('ledgerCliIdentity(raw)'));
+  assert.ok(mirror.includes("stableJSON(coreRecordOnlyCliIdentity(read.receipt)) === stableJSON(result)"));
+  // No import of the Core in any form: a static import (also a bare side-effect one), with any quote, or a dynamic one.
+  assert.equal(/^\s*import\b[^;]*rcc-runtime\.mjs|import\(\s*['"`][^'"`]*rcc-runtime\.mjs/m.test(mirror), false);
+  assert.equal(/^\s*import\b[^;]*rcc-runtime\.mjs|import\(\s*['"`][^'"`]*rcc-runtime\.mjs/m.test("import \"./rcc-runtime.mjs\";"), true);
+  assert.equal(/^\s*import\b[^;]*rcc-runtime\.mjs|import\(\s*['"`][^'"`]*rcc-runtime\.mjs/m.test("x = await import(`./rcc-runtime.mjs`)"), true);
+});
+for (const [name, mutate] of [
+  ['valid receipt identity, result carries the dropped marker', f => { claudeShape(f); f.result.cli_identity = fullIdentity(); f.save();
+    const {cli_identity, ...rest} = f.result; return {...rest, cli_identity_dropped: 'invalid'}; }],
+  ['result identity adds an extra null key', f => { claudeShape(f); f.result.cli_identity = fullIdentity(); f.save();
+    return {...f.result, cli_identity: {...fullIdentity(), extra_key: null}}; }],
+  ['result adds model_substituted: null the receipt lacks', f => { claudeShape(f);
+    const {model_substituted, ...less} = fullIdentity(); f.result.cli_identity = less; f.save();
+    return {...f.result, cli_identity: {...less, model_substituted: null}}; }],
+  ['raw unpinned identity returned unprojected', f => { claudeShape(f);
+    f.result.cli_identity = {claude_cli_version: 'unpinned', requested_model: 'claude-fixture', reported: 'unknown'}; f.save();
+    return structuredClone(f.result); }],
+]) test('cap2 quarantine: ' + name, t => {
+  const f = setup(t), result = mutate(f), r = runWith(f, result);
+  assert.equal(r.status, 'quarantined'); assert.equal(r.reason, 'capture_receipt_result_mismatch'); assert.equal(r.record, null);
+});
+test('cap2: a receipt with model_substituted: null is captured against the Core projection that drops the key', t => {
+  const f = setup(t); claudeShape(f); f.result.cli_identity = {...fullIdentity(), model_substituted: null}; f.save();
+  const {model_substituted, ...projected} = fullIdentity(); const r = runWith(f, {...f.result, cli_identity: projected});
+  assert.equal(r.status, 'captured', r.reason); assert.equal(JSON.stringify(r.record).includes('cli_identity'), false);
+});
+test('cap2 differential: captured exactly when the Core projection of the receipt equals the result', async t => {
+  const {ledgerCliIdentity} = await import(coreURL.href);
+  const {stableJSON} = await import(new URL('../../Resources/openclaw-os1-bridge/joint-route-selector.mjs', import.meta.url).href);
+  const project = result => {
+    if (!Object.hasOwn(result, 'cli_identity')) return result;
+    const {cli_identity: raw, ...rest} = result; if (raw == null) return rest;
+    const identity = ledgerCliIdentity(raw); return identity ? {...rest, cli_identity: identity} : {...rest, cli_identity_dropped: 'invalid'};
+  };
+  const ABSENT = Symbol('absent'), identities = [ABSENT, null, fullIdentity(), {...fullIdentity(), model_substituted: null},
+    {claude_cli_version: 'unpinned', requested_model: 'claude-fixture', reported: 'unknown'}, {requested_model: 'bad model@x'}, {},
+    {...fullIdentity(), model_substituted: true}];
+  const withIdentity = (base, value) => { const {cli_identity, ...rest} = structuredClone(base);
+    return value === ABSENT ? rest : {...rest, cli_identity: structuredClone(value)}; };
+  let captured = 0, quarantined = 0;
+  for (const [i, receiptIdentity] of identities.entries()) for (const [j, adapterIdentity] of identities.entries()) {
+    const f = setup(t); claudeShape(f); const receipt = withIdentity(f.result, receiptIdentity);
+    f.save(Buffer.from(JSON.stringify(receipt))); const coreResult = project(withIdentity(f.result, adapterIdentity));
+    const expected = stableJSON(project(receipt)) === stableJSON(coreResult), r = runWith(f, coreResult);
+    assert.equal(r.status, expected ? 'captured' : 'quarantined', `receipt #${i} adapter #${j}: ${r.reason}`);
+    if (!expected) assert.equal(r.reason, 'capture_receipt_result_mismatch'); expected ? captured++ : quarantined++;
+  }
+  assert.ok(captured >= identities.length && quarantined > 0);
 });

@@ -33,17 +33,39 @@ const digest = x => createHash('sha256').update(x).digest('hex');
 const objectSHA = x => digest(stableJSON(x));
 const copy = x => JSON.parse(JSON.stringify(x));
 const freeze = x => { if (x && typeof x === 'object') { for (const v of Object.values(x)) freeze(v); Object.freeze(x); } return x; };
-const sansCliIdentity = ({cli_identity, cli_identity_dropped, ...rest}) => rest;
-function cliIdentityProjects(receipt, result) {
-  if (Object.hasOwn(receipt, 'cli_identity_dropped')) return false;
-  const raw = receipt.cli_identity;
-  if (Object.hasOwn(result, 'cli_identity_dropped'))
-    return result.cli_identity_dropped === 'invalid' && !Object.hasOwn(result, 'cli_identity') && raw != null;
-  if (!Object.hasOwn(result, 'cli_identity')) return raw == null;
-  const out = result.cli_identity;
-  if (out === null) return raw === null;
-  return plain(raw) && plain(out) && Object.keys(raw).every(k => Object.hasOwn(out, k)) &&
-    Object.keys(out).every(k => stableJSON(out[k]) === stableJSON(raw[k] ?? null));
+// Stage 8r cap2: the Core's EXACT projection of a receipt's record-only Claude
+// CLI identity, mirrored verbatim from rcc-runtime.mjs (plain, ledgerCliIdentity,
+// recordOnlyCliIdentity). Not imported: the Core imports this module, and a
+// module cycle is not wanted. HASH above is the Core's same regex. The tests pin
+// every mirrored text against the Core's. The block keeps the Core's looser
+// plain() from replacing this module's own.
+let coreRecordOnlyCliIdentity;
+{
+function plain(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+function ledgerCliIdentity(value) {
+  if (!plain(value)) return null;
+  const allowed = ['claude_cli_version', 'claude_cli_sha256', 'requested_model', 'reported', 'reported_models', 'model_substituted'];
+  const id = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+  if (!Object.keys(value).every(key => allowed.includes(key)) ||
+      !(value.claude_cli_version === 'unpinned' || /^[0-9]+\.[0-9]+\.[0-9]+$/.test(value.claude_cli_version ?? '')) ||
+      !(value.claude_cli_sha256 == null || HASH.test(value.claude_cli_sha256)) || !id.test(value.requested_model ?? '') ||
+      !['known', 'unknown'].includes(value.reported) ||
+      !(value.reported_models == null || (Array.isArray(value.reported_models) && value.reported_models.length <= 8 &&
+        value.reported_models.every(m => id.test(m)))) ||
+      (value.reported === 'known') !== Array.isArray(value.reported_models) ||
+      !(value.model_substituted == null || typeof value.model_substituted === 'boolean')) return null;
+  return {claude_cli_version: value.claude_cli_version, claude_cli_sha256: value.claude_cli_sha256 ?? null,
+    requested_model: value.requested_model, reported: value.reported, reported_models: value.reported_models ?? null,
+    ...(typeof value.model_substituted === 'boolean' ? {model_substituted: value.model_substituted} : {})};
+}
+function recordOnlyCliIdentity(result) {
+  if (!Object.hasOwn(result, 'cli_identity')) return result;
+  const {cli_identity: raw, ...rest} = result;
+  if (raw == null) return rest;
+  const identity = ledgerCliIdentity(raw);
+  return identity ? {...rest, cli_identity: identity} : {...rest, cli_identity_dropped: 'invalid'};
+}
+coreRecordOnlyCliIdentity = recordOnlyCliIdentity;
 }
 function need(value, reason) { if (!value) throw Object.assign(new Error(reason), {code: reason}); }
 
@@ -191,11 +213,11 @@ export function captureRoutingOutcome({stateDir, identity, selectedConfig, resul
     capture = {...capture, adapter_receipt_path: read.path, adapter_receipt_sha256: read.sha256,
       adapter_receipt_bytes: read.bytes, frozen_identity_basis: 'core_supplied_request_source_policy_plus_receipt_task_node_attempt_config'};
     // The record-only Claude CLI identity is the ONE field Core rewrites
-    // (rcc-runtime.mjs recordOnlyCliIdentity): absent keys become null, an
-    // unacceptable identity becomes cli_identity_dropped. Compare everything
-    // else exactly; the identity only as that projection of the receipt's.
-    need(stableJSON(sansCliIdentity(read.receipt)) === stableJSON(sansCliIdentity(result)) &&
-      cliIdentityProjects(read.receipt, result), 'capture_receipt_result_mismatch');
+    // (rcc-runtime.mjs recordOnlyCliIdentity). The result must equal the Core's
+    // projection of the receipt exactly, key presence included; the Core-only
+    // dropped marker is never accepted inside the receipt.
+    need(!Object.hasOwn(read.receipt, 'cli_identity_dropped') &&
+      stableJSON(coreRecordOnlyCliIdentity(read.receipt)) === stableJSON(result), 'capture_receipt_result_mismatch');
     // Same exact task/attempt receipt read; no sidecar scan or stale protected
     // host-record substitution. Kept in Core's durable routing_outcome capture.
     capture.configured_input_observation = read.receipt.configured_input_observation == null ? null :
