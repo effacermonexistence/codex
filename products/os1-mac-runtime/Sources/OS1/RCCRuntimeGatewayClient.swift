@@ -172,6 +172,9 @@ enum RCCRuntimeGatewayClient {
         let input: FileHandle
         let directory: URL
         private var readyObserved = false
+        /// 8s 8S-L19: timing only. Set when this worker's worker-ready mark
+        /// was written; nothing else reads it.
+        var readyMarked = false
         init(owner: Owner, process: Process, input: FileHandle, directory: URL) {
             self.owner = owner; self.process = process; self.input = input; self.directory = directory
         }
@@ -182,6 +185,13 @@ enum RCCRuntimeGatewayClient {
                 readyObserved = lstat(directory.appendingPathComponent("ready").path, &info) == 0
             }
             return readyObserved
+        }
+        /// 8s 8S-L17: a non-latching sample of the same `ready` file, for the
+        /// worker-ready timing mark only. It stores nothing, so `ready`'s
+        /// latch (which decides the CLI fallback) is read only where 8r read it.
+        var readyFileExists: Bool {
+            var info = stat()
+            return lstat(directory.appendingPathComponent("ready").path, &info) == 0
         }
         var errorBytes: Int { RCCRuntimeGatewayClient.fileSize(directory.appendingPathComponent("stderr.txt")) }
         var outputBytes: Int { RCCRuntimeGatewayClient.fileSize(directory.appendingPathComponent("stdout.txt")) + errorBytes }
@@ -1185,12 +1195,18 @@ enum RCCRuntimeGatewayClient {
         let errorStart = worker.errorBytes
         // The CLI's own watchdog: the shared readiness deadline, else timeout + 2.
         let deadline = boundedObserverDeadline ?? Date().addingTimeInterval(timeout + 2)
-        // 8s 8S-L5: timing only. The moment a worker that was not ready when
-        // this wait began turns ready is marked once; `ready` latches, so a
-        // worker is marked at most once and never if it never turns ready.
-        var readyMarkPending = !worker.ready
+        // 8s 8S-L5/8S-L19/8S-L22: timing only. The worker-ready mark is written
+        // once per worker, at the first moment this client saw its `ready` file:
+        // in a poll of the wait loop below, or in one last sample when this call
+        // ends. That last sample is a `defer`, so it runs after every decision of
+        // the call: the completion, timeout and fallback decisions after the loop
+        // are evaluated exactly where 8r evaluated them, and the mark is still
+        // written before this function returns or throws. Only the sample
+        // `readyFileExists` is read for it, never the `ready` latch; a worker
+        // that never turns ready is never marked.
+        defer { if !worker.readyMarked && worker.readyFileExists { worker.readyMarked = true; AttemptLatencyTrace.mark("rpc_worker_ready") } }
         while !finished() && worker.process.isRunning && Date() < deadline {
-            if readyMarkPending && worker.ready { readyMarkPending = false; AttemptLatencyTrace.mark("rpc_worker_ready") }
+            if !worker.readyMarked && worker.readyFileExists { worker.readyMarked = true; AttemptLatencyTrace.mark("rpc_worker_ready") }
             if cancelled() { workers.retire(); throw CancellationError() }
             if fileSize(output) > maximumResponseBytes || worker.errorBytes - errorStart > 1_048_576 {
                 workers.retire(); throw Failure.rpcFailed

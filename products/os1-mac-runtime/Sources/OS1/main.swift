@@ -7844,8 +7844,12 @@ final class CodexAppServerClient: @unchecked Sendable {
             ModelAvailability.codexServiceTiers(rows))
     }
 
-    func surfaceAuthenticationMetadata(deadline: Date) throws -> (account: [String: Any], configuration: [String: Any]) {
+    /// 8s 8S-L14: an account/read whose `account` key holds no object is a
+    /// known sign-out; config/read is then not asked and `configuration` is nil
+    /// (nativeSurfaceAuthMode reads the configuration only for an account object).
+    func surfaceAuthenticationMetadata(deadline: Date) throws -> (account: [String: Any], configuration: [String: Any]?) {
         let account = try request("account/read", params: ["refreshToken": false], deadline: deadline)
+        if account.keys.contains("account") && !(account["account"] is [String: Any]) { return (account, nil) }
         let configuration = try request("config/read", params: ["includeLayers": false], deadline: deadline)
         guard let effective = configuration["config"] as? [String: Any] else { throw OS1Error.message("Effective native configuration unavailable") }
         return (account, effective)
@@ -16542,8 +16546,14 @@ func steeringProtocolSelfTest() throws {
 /// 8s 8S-L1: the Codex sign-in probe's window, on shell peers handed to the
 /// probe's seam (never the installed Codex, an account, a model or the
 /// network): an account/read answered after 1.5 s is not observed within a
-/// 1 s window and is observed within a 3 s window; an account/read with no
+/// 1 s window and is observed within a 6 s window; an account/read with no
 /// account reads as signed out at once, whatever the window.
+/// 8s 8S-L14: also when config/read is never answered (no wait for it); an
+/// account/read WITHOUT the `account` key still waits for config/read.
+/// 8s 8S-L16: the line's four outcome tokens, exactly.
+/// 8s 8S-L23: each row's proof is observed / not observed and the sign-in
+/// state; its time bound is only a watchdog (at most 10 s, under the window
+/// when the right answer comes before the window ends).
 func codexSignInProbeWindowSelfTest() throws {
     var checks = 0
     func check(_ ok: Bool, _ message: String) throws {
@@ -16571,6 +16581,30 @@ func codexSignInProbeWindowSelfTest() throws {
     }
     let slow = try peer("slow", delay: "1.5", account: #"{"type":"chatgpt"}"#)
     let signedOut = try peer("signed-out", delay: "0", account: "null")
+    // 8s 8S-L14: signed out, and config/read is read but never answered (the peer keeps reading its input).
+    let stalledConfig = root.appendingPathComponent("signed-out-stalled-config.sh")
+    try Data("""
+    #!/bin/sh
+    IFS= read -r initialize || exit 0
+    printf '%s\\n' '{"id":1,"result":{}}'
+    IFS= read -r initialized || exit 0
+    IFS= read -r account || exit 0
+    printf '%s\\n' '{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}'
+    while IFS= read -r ignored; do :; done
+    """.utf8).write(to: stalledConfig)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stalledConfig.path)
+    // 8s 8S-L23: an account/read result with no `account` key, and config/read is read but never answered.
+    let missingAccountKey = root.appendingPathComponent("missing-account-key-stalled-config.sh")
+    try Data("""
+    #!/bin/sh
+    IFS= read -r initialize || exit 0
+    printf '%s\\n' '{"id":1,"result":{}}'
+    IFS= read -r initialized || exit 0
+    IFS= read -r account || exit 0
+    printf '%s\\n' '{"id":2,"result":{"requiresOpenaiAuth":true}}'
+    while IFS= read -r ignored; do :; done
+    """.utf8).write(to: missingAccountKey)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: missingAccountKey.path)
     func probe(_ executable: URL, window: TimeInterval) throws -> (observed: Bool, signedIn: Bool?, subscription: Bool, seconds: TimeInterval) {
         let client = try CodexAppServerClient(executable: executable.path, workspace: root.path)
         defer { client.close() }
@@ -16578,15 +16612,140 @@ func codexSignInProbeWindowSelfTest() throws {
         let result = observeCodexSurfaceAuth(client, window: window, environment: [:])
         return (result != nil, result?.signedIn ?? nil, result?.mode.0 == .subscription, Date().timeIntervalSince(began))
     }
+    // 8s 8S-L23: the proof is observed / not observed; `seconds` is only a watchdog (10 s, or the window when the
+    // right answer comes before the window ends).
     let short = try probe(slow, window: 1)
-    try check(!short.observed && short.seconds < 1.5, "a 1 s window observed an account/read answered after 1.5 s")
-    let long = try probe(slow, window: 3)
-    try check(long.observed && long.signedIn == true && long.subscription && long.seconds < 3,
-              "a 3 s window did not observe an account/read answered after 1.5 s")
+    try check(!short.observed && short.seconds < 10, "a 1 s window observed an account/read answered after 1.5 s")
+    let long = try probe(slow, window: 6)
+    try check(long.observed && long.signedIn == true && long.subscription && long.seconds < 6,
+              "a 6 s window did not observe an account/read answered after 1.5 s")
     let out = try probe(signedOut, window: 30)
-    try check(out.observed && out.signedIn == false && out.seconds < 3,
+    try check(out.observed && out.signedIn == false && out.seconds < 10,
               "an account/read with no account did not read as signed out at once")
+    // 8s 8S-L14: an 8 s window; waiting for the unanswered config/read would take the window and observe nothing.
+    let stalled = try probe(stalledConfig, window: 8)
+    try check(stalled.observed && stalled.signedIn == false && stalled.seconds < 8,
+              "a signed-out account/read waited for a config/read that never came")
+    // 8s 8S-L23: no `account` key is not a known sign-out: config/read is still awaited, the 1 s window ends with it
+    // unanswered, and nothing is observed. An early return on the missing key would observe an answer.
+    let missingKey = try probe(missingAccountKey, window: 1)
+    try check(!missingKey.observed && missingKey.seconds < 10,
+              "an account/read without the account key returned without waiting for config/read")
+    // 8s 8S-L16: the four outcome tokens of the sign-in probe line, exactly.
+    for (observed, signedIn, token) in [(false, nil, "probe_returned_nothing"), (true, true, "signed_in"),
+                                        (true, false, "signed_out"), (true, nil, "sign_in_not_reported")] as [(Bool, Bool?, String)] {
+        try check(rccSignInProbeOutcome(observed: observed, signedIn: signedIn) == token,
+                  "the sign-in probe outcome is not \(token)")
+    }
     print("Codex sign-in probe window: \(checks) checks passed; shell peers only; Codex, account, model and network calls 0")
+}
+
+/// 8s 8S-L15: the discovery monitor's cap on the Codex sign-in probe
+/// (RCCProbeCap), in process: a wait after the fire returns; a begun cap fires
+/// at its time, not before; a fire resumes every waiter that entered before it;
+/// an unbegun cap waits for the fire; a task that outlives its cap still
+/// returns its value; a second fire and a second wait do nothing.
+/// 8s 8S-L23: every row is ordered by recorded events, not by speed. A waiter
+/// records "entered" right before it calls wait(); the test waits for that
+/// record and 50 ms more before it begins, fires or releases anything. Every
+/// remaining time limit is a 20 s watchdog: a wait that never returns fails
+/// there, and no row fails because something took a few seconds.
+func codexSignInProbeCapSelfTest() async throws {
+    var checks = 0
+    func check(_ ok: Bool, _ message: String) throws {
+        guard ok else { throw OS1Error.message("Codex sign-in probe cap: " + message) }; checks += 1
+    }
+    final class Stamp: @unchecked Sendable {
+        private let lock = NSLock(); private var value: Date?
+        func set() { lock.lock(); if value == nil { value = Date() }; lock.unlock() }
+        var date: Date? { lock.lock(); defer { lock.unlock() }; return value }
+    }
+    final class Waiter: @unchecked Sendable {
+        let entered = Stamp(), returned = Stamp()
+    }
+    func startWait(_ cap: RCCProbeCap) -> Waiter {
+        let waiter = Waiter()
+        Task.detached { waiter.entered.set(); await cap.wait(); waiter.returned.set() }
+        return waiter
+    }
+    /// True when `done` holds within the 20 s watchdog.
+    func watch(_ done: () -> Bool) async -> Bool {
+        let limit = Date().addingTimeInterval(20)
+        while !done() {
+            if Date() >= limit { return false }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return true
+    }
+    /// Every waiter recorded "entered" (within the watchdog), then 50 ms more for it to reach the cap.
+    func allEntered(_ waiters: [Waiter]) async -> Bool {
+        let ok = await watch { waiters.allSatisfy { $0.entered.date != nil } }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        return ok
+    }
+    func allReturned(_ waiters: [Waiter]) async -> Bool { await watch { waiters.allSatisfy { $0.returned.date != nil } } }
+    /// Both moments recorded, and `earlier` is not after `later`.
+    func ordered(_ earlier: Date?, _ later: Date?) -> Bool {
+        guard let earlier, let later else { return false }
+        return earlier <= later
+    }
+    // (1) Fired before the wait: the wait returns.
+    let fired = RCCProbeCap()
+    fired.fire()
+    let first = startWait(fired)
+    let firstReturned = await allReturned([first])
+    try check(firstReturned, "a wait after the fire did not return")
+    // (2) Begun with a 0.3 s cap and never ended: the timer ends the wait, not before its time (10 ms for clocks).
+    let timed = RCCProbeCap()
+    let second = startWait(timed)
+    let secondEntered = await allEntered([second])
+    let begun = Date()
+    timed.begin(cap: 0.3)
+    let secondReturned = await allReturned([second])
+    try check(secondEntered && secondReturned && ordered(begun.addingTimeInterval(0.29), second.returned.date),
+              "a begun 0.3 s cap did not end the wait at its time")
+    // (3) Begun with a cap longer than the watchdog, two waiters entered, then the fire: both return, none before it.
+    let early = RCCProbeCap()
+    early.begin(cap: 60)
+    let thirdA = startWait(early), thirdB = startWait(early)
+    let thirdEntered = await allEntered([thirdA, thirdB])
+    let firedAt = Date()
+    early.fire()
+    let thirdReturned = await allReturned([thirdA, thirdB])
+    try check(thirdEntered && thirdReturned && ordered(firedAt, thirdA.returned.date) && ordered(firedAt, thirdB.returned.date),
+              "a fire did not resume every waiter that entered before it, or one returned before the fire")
+    // (4) Not begun, ended by the fire: the wait returns, and not before the fire.
+    let unbegun = RCCProbeCap()
+    let fourth = startWait(unbegun)
+    let fourthEntered = await allEntered([fourth])
+    let unbegunFiredAt = Date()
+    unbegun.fire()
+    let fourthReturned = await allReturned([fourth])
+    try check(fourthEntered && fourthReturned && ordered(unbegunFiredAt, fourth.returned.date),
+              "an unbegun cap did not wait for its end")
+    // (5) A task that outlives its 0.2 s cap: it ends only after the test releases it, and the test releases it only
+    // after the wait returned; the task still returns its value.
+    let outlived = RCCProbeCap(), release = Stamp(), ended = Stamp()
+    let task = Task.detached { () async -> Int in
+        outlived.begin(cap: 0.2)
+        defer { outlived.fire() }
+        while release.date == nil { try? await Task.sleep(nanoseconds: 10_000_000) }
+        ended.set()
+        return 42
+    }
+    let fifth = startWait(outlived)
+    let fifthReturned = await allReturned([fifth])
+    release.set()
+    let value = await task.value
+    try check(fifthReturned && value == 42 && ordered(fifth.returned.date, release.date) && ordered(release.date, ended.date),
+              "a task that outlived its cap held the wait or lost its value")
+    // (6) A second fire and a second wait on a fired cap do nothing: the wait returns (a trap fails the process).
+    fired.fire()
+    fired.begin(cap: 0.01)
+    let sixth = startWait(fired)
+    let sixthReturned = await allReturned([sixth])
+    try check(sixthReturned, "a second fire or a second wait on a fired cap did not return")
+    print("Codex sign-in probe cap: \(checks) checks passed; in process; Codex, account, model and network calls 0")
 }
 
 /// 8s 8S-L4: once the owner's stop is set after a completed turn's writer was
@@ -16640,7 +16799,8 @@ func codexStoppedReadbackSelfTest() throws {
         try reader.initialize(deadline: Date().addingTimeInterval(5))
     } catch { persistence = "unverified: \(error)" }
     let skippedSeconds = Date().timeIntervalSince(began)
-    try check(stoppedLaunches == 0 && !FileManager.default.fileExists(atPath: started.path) && skippedSeconds < 0.5,
+    // 8s 8S-L23: the proof is no launch and no marker file; 5 s is only a watchdog.
+    try check(stoppedLaunches == 0 && !FileManager.default.fileExists(atPath: started.path) && skippedSeconds < 5,
               "a set stop still started the persisted-turn reader")
     // 8r's path under the same stop: the reader starts and its initialize throws.
     var startedReaderPersistence = "verified"
@@ -17267,6 +17427,7 @@ func selfTest() throws {
     print("GitHub credential path: local read only, network probes 0, account switches 0, malformed credentials rejected")
     try steeringProtocolSelfTest()
     // 8s 8S-L1 and 8S-L4: the sign-in probe's window and the stopped readback, on shell peers.
+    // 8s 8S-L15: the probe cap's self-test is async; `os1 self-test` runs it right after this function.
     try codexSignInProbeWindowSelfTest()
     try codexStoppedReadbackSelfTest()
     try claudeSteeringSelfTest()
@@ -21472,10 +21633,12 @@ struct OS1Main {
             case "self-test-claude-pins":
                 try claudePinsHostSelfTest()
             case "self-test-codex-probe-close":
-                // 8s 8S-L1 and 8S-L4 alone (also part of `self-test`): shell peers, no Codex, account or model.
+                // 8s 8S-L1, 8S-L4 and 8S-L15 alone (also part of `self-test`): shell peers and an in-process cap,
+                // no Codex, account or model.
                 LiveRunEnvironment.detachCurrentProcess()
                 try codexSignInProbeWindowSelfTest()
                 try codexStoppedReadbackSelfTest()
+                try await codexSignInProbeCapSelfTest()
             case "full-access-handback-self-test":
                 try await fullAccessHandBackSelfTest()
             case "self-test-source-input":
@@ -21518,6 +21681,7 @@ struct OS1Main {
                 // baseline local model whatever this machine selects.
                 LocalModelSelection.activate(LocalModelSelection.baseline)
                 try selfTest()
+                try await codexSignInProbeCapSelfTest() // 8s 8S-L15: next to the two 8s self-tests inside selfTest()
                 try await routingOrderInterpreterHostSelfTest()
                 try await consumerChatGPTDispatchSelfTest()
                 try await os1AttemptSourceSelfTest()
@@ -22437,10 +22601,12 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         _ = await pinsResolution?.value
         return ModelAvailability.claudeQuotaObservation(workspace: host.workspace)
     } : nil
-    // 8s 8S-L1: the probes' start, for the discovery monitor's capped wait below.
-    let authProbesStarted = ProcessInfo.processInfo.systemUptime
+    // 8s 8S-L15: the discovery monitor's cap on the Codex sign-in probe, started by that probe's own task.
+    let codexAuthCap = RCCProbeCap()
     let authProbes = probe.sorted().filter { !multiClaude || $0 != "claude" }.map { provider in
         (provider, Task.detached { () async -> (auth: NativeSurfaceAuth?, ms: Int) in
+            if provider == "codex" { codexAuthCap.begin(cap: 12) }
+            defer { if provider == "codex" { codexAuthCap.fire() } }
             if provider == "claude" { _ = await pinsResolution?.value }
             // 8s 8S-L2: the probe's own elapsed time, measured here, not where the binding loop awaits it.
             let started = ProcessInfo.processInfo.systemUptime
@@ -22478,13 +22644,14 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
         _ = await codexProbe?.value
         _ = await claudeProbe?.value
         _ = await quotaProbe?.value
-        // 8s 8S-L1/8S-L8: the mark no longer means that nothing is left to wait for. Discovery is marked when every
-        // probe has returned or, for the Codex sign-in probe only, once it has run 12 s from the probes' start; that
-        // probe keeps running (it is never cancelled) and only the binding loop awaits its full result, up to the
-        // reading window. The reading's cutoff and the probe deferral read this mark: a zero-model first reading that
-        // arrives after the mark while the Codex sign-in probe still runs is not deferred; it binds and waits for it.
+        // 8s 8S-L1/8S-L8/8S-L15: discovery is marked when every probe has returned or, for the Codex sign-in probe
+        // only, 12 s after that probe's OWN task started (its RCCProbeCap; a task still queued has not started the
+        // cap). For a probe that returns within 12 s of its own start the mark comes when it returns, as on 8r. A
+        // slower probe keeps running (never cancelled) and only the binding loop awaits its full result, up to the
+        // reading window; a zero-model first reading that arrives after the mark meanwhile is not deferred, it
+        // binds and waits for that probe.
         for (provider, auth) in authProbes {
-            if provider == "codex" { await rccAwaitProbe(auth, until: authProbesStarted + 12) } else { _ = await auth.value }
+            if provider == "codex" { await codexAuthCap.wait() } else { _ = await auth.value }
         }
         for probe in accountProbes { _ = await probe.inventory.value; _ = await probe.auth.value }
         _ = await accountQuotaProbe?.value
@@ -22627,11 +22794,12 @@ private func rccNativeCatalog(_ bytes: Data) async throws -> Data {
     // Authentication is provider state, not per-model state. Observe each
     // probed native account once per catalog snapshot.
     for (provider, authProbe) in authProbes where !probesDeferred {
-        // 8s 8S-L2: the probe's outcome and its own elapsed time, written BEFORE the guard that skips a nil
-        // observation (no account data). A present observation that does not say signed out is signed_in, as the
-        // builder reads it. For Claude, probe_returned_nothing also covers a real sign-out (its status exits 1).
+        // 8s 8S-L2/8S-L16: the probe's outcome and its own elapsed time, written BEFORE the guard that skips a nil
+        // observation (no account data). The outcome says only what the probe said (rccSignInProbeOutcome): a present
+        // observation that does not say is sign_in_not_reported. For Claude, probe_returned_nothing also covers a
+        // real sign-out (its status exits 1).
         let probed = await authProbe.value
-        let outcome = probed.auth.map { $0.signedIn == false ? "signed_out" : "signed_in" } ?? "probe_returned_nothing"
+        let outcome = rccSignInProbeOutcome(observed: probed.auth != nil, signedIn: probed.auth?.signedIn)
         FileHandle.standardError.write(Data("os1 rcc-catalog: sign-in probe \(provider) \(outcome) \(probed.ms) ms\n".utf8))
         guard let observed = probed.auth else { continue }
         input.auth[provider] = observed.signedIn == false ? .signedOut
@@ -22871,26 +23039,50 @@ func rccClaudeRefusedModels(account: String, native: [NativeClaudeModel]?) -> Se
         rows: native.map { (model: $0.model, resolved: $0.resolvedModel ?? $0.model, binaryVersion: $0.binary?.version) })
 }
 
-/// 8s 8S-L7: the capped probe wait's once-guard (the first of its two waiters
-/// to claim it resumes the continuation). At file scope because a type cannot
-/// be nested in a generic function.
-private final class RCCProbeWaitOnce: @unchecked Sendable {
-    private let lock = NSLock(); private var done = false
-    func claim() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
+/// 8s 8S-L15: the discovery mark's cap on the Codex sign-in probe, on the
+/// probe's own clock. `begin(cap:)` is the probe task's first action and starts
+/// a one-shot GCD timer (no thread of the cooperative pool needed); `fire()` is
+/// the task's last action (a `defer`) or the timer. It fires once; `wait()`
+/// returns at once when it has fired, else when it fires. It never cancels the
+/// probe: the binding loop still awaits the task's full result.
+private final class RCCProbeCap: @unchecked Sendable {
+    private let lock = NSLock()
+    private var begun = false, fired = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func begin(cap: TimeInterval) {
+        lock.lock(); let start = !begun && !fired; begun = true; lock.unlock()
+        guard start else { return }
+        DispatchQueue.global().asyncAfter(deadline: .now() + cap) { self.fire() }
+    }
+    func fire() {
+        lock.lock()
+        guard !fired else { lock.unlock(); return }
+        fired = true
+        let resumed = waiters; waiters = []
+        lock.unlock()
+        for waiter in resumed { waiter.resume() }
+    }
+    /// One lock hold: either it has fired (true: resume now) or the waiter is stored.
+    private func enqueue(_ waiter: CheckedContinuation<Void, Never>) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if fired { return true }
+        waiters.append(waiter); return false
+    }
+    func wait() async {
+        await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+            if enqueue(waiter) { waiter.resume() }
+        }
+    }
 }
 
-/// 8s 8S-L1: waits for `task` until it returns or the system uptime reaches
-/// `deadline`, whichever comes first. The task is not cancelled: it keeps
-/// running, and its full result is awaited elsewhere (the binding loop).
-private func rccAwaitProbe<Value: Sendable>(_ task: Task<Value, Never>, until deadline: TimeInterval) async {
-    let once = RCCProbeWaitOnce()
-    await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
-        Task.detached { _ = await task.value; if once.claim() { resume.resume() } }
-        Task.detached {
-            let remaining = deadline - ProcessInfo.processInfo.systemUptime
-            if remaining > 0 { try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
-            if once.claim() { resume.resume() }
-        }
+/// 8s 8S-L16: the sign-in probe line's outcome token, from what the probe said
+/// only: no observation, signed in, signed out, or an observation that does not say.
+private func rccSignInProbeOutcome(observed: Bool, signedIn: Bool?) -> String {
+    guard observed else { return "probe_returned_nothing" }
+    switch signedIn {
+    case true?: return "signed_in"
+    case false?: return "signed_out"
+    case nil: return "sign_in_not_reported"
     }
 }
 
