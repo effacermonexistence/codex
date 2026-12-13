@@ -1348,6 +1348,8 @@ public enum RCCNativeCatalogBuilder {
     // calls with an input (`build`, `providersToProbe`, `pinsRefusalZeroModel`), and engagement is decided on the full
     // input, never on the gated one. The readers of the owner's words (`intentV2`, `v1Reading`, `lawReadingText`, the
     // host's sentences) keep the full input: they decide what is named, never which rows exist.
+    // Release 8t (R6): engagement also asks those readers, on the full input (`readerBindsNamedOnly`), so a reader that
+    // binds the model always gets its rows; a cheap prefilter (`mayNameNamedOnly`) comes first.
 
     /// Whether `text` names `model` in a spelling a reader could bind: its id (a "[...]" suffix after it still counts; a
     /// longer id such as "<id>-preview" does not), or a version-qualified family name in either order, Latin or Korean,
@@ -1364,16 +1366,67 @@ public enum RCCNativeCatalogBuilder {
                 .range(of: pattern, options: .regularExpression) != nil
         }
     }
-    /// Whether the request engages `model`: some text the builder reads names it (`textNames` on the request, the text
-    /// without its speed words and every explicit route's own text), or a structured route reading names it as its exact
-    /// model. Decided on the full input. No differential reading: a request that names the model keeps the full input.
+    /// Whether the request engages `model`: a structured route reading names it as its exact model, or some text the
+    /// builder reads (the request, the text without its speed words, every explicit route's own text) passes the
+    /// prefilter (`mayNameNamedOnly`) and either names it (`textNames`) or one of the builder's own readers binds it on
+    /// this input (`readerBindsNamedOnly`). Decided on the full input. No differential reading: a request that names the
+    /// model keeps the full input.
+    /// Release 8t (R6, engagement by construction; retires accepted item (f) of release 8r): the reader test calls the
+    /// functions the ungated build calls, on the input that build reads, so a request one of them binds to the model is
+    /// always built with the model's rows (a correction that quotes part of the name, such as `use "gpt-6.3" astra`, binds
+    /// it in the correction reader, never in `textNames`). Both tests imply the prefilter, so a request whose texts hold
+    /// no word of the model's family is decided without any reading.
     public static func engagesNamedOnly(_ model: String, _ input: Input) -> Bool {
-        let known = knownModelIDs(input)
-        let texts = [input.request] + (input.intentText.map { [$0] } ?? []) + (input.explicitRouteInstructions ?? [])
-        if texts.contains(where: { textNames(model, $0, known: known) }) { return true }
-        return (input.explicitRouteIntents ?? []).contains { route in
+        if (input.explicitRouteIntents ?? []).contains(where: { route in
             route.exactModel.map { (ModelTiers.suffixBase($0) ?? $0).lowercased() == model.lowercased() } == true
+        }) { return true }
+        let texts = [input.request] + (input.intentText.map { [$0] } ?? []) + (input.explicitRouteInstructions ?? [])
+        guard mayNameNamedOnly(model, texts) else { return false }
+        let known = knownModelIDs(input)
+        return texts.contains(where: { textNames(model, $0, known: known) }) || readerBindsNamedOnly(model, input)
+    }
+    /// Release 8t (R6): the prefilter. Whether one of `texts` could name `model` at all: after the readers' own NFC and
+    /// lowercase, its letters and digits (every other scalar dropped) hold a word of the model's family
+    /// (`RoutingIntent.rFamilyLiterals`: "astra" or "아스트라" for gpt-6.3-astra), or, for a model of no family, the
+    /// model's own letters and digits. A necessary condition of `textNames` and of every reader binding: a reader finds
+    /// an id in a body made from the text by deleting characters (quote marks, a quoted pin's inner spaces, a leading
+    /// marker), by putting a space where a quote or fence stood, or by the version rewrite, which writes the family word
+    /// only where it already stands; none of these puts a letter or digit between two letters of one word. Plain
+    /// containment in the text is not enough (`use "gpt-6.3-as"tra` binds the id in the correction reader). A reader
+    /// change that builds an id from other words must change this test too. No regular expression, no reading.
+    static func mayNameNamedOnly(_ model: String, _ texts: [String]) -> Bool {
+        func letters(_ text: String) -> String {
+            var scalars = String.UnicodeScalarView()
+            for scalar in text.precomposedStringWithCanonicalMapping.lowercased().unicodeScalars
+                where CharacterSet.alphanumerics.contains(scalar) { scalars.append(scalar) }
+            return String(scalars)
         }
+        let id = model.lowercased()
+        let family = RoutingIntent.rFamilyLiterals.filter { RoutingIntent.model(id, belongsTo: $0.family) }.flatMap(\.literals)
+        let words = family.isEmpty ? [letters(id)] : family
+        return texts.contains { text in
+            let kept = letters(text)
+            return words.contains { kept.range(of: $0, options: .literal) != nil }
+        }
+    }
+    /// Release 8t (R6): whether one of the builder's own readers binds `model` on this input: the v2 reading's exact
+    /// model (`intentV2`); the legacy reading's exact or out-of-scope id and its exact model (`v1Reading`: a whole text,
+    /// or an amendment read segment by segment, its corrections by `ModelCorrection`); an explicit route's exact reading
+    /// (`routeExactReading`). The functions the ungated build calls, on the input it reads (the full one); ids are
+    /// compared as the structured route check compares them.
+    static func readerBindsNamedOnly(_ model: String, _ input: Input) -> Bool {
+        func same(_ id: String?) -> Bool { id.map { (ModelTiers.suffixBase($0) ?? $0).lowercased() == model.lowercased() } == true }
+        if same(intentV2(input)?.exactModel) { return true }
+        let legacy = v1Reading(input)
+        switch legacy.exact {
+        case .exact(let id), .outOfScope(let id): if same(id) { return true }
+        case .none, .unresolved, .refused: break
+        }
+        if same(legacy.intent.exactModel) { return true }
+        for index in (input.explicitRouteSurfaces ?? []).indices {
+            if case .exact(let id, _) = routeExactReading(input, route: index), same(id) { return true }
+        }
+        return false
     }
     /// `input` as release 8j's host gave it for a listed model without a profile (main.swift `executableCodexCatalog`
     /// dropped it): no profile, no executable Codex model, no exhausted mark, no cooldown (a suffixed id is the same
@@ -1395,6 +1448,14 @@ public enum RCCNativeCatalogBuilder {
             out = removingNamedOnly(model, from: out)
         }
         return out
+    }
+    /// Release 8t (R7; retires accepted item (e) of release 8r): how many of `slugs` are not named-only models
+    /// (`ModelTiers.namedOnlyGate`; a "[...]" suffix names the same model, as `removingNamedOnly` compares). The host's
+    /// backend health counts its executable Codex models with it (main.swift `observedBackendHealth`), so Codex never
+    /// reads as usable when a named-only model is all that is left: a request that names no model cannot run one. Only
+    /// that count; the host's other availability tests keep the whole catalog.
+    public static func healthModelCount(_ slugs: [String]) -> Int {
+        slugs.filter { !ModelTiers.namedOnlyGate.contains(ModelTiers.suffixBase($0) ?? $0) }.count
     }
 
     // MARK: Build

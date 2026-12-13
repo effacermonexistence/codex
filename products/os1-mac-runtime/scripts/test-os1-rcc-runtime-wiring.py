@@ -3997,4 +3997,347 @@ check(_code_lines(_cap_test) ==
       'print("Codex sign-in probe cap: \\(checks) checks passed; in process; Codex, account, model and network calls 0")'],
       "8t 8S-L26: codexSignInProbeCapSelfTest is exactly these code lines (no early return, no skipped, moved or "
       "added statement)")
+# Release 8t R6 (engagement of the named-only gate by construction, with a cheap prefilter; retires accepted item (f) of
+# release 8r): engagesNamedOnly is the structured route check, then the prefilter, then textNames or the builder's own
+# readers on the full input. The code lines of the three functions are exact, so a reader dropped, read on the gated
+# input, or a weaker or skipped prefilter fails here; the Swift rows are RCCNativeCatalogBuilderFixture (vii)-(xi).
+_r6_engage = section(BUILDER, "    public static func engagesNamedOnly(_ model: String, _ input: Input) -> Bool {\n", "\n    }\n")
+check(_code_lines(_r6_engage) ==
+      ['if (input.explicitRouteIntents ?? []).contains(where: { route in',
+       'route.exactModel.map { (ModelTiers.suffixBase($0) ?? $0).lowercased() == model.lowercased() } == true',
+       '}) { return true }',
+       'let texts = [input.request] + (input.intentText.map { [$0] } ?? []) + (input.explicitRouteInstructions ?? [])',
+       'guard mayNameNamedOnly(model, texts) else { return false }',
+       'let known = knownModelIDs(input)',
+       'return texts.contains(where: { textNames(model, $0, known: known) }) || readerBindsNamedOnly(model, input)'],
+      "8t R6: engagesNamedOnly is the structured route check, then the prefilter (mayNameNamedOnly) on every text the "
+      "builder reads, then textNames or readerBindsNamedOnly on the full input, exactly these 7 code lines")
+_r6_prefilter = section(BUILDER, "    static func mayNameNamedOnly(_ model: String, _ texts: [String]) -> Bool {\n", "\n    }\n")
+check(_code_lines(_r6_prefilter) ==
+      ['func letters(_ text: String) -> String {',
+       'var scalars = String.UnicodeScalarView()',
+       'for scalar in text.precomposedStringWithCanonicalMapping.lowercased().unicodeScalars',
+       'where CharacterSet.alphanumerics.contains(scalar) { scalars.append(scalar) }',
+       'return String(scalars)',
+       '}',
+       'let id = model.lowercased()',
+       'let family = RoutingIntent.rFamilyLiterals.filter { RoutingIntent.model(id, belongsTo: $0.family) }.flatMap(\\.literals)',
+       'let words = family.isEmpty ? [letters(id)] : family',
+       'return texts.contains { text in',
+       'let kept = letters(text)',
+       'return words.contains { kept.range(of: $0, options: .literal) != nil }',
+       '}'],
+      "8t R6: the prefilter mayNameNamedOnly reads each text's letters and digits after NFC and lowercase and looks for a "
+      "word of the model's family (RoutingIntent.rFamilyLiterals), exactly these 13 code lines")
+_r6_readers = section(BUILDER, "    static func readerBindsNamedOnly(_ model: String, _ input: Input) -> Bool {\n", "\n    }\n")
+check(_code_lines(_r6_readers) ==
+      ['func same(_ id: String?) -> Bool { id.map { (ModelTiers.suffixBase($0) ?? $0).lowercased() == model.lowercased() } == true }',
+       'if same(intentV2(input)?.exactModel) { return true }',
+       'let legacy = v1Reading(input)',
+       'switch legacy.exact {',
+       'case .exact(let id), .outOfScope(let id): if same(id) { return true }',
+       'case .none, .unresolved, .refused: break',
+       '}',
+       'if same(legacy.intent.exactModel) { return true }',
+       'for index in (input.explicitRouteSurfaces ?? []).indices {',
+       'if case .exact(let id, _) = routeExactReading(input, route: index), same(id) { return true }',
+       '}',
+       'return false'],
+      "8t R6: readerBindsNamedOnly asks intentV2, v1Reading (exact, out of scope, intent.exactModel) and every "
+      "routeExactReading on the input it is given, exactly these 12 code lines")
+_r6_others = [p for p in sorted((ROOT / "Sources").rglob("*.swift")) if p.name != "RCCNativeCatalogBuilder.swift"]
+check(BUILDER.count("engagesNamedOnly(") == 2 and BUILDER.count("mayNameNamedOnly(") == 2 and
+      BUILDER.count("readerBindsNamedOnly(") == 2 and BUILDER.count("textNames(") == 2 and
+      "for model in input.namedOnlyGate.sorted() where !engagesNamedOnly(model, input) {" in BUILDER and
+      len(_r6_others) >= 20 and
+      all(not any(name in p.read_text() for name in ("mayNameNamedOnly", "readerBindsNamedOnly")) for p in _r6_others),
+      "8t R6: engagesNamedOnly, mayNameNamedOnly, readerBindsNamedOnly and textNames are each defined once and called "
+      "once (the gate's loop on the full input; engagesNamedOnly), and no other source names the two R6 helpers")
+check(FIXTURE.count("try runNamedOnlyGateChecks()") == 1 and
+      'for correction in ["Actually, use \\"gpt-6.3\\" astra", "Actually, use `gpt-astra` 6.3", "Actually, use \\"gpt-6.3-as\\"tra"] {' in FIXTURE and
+      'let r6Claude = r6Amendment("Actually, use \\"gpt-6.3\\" astra", preference: "claude")' in FIXTURE and
+      '8t R6 correction grid: \\(r6Bound) of \\(r6Size) corrections bind gpt-6.3-astra in the correction reader\\n' in FIXTURE and
+      'try gate(r6Bound >= 24,' in FIXTURE and
+      '_ = B.engagesNamedOnly(m63, value)\n            return RoutingIntent.stage8cComputedReadings() - before\n' in FIXTURE and
+      'try gate(r6Hidden.isEmpty,' in FIXTURE and
+      FIXTURE.index("try runNamedOnlyGateChecks()") > FIXTURE.index("try gate(r6Hidden.isEmpty,"),
+      "8t R6: RCCNativeCatalogBuilderFixture's named-only gate checks hold the R6 rows (partial-quote corrections on "
+      "Auto, Codex and Claude, the correction grid line and floor, the reading counts, the grid regression) and run once")
+# Release 8t R7 (backend health without named-only models; retires accepted item (e) of release 8r): the host's backend
+# health counts its executable Codex models with RCCNativeCatalogBuilder.healthModelCount (a builder helper: the 8r ban
+# keeps the gate set's name out of main.swift), which leaves out ModelTiers.namedOnlyGate (a "[...]" suffix is the same
+# model). Only that count: the helper has one caller, observedBackendHealth's codexBackend line; the host's other
+# availability tests keep the whole catalog (out of 8t). The Swift rows are RCCNativeCatalogBuilderFixture (xii).
+_r7_helper = section(BUILDER, "    public static func healthModelCount(_ slugs: [String]) -> Int {\n", "\n    }\n")
+check(_code_lines(_r7_helper) ==
+      ['slugs.filter { !ModelTiers.namedOnlyGate.contains(ModelTiers.suffixBase($0) ?? $0) }.count'],
+      "8t R7: healthModelCount counts the slugs whose suffix base is not in ModelTiers.namedOnlyGate, exactly this 1 code "
+      "line")
+_r7_health = section(MAIN, "func observedBackendHealth(", "\n}\n")
+_r7_call = ("    var codex = BackendHealth.codexBackend(modelCount: RCCNativeCatalogBuilder.healthModelCount("
+            "codexCatalog.models.map(\\.slug)), source: codexCatalog.source,\n")
+check(MAIN.count(_r7_call) == 1 and _r7_call in _r7_health and _r7_health.count("codexBackend(") == 1 and
+      _r7_health.count("modelCount:") == 1 and _r7_health.split(_r7_call, 1)[0].count("codexCatalog") == 1 and
+      _code_lines(_r7_health.split(_r7_call, 1)[1]) ==
+      ['resetsAt: codexCatalog.quotaResetsAt, executablePresent: (try? findExecutable("codex")) != nil,',
+       'window: codexCatalog.quotaWindow)',
+       'codex.providerAccountKey = codexCatalog.providerAccountKey',
+       'codex.providerUserKey = codexCatalog.providerUserKey',
+       'if let quota = codexCatalog.quotaSnapshot, let remaining = quota.effectiveRemaining(accountID: quota.accountID, now: now) {',
+       'codex.quota = quota; codex.windowUsedPercent = 100 - remaining',
+       'codex.windowResetsAt = quota.limitingReset(accountID: quota.accountID, now: now)',
+       '}',
+       'return BackendHealth(claude: claude, codex: codex, checkedAt: now)'],
+      "8t R7: observedBackendHealth classifies Codex once, with modelCount = healthModelCount of the executable "
+      "catalog's slugs (codexCatalog.models), exactly this line; the catalog is not touched before it and the code "
+      "lines after it are exactly the committed 9 (no later override of the Codex state)")
+_r7_others = [p for p in sorted((ROOT / "Sources").rglob("*.swift"))
+              if p.name not in ("RCCNativeCatalogBuilder.swift", "main.swift")]
+check(BUILDER.count("healthModelCount(") == 1 and MAIN.count("healthModelCount(") == 1 and len(_r7_others) >= 20 and
+      all("healthModelCount" not in p.read_text() for p in _r7_others),
+      "8t R7: healthModelCount is defined once and called once (observedBackendHealth); no other host site and no "
+      "other source uses it")
+check(FIXTURE.count("let counted = B.healthModelCount(slugs)\n") == 1 and
+      'let r7Rows: [([String], Int)] = [([m63], 0), ([m63, m63 + "[1m]"], 0), ([], 0), (["gpt-6-astra"], 1),' in FIXTURE and
+      "ModelTiers.namedOnlyGate.allSatisfy { B.healthModelCount([$0]) == 0 }" in FIXTURE and
+      FIXTURE.index("try runNamedOnlyGateChecks()") > FIXTURE.index("let counted = B.healthModelCount(slugs)\n") >
+      FIXTURE.index("try gate(r6Hidden.isEmpty,"),
+      "8t R7: RCCNativeCatalogBuilderFixture's named-only gate checks hold the (xii) health-count rows (with and "
+      "without gpt-6.3-astra in the list, the raw 8r count, every gate member) and run once")
+# 8t R7, after the review (2026-12-13): the two writers around observedBackendHealth never override its Codex state.
+# backendHealthRecord touches Codex only in its observedBackendHealth call and when it passes health.codex through (the
+# Stage 5 Claude replacement); persistBackendHealth is exactly its committed 12 code lines (retainingQuota is the only
+# change before the save). The host self-test row (completionChecks) asserts the count line, the persisted record and the
+# fleet flag in Swift.
+_r7_record = section(MAIN, "func backendHealthRecord(codex: ActiveCodexCatalog,", "\n}\n")
+_r7_persist = section(MAIN, "func persistBackendHealth(_ health: BackendHealth,", "\n}\n")
+check(MAIN.count("func backendHealthRecord(") == 1 and MAIN.count("func persistBackendHealth(") == 1 and
+      [line for line in _code_lines(_r7_record) if "codex" in line.lower()] ==
+      ['var health = observedBackendHealth(claudeCatalog: claude.routable, codexCatalog: codex, workspace: workspace,',
+       'health = BackendHealth(claude: usable, codex: health.codex, checkedAt: health.checkedAt)'] and
+      [line for line in _code_lines(_r7_record) if "health =" in line] ==
+      ['var health = observedBackendHealth(claudeCatalog: claude.routable, codexCatalog: codex, workspace: workspace,',
+       'health = BackendHealth(claude: usable, codex: health.codex, checkedAt: health.checkedAt)'] and
+      _code_lines(_r7_record)[-1] == 'return health' and
+      _code_lines(_r7_persist) ==
+      ['url: URL = BackendHealth.defaultURL,',
+       'receipts: URL = ClaudeQuotaBackoff.defaultDirectory, now: Date = Date()) -> BackendHealth {',
+       'let book = BackendAccounts.load()',
+       'let accounts = Dictionary(uniqueKeysWithValues: ["claude", "codex"].map { ($0, BackendAccounts.active(provider: $0, in: book).id) })',
+       'let previous = BackendHealth.load(from: url, maxAge: BackendHealth.QuotaSnapshot.retainedMaximumAge + 60, now: now,',
+       'invalidateReset: false)',
+       'let rejection = ClaudeQuotaBackoff.activeLastAccountRejection(dispatchActiveID: BackendAccounts.claudeReceiptActiveID(in: book),',
+       'directory: receipts, now: now)',
+       'let merged = health.retainingQuota(from: previous, accountIDs: accounts,',
+       'supersededAt: rejection.map { ["claude": $0] } ?? [:], now: now)',
+       'try? merged.save(to: url)',
+       'return merged'],
+      "8t R7: backendHealthRecord and persistBackendHealth never override observedBackendHealth's Codex state "
+      "(the record passes health.codex through; persistBackendHealth is exactly its committed 12 code lines)")
+_r7_row = '        ("8t R7: backend health counts no named-only model; gpt-6.3-astra alone is no usable Codex", {\n'
+_r7_completion = section(MAIN, "    let completionChecks: [(String, Bool)] = [\n", "    let failedCompletionChecks = ")
+check(MAIN.count(_r7_row) == 1 and _r7_row in _r7_completion and
+      '            let persisted = persistBackendHealth(only, url: receipts.appendingPathComponent("backend-health.json"), receipts: receipts)\n' in _r7_completion and
+      '            return !only.codex.usable && !health(["gpt-6.3-astra[1m]"]).codex.usable && !persisted.codex.usable && !flags.codex\n'
+      '                && health(["gpt-6-astra", "gpt-6.3-astra"]).codex.usable && health(["gpt-6.2-astra"]).codex.usable\n'
+      '        }()),\n' in _r7_completion,
+      "8t R7: the host self-test (completionChecks) holds the backend-health row: gpt-6.3-astra alone (also with a "
+      "suffix) is no usable Codex in the observed and the persisted record and gets no fleet capacity; other models stay "
+      "usable")
+# Release 8t R8 (the listed-model coverage fixture, C1, and the day-one truth row, C3 step 1; test only, no rule changes).
+# ListedModelCoverageFixture compares the recorded Codex list of 2026-12-12 (stage8s/design1/result-line1.json, decision
+# 8T-L6) with ModelTiers, ServiceTiers and Config/production.json; its checker, the recorded list, the allow-list, the
+# failure sentences and its 12 checks are exact here, so a weaker check or a silently widened allow-list fails. The
+# day-one row of RCCNativeCatalogBuilderFixture records what a request gets when the list shows a model with no profile.
+COVERAGE = (ROOT / "Tests/OS1ContextTests/ListedModelCoverageFixture.swift").read_text()
+check('        if CommandLine.arguments.contains("--listed-model-coverage-only") { try runListedModelCoverageFixtures(); return }\n' in CONTEXT_TESTS and
+      CONTEXT_TESTS.count("try runListedModelCoverageFixtures()") == 2 and
+      "        try runStage7aServiceTiersFixtures()\n        try runListedModelCoverageFixtures()\n" in CONTEXT_TESTS and
+      COVERAGE.count("func runListedModelCoverageFixtures() throws {") == 1,
+      "8t R8: SourceContextTests runs runListedModelCoverageFixtures in the full run (after the 7a tiers group) and under "
+      "--listed-model-coverage-only")
+_r8_checker = section(COVERAGE, 'fileprivate func r8CoverageProblems(_ list: [R8ListedCodexModel], profiles: [String: [String: Any]],\n                                    allowances: [R8Allowance]) -> [String] {\n', "\n}\n")
+check(_code_lines(_r8_checker) ==
+      ['var problems: [String] = []',
+       'var used = Set<Int>()',
+       'let codex = profiles.values.filter { $0["provider"] as? String == "codex" }',
+       'func profiled(_ slug: String, _ effort: String, _ tier: String?) -> Bool {',
+       'codex.contains { $0["model"] as? String == slug && $0["effort"] as? String == effort && $0["service_tier"] as? String == tier }',
+       '}',
+       'func allowance(_ slug: String, effort: String?, tier: String?) -> Int? {',
+       'allowances.firstIndex { $0.slug == slug && $0.effort == effort && $0.tier == tier }',
+       '}',
+       'for model in list where model.listed {',
+       'let slug = model.slug',
+       'if ModelTiers.classification(of: slug) == .unclassified { problems.append(R8Sentence.unknown(slug)) }',
+       'if ModelTiers.table[slug] != nil && ModelTiers.knownUntiered.contains(slug) { problems.append(R8Sentence.twice(slug)) }',
+       'if ModelTiers.namedOnlyGate.contains(slug) &&',
+       '!(ModelTiers.knownUntiered.contains(slug) && ModelTiers.heldFromFamilyWords.contains(slug)) {',
+       'problems.append(R8Sentence.looseNamedOnly(slug))',
+       '}',
+       'if let effort = model.defaultEffort, !model.efforts.contains(effort) { problems.append(R8Sentence.badDefault(slug, effort)) }',
+       'for effort in model.efforts {',
+       'if let index = allowance(slug, effort: effort, tier: nil) { used.insert(index); continue }',
+       'if !profiled(slug, effort, nil) { problems.append(R8Sentence.noProfile(slug, effort)) }',
+       '}',
+       'for tier in model.serviceTiers {',
+       'if let index = allowance(slug, effort: nil, tier: tier) { used.insert(index); continue }',
+       'guard ServiceTiers.tiers[tier] != nil else { problems.append(R8Sentence.unknownTier(slug, tier)); continue }',
+       'for effort in model.efforts where profiled(slug, effort, nil) && !profiled(slug, effort, tier) {',
+       'problems.append(R8Sentence.noTierProfile(slug, tier, effort))',
+       '}',
+       '}',
+       '}',
+       'for model in list where !model.listed {',
+       'let priced = ServiceTiers.tiers.values.contains { $0.multiplier[model.slug] != nil }',
+       'if priced || codex.contains(where: { $0["model"] as? String == model.slug }) {',
+       'problems.append(R8Sentence.hiddenProfiled(model.slug))',
+       '}',
+       '}',
+       'for (index, entry) in allowances.enumerated() {',
+       'if !used.contains(index) { problems.append(R8Sentence.stale(entry)) }',
+       'if let effort = entry.effort, RCCRuntimeContract.Effort(rawValue: effort) != nil {',
+       'problems.append(R8Sentence.supportedEffort(entry))',
+       '}',
+       'if let tier = entry.tier, ServiceTiers.tiers[tier]?.advertisedUnpriced.contains(entry.slug) != true {',
+       'problems.append(R8Sentence.pricedTier(entry))',
+       '}',
+       '}',
+       'return problems'],
+      "8t R8: r8CoverageProblems classifies every listed model (unknown, twice, loose named-only), checks the default, every "
+      "listed effort and every listed speed tier against the profiles or the allow-list, the hidden models and every "
+      "allow-list entry (used, reason holds), exactly these 46 code lines")
+_r8_sentences = section(COVERAGE, 'fileprivate enum R8Sentence {\n', "\n}\n")
+check(_code_lines(_r8_sentences) ==
+      ['static func unknown(_ slug: String) -> String {',
+       '"listed Codex model \\(slug) is unknown to OS-1: add it to ModelTiers.table with its tier, or to " +',
+       '"ModelTiers.knownUntiered (and to ModelTiers.heldFromFamilyWords while its family has a tiered model) so that only " +',
+       '"a request naming it can run it; then give it Config/production.json profiles for every listed effort and speed " +',
+       '"tier, and add it to ListedModelCoverageFixture\'s recorded list"',
+       '}',
+       'static func twice(_ slug: String) -> String {',
+       '"listed Codex model \\(slug) is classified twice: it is in ModelTiers.table and in ModelTiers.knownUntiered"',
+       '}',
+       'static func looseNamedOnly(_ slug: String) -> String {',
+       '"named-only model \\(slug) must also be in ModelTiers.knownUntiered and ModelTiers.heldFromFamilyWords"',
+       '}',
+       'static func badDefault(_ slug: String, _ effort: String) -> String {',
+       '"recorded list: the default effort \\(effort) of \\(slug) is not among its listed efforts"',
+       '}',
+       'static func noProfile(_ slug: String, _ effort: String) -> String {',
+       '"listed Codex model \\(slug) shows effort \\(effort) but Config/production.json has no Standard profile for it: add " +',
+       '"the profile, or an allow-list entry with its reason"',
+       '}',
+       'static func unknownTier(_ slug: String, _ tier: String) -> String {',
+       '"listed Codex model \\(slug) shows speed tier \\(tier), which ServiceTiers does not know: mirror it from " +',
+       '"scripts/routing-law-policy.json, or add an allow-list entry with its reason"',
+       '}',
+       'static func noTierProfile(_ slug: String, _ tier: String, _ effort: String) -> String {',
+       '"listed Codex model \\(slug) shows speed tier \\(tier) but Config/production.json has no \\(tier) profile at effort " +',
+       '"\\(effort): add the profile, or an allow-list entry with its reason"',
+       '}',
+       'static func hiddenProfiled(_ slug: String) -> String {',
+       '"hidden Codex model \\(slug) has a profile or a speed multiplier: OS-1 never lists hidden models, so remove it"',
+       '}',
+       'static func what(_ entry: R8Allowance) -> String {',
+       'entry.effort.map { "effort " + $0 } ?? ("tier " + (entry.tier ?? "none"))',
+       '}',
+       'static func stale(_ entry: R8Allowance) -> String {',
+       '"allow-list entry \\(entry.slug) \\(what(entry)) is not used by the recorded list: remove it"',
+       '}',
+       'static func supportedEffort(_ entry: R8Allowance) -> String {',
+       '"allow-list entry \\(entry.slug) \\(what(entry)) names an effort OS-1 supports: give it a profile instead"',
+       '}',
+       'static func pricedTier(_ entry: R8Allowance) -> String {',
+       '"allow-list entry \\(entry.slug) \\(what(entry)) is no advertised-unpriced tier of ServiceTiers: give it profiles instead"',
+       '}'],
+      "8t R8: the coverage failure sentences (R8Sentence) say what to add, exactly these 42 code lines")
+check(_code_lines(section(COVERAGE, '    let recorded: [R8ListedCodexModel] = [\n', "\n    ]\n")) ==
+      ['.init(slug: "gpt-6.3-astra", listed: true, priority: 1, efforts: upToUltra + ["persistent"], defaultEffort: "medium", serviceTiers: ["priority"]),',
+       '.init(slug: "gpt-6.2-sol", listed: true, priority: 2, efforts: upToUltra, defaultEffort: "low", serviceTiers: ["priority", "ultrafast"]),',
+       '.init(slug: "gpt-6.2-astra", listed: true, priority: 3, efforts: upToUltra, defaultEffort: "low", serviceTiers: ["priority", "ultrafast"]),',
+       '.init(slug: "gpt-reserve", listed: false, priority: 4, efforts: [], defaultEffort: nil, serviceTiers: []),',
+       '.init(slug: "gpt-6.1-terra", listed: true, priority: 5, efforts: upToUltra, defaultEffort: "low", serviceTiers: ["priority"]),',
+       '.init(slug: "gpt-6.1-sol", listed: true, priority: 6, efforts: upToUltra, defaultEffort: "low", serviceTiers: ["priority", "ultrafast"]),',
+       '.init(slug: "gpt-6-astra", listed: true, priority: 7, efforts: upToUltra, defaultEffort: "medium", serviceTiers: ["priority", "ultrafast"]),',
+       '.init(slug: "gpt-6-sol", listed: true, priority: 8, efforts: upToUltra, defaultEffort: "medium", serviceTiers: ["priority"]),',
+       '.init(slug: "gpt-6-luna", listed: true, priority: 9, efforts: upToMax, defaultEffort: "medium", serviceTiers: ["priority"]),',
+       '.init(slug: "gpt-5.6-sol", listed: true, priority: 10, efforts: upToUltra, defaultEffort: "low", serviceTiers: ["priority"]),',
+       '.init(slug: "gpt-5.6-terra", listed: true, priority: 11, efforts: upToUltra, defaultEffort: "medium", serviceTiers: ["priority"]),',
+       '.init(slug: "gpt-5.6-luna", listed: true, priority: 12, efforts: upToMax, defaultEffort: "medium", serviceTiers: ["priority"]),',
+       '.init(slug: "gpt-daybreak-blue-latest", listed: true, priority: 13, efforts: upToUltra, defaultEffort: "low", serviceTiers: []),',
+       '.init(slug: "codex-auto-review", listed: false, priority: 14, efforts: [], defaultEffort: nil, serviceTiers: []),'] and
+      _code_lines(section(COVERAGE, '    let allowances: [R8Allowance] = [\n', "\n    ]\n")) ==
+      ['.init(slug: "gpt-6.3-astra", effort: "persistent", tier: nil,',
+       'reason: "8R-L6: persistent is a mode, not an effort value; OS-1 sends low..ultra only (main.swift isSupportedEffort)"),',
+       '.init(slug: "gpt-5.6-sol", effort: nil, tier: "priority",',
+       'reason: "ServiceTiers priority advertisedUnpriced: no published Fast multiplier, so Fast is refused (T10)"),',
+       '.init(slug: "gpt-5.6-terra", effort: nil, tier: "priority",',
+       'reason: "ServiceTiers priority advertisedUnpriced: no published Fast multiplier, so Fast is refused (T10)"),',
+       '.init(slug: "gpt-5.6-luna", effort: nil, tier: "priority",',
+       'reason: "ServiceTiers priority advertisedUnpriced: no published Fast multiplier, so Fast is refused (T10)"),'] and
+      '    let upToUltra = ["low", "medium", "high", "xhigh", "max", "ultra"]\n    let upToMax = ["low", "medium", "high", "xhigh", "max"]\n' in COVERAGE,
+      "8t R8: the recorded Codex list (14 rows: 12 listed, 2 hidden) and the allow-list (persistent on gpt-6.3-astra; Fast on "
+      "the three gpt-5.6 models) are exactly these")
+_r8_run = COVERAGE.split("func runListedModelCoverageFixtures() throws {\n", 1)[1]
+check(_r8_run.count("    try check(") == 12 and _r8_run.count("try check(") == 12 and
+      [line.strip() for line in _r8_run.splitlines() if line.strip().startswith(("try check(", "print("))] ==
+      ['try check(recorded.count == 14 && Set(recorded.map(\\.slug)).count == 14 && listedSlugs.count == 12 &&',
+       'try check(classes == expectedClasses, "8t R8: each listed model is classified as recorded for 8t: \\(classes.sorted { $0.key < $1.key })")',
+       'try check(problems.isEmpty, "8t R8: every listed Codex model is classified and every listed effort and speed tier has a " +',
+       'try check(unknownProblems == [R8Sentence.unknown("gpt-9-nova"), R8Sentence.noProfile("gpt-9-nova", "low")],',
+       'try check(hadUltrafastLow && cutProblems == [R8Sentence.noTierProfile("gpt-6.2-sol", "ultrafast", "low")],',
+       'try check(newEffortProblems == [R8Sentence.noProfile("gpt-6-astra", "ultracode")],',
+       'try check(newTierProblems == upToUltra.map { R8Sentence.noTierProfile("gpt-6-sol", "ultrafast", $0) },',
+       'try check(hiddenProblems == [R8Sentence.hiddenProfiled("gpt-reserve")], "8t R8: a hidden model with a profile fails: \\(hiddenProblems)")',
+       'try check(allowances[0].effort == "persistent" && persistentProblems == [R8Sentence.noProfile("gpt-6.3-astra", "persistent")],',
+       'try check(staleProblems == [R8Sentence.stale(staleEntry)], "8t R8: an unused allow-list entry fails: \\(staleProblems)")',
+       'try check(pricedProblems == [R8Sentence.pricedTier(pricedEntry)],',
+       'try check(supportedProblems == [R8Sentence.supportedEffort(supportedEntry)],',
+       'print("Listed model coverage (8t R8): profiled Codex models the recorded list does not show: " +',
+       'print("Listed model coverage (8t R8, recorded Codex list of 2026-12-12): \\(checks) checks OK")'],
+      "8t R8: runListedModelCoverageFixtures holds its 12 checks (the recording, the classes, no coverage problem on the "
+      "recorded list, and 9 checker rows that each give exactly their sentence) and prints the unlisted profiled models and "
+      "the count")
+_r8_day = section(FIXTURE, '    let dayOneModel = "gpt-6.4-astra"\n', '    // Release 8r (lead decision 8R-L13): the named-only gate. A request that does not name gpt-6.3-astra is built on the\n')
+check(FIXTURE.count('    let dayOneModel = "gpt-6.4-astra"\n') == 1 and
+      FIXTURE.index('let exact63 = try B.build(with63("use gpt-6.3-astra"))') < FIXTURE.index('    let dayOneModel = "gpt-6.4-astra"\n') <
+      FIXTURE.index("    func runNamedOnlyGateChecks() throws {") and
+      _code_lines(_r8_day) ==
+      ['func dayOne(_ request: String, listed: Bool = true, tile: Bool = false) -> B.Input {',
+       'var value = with63(request)',
+       'if tile { value.routingIntentPolicyVersion = nil; value.enableRoutingIntentV2 = false; value.providerPreference = "codex" }',
+       'value.codexNativeIDs = value.codexModels.map(\\.slug) + (listed ? [dayOneModel] : [])',
+       'if listed { value.unprofiledNativeModels["codex"] = [dayOneModel] }',
+       'return value',
+       '}',
+       'let dayOneAuto = try B.build(dayOne("Explain the login function"))',
+       'let dayOneBase = try B.build(dayOne("Explain the login function", listed: false))',
+       'let dayOneRows = try dayOneAuto.candidates.map(rowBytes)',
+       'let dayOneBaseRows = try dayOneBase.candidates.map(rowBytes)',
+       'let dayOneRoutes = try routes(dayOneAuto)',
+       'let dayOneBaseRoutes = try routes(dayOneBase)',
+       'let dayOneNotice = dayOneAuto.exclusions.filter { $0.provider == "codex" && $0.reason == "unprofiled_native_model" }',
+       'let dayOneSame = dayOneRows == dayOneBaseRows && dayOneAuto.modelTiers == dayOneBase.modelTiers &&',
+       'reasons(dayOneAuto) == reasons(dayOneBase) && dayOneRoutes == dayOneBaseRoutes',
+       'let dayOneNoticed = dayOneNotice.count == 1 && dayOneNotice[0].count == 1 && dayOneNotice[0].models == [dayOneModel] &&',
+       '!dayOneBase.exclusions.contains { $0.provider == "codex" && $0.reason == "unprofiled_native_model" }',
+       'try check(dayOneSame && dayOneNoticed && !dayOneAuto.candidates.contains { $0["model"] as? String == dayOneModel } &&',
+       '!dayOneRoutes.contains { $0.contains(dayOneModel) },',
+       '"8t R8 day one: Auto never offers a listed model with no profile and routes as without it: \\(reasons(dayOneAuto)) \\(dayOneRoutes)")',
+       'let dayOneKorean = "gpt-6.4-astra는 OS-1에 등록된 모델이 아니야. 등록된 astra 모델: gpt-6-astra, gpt-6.2-astra, gpt-6.3-astra. 버전까지 정확히 말해 줘."',
+       'let dayOneEnglish = "gpt-6.4-astra is not a model registered in OS-1. Registered astra models: gpt-6-astra, gpt-6.2-astra, gpt-6.3-astra. Please name the exact version."',
+       'let dayOneNamed: [(String, Bool, String)] = [("gpt-6.4-astra로 돌려", false, dayOneKorean), ("use gpt-6.4-astra high", false, dayOneEnglish),',
+       '("gpt-6.4-astra로 돌려", true, dayOneKorean), ("use gpt-6.4-astra high", true, dayOneEnglish)]',
+       'for (request, tile, sentence) in dayOneNamed {',
+       'let named = dayOne(request, tile: tile)',
+       'var refused = false',
+       'do { _ = try B.build(named) } catch B.Failure.intentUnresolved { refused = true } catch {}',
+       'let message = B.unresolvedIntentMessage(named, outputLanguage: "auto")',
+       'try check(refused && message == sentence,',
+       '"8t R8 day one: \\"\\(request)\\" on \\(tile ? "the Codex tile" : "Auto") is refused before dispatch with the unregistered-model sentence: refused \\(refused), \\(message)")',
+       '}'],
+      "8t R8: RCCNativeCatalogBuilderFixture's day-one truth row (a listed model with no profile: Auto never offers it; a "
+      "request naming it, on Auto or the Codex tile, with or without an effort, is refused with the unregistered-model "
+      "sentence) is exactly these 33 code lines, after the 8r exact-id row")
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

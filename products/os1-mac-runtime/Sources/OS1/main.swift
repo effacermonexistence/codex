@@ -246,7 +246,7 @@ func observedBackendHealth(claudeCatalog: [ClaudeModelCapability], codexCatalog:
         claude.windowResetsAt = quota.observedLimitingReset(accountID: quota.accountID, now: now)
     }
     claude.quotaProbe = claudeQuotaProbe
-    var codex = BackendHealth.codexBackend(modelCount: codexCatalog.models.count, source: codexCatalog.source,
+    var codex = BackendHealth.codexBackend(modelCount: RCCNativeCatalogBuilder.healthModelCount(codexCatalog.models.map(\.slug)), source: codexCatalog.source,
         resetsAt: codexCatalog.quotaResetsAt, executablePresent: (try? findExecutable("codex")) != nil,
         window: codexCatalog.quotaWindow)
     codex.providerAccountKey = codexCatalog.providerAccountKey
@@ -19901,6 +19901,27 @@ func selfTest() throws {
             let flags = fleetAdvertisedCapabilities(health: health, codexExecutable: true, claudeExecutable: true)
             return backend.state == .disabled && stale.state == .disabled && health.anyUsable
                 && health.repairSteps.isEmpty && !flags.codex && flags.claude
+        }()),
+        ("8t R7: backend health counts no named-only model; gpt-6.3-astra alone is no usable Codex", {
+            // Release 8t (R7): observedBackendHealth counts the executable Codex catalog without the named-only
+            // models, so a catalog that holds only gpt-6.3-astra (a "[...]" suffix is the same model) is not usable
+            // Codex, in the record the host persists and in the fleet's capacity; any other model keeps Codex usable.
+            // Not usable, not a fixed state: a Mac without the codex executable reads missing, otherwise the quota
+            // note gives quota exhausted. Isolated receipts and record file, stub sign-in probe; no provider call.
+            let receipts = FileManager.default.temporaryDirectory.appendingPathComponent("os1-r7-health-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: receipts) }
+            let loggedIn: (String) -> ModelAvailability.ClaudeAuthProbe = { _ in .loggedIn(nil) }
+            func health(_ slugs: [String]) -> BackendHealth {
+                let rows = slugs.map { CodexModelCapability(slug: $0, defaultEffort: "high", supportedEfforts: ["high"], priority: 0) }
+                let catalog = ActiveCodexCatalog(models: rows, source: "native account model/list · Codex 사용량 한도 도달로 3개 모델 제외")
+                return observedBackendHealth(claudeCatalog: [], codexCatalog: catalog, workspace: receipts.path,
+                                             receipts: receipts, authProbe: loggedIn)
+            }
+            let only = health(["gpt-6.3-astra"])
+            let persisted = persistBackendHealth(only, url: receipts.appendingPathComponent("backend-health.json"), receipts: receipts)
+            let flags = fleetAdvertisedCapabilities(health: only, codexExecutable: true, claudeExecutable: true)
+            return !only.codex.usable && !health(["gpt-6.3-astra[1m]"]).codex.usable && !persisted.codex.usable && !flags.codex
+                && health(["gpt-6-astra", "gpt-6.3-astra"]).codex.usable && health(["gpt-6.2-astra"]).codex.usable
         }()),
         ("quota window: longest unreset window, burn decision table, owner notice", {
             let now = Date(timeIntervalSince1970: 1_800_000_000)

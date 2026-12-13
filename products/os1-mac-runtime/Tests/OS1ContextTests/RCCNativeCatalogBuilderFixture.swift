@@ -1101,6 +1101,50 @@ func runRCCNativeCatalogBuilderFixtures() throws {
     try check(exact63.intentV2?.exactModel == "gpt-6.3-astra" && reasons(exact63).isEmpty &&
               (try route(exact63)).hasPrefix("openai_codex/gpt-6.3-astra/"),
               "8r: the exact id binds gpt-6.3-astra: \(reasons(exact63))")
+    // Release 8t, item R8 (C3 step 1, the day-one truth row; test only, it changes no rule): the account's Codex list shows
+    // a new model next to the known ones and OS-1 has no profile for it (gpt-6.4-astra, an invented id). The input is what
+    // the host passes for such a list (main.swift): executableCodexCatalog drops the model from codexModels (no profile),
+    // the raw list (codexNativeIDs, R9's delisting check) keeps it, and unprofiledNativeModels["codex"] names it. The truth
+    // recorded for 8t: Auto never offers it (its candidates, tiers and routes equal the build without the new listing; the
+    // catalog only adds the informational unprofiled_native_model notice). A request that names it, with or without an
+    // effort, on Auto (v2) or on the Codex tile (the legacy reading), is refused before dispatch (intentUnresolved) with the
+    // unregistered-model sentence, which lists the registered astra models (knownModelIDs, profiles plus native
+    // inventories, never holds it): never another astra model, and not the explicit_constraint_unavailable hold that
+    // DESIGN-8R.md described. A release that profiles such a model, or reads unprofiledNativeModels as known, changes this row.
+    let dayOneModel = "gpt-6.4-astra"
+    func dayOne(_ request: String, listed: Bool = true, tile: Bool = false) -> B.Input {
+        var value = with63(request)
+        if tile { value.routingIntentPolicyVersion = nil; value.enableRoutingIntentV2 = false; value.providerPreference = "codex" }
+        value.codexNativeIDs = value.codexModels.map(\.slug) + (listed ? [dayOneModel] : [])
+        if listed { value.unprofiledNativeModels["codex"] = [dayOneModel] }
+        return value
+    }
+    let dayOneAuto = try B.build(dayOne("Explain the login function"))
+    let dayOneBase = try B.build(dayOne("Explain the login function", listed: false))
+    let dayOneRows = try dayOneAuto.candidates.map(rowBytes)
+    let dayOneBaseRows = try dayOneBase.candidates.map(rowBytes)
+    let dayOneRoutes = try routes(dayOneAuto)
+    let dayOneBaseRoutes = try routes(dayOneBase)
+    let dayOneNotice = dayOneAuto.exclusions.filter { $0.provider == "codex" && $0.reason == "unprofiled_native_model" }
+    let dayOneSame = dayOneRows == dayOneBaseRows && dayOneAuto.modelTiers == dayOneBase.modelTiers &&
+        reasons(dayOneAuto) == reasons(dayOneBase) && dayOneRoutes == dayOneBaseRoutes
+    let dayOneNoticed = dayOneNotice.count == 1 && dayOneNotice[0].count == 1 && dayOneNotice[0].models == [dayOneModel] &&
+        !dayOneBase.exclusions.contains { $0.provider == "codex" && $0.reason == "unprofiled_native_model" }
+    try check(dayOneSame && dayOneNoticed && !dayOneAuto.candidates.contains { $0["model"] as? String == dayOneModel } &&
+              !dayOneRoutes.contains { $0.contains(dayOneModel) },
+              "8t R8 day one: Auto never offers a listed model with no profile and routes as without it: \(reasons(dayOneAuto)) \(dayOneRoutes)")
+    let dayOneKorean = "gpt-6.4-astra는 OS-1에 등록된 모델이 아니야. 등록된 astra 모델: gpt-6-astra, gpt-6.2-astra, gpt-6.3-astra. 버전까지 정확히 말해 줘."
+    let dayOneEnglish = "gpt-6.4-astra is not a model registered in OS-1. Registered astra models: gpt-6-astra, gpt-6.2-astra, gpt-6.3-astra. Please name the exact version."
+    let dayOneNamed: [(String, Bool, String)] = [("gpt-6.4-astra로 돌려", false, dayOneKorean), ("use gpt-6.4-astra high", false, dayOneEnglish),
+                                                 ("gpt-6.4-astra로 돌려", true, dayOneKorean), ("use gpt-6.4-astra high", true, dayOneEnglish)]
+    for (request, tile, sentence) in dayOneNamed {
+        let named = dayOne(request, tile: tile)
+        var refused = false
+        do { _ = try B.build(named) } catch B.Failure.intentUnresolved { refused = true } catch {}
+        let message = B.unresolvedIntentMessage(named, outputLanguage: "auto")
+        try check(refused && message == sentence,
+                  "8t R8 day one: \"\(request)\" on \(tile ? "the Codex tile" : "Auto") is refused before dispatch with the unregistered-model sentence: refused \(refused), \(message)")
+    }
     // Release 8r (lead decision 8R-L13): the named-only gate. A request that does not name gpt-6.3-astra is built on the
     // input release 8j's host gave (no 6.3 profile, Codex model, exhausted mark or cooldown): byte for byte the 8j
     // oracle, also with a 6.3-scoped quota window, when only 6.3 advertises Fast and when every other Codex model cools.
@@ -1371,6 +1415,123 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         try gate(r9Out?.candidates.contains { $0["model"] as? String == "gpt-6.2-astra" } == true &&
                  r9Out?.candidates.contains { $0["model"] as? String == m63 } == false,
                  "R9: gpt-6.2-astra stays offered, gpt-6.3-astra is not, with gpt-6-astra delisted")
+
+        // Release 8t (R6, engagement by construction; retires accepted item (f) of release 8r). Engaged = a structured
+        // route names the model, or a text the builder reads passes the prefilter (its letters and digits hold "astra"
+        // or "아스트라") and names the model (textNames) or one of the builder's own readers binds it on the full input.
+        // Neutral sentences written for these rows. An amendment is read on the legacy path, as the host reads it.
+        func r6Amendment(_ correction: String, preference: String = "auto") -> B.Input {
+            var value = with63Base(ExecutionSteering.continuation(original: "이 함수 설명해줘", correction: correction), v2: false)
+            value.providerPreference = preference
+            return value
+        }
+        // (vii) A correction that quotes only part of the name: the correction reader keeps the quoted id-shaped pin and
+        // the version rewrite joins it with the family word, so it binds gpt-6.3-astra; textNames does not see it. It is
+        // engaged and built on the full input, on Auto and on the Codex tile. Release 8r built it on the 8j input, where
+        // the id is unregistered, and refused it with the generic sentence.
+        for correction in ["Actually, use \"gpt-6.3\" astra", "Actually, use `gpt-astra` 6.3", "Actually, use \"gpt-6.3-as\"tra"] {
+            for preference in ["auto", "codex"] {
+                let value = r6Amendment(correction, preference: preference)
+                let output = try? B.build(value)
+                let bound: Bool = B.v1Reading(value).exact == B.V1ExactReading.exact(m63)
+                try gate(B.engagesNamedOnly(m63, value) && bound && bytes(value) == bytes(ungated(value)) &&
+                         output?.candidates.contains { $0["model"] as? String == m63 } == true &&
+                         bytes(without63(value)).contains("intentUnresolved"),
+                         "(vii) \(preference): the correction \"\(correction)\" binds gpt-6.3-astra in the correction reader, so it is engaged and built ungated (8r: the 8j input, refused): \(B.v1Reading(value)) \(bytes(value).prefix(200))")
+            }
+        }
+        // On the Claude tile the same correction is held out of scope, and the hold names gpt-6.3-astra.
+        let r6Claude = r6Amendment("Actually, use \"gpt-6.3\" astra", preference: "claude")
+        let r6ClaudeHeld: Bool = B.v1Reading(r6Claude).exact == B.V1ExactReading.outOfScope(m63)
+        try gate(B.engagesNamedOnly(m63, r6Claude) && r6ClaudeHeld &&
+                 bytes(r6Claude) == bytes(ungated(r6Claude)) && bytes(r6Claude).contains("explicitConstraintUnavailable") &&
+                 bytes(r6Claude).contains(m63) && bytes(without63(r6Claude)).contains("intentUnresolved"),
+                 "(vii) claude: the correction is held out of scope, naming gpt-6.3-astra (8r: the generic refusal): \(bytes(r6Claude).prefix(200))")
+        // (viii) Not engaged, so built on the 8j input byte for byte: a quoted pin that binds another model of the family,
+        // a correction that names only the family, a quoted version of another family, a correction that only mentions
+        // the quoted name (refused either way).
+        let r62 = r6Amendment("Actually, use \"gpt-6.2\" astra")
+        let r62Bound: Bool = B.v1Reading(r62).exact == B.V1ExactReading.exact("gpt-6.2-astra")
+        try gate(!B.engagesNamedOnly(m63, r62) && r62Bound && bytes(r62) == bytes(without63(r62)),
+                 "(viii) a correction whose quoted pin binds gpt-6.2-astra is not engaged for gpt-6.3-astra: the 8j input's catalog: \(bytes(r62).prefix(200))")
+        for correction in ["그게 아니라 아스트라로 해줘", "Actually, use \"gpt-6.3\" sol", "Actually, why is \"gpt-6.3\" astra so slow?"] {
+            let value = r6Amendment(correction)
+            try gate(!B.engagesNamedOnly(m63, value) && bytes(value) == bytes(without63(value)) && !bytes(value).contains(m63),
+                     "(viii) the correction \"\(correction)\" binds gpt-6.3-astra in no reader: not engaged, the 8j input's catalog: \(B.v1Reading(value)) \(bytes(value).prefix(200))")
+        }
+        // (ix) Reader-based grid (the 8r grid asserts only spellings whose ungated build binds): every correction whose
+        // correction reader binds gpt-6.3-astra on the full input (exact or out of scope) is engaged and built ungated,
+        // whether textNames sees it or not; one that is not engaged is built on the 8j input.
+        var r6Bound = 0, r6Size = 0
+        for front in ["Actually, ", "그게 아니라 ", "No, "] {
+            for body in ["use \"gpt-6.3\" astra", "use `gpt-6.3` astra", "use \"gpt-astra\" 6.3", "use `gpt-astra` 6.3",
+                         "use \"gpt-6.3-as\"tra", "use gpt-6.3-astra", "use astra 6.3", "use 6.3 아스트라",
+                         "gpt-6.3-astra로 해줘", "6.3 아스트라로 해줘", "아스트라 6.3으로 해줘"] {
+                let value = r6Amendment(front + body)
+                let reading: B.V1ExactReading = B.v1Reading(value).exact
+                r6Size += 1
+                if reading == B.V1ExactReading.exact(m63) || reading == B.V1ExactReading.outOfScope(m63) {
+                    r6Bound += 1
+                    try gate(B.engagesNamedOnly(m63, value) && bytes(value) == bytes(ungated(value)),
+                             "(ix) \"\(front + body)\" binds gpt-6.3-astra in the correction reader, so it is engaged and built ungated")
+                } else if !B.engagesNamedOnly(m63, value) {
+                    try gate(bytes(value) == bytes(without63(value)), "(ix) \"\(front + body)\" is not engaged: the 8j input's catalog")
+                }
+            }
+        }
+        FileHandle.standardError.write(Data("8t R6 correction grid: \(r6Bound) of \(r6Size) corrections bind gpt-6.3-astra in the correction reader\n".utf8))
+        try gate(r6Bound >= 24, "(ix) \(r6Bound) of \(r6Size) grid corrections bind gpt-6.3-astra in the correction reader (at least 24 expected)")
+        // (x) The prefilter: a request whose letters hold no "astra" or "아스트라" is decided without any reading, and so is
+        // one that textNames finds; only a request with the family word that textNames does not see reads once more (on
+        // the v2 path one net-on reading of the full input, under its own memo key).
+        func r6Readings(_ value: B.Input) -> Int {
+            RoutingIntent.stage8cClearReadingMemo()
+            let before = RoutingIntent.stage8cComputedReadings()
+            _ = B.engagesNamedOnly(m63, value)
+            return RoutingIntent.stage8cComputedReadings() - before
+        }
+        for (text, engaged, readings) in [("Summarize what the parser module does", false, 0), ("코덱스로 테스트 하나 추가해줘", false, 0),
+                                          ("gpt-6-sol로 정리해줘", false, 0), ("6.3% 늘어난 이유를 정리해줘", false, 0),
+                                          ("gpt-6.3-astra로 이 함수 설명해줘", true, 0), ("6.3 아스트라로 정리해줘", true, 0),
+                                          ("아스트라로 이 함수 정리해줘", false, 1), ("use astra for this", false, 1)] {
+            let value = with63Base(text, v2: true)
+            let count = r6Readings(value)
+            try gate(count == readings && B.engagesNamedOnly(m63, value) == engaged,
+                     "(x) \"\(text)\" (v2): engaged \(engaged), \(count) readings computed for its engagement (expected \(readings))")
+        }
+        // (xi) The prefilter never hides a spelling textNames finds: every spelling of the reader-consistency grid above
+        // holds the id or a spelled form, so each one is engaged, v1 and v2.
+        var r6Hidden: [String] = []
+        for front in gridFronts {
+            for head in gridHeads {
+                for tail in gridTails {
+                    for v2 in [false, true] where !B.engagesNamedOnly(m63, with63Base(front + head + tail, v2: v2)) {
+                        r6Hidden.append("\(front + head + tail) v2=\(v2)")
+                    }
+                }
+            }
+        }
+        try gate(r6Hidden.isEmpty, "(xi) every reader-consistency grid spelling is engaged: \(r6Hidden.prefix(5))")
+        // Release 8t (R7; retires accepted item (e) of release 8r): backend health counts no named-only model. The host
+        // counts its executable Codex models with B.healthModelCount (main.swift observedBackendHealth). A list whose only
+        // model is gpt-6.3-astra (also with a "[...]" suffix) counts 0, so the record is classified from the catalog's
+        // note, as release 8j's was; with another model beside it Codex stays usable; every other model still counts
+        // (gpt-6.2-astra, R9's stand-in, included). 8r counted the raw list: the [gpt-6.3-astra] row read usable.
+        let r7Note = "native account model/list · Codex 사용량 한도 도달로 3개 모델 제외"
+        let r7Reset = Date(timeIntervalSince1970: 1_790_003_600)
+        let r7Rows: [([String], Int)] = [([m63], 0), ([m63, m63 + "[1m]"], 0), ([], 0), (["gpt-6-astra"], 1),
+                                         (["gpt-6-astra", m63], 1), (["gpt-6.2-astra", m63 + "[1m]"], 1),
+                                         (["gpt-6-astra", "gpt-6.2-astra", "gpt-6-sol"], 3)]
+        for (slugs, expected) in r7Rows {
+            let counted = B.healthModelCount(slugs)
+            let state = BackendHealth.codexBackend(modelCount: counted, source: r7Note, resetsAt: r7Reset, executablePresent: true).state
+            let wanted: BackendHealth.State = expected > 0 ? .usable : .quotaExhausted
+            try gate(counted == expected && state == wanted,
+                     "(xii) health count of \(slugs): \(counted) (expected \(expected)), Codex state \(state) (expected \(wanted))")
+        }
+        let r7Raw = BackendHealth.codexBackend(modelCount: [m63].count, source: r7Note, resetsAt: r7Reset, executablePresent: true)
+        try gate(r7Raw.state == .usable && ModelTiers.namedOnlyGate.allSatisfy { B.healthModelCount([$0]) == 0 },
+                 "(xii) the raw count (8r) reads [gpt-6.3-astra] as usable; the health count leaves out every named-only model")
         if missed > 0 {
             throw NSError(domain: "RCCNativeCatalogBuilderFixture", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "8r gate: \(missed) failing checks (listed above)"])
