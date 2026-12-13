@@ -2473,16 +2473,19 @@ check("case .ask(let segment):" in run_body and "let receipt = await check([segm
 # Release 6d (lead decision S6D-L6): the correction reading lives in the one parser, CorrectionReading.swift; v1Reading
 # calls it for every continuation and reads no answer itself.
 READER = (ROOT / "Sources/OS1Context/CorrectionReading.swift").read_text()
-reading_body = section(READER, "static func readSegments(_ segments: ArraySlice<String>, input: B.Input, known: Set<String>, korean: Bool) -> Reading? {",
+reading_body = section(READER, "static func readSegments(_ segments: ArraySlice<String>, rawOriginal: () -> String, originalScan: () -> B.HeldScan?,\n"
+                       "                             onBlankOriginal: ((String) -> Void)?, input: B.Input, known: Set<String>, korean: Bool) -> Reading? {",
                        "\n        return answer(walk())\n    }\n}")  # fix design T7 (critic conflict 25): the walk and answer()
 check(BUILDER.count("input.correctionCheck") == 0 and READER.count("input.correctionCheck") == 1 and
-      "return CorrectionReading.read(input, segments: continuationSegments(input.request), known: known, legacy: legacy,\n"
+      "let segments = continuationSegments(input.request)\n        return CorrectionReading.read(input, segments: segments, rawOriginal: {" in BUILDER and
+      "        }, onBlankOriginal: onBlankOriginal,\n                                      known: known, legacy: legacy,\n"
       "                                      outputLanguage: outputLanguage)" in BUILDER and
-      "let reading = readSegments(segments[...], input: input, known: known, korean: korean)\n" in READER and
+      "let reading = readSegments(segments[...], rawOriginal: rawOriginal, originalScan: originalScan, onBlankOriginal: onBlankOriginal,\n"
+      "                                   input: input, known: known, korean: korean)\n" in READER and
       "if segments.count > 1, let answer = input.correctionCheck?[segments[0]], answer != .no {\n" in READER and
       "if nothing || CorrectionCheck.effortReading(segments[0], knownModelIDs: known) {\n" in READER and
-      "if olderConstraint(older, basis) == true {" in READER and
-      READER.count("readSegments(segments[...], input: input, known: known, korean: korean)") == 1 and "readSegments(older" not in READER and
+      "if olderConstraint(older, basis, originalScan: originalScan) == true {" in READER and
+      READER.count("readSegments(segments[...], rawOriginal: rawOriginal, originalScan: originalScan, onBlankOriginal: onBlankOriginal,") == 1 and "readSegments(older" not in READER and
       "correctionCheck" not in reading_body and "readSegments(" not in reading_body and
       "        if let reading { return reading }\n" in READER and
       "codex = exampleNamesCodex(older, basis, input: input)" in READER and READER.count("exampleNamesCodex(") == 2 and
@@ -4314,13 +4317,97 @@ check(_code_lines(_r6_readers) ==
       "8t R6: readerBindsNamedOnly asks intentV2, v1Reading (exact, out of scope, intent.exactModel) and every "
       "routeExactReading on the input it is given, exactly these 12 code lines")
 _r6_others = [p for p in sorted((ROOT / "Sources").rglob("*.swift")) if p.name != "RCCNativeCatalogBuilder.swift"]
-check(BUILDER.count("engagesNamedOnly(") == 2 and BUILDER.count("mayNameNamedOnly(") == 2 and
-      BUILDER.count("readerBindsNamedOnly(") == 2 and BUILDER.count("textNames(") == 2 and
+check(BUILDER.count("engagesNamedOnly(") == 2 and BUILDER.count("mayNameNamedOnly(") == 3 and
+      BUILDER.count("readerBindsNamedOnly(") == 2 and BUILDER.count("textNames(") == 3 and
+      BUILDER.count("static func heldNameScan(") == 1 and
       "for model in input.namedOnlyGate.sorted() where !engagesNamedOnly(model, input) {" in BUILDER and
       len(_r6_others) >= 20 and
       all(not any(name in p.read_text() for name in ("mayNameNamedOnly", "readerBindsNamedOnly")) for p in _r6_others),
-      "8t R6: engagesNamedOnly, mayNameNamedOnly, readerBindsNamedOnly and textNames are each defined once and called "
-      "once (the gate's loop on the full input; engagesNamedOnly), and no other source names the two R6 helpers")
+      "8t R6: one definition per helper; heldNameScan adds one call each to mayNameNamedOnly and textNames; "
+      "the gate still reads the full input and no other source names the two R6 helpers")
+# Release 8t reader acceptance: pin the insertion boundaries and the measured strict lexicon.
+_8t_v1 = BUILDER.split("public static func v1Reading(", 1)[1].split("public static func continuationSegments(", 1)[0]
+_8t_walk = READER.split("func walk() -> Reading?", 1)[1].split("func answer(", 1)[0]
+_8t_sti_source = (ROOT / "Sources/OS1Context/ServiceTierIntent.swift").read_text()
+_8t_model_binds = _8t_sti_source.split("static func modelBinds(", 1)[1].split("static func correctionRestReadable(", 1)[0]
+check(BUILDER.count("CorrectionReading.heldOutcome(") == 1 and
+      "return CorrectionReading.heldBinding(" in _8t_v1 and "if case .none = whole," in _8t_v1 and
+      _8t_v1.find("return CorrectionReading.heldBinding(") < _8t_v1.find("CorrectionReading.heldOutcome("),
+      "8t reader R1: one tile helper call after the exact return, inside v1Reading")
+check(READER.count("CorrectionReading.heldOutcome(") == 1 and "CorrectionReading.heldOutcome(text: segment" in _8t_walk and
+      _8t_walk.find("guard index < segments.endIndex - 1 else") < _8t_walk.find("CorrectionReading.heldOutcome(") <
+      _8t_walk.find("switch ModelCorrection.readCorrection("),
+      "8t reader R2: one walk helper call on the original, before the correction switch")
+check("heldNameScan(" in _8t_model_binds, "8t reader R3: the S1/T3 binding predicate consults the held-name scan")
+check(BUILDER.count("static func heldNameScan(") == 1 and
+      all("static func heldNameScan(" not in p.read_text() for p in _r6_others),
+      "8t reader R1: one heldNameScan declaration, in the builder")
+check("onBlankOriginal?(text)" in _8t_walk and
+      "let v2 = RoutingIntent.parseV2(segment, knownModelIDs: known)" in BUILDER and
+      "if index == segments.count - 1, let blankedOriginal { legacyEffort = RoutingIntent.parse(blankedOriginal).effort }" in BUILDER and
+      "else { legacyEffort = RoutingIntent.parse(segment).effort }" in BUILDER,
+      "8t reader R2: the amendment-law effort check uses the blank original, but v2 sees the original")
+_8t_held_models = BUILDER.split("static let heldModels = ", 1)[1].splitlines()[0]
+check("ModelTiers.heldFromFamilyWords" in _8t_held_models and "ModelTiers.tier(of:" in _8t_held_models and
+      not re.search(r'"[^"]+"', _8t_held_models),
+      "8t reader H: use the untiered ModelTiers set with no literal id list")
+check(hashlib.sha256((ROOT / "Sources/OS1Context/RoutingIntent.swift").read_bytes()).hexdigest() ==
+      "2d07d60fae2e42d21be04ae647ac6245623b1398af051308e946e27a019bdfea",
+      "8t reader: RoutingIntent.swift is byte-identical to a5d2d3a2")
+check(r'#"^\s*(?:이번엔|이번에는|그럼|자|음|좋아|오케이|ok|okay|now|please|이제|일단|다시)\s*,?\s*$"#' in READER,
+      "8t reader R1.4: the closed front-word regex and start/end anchors are pinned")
+check(r'#"^(\[[^\]]*\])?\s*(xhigh|high|max|low|medium|ultracode|ultrafast|ultra|minimal|none|persistent|fast|standard|priority|엑스하이|하이|미디엄|로우|울트라코드|울트라패스트|울트라(?!\s+패스트)|최대|패스트|스탠다드)\s*(?:으로|로|[,:]|$)"#' in READER and
+      r'#"^(\[[^\]]*\])(?:으로|로)"#' in READER,
+      "8t reader R1.4: the closed setting lexicon, suffix branch and strict ending are pinned")
+check(all(word not in source for source in (READER, _8t_sti_source) for word in ("namedOnlyGate", "mayNameNamedOnly")),
+      "8t reader isolation: CR and STI use the held scan, not the catalog gate or its prefilter")
+# Round 1: pin the operations, not just the presence of their regexes/helpers.
+_8t_head = READER.split("static func heldHead(", 1)[1].split("enum HeldOutcome", 1)[0]
+check("guard prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || heldFront.test(prefix) else { return nil }" in _8t_head,
+      "8t round 1 S3: the head guard enforces the start/front-word boundary")
+check("let legacy = RoutingIntent.parse(CorrectionReading.blanked(scan))" in _8t_model_binds,
+      "8t round 1 S3/R3a: the legacy S1/T3 fallback parses blanked text")
+check("let blankedSegments = Array(segments.dropLast()) + [text]" in _8t_walk and
+      "let newest = newestEffort(blankedSegments)\n                            return (.none, RoutingIntent(effort: newest.named ? newest.effort : nil))" in _8t_walk,
+      "8t round 1 R2c: the no-model blank branch returns instead of falling through to the envelope")
+_8t_exact_effort = READER.split("static func exactEffort(", 1)[1].split("static func heldBinding(", 1)[0]
+check("guard isHeld(model) else { return .success(legacy) }" in _8t_exact_effort,
+      "8t round 1 O2d: R4 keeps its held-only boundary")
+_8t_constraint = BUILDER.split("public static func explicitConstraintMessage(", 1)[1].split("// MARK: Admission", 1)[0]
+_8t_speed_unavailable = BUILDER.split("static func serviceTierUnavailableMessage(", 1)[1].split("static func serviceTierRunMessage(", 1)[0]
+check("guard input.routingIntentPolicyVersion == nil, CorrectionReading.isHeld(model) else { return sentence }" in _8t_constraint and
+      "CorrectionReading.isHeld(model) else { return sentence }" in _8t_speed_unavailable and
+      "CorrectionReading.isHeld(exact) else { return sentence }" in _8t_speed_unavailable,
+      "8t round 1 R1.9: both refusal paths append only for a held subject")
+check("v1Reading(" not in _8t_speed_unavailable and
+      "serviceTierUnavailableMessage(input, tier: tier, v2: v2, legacy: legacyReading.intent)" in BUILDER,
+      "8t round 1 B7: the speed refusal reads no legacy input again")
+_8t_older_gate = READER.split("static func olderConstraint(", 1)[1].split("static func exampleNamesCodex(", 1)[0]
+check("guard index == older.endIndex - 1 else { return segment }" in _8t_older_gate,
+      "8t round 1 B5: the 6c gate can mask only the original segment")
+check(r'RIPattern(escaped + #"(?=[.\-][a-z0-9])"#).matches(body)' in BUILDER and
+      "heldSuffixTail.regex.firstMatch(in: body, options: .anchored" in BUILDER,
+      "8t round 1 B4: suffix lookahead consumes only the ID; a separate tail probes known")
+# Round 2: pin the source of the segments as well as the 6d call itself.
+check(_8t_v1.index("let input = input.routingWordsInput") <
+      _8t_v1.index("let segments = continuationSegments(input.request)") <
+      _8t_v1.index("return CorrectionReading.read(input, segments: segments, rawOriginal: {"),
+      "8t round 2 L25e: 6d receives all segments from the speed-free envelope")
+check("guard rawRequest != input.request, mayContainHeldSpelling(rawRequest) else" in _8t_v1 and
+      "guard !possible.isEmpty else { return nil }" in BUILDER and
+      "guard let scan = originalScan() else {\n            return older.contains { segment in" in _8t_older_gate,
+      "8t round 2 L25d: the prefilter precedes the raw split and the 6c mask")
+check("let unblanked = RoutingIntent.parse(text)" in _8t_model_binds and
+      "if unblanked.exactModel != nil || unblanked.modelFamily != nil { return true }" in _8t_model_binds,
+      "8t round 2 L23: a held cause alone cannot add a tier")
+_8t_verifier = section(READER, "private static func verifiedExample(", "private static func freshScopes(")
+check("return candidates.first { candidate in" in _8t_verifier and "candidate.paths.allSatisfy" in _8t_verifier and
+      "B.v1Reading(probe)" in _8t_verifier and "B.intentV2(probe)" in _8t_verifier and
+      "ServiceTierIntent.read(probe.request" in _8t_verifier and "speed.tier == candidate.tier" in _8t_verifier and
+      "return verifiedExample(candidates, input: input) ?? (allowBase ? verifiedBase : nil)" in READER,
+      "8t round 2 L24: ordered, path-specific reader probes precede verified fallback")
+check("amendment: amendment || !admitsModel(model, input)" in READER,
+      "8t round 2 L25b: a speed amendment names a fresh RUN on every scope")
 check(FIXTURE.count("try runNamedOnlyGateChecks()") == 1 and
       'for correction in ["Actually, use \\"gpt-6.3\\" astra", "Actually, use `gpt-astra` 6.3", "Actually, use \\"gpt-6.3-as\\"tra"] {' in FIXTURE and
       'let r6Claude = r6Amendment("Actually, use \\"gpt-6.3\\" astra", preference: "claude")' in FIXTURE and

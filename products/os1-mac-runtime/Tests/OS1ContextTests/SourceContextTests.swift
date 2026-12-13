@@ -56,7 +56,15 @@ final class SourceContextTests {
         if CommandLine.arguments.contains("--rcc-operational-quality-wire-only") { try runRCCOperationalQualityContractFixtures(); return }
         if CommandLine.arguments.contains("--rcc-runtime-contract-only") { try runRCCRuntimeContractFixture(); return }
         if CommandLine.arguments.contains("--owner-action-scope-only") { try runOwnerActionScopeFixtures(); return }
-        if CommandLine.arguments.contains("--rcc-native-catalog-builder-only") { try runRCCNativeCatalogBuilderFixtures(); return }
+        if CommandLine.arguments.contains("--rcc-native-catalog-builder-only") {
+            do { try runRCCNativeCatalogBuilderFixtures() }
+            catch {
+                // The fixture emits its count and source locators. Do not
+                // stringify an error that may carry an owner request.
+                exit(1)
+            }
+            return
+        }
         if CommandLine.arguments.contains("--stage5-two-claude-accounts-only") { try runStage5TwoClaudeAccountsFixtures(); return }
         if CommandLine.arguments.contains("--release-3c-claude-cli-only") { try runRelease3cClaudeCLIFixtures(); return }
         if CommandLine.arguments.contains("--stage6b-claude-legacy-only") { try runStage6bClaudeLegacyFixtures(); return }

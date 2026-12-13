@@ -5,9 +5,11 @@ import OS1Context
 func runRCCRoutingIntentIngressFixtures() throws {
     typealias C = RCCRuntimeContract
     typealias I = RCCRoutingIntentIngress
+    var checks = 0
     func check(_ value: Bool, _ reason: String) throws {
         guard value else { throw NSError(domain: "RCCRoutingIntentIngressFixture", code: 1,
                                          userInfo: [NSLocalizedDescriptionKey: reason]) }
+        checks += 1
     }
     func rejects(_ expected: I.Failure, _ work: () throws -> Void) throws {
         do { try work(); throw NSError(domain: "RCCRoutingIntentIngressFixture", code: 2) }
@@ -61,8 +63,11 @@ func runRCCRoutingIntentIngressFixtures() throws {
               direct("다 라우팅 해봐. 1+1") == nil && direct("로컬한테 1+1 시켜봐") == nil && direct(host: false) == nil,
               "S6-L15 B: the App's own exclusions apply (explicit provider, fan-out, route-all, local, host switch off)")
     try I.validate(direct(), mode: .auto, provider: "auto")
+    checks += 1
     try I.validate(nil, mode: .auto, hostEnabled: false)
+    checks += 1
     try I.validate(nil, mode: .auto, hostEnabled: true)
+    checks += 1
     try rejects(.hostCapabilityDisabled) { try I.validate(version, mode: .auto, hostEnabled: false) }
     try rejects(.unsupportedVersion) { try I.validate("future-v9", mode: .auto, hostEnabled: true) }
     try rejects(.nonAutoTask) { try I.validate(version, mode: .explicitRoutingTest, hostEnabled: true) }
@@ -122,5 +127,5 @@ func runRCCRoutingIntentIngressFixtures() throws {
               "fresh read-only Auto remains eligible for v2 without weakening permission scope")
     try check(RCCNativeCatalogBuilder.providersToProbe(adopted) == ["codex"],
               "fake supported provider is probed only for an accepted v2 task")
-    print("RCC routing intent host ingress: typed and same-task retry checks OK; provider/model calls 0")
+    print("RCC routing intent host ingress: \(checks) checks OK (typed and same-task retry); provider/model calls 0")
 }

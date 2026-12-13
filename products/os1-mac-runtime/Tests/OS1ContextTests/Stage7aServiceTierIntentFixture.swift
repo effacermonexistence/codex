@@ -212,15 +212,21 @@ private func runFix7aPropertyGrid(_ check: (Bool, String) throws -> Void) throws
     let models = ["gpt-6-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna", "astra", "sol", "아스트라", "루나", "테라", "6.2 sol", "sol 6.2", "6.2 아스트라"]
     let efforts = ["", " high", " low", " max"]
     var s1Selected = 0, s1Unbound = 0, s2 = 0
+    var changedSpellings = Set<String>()
     // S1: MODEL [EFFORT] TIER [particle] + task, and the English directive.
     for model in models {
         for effort in efforts {
             for (tierWord, tier) in [("fast", "priority"), ("패스트", "priority"), ("fast mode", "priority"), ("패스트 모드", "priority"),
                                      ("ultrafast", "ultrafast"), ("울트라패스트", "ultrafast"), ("ultra-fast", "ultrafast")] {
-                for (with, without) in [("\(model)\(effort) \(tierWord)로 이거 해줘", "\(model)\(effort)로 이거 해줘"),
+                for (shape, pair) in [("\(model)\(effort) \(tierWord)로 이거 해줘", "\(model)\(effort)로 이거 해줘"),
                                         ("\(model)\(effort) \(tierWord) 써줘", "\(model)\(effort) 써줘"),
                                         ("use \(model)\(effort) \(tierWord)", "use \(model)\(effort)"),
-                                        ("use \(model) \(tierWord)\(effort) for this", "use \(model)\(effort) for this")] {
+                                        ("use \(model) \(tierWord)\(effort) for this", "use \(model)\(effort) for this")].enumerated() {
+                    let (with, without) = pair
+                    let binds = STI.modelBinds(without, knownModelIDs: fix7aKnownIDs)
+                    if binds != fix7aPreviousModelBinds(without) {
+                        changedSpellings.insert("\((model + effort).debugDescription)/shape\(shape + 1)→\(binds)")
+                    }
                     let reading = fix7aRead(with)
                     if reading.tier == tier {
                         s1Selected += 1
@@ -230,7 +236,7 @@ private func runFix7aPropertyGrid(_ check: (Bool, String) throws -> Void) throws
                         // S1 selects only where the model binds; otherwise the text is left alone (§3.3).
                         try check(reading.tier == nil && reading.refusal == nil && reading.intentText == with,
                                   "S1 unbound left alone \(with.debugDescription): \(fix7aShown(reading))")
-                        try check(fix7aModelReading(without).contains("v2 -/-") && fix7aModelReading(without).contains("v1 -/-"),
+                        try check(!STI.modelBinds(without, knownModelIDs: fix7aKnownIDs),
                                   "S1 left alone only when no reader binds \(without.debugDescription): \(fix7aModelReading(without))")
                         s1Unbound += 1
                     }
@@ -255,6 +261,7 @@ private func runFix7aPropertyGrid(_ check: (Bool, String) throws -> Void) throws
             }
         }
     }
+    print("  8t modelBinds delta T-N3: " + changedSpellings.sorted().joined(separator: ", "))
     try check(s1Selected > 0 && s2 > 0, "grid non-empty")
     print("  property 1 grid: S1 \(s1Selected) selected, \(s1Unbound) left alone (model does not bind); S2 \(s2) selected")
 }
@@ -518,18 +525,21 @@ private func runFix7aUltra(_ check: (Bool, String) throws -> Void) throws {
     }
 }
 
-/// S7-L16: for every model spelling of the I-4 grid, a tier word in an S1 position selects exactly when the same text
-/// without the tier phrase binds that model in the existing readers (v2 or legacy), and otherwise leaves the text
-/// alone. One check over all of them. The binding is read here from the readers themselves, not through the reader
-/// under test; if a later release makes a bare model token bind, S1 follows with no change here.
+/// Before 8t, modelBinds was the union of v2 and unmasked legacy.
+private func fix7aPreviousModelBinds(_ text: String) -> Bool {
+    let v2 = RoutingIntent.parseV2(text, knownModelIDs: fix7aKnownIDs)
+    let v1 = RoutingIntent.parse(text)
+    return v2.exactModel != nil || v2.modelFamily != nil || v1.exactModel != nil || v1.modelFamily != nil
+}
+
+/// S7-L16: every S1 shape selects exactly when the production predicate on the stripped text admits it.
 private func runFix7aS1Coupling(_ check: (Bool, String) throws -> Void) throws {
     let spellings = fix7aI4Grid().names.sorted()
     var boundCache: [String: Bool] = [:]
+    var changedSpellings = Set<String>()
     func binds(_ text: String) -> Bool {
         if let known = boundCache[text] { return known }
-        let v2 = RoutingIntent.parseV2(text, knownModelIDs: fix7aKnownIDs)
-        let v1 = RoutingIntent.parse(text)
-        let bound = v2.exactModel != nil || v2.modelFamily != nil || v1.exactModel != nil || v1.modelFamily != nil
+        let bound = STI.modelBinds(text, knownModelIDs: fix7aKnownIDs)
         boundCache[text] = bound
         return bound
     }
@@ -537,10 +547,12 @@ private func runFix7aS1Coupling(_ check: (Bool, String) throws -> Void) throws {
     var boundSpellings = Set<String>(), mismatches: [String] = []
     for x in spellings {
         for (tierWord, tier) in [("fast", "priority"), ("울트라패스트", "ultrafast")] {
-            for (with, without) in [("\(x) \(tierWord)", x), ("\(x) \(tierWord)로 돌려", "\(x)로 돌려"),
-                                    ("use \(x) \(tierWord)", "use \(x)"), ("\(x) \(tierWord)로 이거 해줘", "\(x)로 이거 해줘")] {
+            for (shape, pair) in [("\(x) \(tierWord)", x), ("\(x) \(tierWord)로 돌려", "\(x)로 돌려"),
+                                    ("use \(x) \(tierWord)", "use \(x)"), ("\(x) \(tierWord)로 이거 해줘", "\(x)로 이거 해줘")].enumerated() {
+                let (with, without) = pair
                 let reading = fix7aRead(with)
                 let bound = binds(without)
+                if bound != fix7aPreviousModelBinds(without) { changedSpellings.insert("\(x.debugDescription)/shape\(shape + 1)→\(bound)") }
                 readings += 1
                 let ok = bound
                     ? reading.tier == tier && reading.refusal == nil && reading.intentText == without
@@ -550,6 +562,7 @@ private func runFix7aS1Coupling(_ check: (Bool, String) throws -> Void) throws {
             }
         }
     }
+    print("  8t modelBinds delta S7-L16: " + changedSpellings.sorted().joined(separator: ", "))
     try check(mismatches.isEmpty && selected > 0 && leftAlone > 0,
               "S7-L16 coupling: \(mismatches.count) of \(readings) readings break 'S1 selects exactly when the model binds' " +
               "(selected \(selected), left alone \(leftAlone)); first: \(mismatches.prefix(12).joined(separator: " | "))")

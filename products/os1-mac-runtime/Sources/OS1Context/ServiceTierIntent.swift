@@ -712,11 +712,21 @@ public enum ServiceTierIntent {
         return result as String
     }
 
-    /// S1's binding condition: the existing readers read a model setting in the sentence without the tier word.
-    static func modelBinds(_ text: String, knownModelIDs: Set<String>) -> Bool {
+    /// S1/T3's binding condition on the sentence without the tier word.
+    public static func modelBinds(_ text: String, knownModelIDs: Set<String>) -> Bool {
         let v2 = RoutingIntent.parseV2(text, knownModelIDs: knownModelIDs)
         if v2.exactModel != nil || v2.modelFamily != nil { return true }
-        let legacy = RoutingIntent.parse(text)
+        guard let scan = RCCNativeCatalogBuilder.heldNameScan(text, known: knownModelIDs) else {
+            let legacy = RoutingIntent.parse(text)
+            return legacy.exactModel != nil || legacy.modelFamily != nil
+        }
+        let explained = RoutingIntent.parseV2Explained(text, knownModelIDs: knownModelIDs)
+        if CorrectionReading.heldCause(explained.reason, scan, known: knownModelIDs) != nil {
+            // 8T-L23: a newly exposed hold cannot introduce a tier today did not read.
+            let unblanked = RoutingIntent.parse(text)
+            if unblanked.exactModel != nil || unblanked.modelFamily != nil { return true }
+        }
+        let legacy = RoutingIntent.parse(CorrectionReading.blanked(scan))
         return legacy.exactModel != nil || legacy.modelFamily != nil
     }
 
