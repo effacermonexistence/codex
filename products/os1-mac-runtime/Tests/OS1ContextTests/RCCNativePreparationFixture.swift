@@ -179,6 +179,28 @@ func runRCCNativePreparationFixtures() throws {
     let writerBoundedRecord = try decoder.decode(RCCNativePreparationTiming.Record.self, from: writerBoundedBytes)
     try check(writerBoundedBytes.count <= 8_192 && writerBoundedRecord.marks.count == 32,
               "writer-close marks stay within the unchanged 32-mark and 8,192-byte caps")
+    // 8t H4: round-trip each gate outcome separately, after writer_closed when an owned writer was timed.
+    let readerPhases: [(RCCNativePreparationTiming.Phase, String)] = [
+        (.persistedReaderSkipped, "persisted_reader_skipped"),
+        (.persistedReaderStarted, "persisted_reader_started")
+    ]
+    for (phase, label) in readerPhases {
+        let trace = try timing()
+        for mark in [RCCNativePreparationTiming.Phase.executeStarted, .writerCloseStarted, .writerClosed, phase] {
+            trace.mark(mark)
+        }
+        trace.recordFailure(category: .localCheck)
+        let bytes = try Data(contentsOf: try trace.persist(root: root, receiptPersisted: true,
+            executionStatus: "failed", executionVerified: false))
+        let marks = (try JSONSerialization.jsonObject(with: bytes) as! [String: Any])["marks"] as! [[String: Any]]
+        let record = try decoder.decode(RCCNativePreparationTiming.Record.self, from: bytes)
+        try check(phase.rawValue == label && RCCNativePreparationTiming.Phase(rawValue: label) == phase &&
+                  marks.compactMap { $0["phase"] as? String } ==
+                    ["adapter_entered", "execute_started", "writer_close_started", "writer_closed", label] &&
+                  record.marks.map(\.phase) == [.adapterEntered, .executeStarted, .writerCloseStarted, .writerClosed, phase] &&
+                  record.failure?.phase == phase,
+                  "\(label) round-trips after writer_closed without its counterpart, including as a failure phase")
+    }
     let failureCases: [(RCCNativePreparationTiming.Phase, RCCNativePreparationTiming.ErrorCategory, Int?, Int)] = [
         (.inventoryStarted, .localCheck, nil, 1),
         (.credentialStarted, .localCheck, nil, 2),

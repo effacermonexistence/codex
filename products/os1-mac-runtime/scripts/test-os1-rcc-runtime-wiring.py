@@ -3065,25 +3065,62 @@ check(_code_lines(section(MAIN, "            if rejection.nativeTurnTerminated =
 check(_code_lines(section(MAIN, "        let writerStderr = appServer.stderr()\n", '        AttemptLatencyTrace.mark("writer_closed")\n'))
       == [_mark_start, "appServer.close()", _capture, _mark_end] and MAIN.count("let writerStderr = appServer.stderr()") == 1,
       "8s 8S-L3: the completed turn's own-writer close is surrounded by the two marks, before the writer_closed latency mark")
-check(MAIN.count(_mark_start) == 2 and MAIN.count(_mark_end) == 2 and MAIN.count("RCCNativeWriterTiming.current") == 4 and
+check(MAIN.count(_mark_start) == 2 and MAIN.count(_mark_end) == 2 and
+      MAIN.count("RCCNativeWriterTiming.current?.mark(.writer") == 4 and
       MAIN.count(".writerCloseStarted") == 2 and MAIN.count(".writerClosed)") == 2 and
       MAIN.count(_mark_start + "\n                appServer.close()\n") == 1 and
       MAIN.count(_mark_start + "\n        appServer.close()\n") == 1,
       "8s 8S-L3: only the two own-writer closes are surrounded; no other close() is timed")
 check("private enum RCCNativeWriterTiming { @TaskLocal static var current: RCCNativePreparationTiming? }\n" in MAIN and
-      MAIN.count("RCCNativeWriterTiming.$current") == 1 and
+      MAIN.count("RCCNativeWriterTiming.$current") == 3 and native.count("RCCNativeWriterTiming.$current") == 1 and
       "        try await RCCNativeWriterTiming.$current.withValue(timing) {\n" in native and
       native.index("RCCNativeWriterTiming.$current.withValue(timing)") < native.index("try execute(ticket: signed,"),
-      "8s 8S-L3: the writer timing is a task-local, nil by default, bound only by the RCC native adapter around execute")
+      "8s 8S-L3 / 8t H4: timing is task-local and nil by default; only the adapter binds it in production, "
+      "with two other bindings in the stopped-readback self-test")
 _prep_fixture = (ROOT / "Tests/OS1ContextTests/RCCNativePreparationFixture.swift").read_text()
 check('["adapter_entered", "execute_started", "writer_close_started", "writer_closed", "execute_returned"]' in _prep_fixture
       and "writerBoundedBytes.count <= 8_192 && writerBoundedRecord.marks.count == 32" in _prep_fixture,
       "8s 8S-L3: the preparation fixture round-trips the two phases in order and keeps the caps (built killer present)")
+# 8t H4 (8T-L11/L14): two alternative outcomes on the existing timing path, not ExecutionRecord fields.
+_h4_phases = (("persistedReaderSkipped", "persisted_reader_skipped"), ("persistedReaderStarted", "persisted_reader_started"))
+_h4_phase_line = "case " + ", ".join(f'{case} = "{label}"' for case, label in _h4_phases)
+_phase_lines = _code_lines(_timing_phase)
+_writer_phase_index = _phase_lines.index('case writerCloseStarted = "writer_close_started", writerClosed = "writer_closed"')
+check(_phase_lines[_writer_phase_index + 1:_writer_phase_index + 2] == [_h4_phase_line] and
+      all(PREPARATION.count(f'"{label}"') == 1 and
+      all(name not in text for name in (case, label) for text in (_CONTRACT, RUNTIME))
+      for case, label in _h4_phases),
+      "8t H4: both frozen Phase names follow writer_closed and neither is in the execution contracts")
+_reader_signature = "private func codexPersistedTurnReader(_ start: () throws -> CodexAppServerClient) throws -> CodexAppServerClient {\n"
+_reader_gate_body = _code_lines(section(MAIN, _reader_signature, "\n}\n"))
+_h4_skipped = "RCCNativeWriterTiming.current?.mark(.persistedReaderSkipped)"
+_h4_started = "RCCNativeWriterTiming.current?.mark(.persistedReaderStarted)"
+check(_reader_gate_body[:4] == ["if ExecutionCancellation.isCancelled {", _h4_skipped,
+                              "throw OS1Error.backendBlocked(.cancelled)", "}"] and
+      len(re.findall(r"\bmark\s*\(\s*\.persistedReaderSkipped\s*\)", MAIN)) == 1 and
+      # lead (H4 review, D1): no other spelling of the phase anywhere in the CLI main file (the helper and the
+      # self-test's expected list name the case; the self-test's message holds the raw value once)
+      MAIN.count("persistedReaderSkipped") == 2 and MAIN.count("persisted_reader_skipped") == 1,
+      "8t H4: persisted_reader_skipped is marked exactly once, inside the cancel branch before its throw")
+check(_reader_gate_body[4:] == [_h4_started, "return try start()"] and
+      len(re.findall(r"\bmark\s*\(\s*\.persistedReaderStarted\s*\)", MAIN)) == 1 and
+      MAIN.count("RCCNativeWriterTiming.current") == 6 and
+      MAIN.count("persistedReaderStarted") == 2 and MAIN.count("persisted_reader_started") == 1,
+      "8t H4: persisted_reader_started is marked exactly once, immediately before start()")
+check(all(f'(.{case}, "{label}")' in _prep_fixture for case, label in _h4_phases) and
+      'for (phase, label) in readerPhases {' in _prep_fixture and
+      '["adapter_entered", "execute_started", "writer_close_started", "writer_closed", label]' in _prep_fixture and
+      'record.failure?.phase == phase' in _prep_fixture,
+      "8t H4: the preparation fixture round-trips each phase independently after writer_closed")
 # 8s 8S-L4: once the owner's stop is set after the completed turn's writer was closed, no persisted-turn reader starts:
 # the check throws the cancel error before the reader is built, inside the readback's `do`, so the existing catch gives
 # the "unverified" persistence; the attestation is captured before it and is unchanged.
-_reader_gate = ("private func codexPersistedTurnReader(_ start: () throws -> CodexAppServerClient) throws -> CodexAppServerClient {\n"
-                "    if ExecutionCancellation.isCancelled { throw OS1Error.backendBlocked(.cancelled) }\n"
+_reader_gate = (_reader_signature +
+                "    if ExecutionCancellation.isCancelled {\n"
+                f"        {_h4_skipped}\n"
+                "        throw OS1Error.backendBlocked(.cancelled)\n"
+                "    }\n"
+                f"    {_h4_started}\n"
                 "    return try start()\n}\n")
 _reader_line = ("let reader = try codexPersistedTurnReader { try CodexAppServerClient(executable: codex,"
                 " workspace: codexWorkspace) }")
@@ -3583,12 +3620,14 @@ check(_check_rows(_window_test) ==
       "8t 8S-L26: the window self-test's rows are exactly these `try check(` statements, in order")
 check(_check_rows(_readback_test) ==
       ['try check(unstopped.launches == 1 && unstopped.started && peers.requests("reader").isEmpty, "without a stop the reader did not start")',
+      'try check(try readbackPhases(unstoppedTiming) == [.adapterEntered, .persistedReaderStarted], "without a stop the reader must record only persisted_reader_started at the gate")',
       'try check(writerExit && peers.requests("writer").isEmpty, "the writer\'s orderly exit was not observed under the stop")',
       'try check(stopped.launches == 0 && peers.pids("reader").count == 1 && peers.requests("reader").isEmpty, "a set stop still started the persisted-turn reader")',
+      'try check(try readbackPhases(stoppedTiming) == [.adapterEntered, .persistedReaderSkipped], "under a stop the reader must record only persisted_reader_skipped at the gate")',
       'try check(stopped.persistence.hasPrefix("unverified: ") && stopped.persistence == startedReaderPersistence && peers.requests("legacy-reader") == ["initialize#1"], "the skipped readback\'s persistence differs from a started reader\'s under the stop")',
       'try check(cleanup.pids == 3 && cleanup.survivors.isEmpty && cleanup.closes == 3 && cleanup.orderlyExits == 3, "a peer process outlived its row or did not exit after its stdin closed")',
       'try check(cleanup.leftFiles.isEmpty, "the fixture folder or a client\'s stderr capture file was left behind")'] and
-      _readback_test.count("try check(") == 6,
+      _readback_test.count("try check(") == 8,
       "8t 8S-L26: the stopped-readback self-test's rows are exactly these `try check(` statements, in order")
 check(_check_rows(_cap_test) ==
       ['try check(firstReturned && firstLog.all == ["fired 0", "already fired", "returned"], "a wait on a fired cap did not take the already-fired path and return")',
@@ -3860,11 +3899,25 @@ check(_code_lines(_readback_test) ==
       'let old = ProcessInfo.processInfo.environment["OS1_CANCEL_FILE"]',
       'setenv("OS1_CANCEL_FILE", marker.path, 1)',
       'defer { if let old { setenv("OS1_CANCEL_FILE", old, 1) } else { unsetenv("OS1_CANCEL_FILE") } }',
+      'func readbackTiming() throws -> RCCNativePreparationTiming {',
+      'try RCCNativePreparationTiming(taskID: UUID().uuidString, nodeID: "readback", attemptID: UUID().uuidString,',
+      'configurationSHA256: String(repeating: "a", count: 64), sourceFingerprint: String(repeating: "b", count: 64),',
+      'provider: "codex")',
+      '}',
+      'func readbackPhases(_ timing: RCCNativePreparationTiming) throws -> [RCCNativePreparationTiming.Phase] {',
+      'let root = peers.root.resolvingSymlinksInPath().standardizedFileURL',
+      'let file = try timing.persist(root: root, receiptPersisted: false, executionStatus: "failed", executionVerified: false)',
+      'let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601',
+      'return try decoder.decode(RCCNativePreparationTiming.Record.self, from: Data(contentsOf: file)).marks.map(\\.phase)',
+      '}',
+      'let unstoppedTiming = try readbackTiming()',
       'let unstopped = try peers.row("reader without a stop", within: 50) { () throws -> RCCReadbackRow in',
       'var launches = 0, started = false',
       'do {',
-      'let reader = try codexPersistedTurnReader {',
+      'let reader = try RCCNativeWriterTiming.$current.withValue(unstoppedTiming) {',
+      'try codexPersistedTurnReader {',
       'launches += 1; return try CodexAppServerClient(executable: peers.script("reader"), workspace: peers.root.path)',
+      '}',
       '}',
       'started = peers.waitFor(peers.pidsURL("reader"), within: 20)',
       'peers.closed(reader, peer: "reader")',
@@ -3873,6 +3926,8 @@ check(_code_lines(_readback_test) ==
       '}',
       'try check(unstopped.launches == 1 && unstopped.started && peers.requests("reader").isEmpty,',
       '"without a stop the reader did not start")',
+      'try check(try readbackPhases(unstoppedTiming) == [.adapterEntered, .persistedReaderStarted],',
+      '"without a stop the reader must record only persisted_reader_started at the gate")',
       'FileManager.default.createFile(atPath: marker.path, contents: nil)',
       'let writerExit = try peers.row("writer close under the stop", within: 50) { () throws -> Bool in',
       'let writer = try CodexAppServerClient(executable: peers.script("writer"), workspace: peers.root.path)',
@@ -3880,12 +3935,15 @@ check(_code_lines(_readback_test) ==
       'return writer.processExitObserved',
       '}',
       'try check(writerExit && peers.requests("writer").isEmpty, "the writer\'s orderly exit was not observed under the stop")',
+      'let stoppedTiming = try readbackTiming()',
       'let stopped = try peers.row("readback under the stop", within: 50) { () throws -> RCCReadbackRow in',
       'var launches = 0',
       'var persistence = "verified"',
       'do {',
-      'let reader = try codexPersistedTurnReader {',
+      'let reader = try RCCNativeWriterTiming.$current.withValue(stoppedTiming) {',
+      'try codexPersistedTurnReader {',
       'launches += 1; return try CodexAppServerClient(executable: peers.script("reader"), workspace: peers.root.path)',
+      '}',
       '}',
       'defer { peers.closed(reader, peer: "reader") }',
       'try reader.initialize(deadline: Date().addingTimeInterval(5))',
@@ -3894,6 +3952,8 @@ check(_code_lines(_readback_test) ==
       '}',
       'try check(stopped.launches == 0 && peers.pids("reader").count == 1 && peers.requests("reader").isEmpty,',
       '"a set stop still started the persisted-turn reader")',
+      'try check(try readbackPhases(stoppedTiming) == [.adapterEntered, .persistedReaderSkipped],',
+      '"under a stop the reader must record only persisted_reader_skipped at the gate")',
       'let startedReaderPersistence = try peers.row("8r reader under the stop", within: 50) { () throws -> String in',
       'var persistence = "verified"',
       'let legacy = try CodexAppServerClient(executable: peers.script("legacy-reader"), workspace: peers.root.path)',

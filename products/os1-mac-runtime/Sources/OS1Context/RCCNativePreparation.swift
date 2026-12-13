@@ -52,6 +52,8 @@ public final class RCCNativePreparationTiming: @unchecked Sendable {
         case executeStarted = "execute_started", executeReturned = "execute_returned"
         // 8s 8S-L3: just before and just after the close of OS-1's own Codex app-server writer (timing only).
         case writerCloseStarted = "writer_close_started", writerClosed = "writer_closed"
+        // 8t 8T-L11/L14: mutually exclusive outcomes at the persisted-turn reader gate (timing only).
+        case persistedReaderSkipped = "persisted_reader_skipped", persistedReaderStarted = "persisted_reader_started"
         case attemptFailed = "attempt_failed"
         case receiptPersistStarted = "receipt_persist_started", receiptPersisted = "receipt_persisted"
         case receiptPersistFailed = "receipt_persist_failed"

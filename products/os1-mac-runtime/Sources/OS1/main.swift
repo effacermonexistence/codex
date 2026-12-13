@@ -10022,9 +10022,10 @@ func rccReadOnlyAdditionalProtectedPaths(_ paths: [String]) -> [String] {
     Array(Set(paths)).sorted()
 }
 
-/// 8s 8S-L3: the RCC native adapter's own timing, bound only around its
-/// execute() call (nil everywhere else), so the completed-turn and interrupted
+/// 8s 8S-L3: in production, the RCC native adapter binds its timing only around
+/// execute() (nil for other callers), so the completed-turn and interrupted
 /// paths can mark the close of OS-1's own app-server writer in native-timings.
+/// 8t 8T-L14: the completed-turn path also times its persisted-turn reader gate.
 private enum RCCNativeWriterTiming { @TaskLocal static var current: RCCNativePreparationTiming? }
 
 /// 8s 8S-L4: the persisted-turn reader of a completed Codex turn. Once the
@@ -10032,7 +10033,11 @@ private enum RCCNativeWriterTiming { @TaskLocal static var current: RCCNativePre
 /// starts: the cancel error the reader's initialize would throw is thrown here,
 /// so the persistence takes the same "unverified" outcome class as before.
 private func codexPersistedTurnReader(_ start: () throws -> CodexAppServerClient) throws -> CodexAppServerClient {
-    if ExecutionCancellation.isCancelled { throw OS1Error.backendBlocked(.cancelled) }
+    if ExecutionCancellation.isCancelled {
+        RCCNativeWriterTiming.current?.mark(.persistedReaderSkipped)
+        throw OS1Error.backendBlocked(.cancelled)
+    }
+    RCCNativeWriterTiming.current?.mark(.persistedReaderStarted)
     return try start()
 }
 
@@ -16941,12 +16946,28 @@ func codexStoppedReadbackSelfTest() throws {
     let old = ProcessInfo.processInfo.environment["OS1_CANCEL_FILE"]
     setenv("OS1_CANCEL_FILE", marker.path, 1)
     defer { if let old { setenv("OS1_CANCEL_FILE", old, 1) } else { unsetenv("OS1_CANCEL_FILE") } }
+    // 8t H4: bind on the watchdog's row thread, not outside it. Read the same timing record the adapter writes,
+    // but only under the peers' private scratch root, which finish() removes.
+    func readbackTiming() throws -> RCCNativePreparationTiming {
+        try RCCNativePreparationTiming(taskID: UUID().uuidString, nodeID: "readback", attemptID: UUID().uuidString,
+            configurationSHA256: String(repeating: "a", count: 64), sourceFingerprint: String(repeating: "b", count: 64),
+            provider: "codex")
+    }
+    func readbackPhases(_ timing: RCCNativePreparationTiming) throws -> [RCCNativePreparationTiming.Phase] {
+        let root = peers.root.resolvingSymlinksInPath().standardizedFileURL
+        let file = try timing.persist(root: root, receiptPersisted: false, executionStatus: "failed", executionVerified: false)
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(RCCNativePreparationTiming.Record.self, from: Data(contentsOf: file)).marks.map(\.phase)
+    }
     // No stop: the reader starts exactly as before (its peer's pid line), and nothing is sent to it.
+    let unstoppedTiming = try readbackTiming()
     let unstopped = try peers.row("reader without a stop", within: 50) { () throws -> RCCReadbackRow in
         var launches = 0, started = false
         do {
-            let reader = try codexPersistedTurnReader {
-                launches += 1; return try CodexAppServerClient(executable: peers.script("reader"), workspace: peers.root.path)
+            let reader = try RCCNativeWriterTiming.$current.withValue(unstoppedTiming) {
+                try codexPersistedTurnReader {
+                    launches += 1; return try CodexAppServerClient(executable: peers.script("reader"), workspace: peers.root.path)
+                }
             }
             started = peers.waitFor(peers.pidsURL("reader"), within: 20)
             peers.closed(reader, peer: "reader")
@@ -16955,6 +16976,8 @@ func codexStoppedReadbackSelfTest() throws {
     }
     try check(unstopped.launches == 1 && unstopped.started && peers.requests("reader").isEmpty,
               "without a stop the reader did not start")
+    try check(try readbackPhases(unstoppedTiming) == [.adapterEntered, .persistedReaderStarted],
+              "without a stop the reader must record only persisted_reader_started at the gate")
     // The owner's stop is set, then the completed turn's writer is closed: its orderly exit is still observed.
     FileManager.default.createFile(atPath: marker.path, contents: nil)
     let writerExit = try peers.row("writer close under the stop", within: 50) { () throws -> Bool in
@@ -16964,12 +16987,15 @@ func codexStoppedReadbackSelfTest() throws {
     }
     try check(writerExit && peers.requests("writer").isEmpty, "the writer's orderly exit was not observed under the stop")
     // Under the stop no reader starts: no launch, no second pid line of the reader's peer, nothing sent to it.
+    let stoppedTiming = try readbackTiming()
     let stopped = try peers.row("readback under the stop", within: 50) { () throws -> RCCReadbackRow in
         var launches = 0
         var persistence = "verified"
         do {
-            let reader = try codexPersistedTurnReader {
-                launches += 1; return try CodexAppServerClient(executable: peers.script("reader"), workspace: peers.root.path)
+            let reader = try RCCNativeWriterTiming.$current.withValue(stoppedTiming) {
+                try codexPersistedTurnReader {
+                    launches += 1; return try CodexAppServerClient(executable: peers.script("reader"), workspace: peers.root.path)
+                }
             }
             defer { peers.closed(reader, peer: "reader") }
             try reader.initialize(deadline: Date().addingTimeInterval(5))
@@ -16978,6 +17004,8 @@ func codexStoppedReadbackSelfTest() throws {
     }
     try check(stopped.launches == 0 && peers.pids("reader").count == 1 && peers.requests("reader").isEmpty,
               "a set stop still started the persisted-turn reader")
+    try check(try readbackPhases(stoppedTiming) == [.adapterEntered, .persistedReaderSkipped],
+              "under a stop the reader must record only persisted_reader_skipped at the gate")
     // 8r's path under the same stop: the reader starts, receives initialize, and its initialize throws.
     let startedReaderPersistence = try peers.row("8r reader under the stop", within: 50) { () throws -> String in
         var persistence = "verified"
