@@ -8274,6 +8274,10 @@ final class CodexAppServerClient: @unchecked Sendable {
         try? stderrHandle.synchronize()
         return (try? Data(contentsOf: stderrURL)) ?? Data()
     }
+    /// 8t 8S-L26(c): the stderr capture file's path, read only by the shell-peer
+    /// self-tests (RCCFixturePeers) to prove that close() removed it. Computed,
+    /// no storage; production never reads it.
+    var fixtureStderrPath: String { stderrURL.path }
 
     private func makeVisible(threadID: String, deadline: Date) throws {
         let sectionName = "OS-1 Backend"
@@ -16543,208 +16547,372 @@ func steeringProtocolSelfTest() throws {
     print("Steering protocol: \(checks) checks passed; native stdio ACK/reject/wrong-turn/EOF/persistence/dedup; model calls 0")
 }
 
+// 8t 8S-L26 (decision 8T-L2): the fixtures of the three 8s self-tests below. A shell peer logs every request line it
+// reads and its own pid; each row's whole run (spawn, probe and close) is bounded by an outer watchdog on the
+// monotonic clock; each part proves its peer processes gone and its files removed. The cap rows run on a manual timer
+// and on an event hook of RCCProbeCap (both nil in production) and never read the wall clock.
+
+/// 8t 8S-L26(a): one request line a shell peer logged, as "method#id params" (params as JSON with sorted keys; the
+/// initialize request without them, since they carry the product version; a notification has no #id). A line that
+/// is not a JSON-RPC request reads as "unparsed <line>", so no stray line can hide.
+private func rccPeerRequestShape(_ line: String) -> String {
+    guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+          let method = object["method"] as? String else { return "unparsed " + line }
+    let head = method + ((object["id"] as? NSNumber).map { "#\($0.intValue)" } ?? "")
+    guard method != "initialize", let params = object["params"], JSONSerialization.isValidJSONObject(params),
+          let data = try? JSONSerialization.data(withJSONObject: params, options: [.sortedKeys]) else { return head }
+    return head + " " + String(decoding: data, as: UTF8.self)
+}
+
+/// 8t 8S-L26(c): a recorded peer process is gone (reaped), not only signalled.
+private func rccProcessGone(_ pid: Int32) -> Bool { kill(pid, 0) == -1 && errno == ESRCH }
+
+/// 8t 8S-L26(c): what a part left behind: its recorded peer processes, those still running after 5 s, the closes
+/// and orderly exits its clients saw, and the folder and stderr capture files that still exist.
+private struct RCCFixtureCleanup: Sendable {
+    let pids: Int, survivors: [Int32], orderlyExits: Int, closes: Int, leftFiles: [String]
+}
+
+/// 8t 8S-L26(c): a row's result, handed from the row's own thread to the watchdog's caller.
+private final class RCCFixtureOutcome<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Result<T, Error>?
+    func set(_ result: Result<T, Error>) { lock.lock(); value = result; lock.unlock() }
+    var result: Result<T, Error>? { lock.lock(); defer { lock.unlock() }; return value }
+}
+
+/// 8t 8S-L26(a)(c)(e): one self-test part's shell peers in one 0700 folder. A peer logs every line it reads
+/// (`<name>.log`) and its own pid (`<name>.pids`) and answers by line number only (1 = initialize, 2 = initialized,
+/// 3 = account/read, 4 = config/read). It runs no other command, so it has no child process, and it ends when its
+/// input closes. `row` bounds a whole row (spawn, probe and close) by a watchdog on the monotonic clock; `finish`
+/// proves every recorded peer process gone and the folder and every client's stderr capture file removed.
+private final class RCCFixturePeers: @unchecked Sendable {
+    let part: String, root: URL
+    private let lock = NSLock()
+    private var names: [String] = [], stderrPaths: [String] = []
+    private var closes = 0, orderlyExits = 0
+    private var cleanup: RCCFixtureCleanup?
+    init(part: String) throws {
+        self.part = part
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("os1-fixture-peers-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    }
+    func peer(_ name: String, answers: String) throws {
+        let path = root.appendingPathComponent(name + ".sh")
+        try Data("""
+        #!/bin/sh
+        printf '%s\\n' "$$" >> '\(root.path)/\(name).pids'
+        n=0
+        while IFS= read -r line; do
+          n=$((n + 1))
+          printf '%s\\n' "$line" >> '\(root.path)/\(name).log'
+          case "$n" in \(answers) esac
+        done
+        """.utf8).write(to: path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path.path)
+        lock.lock(); names.append(name); lock.unlock()
+    }
+    func script(_ name: String) -> String { root.appendingPathComponent(name + ".sh").path }
+    func pidsURL(_ name: String) -> URL { root.appendingPathComponent(name + ".pids") }
+    func pids(_ name: String) -> [Int32] {
+        ((try? String(contentsOf: pidsURL(name), encoding: .utf8)) ?? "").split(separator: "\n").compactMap { Int32($0) }
+    }
+    /// The requests `name` received, in order (rccPeerRequestShape of each logged line).
+    func requests(_ name: String) -> [String] {
+        ((try? String(contentsOf: root.appendingPathComponent(name + ".log"), encoding: .utf8)) ?? "")
+            .split(separator: "\n").map { rccPeerRequestShape(String($0)) }
+    }
+    /// True when `path` exists within `seconds` of the monotonic clock (20 ms polls).
+    func waitFor(_ path: URL, within seconds: TimeInterval) -> Bool {
+        let limit = DispatchTime.now().uptimeNanoseconds + UInt64(seconds * 1_000_000_000)
+        while !FileManager.default.fileExists(atPath: path.path) {
+            if DispatchTime.now().uptimeNanoseconds >= limit { return false }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        return true
+    }
+    /// The outer watchdog: `body` runs on its own thread and the caller waits for it on the monotonic clock; past the
+    /// bound every recorded peer gets SIGKILL and the row fails.
+    func row<T: Sendable>(_ label: String, within seconds: TimeInterval,
+                          _ body: @escaping @Sendable () throws -> T) throws -> T {
+        let outcome = RCCFixtureOutcome<T>()
+        let done = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            do { let value = try body(); outcome.set(.success(value)) } catch { outcome.set(.failure(error)) }
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + seconds) == .success, let result = outcome.result else {
+            for pid in allPids() { kill(pid, SIGKILL) }
+            Thread.sleep(forTimeInterval: 2)
+            throw OS1Error.message("\(part): watchdog: row \(label) did not finish within \(Int(seconds)) s (spawn, probe and close included)")
+        }
+        return try result.get()
+    }
+    /// Closes `client` as the product does, once its peer has started (its pid line), and records the close, an
+    /// orderly exit and the client's stderr capture file.
+    func closed(_ client: CodexAppServerClient, peer name: String) {
+        _ = waitFor(pidsURL(name), within: 20)
+        client.close()
+        lock.lock(); closes += 1; if client.processExitObserved { orderlyExits += 1 }
+        stderrPaths.append(client.fixtureStderrPath); lock.unlock()
+    }
+    private func allPids() -> [Int32] {
+        lock.lock(); let all = names; lock.unlock()
+        return all.flatMap { pids($0) }
+    }
+    /// Once per part (a later call returns the first result): each recorded peer process must be gone within 5 s (a
+    /// survivor gets SIGKILL and is listed); then the folder is removed and whatever still exists is listed.
+    func finish() -> RCCFixtureCleanup {
+        lock.lock(); let earlier = cleanup; lock.unlock()
+        if let earlier { return earlier }
+        let all = allPids()
+        var survivors: [Int32] = []
+        for pid in all {
+            let limit = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
+            while !rccProcessGone(pid) && DispatchTime.now().uptimeNanoseconds < limit { Thread.sleep(forTimeInterval: 0.02) }
+            if !rccProcessGone(pid) { survivors.append(pid); kill(pid, SIGKILL) }
+        }
+        try? FileManager.default.removeItem(at: root)
+        lock.lock(); let paths = stderrPaths, closeCount = closes, orderly = orderlyExits; lock.unlock()
+        let result = RCCFixtureCleanup(pids: all.count, survivors: survivors, orderlyExits: orderly, closes: closeCount,
+                                       leftFiles: ([root.path] + paths).filter { FileManager.default.fileExists(atPath: $0) })
+        lock.lock(); cleanup = result; lock.unlock()
+        return result
+    }
+}
+
+/// 8t 8S-L26: one row of the window part: the peer's client is spawned, probed with `window` once its peer has
+/// started (its pid line; 8S-L12: a loaded Mac can start a shell late, and the window must not run out on the start)
+/// and closed inside the row's watchdog; `seconds` is the probe's own time on the monotonic clock.
+private struct RCCSignInWindowRow: Sendable { let observed: Bool, signedIn: Bool?, subscription: Bool, seconds: Double }
+private func rccSignInWindowProbe(_ peers: RCCFixturePeers, _ name: String, window: TimeInterval) throws -> RCCSignInWindowRow {
+    return try peers.row(name, within: 60) { () throws -> RCCSignInWindowRow in
+        let client = try CodexAppServerClient(executable: peers.script(name), workspace: peers.root.path)
+        defer { peers.closed(client, peer: name) }
+        _ = peers.waitFor(peers.pidsURL(name), within: 20)
+        let began = DispatchTime.now().uptimeNanoseconds
+        let result = observeCodexSurfaceAuth(client, window: window, environment: [:])
+        let seconds = Double(DispatchTime.now().uptimeNanoseconds - began) / 1_000_000_000
+        return RCCSignInWindowRow(observed: result != nil, signedIn: result?.signedIn ?? nil,
+                                  subscription: result?.mode.0 == .subscription, seconds: seconds)
+    }
+}
+
+/// 8t 8S-L26: one row of the stopped-readback part: the persisted-turn reader's launches, whether its peer started
+/// (its pid line) and the persistence the readback took.
+private struct RCCReadbackRow: Sendable { let launches: Int, started: Bool, persistence: String }
+
+/// 8t 8S-L26(b): a cap row's ordered event log, its manual timer and its watchdog. The cap's hook appends under the
+/// cap's lock (then this log's lock: always in that order); the manual timer stores each armed fire and runs it only
+/// in `advance()`, outside this log's lock. No wall clock: `until` waits on the monotonic clock (20 s).
+private final class RCCCapEvents: @unchecked Sendable {
+    private let lock = NSLock()
+    private var log: [String] = []
+    private var armed: [@Sendable () -> Void] = []
+    func append(_ text: String) { lock.lock(); log.append(text); lock.unlock() }
+    var all: [String] { lock.lock(); defer { lock.unlock() }; return log }
+    func record(_ event: RCCProbeCap.Event) {
+        switch event {
+        case .stored(let count): append("stored \(count)")
+        case .alreadyFired: append("already fired")
+        case .fired(let count): append("fired \(count)")
+        }
+    }
+    /// A cap on this log's manual timer, observed by this log.
+    func cap() -> RCCProbeCap {
+        RCCProbeCap(schedule: { after, fire in self.arm(after, fire) }, observe: { event in self.record(event) })
+    }
+    /// A cap on the production GCD timer (no schedule), observed by this log.
+    func timerCap() -> RCCProbeCap { RCCProbeCap(observe: { event in self.record(event) }) }
+    private func arm(_ after: TimeInterval, _ fire: @escaping @Sendable () -> Void) {
+        lock.lock(); log.append("armed \(after)"); armed.append(fire); lock.unlock()
+    }
+    /// Logs "advance", then runs every armed fire once, outside this log's lock.
+    func advance() {
+        lock.lock(); log.append("advance"); let fires = armed; armed = []; lock.unlock()
+        for fire in fires { fire() }
+    }
+    /// A waiter task: it logs "returned" right after its wait returns.
+    func waiter(_ cap: RCCProbeCap) { Task.detached { await cap.wait(); self.append("returned") } }
+    /// True when `done` holds within 20 s of the monotonic clock (5 ms polls).
+    func until(_ done: ([String]) -> Bool) async -> Bool {
+        let limit = DispatchTime.now().uptimeNanoseconds + 20_000_000_000
+        while !done(all) {
+            if DispatchTime.now().uptimeNanoseconds >= limit { return false }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        return true
+    }
+}
+
 /// 8s 8S-L1: the Codex sign-in probe's window, on shell peers handed to the
 /// probe's seam (never the installed Codex, an account, a model or the
-/// network): an account/read answered after 1.5 s is not observed within a
-/// 1 s window and is observed within a 6 s window; an account/read with no
-/// account reads as signed out at once, whatever the window.
-/// 8s 8S-L14: also when config/read is never answered (no wait for it); an
-/// account/read WITHOUT the `account` key still waits for config/read.
-/// 8s 8S-L16: the line's four outcome tokens, exactly.
-/// 8s 8S-L23: each row's proof is observed / not observed and the sign-in
-/// state; its time bound is only a watchdog (at most 10 s, under the window
-/// when the right answer comes before the window ends).
+/// network). 8s 8S-L14: an account/read with no account reads as signed out
+/// without config/read; an account/read WITHOUT the `account` key
+/// still asks config/read. 8s 8S-L16: the line's four outcome tokens, exactly.
+/// 8t 8S-L26 (8T-L2): each peer logs the requests it receives and each probe
+/// row asserts that sequence; an account/read that is never answered is not
+/// observed and the window ends at its time; the missing-key peer marks the
+/// config/read it receives (a positive proof); every row runs inside a 60 s
+/// outer watchdog (spawn, probe and close), and the part proves its peer
+/// processes gone and its folder and stderr capture files removed.
 func codexSignInProbeWindowSelfTest() throws {
     var checks = 0
     func check(_ ok: Bool, _ message: String) throws {
         guard ok else { throw OS1Error.message("Codex sign-in probe window: " + message) }; checks += 1
     }
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("os1-signin-probe-" + UUID().uuidString)
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    defer { try? FileManager.default.removeItem(at: root) }
-    func peer(_ name: String, delay: String, account: String) throws -> URL {
-        let path = root.appendingPathComponent(name + ".sh")
-        try Data("""
-        #!/bin/sh
-        IFS= read -r initialize || exit 0
-        printf '%s\\n' '{"id":1,"result":{}}'
-        IFS= read -r initialized || exit 0
-        IFS= read -r account || exit 0
-        sleep \(delay)
-        printf '%s\\n' '{"id":2,"result":{"account":\(account),"requiresOpenaiAuth":true}}'
-        IFS= read -r config || exit 0
-        printf '%s\\n' '{"id":3,"result":{"config":{}}}'
-        while IFS= read -r ignored; do :; done
-        """.utf8).write(to: path)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path.path)
-        return path
-    }
-    let slow = try peer("slow", delay: "1.5", account: #"{"type":"chatgpt"}"#)
-    let signedOut = try peer("signed-out", delay: "0", account: "null")
-    // 8s 8S-L14: signed out, and config/read is read but never answered (the peer keeps reading its input).
-    let stalledConfig = root.appendingPathComponent("signed-out-stalled-config.sh")
-    try Data("""
-    #!/bin/sh
-    IFS= read -r initialize || exit 0
-    printf '%s\\n' '{"id":1,"result":{}}'
-    IFS= read -r initialized || exit 0
-    IFS= read -r account || exit 0
-    printf '%s\\n' '{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}'
-    while IFS= read -r ignored; do :; done
-    """.utf8).write(to: stalledConfig)
-    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stalledConfig.path)
-    // 8s 8S-L23: an account/read result with no `account` key, and config/read is read but never answered.
-    let missingAccountKey = root.appendingPathComponent("missing-account-key-stalled-config.sh")
-    try Data("""
-    #!/bin/sh
-    IFS= read -r initialize || exit 0
-    printf '%s\\n' '{"id":1,"result":{}}'
-    IFS= read -r initialized || exit 0
-    IFS= read -r account || exit 0
-    printf '%s\\n' '{"id":2,"result":{"requiresOpenaiAuth":true}}'
-    while IFS= read -r ignored; do :; done
-    """.utf8).write(to: missingAccountKey)
-    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: missingAccountKey.path)
-    func probe(_ executable: URL, window: TimeInterval) throws -> (observed: Bool, signedIn: Bool?, subscription: Bool, seconds: TimeInterval) {
-        let client = try CodexAppServerClient(executable: executable.path, workspace: root.path)
-        defer { client.close() }
-        let began = Date()
-        let result = observeCodexSurfaceAuth(client, window: window, environment: [:])
-        return (result != nil, result?.signedIn ?? nil, result?.mode.0 == .subscription, Date().timeIntervalSince(began))
-    }
-    // 8s 8S-L23: the proof is observed / not observed; `seconds` is only a watchdog (10 s, or the window when the
-    // right answer comes before the window ends).
-    let short = try probe(slow, window: 1)
-    try check(!short.observed && short.seconds < 10, "a 1 s window observed an account/read answered after 1.5 s")
-    let long = try probe(slow, window: 6)
-    try check(long.observed && long.signedIn == true && long.subscription && long.seconds < 6,
-              "a 6 s window did not observe an account/read answered after 1.5 s")
-    let out = try probe(signedOut, window: 30)
-    try check(out.observed && out.signedIn == false && out.seconds < 10,
-              "an account/read with no account did not read as signed out at once")
-    // 8s 8S-L14: an 8 s window; waiting for the unanswered config/read would take the window and observe nothing.
-    let stalled = try probe(stalledConfig, window: 8)
-    try check(stalled.observed && stalled.signedIn == false && stalled.seconds < 8,
-              "a signed-out account/read waited for a config/read that never came")
-    // 8s 8S-L23: no `account` key is not a known sign-out: config/read is still awaited, the 1 s window ends with it
-    // unanswered, and nothing is observed. An early return on the missing key would observe an answer.
-    let missingKey = try probe(missingAccountKey, window: 1)
-    try check(!missingKey.observed && missingKey.seconds < 10,
-              "an account/read without the account key returned without waiting for config/read")
+    let peers = try RCCFixturePeers(part: "Codex sign-in probe window")
+    defer { _ = peers.finish() }
+    let configAsked = peers.root.appendingPathComponent("missing-key-config-asked")
+    try peers.peer("silent", answers: #"1) printf '%s\n' '{"id":1,"result":{}}' ;;"#)
+    try peers.peer("signed-in", answers: #"1) printf '%s\n' '{"id":1,"result":{}}' ;; 3) printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}' ;; 4) printf '%s\n' '{"id":3,"result":{"config":{}}}' ;;"#)
+    try peers.peer("signed-out", answers: #"1) printf '%s\n' '{"id":1,"result":{}}' ;; 3) printf '%s\n' '{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}' ;; 4) printf '%s\n' '{"id":3,"result":{"config":{}}}' ;;"#)
+    try peers.peer("missing-key", answers: #"1) printf '%s\n' '{"id":1,"result":{}}' ;; 3) printf '%s\n' '{"id":2,"result":{"requiresOpenaiAuth":true}}' ;; 4) : > '\#(configAsked.path)'; printf '%s\n' '{"id":3,"result":{"config":{}}}' ;;"#)
+    let opened = ["initialize#1", "initialized {}", #"account/read#2 {"refreshToken":false}"#]
+    let configRead = #"config/read#3 {"includeLayers":false}"#
+    // An account/read that is never answered: a 3 s window ends at its time (at least 2.9 s and under 10 s on the
+    // monotonic clock) and observes nothing.
+    let short = try rccSignInWindowProbe(peers, "silent", window: 3)
+    try check(!short.observed && short.seconds >= 2.9 && short.seconds < 10,
+              "a 3 s window observed an account/read that was never answered, or did not end at its window")
+    try check(peers.requests("silent") == opened,
+              "the silent peer did not receive exactly initialize, initialized and account/read")
+    // Signed in: initialize, initialized, account/read and config/read, in this order and nothing else.
+    let long = try rccSignInWindowProbe(peers, "signed-in", window: 30)
+    try check(long.observed && long.signedIn == true && long.subscription,
+              "a 30 s window did not observe a signed-in subscription account")
+    try check(peers.requests("signed-in") == opened + [configRead],
+              "the signed-in peer did not receive exactly initialize, initialized, account/read and config/read")
+    // 8s 8S-L14: an account/read with no account reads as signed out, and config/read is never asked.
+    let out = try rccSignInWindowProbe(peers, "signed-out", window: 30)
+    try check(out.observed && out.signedIn == false, "an account/read with no account did not read as signed out")
+    try check(peers.requests("signed-out") == opened, "a known sign-out asked config/read")
+    // 8t 8S-L26(e): no `account` key is not a known sign-out: config/read is asked (the peer's marker file and its
+    // log prove it) and answered, and the sign-in state reads as not reported.
+    let missingKey = try rccSignInWindowProbe(peers, "missing-key", window: 30)
+    try check(missingKey.observed && missingKey.signedIn == nil && !missingKey.subscription,
+              "an account/read without the account key did not read as not reported")
+    try check(FileManager.default.fileExists(atPath: configAsked.path) && peers.requests("missing-key") == opened + [configRead],
+              "an account/read without the account key returned without asking config/read")
     // 8s 8S-L16: the four outcome tokens of the sign-in probe line, exactly.
     for (observed, signedIn, token) in [(false, nil, "probe_returned_nothing"), (true, true, "signed_in"),
                                         (true, false, "signed_out"), (true, nil, "sign_in_not_reported")] as [(Bool, Bool?, String)] {
         try check(rccSignInProbeOutcome(observed: observed, signedIn: signedIn) == token,
                   "the sign-in probe outcome is not \(token)")
     }
+    // 8t 8S-L26(c): every peer process is gone after its input closed, and nothing of the part is left on disk.
+    let cleanup = peers.finish()
+    try check(cleanup.pids == 4 && cleanup.survivors.isEmpty && cleanup.closes == 4 && cleanup.orderlyExits == 4,
+              "a peer process outlived its row or did not exit after its stdin closed")
+    try check(cleanup.leftFiles.isEmpty, "the fixture folder or a client's stderr capture file was left behind")
     print("Codex sign-in probe window: \(checks) checks passed; shell peers only; Codex, account, model and network calls 0")
 }
 
 /// 8s 8S-L15: the discovery monitor's cap on the Codex sign-in probe
 /// (RCCProbeCap), in process: a wait after the fire returns; a begun cap fires
-/// at its time, not before; a fire resumes every waiter that entered before it;
-/// an unbegun cap waits for the fire; a task that outlives its cap still
-/// returns its value; a second fire and a second wait do nothing.
-/// 8s 8S-L23: every row is ordered by recorded events, not by speed. A waiter
-/// records "entered" right before it calls wait(); the test waits for that
-/// record and 50 ms more before it begins, fires or releases anything. Every
-/// remaining time limit is a 20 s watchdog: a wait that never returns fails
-/// there, and no row fails because something took a few seconds.
+/// at its timer, not before; a fire resumes every waiter stored before it; an
+/// unbegun cap waits for the fire; a task that outlives its cap still returns
+/// its value; a second fire, begin or wait on a fired cap does nothing.
+/// 8t 8S-L26(b) (8T-L2): every row but the last runs on its own manual timer
+/// (RCCCapEvents) and reads the cap's own events, recorded under the cap's
+/// lock: a waiter's insertion ("stored n") is acknowledged before the test
+/// fires or advances anything, and each row compares the whole ordered log.
+/// The last row keeps the production GCD timer. No wall clock: every wait is
+/// bounded by a 20 s watchdog on the monotonic clock.
 func codexSignInProbeCapSelfTest() async throws {
     var checks = 0
     func check(_ ok: Bool, _ message: String) throws {
         guard ok else { throw OS1Error.message("Codex sign-in probe cap: " + message) }; checks += 1
     }
-    final class Stamp: @unchecked Sendable {
-        private let lock = NSLock(); private var value: Date?
-        func set() { lock.lock(); if value == nil { value = Date() }; lock.unlock() }
-        var date: Date? { lock.lock(); defer { lock.unlock() }; return value }
-    }
-    final class Waiter: @unchecked Sendable {
-        let entered = Stamp(), returned = Stamp()
-    }
-    func startWait(_ cap: RCCProbeCap) -> Waiter {
-        let waiter = Waiter()
-        Task.detached { waiter.entered.set(); await cap.wait(); waiter.returned.set() }
-        return waiter
-    }
-    /// True when `done` holds within the 20 s watchdog.
-    func watch(_ done: () -> Bool) async -> Bool {
-        let limit = Date().addingTimeInterval(20)
-        while !done() {
-            if Date() >= limit { return false }
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
-        return true
-    }
-    /// Every waiter recorded "entered" (within the watchdog), then 50 ms more for it to reach the cap.
-    func allEntered(_ waiters: [Waiter]) async -> Bool {
-        let ok = await watch { waiters.allSatisfy { $0.entered.date != nil } }
-        try? await Task.sleep(nanoseconds: 50_000_000)
-        return ok
-    }
-    func allReturned(_ waiters: [Waiter]) async -> Bool { await watch { waiters.allSatisfy { $0.returned.date != nil } } }
-    /// Both moments recorded, and `earlier` is not after `later`.
-    func ordered(_ earlier: Date?, _ later: Date?) -> Bool {
-        guard let earlier, let later else { return false }
-        return earlier <= later
-    }
-    // (1) Fired before the wait: the wait returns.
-    let fired = RCCProbeCap()
+    // (1) Fired before the wait: the wait takes the already-fired path and returns.
+    let firstLog = RCCCapEvents()
+    let fired = firstLog.cap()
     fired.fire()
-    let first = startWait(fired)
-    let firstReturned = await allReturned([first])
-    try check(firstReturned, "a wait after the fire did not return")
-    // (2) Begun with a 0.3 s cap and never ended: the timer ends the wait, not before its time (10 ms for clocks).
-    let timed = RCCProbeCap()
-    let second = startWait(timed)
-    let secondEntered = await allEntered([second])
-    let begun = Date()
+    firstLog.waiter(fired)
+    let firstReturned = await firstLog.until { $0.contains("returned") }
+    try check(firstReturned && firstLog.all == ["fired 0", "already fired", "returned"],
+              "a wait on a fired cap did not take the already-fired path and return")
+    // (2) Begun, then a stored waiter: the wait returns at the cap's timer, not before it.
+    let secondLog = RCCCapEvents()
+    let timed = secondLog.cap()
     timed.begin(cap: 0.3)
-    let secondReturned = await allReturned([second])
-    try check(secondEntered && secondReturned && ordered(begun.addingTimeInterval(0.29), second.returned.date),
-              "a begun 0.3 s cap did not end the wait at its time")
-    // (3) Begun with a cap longer than the watchdog, two waiters entered, then the fire: both return, none before it.
-    let early = RCCProbeCap()
+    secondLog.waiter(timed)
+    let secondStored = await secondLog.until { $0.contains("stored 1") }
+    secondLog.advance()
+    let secondReturned = await secondLog.until { $0.contains("returned") }
+    try check(secondStored && secondReturned && secondLog.all == ["armed 0.3", "stored 1", "advance", "fired 1", "returned"],
+              "a begun cap's wait did not end at its timer, or ended before it")
+    // (3) Begun with a timer that never runs, two waiters stored one after the other, then the fire: it resumes
+    // both, and neither returned before it.
+    let thirdLog = RCCCapEvents()
+    let early = thirdLog.cap()
     early.begin(cap: 60)
-    let thirdA = startWait(early), thirdB = startWait(early)
-    let thirdEntered = await allEntered([thirdA, thirdB])
-    let firedAt = Date()
+    thirdLog.waiter(early)
+    let thirdStoredA = await thirdLog.until { $0.contains("stored 1") }
+    thirdLog.waiter(early)
+    let thirdStoredB = await thirdLog.until { $0.contains("stored 2") }
+    thirdLog.append("fire")
     early.fire()
-    let thirdReturned = await allReturned([thirdA, thirdB])
-    try check(thirdEntered && thirdReturned && ordered(firedAt, thirdA.returned.date) && ordered(firedAt, thirdB.returned.date),
-              "a fire did not resume every waiter that entered before it, or one returned before the fire")
-    // (4) Not begun, ended by the fire: the wait returns, and not before the fire.
-    let unbegun = RCCProbeCap()
-    let fourth = startWait(unbegun)
-    let fourthEntered = await allEntered([fourth])
-    let unbegunFiredAt = Date()
+    let thirdReturned = await thirdLog.until { log in log.filter { $0 == "returned" }.count == 2 }
+    try check(thirdStoredA && thirdStoredB && thirdReturned &&
+              thirdLog.all == ["armed 60.0", "stored 1", "stored 2", "fire", "fired 2", "returned", "returned"],
+              "a fire did not resume every stored waiter, or one returned before the fire")
+    // (4) Never begun: the wait is stored and returns only at the fire.
+    let fourthLog = RCCCapEvents()
+    let unbegun = fourthLog.cap()
+    fourthLog.waiter(unbegun)
+    let fourthStored = await fourthLog.until { $0.contains("stored 1") }
+    fourthLog.append("fire")
     unbegun.fire()
-    let fourthReturned = await allReturned([fourth])
-    try check(fourthEntered && fourthReturned && ordered(unbegunFiredAt, fourth.returned.date),
-              "an unbegun cap did not wait for its end")
-    // (5) A task that outlives its 0.2 s cap: it ends only after the test releases it, and the test releases it only
-    // after the wait returned; the task still returns its value.
-    let outlived = RCCProbeCap(), release = Stamp(), ended = Stamp()
-    let task = Task.detached { () async -> Int in
+    let fourthReturned = await fourthLog.until { $0.contains("returned") }
+    try check(fourthStored && fourthReturned && fourthLog.all == ["stored 1", "fire", "fired 1", "returned"],
+              "an unbegun cap's wait did not wait for the fire")
+    // (5) A task that begins its 0.2 s cap and outlives it: the wait returns at the timer, the task ends only after
+    // the test released it (after the wait returned), returns its value, and its deferred second fire does nothing.
+    let fifthLog = RCCCapEvents()
+    let outlived = fifthLog.cap()
+    let producer = Task.detached { () async -> Int in
         outlived.begin(cap: 0.2)
         defer { outlived.fire() }
-        while release.date == nil { try? await Task.sleep(nanoseconds: 10_000_000) }
-        ended.set()
+        _ = await fifthLog.until { $0.contains("release") }
+        fifthLog.append("ended")
         return 42
     }
-    let fifth = startWait(outlived)
-    let fifthReturned = await allReturned([fifth])
-    release.set()
-    let value = await task.value
-    try check(fifthReturned && value == 42 && ordered(fifth.returned.date, release.date) && ordered(release.date, ended.date),
-              "a task that outlived its cap held the wait or lost its value")
-    // (6) A second fire and a second wait on a fired cap do nothing: the wait returns (a trap fails the process).
+    let fifthArmed = await fifthLog.until { $0.contains("armed 0.2") }
+    fifthLog.waiter(outlived)
+    let fifthStored = await fifthLog.until { $0.contains("stored 1") }
+    fifthLog.advance()
+    let fifthReturned = await fifthLog.until { $0.contains("returned") }
+    fifthLog.append("release")
+    let fifthEnded = await fifthLog.until { $0.contains("ended") }
+    var value: Int?
+    if fifthEnded { value = await producer.value }
+    try check(fifthArmed && fifthStored && fifthReturned && value == 42 &&
+              fifthLog.all == ["armed 0.2", "stored 1", "advance", "fired 1", "returned", "release", "ended"],
+              "a task that outlived its cap held the wait, lost its value, or fired its cap a second time")
+    // (6) A second fire, a begin and a second wait on the fired cap of (1): the fire and the begin do nothing, and
+    // the wait takes the already-fired path again.
     fired.fire()
     fired.begin(cap: 0.01)
-    let sixth = startWait(fired)
-    let sixthReturned = await allReturned([sixth])
-    try check(sixthReturned, "a second fire or a second wait on a fired cap did not return")
+    firstLog.waiter(fired)
+    let sixthReturned = await firstLog.until { log in log.filter { $0 == "returned" }.count == 2 }
+    try check(sixthReturned && firstLog.all == ["fired 0", "already fired", "returned", "already fired", "returned"],
+              "a second fire, a begin or a second wait on a fired cap did something")
+    // (7) A second begin on a begun cap arms no second timer.
+    let seventhLog = RCCCapEvents()
+    let twice = seventhLog.cap()
+    twice.begin(cap: 0.5)
+    twice.begin(cap: 0.7)
+    try check(seventhLog.all == ["armed 0.5"], "a second begin on a begun cap armed a second timer")
+    // (8) The production timer (no manual one): a stored waiter returns at a begun cap's GCD timer.
+    let eighthLog = RCCCapEvents()
+    let real = eighthLog.timerCap()
+    eighthLog.waiter(real)
+    let eighthStored = await eighthLog.until { $0.contains("stored 1") }
+    real.begin(cap: 0.05)
+    let eighthReturned = await eighthLog.until { $0.contains("returned") }
+    try check(eighthStored && eighthReturned && eighthLog.all == ["stored 1", "fired 1", "returned"],
+              "the production GCD timer of a begun cap did not end its wait")
     print("Codex sign-in probe cap: \(checks) checks passed; in process; Codex, account, model and network calls 0")
 }
 
@@ -16753,62 +16921,79 @@ func codexSignInProbeCapSelfTest() async throws {
 /// is still observed (the attestation's input), and the persistence carries the
 /// same "unverified" text a started reader's initialize gives under the stop.
 /// Shell peers and an isolated stop marker only (no Codex, account or model).
+/// 8t 8S-L26(c) (8T-L2): the peers log what they receive and their own pid (a
+/// started reader is proved by its pid line, a reader that never started by
+/// none); every row runs inside a 50 s outer watchdog (spawn and close); the
+/// part proves its peer processes gone and its folder and stderr capture files
+/// removed. The completed-turn record inside `execute` keeps its proof in the
+/// pins and the live late-stop sweep (8T-L2 declined that seam).
 func codexStoppedReadbackSelfTest() throws {
     var checks = 0
     func check(_ ok: Bool, _ message: String) throws {
         guard ok else { throw OS1Error.message("Codex stopped readback: " + message) }; checks += 1
     }
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("os1-stopped-readback-" + UUID().uuidString)
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    defer { try? FileManager.default.removeItem(at: root) }
-    let started = root.appendingPathComponent("reader-started")
-    let writerPeer = root.appendingPathComponent("writer.sh"), readerPeer = root.appendingPathComponent("reader.sh")
-    try Data("#!/bin/sh\nwhile IFS= read -r ignored; do :; done\n".utf8).write(to: writerPeer)
-    try Data("#!/bin/sh\n: > '\(started.path)'\nwhile IFS= read -r ignored; do :; done\n".utf8).write(to: readerPeer)
-    for path in [writerPeer, readerPeer] {
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path.path)
-    }
-    let marker = root.appendingPathComponent("cancel-request")
+    let peers = try RCCFixturePeers(part: "Codex stopped readback")
+    defer { _ = peers.finish() }
+    try peers.peer("reader", answers: "*) ;;")
+    try peers.peer("writer", answers: "*) ;;")
+    try peers.peer("legacy-reader", answers: "*) ;;")
+    let marker = peers.root.appendingPathComponent("cancel-request")
     let old = ProcessInfo.processInfo.environment["OS1_CANCEL_FILE"]
     setenv("OS1_CANCEL_FILE", marker.path, 1)
     defer { if let old { setenv("OS1_CANCEL_FILE", old, 1) } else { unsetenv("OS1_CANCEL_FILE") } }
-    // No stop: the reader starts exactly as before.
-    var launches = 0
-    let unstopped = try codexPersistedTurnReader {
-        launches += 1; return try CodexAppServerClient(executable: readerPeer.path, workspace: root.path)
+    // No stop: the reader starts exactly as before (its peer's pid line), and nothing is sent to it.
+    let unstopped = try peers.row("reader without a stop", within: 50) { () throws -> RCCReadbackRow in
+        var launches = 0, started = false
+        do {
+            let reader = try codexPersistedTurnReader {
+                launches += 1; return try CodexAppServerClient(executable: peers.script("reader"), workspace: peers.root.path)
+            }
+            started = peers.waitFor(peers.pidsURL("reader"), within: 20)
+            peers.closed(reader, peer: "reader")
+        } catch { started = false }
+        return RCCReadbackRow(launches: launches, started: started, persistence: "")
     }
-    // 8s 8S-L12: a loaded Mac may schedule the reader's shell late; wait for its marker (up to 5 s) before closing.
-    let startedBy = Date().addingTimeInterval(5)
-    while !FileManager.default.fileExists(atPath: started.path) && Date() < startedBy { Thread.sleep(forTimeInterval: 0.05) }
-    unstopped.close()
-    try check(launches == 1 && FileManager.default.fileExists(atPath: started.path), "without a stop the reader did not start")
-    try FileManager.default.removeItem(at: started)
-    // The owner's stop is set, then the completed turn's writer is closed.
+    try check(unstopped.launches == 1 && unstopped.started && peers.requests("reader").isEmpty,
+              "without a stop the reader did not start")
+    // The owner's stop is set, then the completed turn's writer is closed: its orderly exit is still observed.
     FileManager.default.createFile(atPath: marker.path, contents: nil)
-    let writer = try CodexAppServerClient(executable: writerPeer.path, workspace: root.path)
-    writer.close()
-    try check(writer.processExitObserved, "the writer's orderly exit was not observed under the stop")
-    let began = Date()
-    var stoppedLaunches = 0
-    var persistence = "verified"
-    do {
-        let reader = try codexPersistedTurnReader {
-            stoppedLaunches += 1; return try CodexAppServerClient(executable: readerPeer.path, workspace: root.path)
-        }
-        defer { reader.close() }
-        try reader.initialize(deadline: Date().addingTimeInterval(5))
-    } catch { persistence = "unverified: \(error)" }
-    let skippedSeconds = Date().timeIntervalSince(began)
-    // 8s 8S-L23: the proof is no launch and no marker file; 5 s is only a watchdog.
-    try check(stoppedLaunches == 0 && !FileManager.default.fileExists(atPath: started.path) && skippedSeconds < 5,
+    let writerExit = try peers.row("writer close under the stop", within: 50) { () throws -> Bool in
+        let writer = try CodexAppServerClient(executable: peers.script("writer"), workspace: peers.root.path)
+        peers.closed(writer, peer: "writer")
+        return writer.processExitObserved
+    }
+    try check(writerExit && peers.requests("writer").isEmpty, "the writer's orderly exit was not observed under the stop")
+    // Under the stop no reader starts: no launch, no second pid line of the reader's peer, nothing sent to it.
+    let stopped = try peers.row("readback under the stop", within: 50) { () throws -> RCCReadbackRow in
+        var launches = 0
+        var persistence = "verified"
+        do {
+            let reader = try codexPersistedTurnReader {
+                launches += 1; return try CodexAppServerClient(executable: peers.script("reader"), workspace: peers.root.path)
+            }
+            defer { peers.closed(reader, peer: "reader") }
+            try reader.initialize(deadline: Date().addingTimeInterval(5))
+        } catch { persistence = "unverified: \(error)" }
+        return RCCReadbackRow(launches: launches, started: false, persistence: persistence)
+    }
+    try check(stopped.launches == 0 && peers.pids("reader").count == 1 && peers.requests("reader").isEmpty,
               "a set stop still started the persisted-turn reader")
-    // 8r's path under the same stop: the reader starts and its initialize throws.
-    var startedReaderPersistence = "verified"
-    let legacy = try CodexAppServerClient(executable: readerPeer.path, workspace: root.path)
-    do { try legacy.initialize(deadline: Date().addingTimeInterval(5)) } catch { startedReaderPersistence = "unverified: \(error)" }
-    legacy.close()
-    try check(persistence.hasPrefix("unverified: ") && persistence == startedReaderPersistence,
+    // 8r's path under the same stop: the reader starts, receives initialize, and its initialize throws.
+    let startedReaderPersistence = try peers.row("8r reader under the stop", within: 50) { () throws -> String in
+        var persistence = "verified"
+        let legacy = try CodexAppServerClient(executable: peers.script("legacy-reader"), workspace: peers.root.path)
+        do { try legacy.initialize(deadline: Date().addingTimeInterval(5)) } catch { persistence = "unverified: \(error)" }
+        peers.closed(legacy, peer: "legacy-reader")
+        return persistence
+    }
+    try check(stopped.persistence.hasPrefix("unverified: ") && stopped.persistence == startedReaderPersistence &&
+              peers.requests("legacy-reader") == ["initialize#1"],
               "the skipped readback's persistence differs from a started reader's under the stop")
+    // 8t 8S-L26(c): every peer process is gone after its input closed, and nothing of the part is left on disk.
+    let cleanup = peers.finish()
+    try check(cleanup.pids == 3 && cleanup.survivors.isEmpty && cleanup.closes == 3 && cleanup.orderlyExits == 3,
+              "a peer process outlived its row or did not exit after its stdin closed")
+    try check(cleanup.leftFiles.isEmpty, "the fixture folder or a client's stderr capture file was left behind")
     print("Codex stopped readback: \(checks) checks passed; no reader process after a set stop; shell peers only; model calls 0")
 }
 
@@ -23045,13 +23230,26 @@ func rccClaudeRefusedModels(account: String, native: [NativeClaudeModel]?) -> Se
 /// the task's last action (a `defer`) or the timer. It fires once; `wait()`
 /// returns at once when it has fired, else when it fires. It never cancels the
 /// probe: the binding loop still awaits the task's full result.
+/// 8t 8S-L26(b): `schedule` and `observe` are the cap self-test's manual timer
+/// and event hook (RCCCapEvents). The catalog's cap passes neither, so both are
+/// nil there: `begin` starts the GCD timer below, and each `observe?(…)` is a
+/// nil test that does nothing. The hook runs under this cap's lock, so a
+/// stored waiter is acknowledged before any fire can resume it.
 private final class RCCProbeCap: @unchecked Sendable {
+    typealias Schedule = @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void
+    enum Event: Sendable { case stored(Int), alreadyFired, fired(Int) }
     private let lock = NSLock()
     private var begun = false, fired = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    private let schedule: Schedule?
+    private let observe: (@Sendable (Event) -> Void)?
+    init(schedule: Schedule? = nil, observe: (@Sendable (Event) -> Void)? = nil) {
+        self.schedule = schedule; self.observe = observe
+    }
     func begin(cap: TimeInterval) {
         lock.lock(); let start = !begun && !fired; begun = true; lock.unlock()
         guard start else { return }
+        if let schedule { schedule(cap) { self.fire() }; return }
         DispatchQueue.global().asyncAfter(deadline: .now() + cap) { self.fire() }
     }
     func fire() {
@@ -23059,14 +23257,15 @@ private final class RCCProbeCap: @unchecked Sendable {
         guard !fired else { lock.unlock(); return }
         fired = true
         let resumed = waiters; waiters = []
+        observe?(.fired(resumed.count))
         lock.unlock()
         for waiter in resumed { waiter.resume() }
     }
     /// One lock hold: either it has fired (true: resume now) or the waiter is stored.
     private func enqueue(_ waiter: CheckedContinuation<Void, Never>) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        if fired { return true }
-        waiters.append(waiter); return false
+        if fired { observe?(.alreadyFired); return true }
+        waiters.append(waiter); observe?(.stored(waiters.count)); return false
     }
     func wait() async {
         await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
