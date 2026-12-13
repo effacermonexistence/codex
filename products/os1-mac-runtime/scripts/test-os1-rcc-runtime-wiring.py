@@ -3084,13 +3084,25 @@ check('["adapter_entered", "execute_started", "writer_close_started", "writer_cl
 # 8t H4 (8T-L11/L14): two alternative outcomes on the existing timing path, not ExecutionRecord fields.
 _h4_phases = (("persistedReaderSkipped", "persisted_reader_skipped"), ("persistedReaderStarted", "persisted_reader_started"))
 _h4_phase_line = "case " + ", ".join(f'{case} = "{label}"' for case, label in _h4_phases)
-_phase_lines = _code_lines(_timing_phase)
-_writer_phase_index = _phase_lines.index('case writerCloseStarted = "writer_close_started", writerClosed = "writer_closed"')
-check(_phase_lines[_writer_phase_index + 1:_writer_phase_index + 2] == [_h4_phase_line] and
-      all(PREPARATION.count(f'"{label}"') == 1 and
+check(_code_lines(_timing_phase) == [
+       'case adapterEntered = "adapter_entered"',
+       'case inventoryStarted = "inventory_started", inventoryReady = "inventory_ready"',
+       'case authorizationStarted = "authorization_started", authorizationReady = "authorization_ready"',
+       'case credentialStarted = "credential_started", credentialReady = "credential_ready"',
+       'case deviceIdentityStarted = "device_identity_started", deviceIdentityReady = "device_identity_ready"',
+       'case authorizationHTTPStarted = "authorization_http_started", authorizationHTTPReturned = "authorization_http_returned"',
+       'case ticketVerificationStarted = "ticket_verification_started", ticketVerified = "ticket_verified"',
+       'case workspaceHashStarted = "workspace_hash_started", workspaceHashReady = "workspace_hash_ready"',
+       'case executeStarted = "execute_started", executeReturned = "execute_returned"',
+       'case writerCloseStarted = "writer_close_started", writerClosed = "writer_closed"',
+       'case persistedReaderSkipped = "persisted_reader_skipped", persistedReaderStarted = "persisted_reader_started"',
+       'case attemptFailed = "attempt_failed"',
+       'case receiptPersistStarted = "receipt_persist_started", receiptPersisted = "receipt_persisted"',
+       'case receiptPersistFailed = "receipt_persist_failed"',
+      ] and all(PREPARATION.count(f'"{label}"') == 1 and
       all(name not in text for name in (case, label) for text in (_CONTRACT, RUNTIME))
       for case, label in _h4_phases),
-      "8t H4: both frozen Phase names follow writer_closed and neither is in the execution contracts")
+      "8t H4: the Phase enum is exactly the frozen code lines and neither gate phase is in the execution contracts")
 _reader_signature = "private func codexPersistedTurnReader(_ start: () throws -> CodexAppServerClient) throws -> CodexAppServerClient {\n"
 _reader_gate_body = _code_lines(section(MAIN, _reader_signature, "\n}\n"))
 _h4_skipped = "RCCNativeWriterTiming.current?.mark(.persistedReaderSkipped)"
@@ -3107,11 +3119,207 @@ check(_reader_gate_body[4:] == [_h4_started, "return try start()"] and
       MAIN.count("RCCNativeWriterTiming.current") == 6 and
       MAIN.count("persistedReaderStarted") == 2 and MAIN.count("persisted_reader_started") == 1,
       "8t H4: persisted_reader_started is marked exactly once, immediately before start()")
-check(all(f'(.{case}, "{label}")' in _prep_fixture for case, label in _h4_phases) and
-      'for (phase, label) in readerPhases {' in _prep_fixture and
-      '["adapter_entered", "execute_started", "writer_close_started", "writer_closed", label]' in _prep_fixture and
-      'record.failure?.phase == phase' in _prep_fixture,
-      "8t H4: the preparation fixture round-trips each phase independently after writer_closed")
+# 8T-L17: pin from the fixture entry, not just the rows (which a return could bypass).
+_h4_fixture_entry = "\nfunc runRCCNativePreparationFixtures() throws {"
+_h4_fixture_end = "\n    let failureCases:"
+_h4_fixture_prefix, _h4_fixture_boundary, _ = (
+    _prep_fixture.partition(_h4_fixture_entry)[2].partition(_h4_fixture_end)
+)
+check(_prep_fixture.count(_h4_fixture_entry) == 1 and _prep_fixture.count(_h4_fixture_end) == 1 and
+      _h4_fixture_boundary == _h4_fixture_end and
+      _code_lines(_h4_fixture_entry + _h4_fixture_prefix) == [
+       'func runRCCNativePreparationFixtures() throws {',
+       'var checks = 0',
+       'func check(_ value: Bool, _ label: String) throws {',
+       'guard value else { throw NSError(domain: "RCCNativePreparationFixture", code: 1,',
+       'userInfo: [NSLocalizedDescriptionKey: label]) }',
+       'checks += 1',
+       '}',
+       'func rejects(_ label: String, _ operation: () throws -> Void) throws {',
+       'do { try operation() } catch { checks += 1; return }',
+       'throw NSError(domain: "RCCNativePreparationFixture", code: 2,',
+       'userInfo: [NSLocalizedDescriptionKey: "not rejected: " + label])',
+       '}',
+       'enum ProbeFailure: Error { case selectedReaderFailed }',
+       'var codexReads = 0, claudeReads = 0, claudeQuotaReads = 0',
+       'let codex = try RCCNativePreparation.collect(provider: "codex", codex: {',
+       'codexReads += 1; return "fresh-codex-catalog-and-quota"',
+       '}, claude: {',
+       'claudeReads += 1; claudeQuotaReads += 1',
+       'return (models: "fresh-claude-catalog", quota: "fresh-claude-quota")',
+       '})',
+       'try check(codexReads == 1 && claudeReads == 0 && claudeQuotaReads == 0,',
+       '"selected Codex never probes unrelated Claude inventory or quota")',
+       'try check(codex.codex == "fresh-codex-catalog-and-quota" && codex.claude == nil,',
+       '"selected Codex observation retained unchanged; unselected provider remains absent")',
+       'codexReads = 0; claudeReads = 0; claudeQuotaReads = 0',
+       'let claude = try RCCNativePreparation.collect(provider: "claude", codex: {',
+       'codexReads += 1; return "fresh-codex-catalog-and-quota"',
+       '}, claude: {',
+       'claudeReads += 1; claudeQuotaReads += 1',
+       'return (models: "fresh-claude-catalog", quota: "fresh-claude-quota")',
+       '})',
+       'try check(codexReads == 0 && claudeReads == 1 && claudeQuotaReads == 1,',
+       '"selected Claude never probes unrelated Codex inventory or quota")',
+       'try check(claude.codex == nil && claude.claude?.models == "fresh-claude-catalog" &&',
+       'claude.claude?.quota == "fresh-claude-quota", "selected Claude observations retained unchanged")',
+       'for provider in ["auto", "local", "chatgpt", "", "Codex"] {',
+       'var reads = 0',
+       'try rejects("unknown provider has no metadata authority: " + provider) {',
+       '_ = try RCCNativePreparation.collect(provider: provider,',
+       'codex: { reads += 1; return 1 }, claude: { reads += 1; return 2 })',
+       '}',
+       'try check(reads == 0, "invalid provider dispatches no metadata reader")',
+       '}',
+       'for selected in ["codex", "claude"] {',
+       'var otherReads = 0',
+       'do {',
+       '_ = try RCCNativePreparation.collect(provider: selected, codex: { () throws -> Int in',
+       'if selected == "codex" { throw ProbeFailure.selectedReaderFailed }',
+       'otherReads += 1; return 1',
+       '}, claude: { () throws -> Int in',
+       'if selected == "claude" { throw ProbeFailure.selectedReaderFailed }',
+       'otherReads += 1; return 2',
+       '})',
+       'throw NSError(domain: "RCCNativePreparationFixture", code: 3)',
+       '} catch ProbeFailure.selectedReaderFailed {',
+       'try check(otherReads == 0, "selected provider failure is preserved, never substituted")',
+       '}',
+       '}',
+       'for finished in [false, true] {',
+       'for dispatched in [false, true] {',
+       'for scope in [RCCRuntimeContract.Scope.readOnly, .workspaceWrite] {',
+       'for quota in [false, true] {',
+       'for unchanged in [false, true] {',
+       'let original = RCCNativeAttemptOutcome.failure(knownFinishedCandidate: finished,',
+       'dispatched: dispatched, scope: scope, quotaRejectedBeforeExecution: quota,',
+       'workspaceUnchanged: unchanged)',
+       'for observedNegative in [false, true] {',
+       'let revised = RCCNativePreparation.preserveFailureBoundary(original,',
+       'knownFinishedCandidate: finished, dispatched: dispatched,',
+       'catalogProvedUnavailable: observedNegative)',
+       'let unchangedReason = finished || dispatched ||',
+       'original.error == RCCNativeAttemptOutcome.providerQuotaRejectedBeforeExecution',
+       'let expected = unchangedReason ? original.error : observedNegative ?',
+       'RCCNativeAttemptOutcome.verifiedConfigurationUnavailable : RCCNativeAttemptOutcome.preDispatchFailed',
+       'try check(revised.error == expected, "typed predispatch cause respects observed boundary")',
+       'try check(revised.status == original.status && revised.dispatchStage == original.dispatchStage &&',
+       'revised.sideEffects == original.sideEffects, "cause repair never upgrades execution or effects")',
+       '}',
+       '}',
+       '}',
+       '}',
+       '}',
+       '}',
+       'for legacyReason in [RCCNativeAttemptOutcome.configurationUnavailable, RCCNativeAttemptOutcome.authorizationRefused] {',
+       'let legacy = RCCNativeAttemptOutcome.Report(status: .failed, dispatchStage: .notDispatched,',
+       'sideEffects: .none, error: legacyReason)',
+       'let held = RCCNativePreparation.preserveFailureBoundary(legacy, knownFinishedCandidate: false,',
+       'dispatched: false, catalogProvedUnavailable: false)',
+       'try check(held.error == "native_pre_dispatch_failed" && legacy.error == legacyReason,',
+       '"opaque authorization refusal cannot become catalog evidence; original report immutable")',
+       '}',
+       'try check(RCCNativeAttemptOutcome.verifiedConfigurationUnavailable != RCCNativeAttemptOutcome.configurationUnavailable,',
+       '"new verified catalog label is not the historical mixed authorization/configuration label")',
+       'let base = FileManager.default.temporaryDirectory.appendingPathComponent("os1-native-preparation-" + UUID().uuidString)',
+       'try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true,',
+       'attributes: [.posixPermissions: 0o700])',
+       'let root = base.resolvingSymlinksInPath().standardizedFileURL',
+       'defer { try? FileManager.default.removeItem(at: root) }',
+       'let taskID = UUID().uuidString.lowercased(), configuration = String(repeating: "a", count: 64)',
+       'func timing(attempt: String = UUID().uuidString.lowercased(), node: String = "worker_1") throws -> RCCNativePreparationTiming {',
+       'try RCCNativePreparationTiming(taskID: taskID, nodeID: node, attemptID: attempt,',
+       'configurationSHA256: configuration, sourceFingerprint: String(repeating: "b", count: 64), provider: "codex")',
+       '}',
+       'func privateDirectory(_ name: String) throws -> URL {',
+       'let target = root.appendingPathComponent(name)',
+       'try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false,',
+       'attributes: [.posixPermissions: 0o700])',
+       'return target',
+       '}',
+       'let valid = try timing()',
+       'for phase in [RCCNativePreparationTiming.Phase.inventoryStarted, .inventoryReady, .authorizationStarted,',
+       '.authorizationReady, .workspaceHashStarted, .workspaceHashReady, .executeStarted,',
+       '.executeReturned, .receiptPersistStarted, .receiptPersisted] { valid.mark(phase) }',
+       'let file = try valid.persist(root: root, receiptPersisted: true, executionStatus: "succeeded", executionVerified: true)',
+       'let data = try Data(contentsOf: file), json = try JSONSerialization.jsonObject(with: data) as! [String: Any]',
+       'let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601',
+       'let record = try decoder.decode(RCCNativePreparationTiming.Record.self, from: data)',
+       'try check(record.taskID == taskID && record.nodeID == "worker_1" && record.configurationSHA256 == configuration &&',
+       'record.sourceFingerprint == String(repeating: "b", count: 64) && record.provider == "codex",',
+       '"timing record has exact task/node/attempt/config/source/provider binding")',
+       'try check(Set(json.keys) == ["schema", "task_id", "node_id", "attempt_id", "configuration_sha256", "source_fingerprint",',
+       '"provider", "started_at", "receipt_persisted", "execution_status", "execution_verified", "marks"],',
+       '"timing record contains no prompt, output, auth value, or arbitrary field")',
+       'try check(record.receiptPersisted && record.executionStatus == "succeeded" && record.executionVerified &&',
+       'record.marks.count == 11 && zip(record.marks, record.marks.dropFirst()).allSatisfy { $0.elapsedMS <= $1.elapsedMS },',
+       '"phases are bounded monotonic diagnostics, separate from execution authority")',
+       'try check(record.failure == nil, "old schema-one timing without failure remains decodable")',
+       'let fileMode = (try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as! NSNumber).intValue',
+       'let directoryMode = (try FileManager.default.attributesOfItem(atPath: file.deletingLastPathComponent().path)[.posixPermissions] as! NSNumber).intValue',
+       'try check(fileMode == 0o600 && directoryMode == 0o700, "private timing file and directory modes")',
+       'try rejects("duplicate attempt cannot overwrite earlier timing") {',
+       '_ = try valid.persist(root: root, receiptPersisted: false, executionStatus: "failed", executionVerified: false)',
+       '}',
+       'try check(try Data(contentsOf: file) == data, "duplicate write preserves original bytes")',
+       'let failed = try timing()',
+       'failed.mark(.inventoryStarted); failed.mark(.attemptFailed); failed.mark(.receiptPersistStarted)',
+       'let failedFile = try failed.persist(root: root, receiptPersisted: false, executionStatus: "failed", executionVerified: false)',
+       'let failedRecord = try decoder.decode(RCCNativePreparationTiming.Record.self, from: Data(contentsOf: failedFile))',
+       'try check(!failedRecord.receiptPersisted && failedRecord.executionStatus == "failed" && !failedRecord.executionVerified &&',
+       'failedRecord.marks.contains { $0.phase == .attemptFailed }, "failed native preparation remains failed in timings")',
+       'let uncertainFile = try timing().persist(root: root, receiptPersisted: true,',
+       'executionStatus: "effects_uncertain", executionVerified: false)',
+       'let uncertainRecord = try decoder.decode(RCCNativePreparationTiming.Record.self, from: Data(contentsOf: uncertainFile))',
+       'try check(uncertainRecord.executionStatus == "effects_uncertain" && !uncertainRecord.executionVerified,',
+       '"uncertain native outcome stays uncertain, not invented failure or success")',
+       'let bounded = try timing()',
+       'for _ in 0..<100 { bounded.mark(.inventoryStarted) }',
+       'let boundedFile = try bounded.persist(root: root, receiptPersisted: false, executionStatus: "failed", executionVerified: false)',
+       'try check(try decoder.decode(RCCNativePreparationTiming.Record.self, from: Data(contentsOf: boundedFile)).marks.count == 32,',
+       '"diagnostic mark count cannot grow unbounded")',
+       'let writer = try timing()',
+       'for phase in [RCCNativePreparationTiming.Phase.executeStarted, .writerCloseStarted, .writerClosed, .executeReturned] {',
+       'writer.mark(phase)',
+       '}',
+       'let writerBytes = try Data(contentsOf: try writer.persist(root: root, receiptPersisted: true,',
+       'executionStatus: "succeeded", executionVerified: true))',
+       'let writerMarks = (try JSONSerialization.jsonObject(with: writerBytes) as! [String: Any])["marks"] as! [[String: Any]]',
+       'let writerRecord = try decoder.decode(RCCNativePreparationTiming.Record.self, from: writerBytes)',
+       'try check(writerMarks.compactMap { $0["phase"] as? String } ==',
+       '["adapter_entered", "execute_started", "writer_close_started", "writer_closed", "execute_returned"] &&',
+       'writerRecord.marks.map(\\.phase) == [.adapterEntered, .executeStarted, .writerCloseStarted, .writerClosed, .executeReturned],',
+       '"writer_close_started and writer_closed round-trip in order with their frozen names")',
+       'let writerBounded = try timing()',
+       'for _ in 0..<40 { writerBounded.mark(.writerCloseStarted); writerBounded.mark(.writerClosed) }',
+       'let writerBoundedBytes = try Data(contentsOf: try writerBounded.persist(root: root, receiptPersisted: false,',
+       'executionStatus: "failed", executionVerified: false))',
+       'let writerBoundedRecord = try decoder.decode(RCCNativePreparationTiming.Record.self, from: writerBoundedBytes)',
+       'try check(writerBoundedBytes.count <= 8_192 && writerBoundedRecord.marks.count == 32,',
+       '"writer-close marks stay within the unchanged 32-mark and 8,192-byte caps")',
+       'let readerPhases: [(RCCNativePreparationTiming.Phase, String)] = [',
+       '(.persistedReaderSkipped, "persisted_reader_skipped"),',
+       '(.persistedReaderStarted, "persisted_reader_started")',
+       ']',
+       'for (phase, label) in readerPhases {',
+       'let trace = try timing()',
+       'for mark in [RCCNativePreparationTiming.Phase.executeStarted, .writerCloseStarted, .writerClosed, phase] {',
+       'trace.mark(mark)',
+       '}',
+       'trace.recordFailure(category: .localCheck)',
+       'let bytes = try Data(contentsOf: try trace.persist(root: root, receiptPersisted: true,',
+       'executionStatus: "failed", executionVerified: false))',
+       'let marks = (try JSONSerialization.jsonObject(with: bytes) as! [String: Any])["marks"] as! [[String: Any]]',
+       'let record = try decoder.decode(RCCNativePreparationTiming.Record.self, from: bytes)',
+       'try check(phase.rawValue == label && RCCNativePreparationTiming.Phase(rawValue: label) == phase &&',
+       'marks.compactMap { $0["phase"] as? String } ==',
+       '["adapter_entered", "execute_started", "writer_close_started", "writer_closed", label] &&',
+       'record.marks.map(\\.phase) == [.adapterEntered, .executeStarted, .writerCloseStarted, .writerClosed, phase] &&',
+       'record.failure?.phase == phase,',
+       '"\\(label) round-trips after writer_closed without its counterpart, including as a failure phase")',
+       '}',
+      ],
+      "8t H4: the preparation fixture entry through the reader-phase rows is exactly the frozen code lines")
 # 8s 8S-L4: once the owner's stop is set after the completed turn's writer was closed, no persisted-turn reader starts:
 # the check throws the cancel error before the reader is built, inside the readback's `do`, so the existing catch gives
 # the "unverified" persistence; the attestation is captured before it and is unchanged.
@@ -4400,4 +4608,105 @@ check(FIXTURE.count('    let dayOneModel = "gpt-6.4-astra"\n') == 1 and
       "8t R8: RCCNativeCatalogBuilderFixture's day-one truth row (a listed model with no profile: Auto never offers it; a "
       "request naming it, on Auto or the Codex tile, with or without an effort, is refused with the unregistered-model "
       "sentence) is exactly these 33 code lines, after the 8r exact-id row")
+# 8T-L17: preserve the ordered arguments AND account for every code-only reference,
+# including method values, parentheses and backticks. The mask preserves source offsets.
+_h4_cli_code = _swift_code_only(MAIN)
+_h4_mark_member = r"\.\s*(?:`mark`|mark)(?![\w`])"
+_h4_receiver_patterns = (
+    r"\btiming\s*",
+    r"\bRCCNativeWriterTiming\s*\.\s*current\s*\?\s*",
+)
+_h4_mark_args = re.finditer(r"(?:" + "|".join(_h4_receiver_patterns) + r")" +
+                           _h4_mark_member + r"\s*\(([^)]*)\)", _h4_cli_code)
+check([MAIN[m.start(1):m.end(1)] for m in _h4_mark_args] == [
+       ".persistedReaderSkipped", ".persistedReaderStarted", ".writerCloseStarted", ".writerClosed",
+       ".writerCloseStarted", ".writerClosed", ".receiptPersistFailed", ".inventoryStarted", ".inventoryReady",
+       ".authorizationStarted", ".credentialStarted", ".credentialReady", ".deviceIdentityStarted",
+       ".deviceIdentityReady", ".authorizationHTTPStarted", ".authorizationHTTPReturned",
+       ".ticketVerificationStarted", ".ticketVerified", ".authorizationReady", ".workspaceHashStarted",
+       ".workspaceHashReady", ".executeStarted", ".executeReturned", ".attemptFailed", ".receiptPersistStarted",
+       ".receiptPersisted",
+      ],
+      "8t H4: CLI timing.mark and task-local mark arguments are exactly the frozen ordered list")
+_h4_all_mark_refs = {m.span() for m in re.finditer(_h4_mark_member, _h4_cli_code)}
+_h4_direct_refs = [
+    {m.span(1) for m in re.finditer(receiver + "(" + _h4_mark_member + r")\s*\(", _h4_cli_code)}
+    for receiver in _h4_receiver_patterns
+]
+_h4_latency_refs = {m.span(1) for m in re.finditer(
+    r"\bAttemptLatencyTrace\s*(" + _h4_mark_member + ")", _h4_cli_code
+)}
+check(tuple(map(len, (*_h4_direct_refs, _h4_latency_refs))) == (20, 6, 36) and
+      _h4_all_mark_refs == set.union(*_h4_direct_refs, _h4_latency_refs),
+      "8t H4: CLI mark member references are exactly 20 timing calls, 6 task-local calls and 36 latency-trace references")
+
+# Pin the contiguous execute region and check the post-execute statements' brace depth
+# relative to rccNativeAdapter, so a wrapper around even the whole seam is not accepted.
+_h4_seam_start = "\n        timing.mark(.executeStarted)\n"
+_h4_seam_end = "\n        observedWorkspaceFingerprints = (a.workspaceBeforeHash, a.workspaceAfterHash)"
+_h4_seam_body, _h4_seam_boundary, _ = native.partition(_h4_seam_start)[2].partition(_h4_seam_end)
+_h4_adapter_code = _swift_code_only(native)
+_h4_seam_depth_lines = (
+    "\n        operationalPreparation?.nativeProfileSHA256 = localQualityProfile?.receiptSHA256",
+    "\n        timing.mark(.executeReturned)",
+    "\n        var a = execution.artifact",
+)
+def _h4_at_adapter_depth(anchor):
+    before, found, _ = _h4_adapter_code.partition(anchor)
+    return bool(found) and _h4_adapter_code.count(anchor) == 1 and before.count("{") - before.count("}") == 2
+
+check(native.count(_h4_seam_start) == 1 and native.count(_h4_seam_end) == 1 and
+      _h4_seam_boundary == _h4_seam_end and
+      all(_h4_at_adapter_depth(anchor) for anchor in _h4_seam_depth_lines) and
+      _code_lines(_h4_seam_start + _h4_seam_body + _h4_seam_end) == [
+       'timing.mark(.executeStarted)',
+       'let display = RCCNativeDisplayStore.Publisher(ticket: t, nativeReceipt: receipt.path, workspace: workspace)',
+       'nativeDisplay = display',
+       'let execution = try await RuntimeActivity.Observation.$sink.withValue({ display.activity($0) }) {',
+       'try await RCCNativeLocalQualityProfile.Context.$current.withValue(localQualityProfile) {',
+       'try await OS1FullAccessContinuation.$sessionID.withValue(isFullAccess ? t.nativeResumeSessionID : nil) {',
+       'try await OS1FullAccessContinuation.$protectedPaths.withValue(isFullAccess ? protected : []) {',
+       'try await OS1ChangeEscalation.$available.withValue(!h.requireReadOnly && t.selectedConfig.scope == .workspaceWrite && sourceRoot != nil) {',
+       'try await RCCNativeWriterTiming.$current.withValue(timing) {',
+       'try ParallelAgentRuntime.$managedDelegation.withValue(true) {',
+       'try OwnerPolicyContext.$snapshot.withValue(policy) {',
+       'try execute(ticket: signed, serviceTierForTurn: serviceTierForTurn, prompt: nativePrompt,',
+       'workspace: isolatedHome ? h.workspace : workspace, timeout: config.executionTimeoutSeconds,',
+       'idleTimeout: config.providerIdleTimeoutSeconds,',
+       'trustedCodexModels: codex.models, providerSessionID: t.nativeResumeSessionID, model: t.selectedConfig.model,',
+       'effort: t.selectedConfig.effort.rawValue, executorContract: config.executorContract,',
+       'desktopReveal: .never, workspaceBeforeHash: before, objectivePrompt: t.instruction,',
+       'exactAnswerOnly: answerOnly, deliverableCheckPrompt: deliverableCheckPrompt,',
+       'preloadedR2Evidence: sourceDelivery.evidence,',
+       'sourceUseRequired: sourceDelivery.evidence != nil,',
+       'onUsage: { measuredUsage = $0 }, onDispatch: { session in dispatched = true; display.session(session) },',
+       'onConfiguredInput: { prepared in',
+       'if let configuredInventory {',
+       'record.configuredInputObservation = try? prepared.observation(ticket: t, delegated: delegated,',
+       'catalog: configuredInventory, catalogObservedAtMS: configuredInventoryAtMS)',
+       '}',
+       '}, onReadOnlyProtection: { readOnlyProtection = $0 }, quotaContext: input.providerQuota,',
+       'surfaceOverride: surface, workspaceOverride: workspace,',
+       'delegatedOneShotSession: stagedTransaction != nil || isolatedHome || rccDelegatedSessionOneShot(resumedSessionID: t.nativeResumeSessionID,',
+       'conversationSessionID: provider == "codex" ? h.codexSessionID : h.claudeSessionID,',
+       'continuing: t.continuation != nil, chatLane: surface.forcesChatLane) ||',
+       'rccFleetReadOnlySessionOneShot(hostWorkspace: h.workspace, scope: t.selectedConfig.scope,',
+       'continuing: t.continuation != nil || t.nativeResumeSessionID != nil),',
+       'delegatedChild: true, claudeAccount: claudeAccount)',
+       '}',
+       '}',
+       '}',
+       '}',
+       '}',
+       '}',
+       '}',
+       '}',
+       'localQualityProfile?.finishObservation()',
+       'operationalPreparation?.localOnlyVerified = localQualityProfile?.localOnlyVerified == true',
+       'operationalPreparation?.nativeProfileSHA256 = localQualityProfile?.receiptSHA256',
+       'timing.mark(.executeReturned)',
+       'var a = execution.artifact',
+       'observedWorkspaceFingerprints = (a.workspaceBeforeHash, a.workspaceAfterHash)',
+      ],
+      "8t H4: the adapter execute timing seam is exactly the contiguous frozen code lines at its original depth")
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")
