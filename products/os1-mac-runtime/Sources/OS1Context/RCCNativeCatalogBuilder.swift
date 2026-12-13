@@ -202,6 +202,14 @@ public enum RCCNativeCatalogBuilder {
         public var serviceTierRefusal: String? = nil
         /// Refusal example probes keep the reader's decision but do not render recursive advice.
         var heldExampleProbe = false
+        // A held sentence can be built after R6 filtered the triggering request.
+        // The fresh resend must begin with the same lexical inventory as the host.
+        var heldExampleInventory: (profiles: [Profile], codexModels: [CodexModel])?
+        var forNamedOnlyGate: Input {
+            var copy = self
+            copy.heldExampleInventory = (profiles, codexModels)
+            return copy
+        }
         /// Release 7a (step 6 item 3, T8): the service tiers Codex advertises per model (`model/list`
         /// `serviceTiers`); nil = not observed (no T8 check, as before the probes).
         public var codexServiceTiers: [String: [String]]? = nil
@@ -638,13 +646,15 @@ public enum RCCNativeCatalogBuilder {
     /// Not: a real tile with a named model or family (9a's lead decision 1), `auto` with nothing named (already the law's;
     /// its catalog stays byte-identical). The policy (law_9a, not law_447) is the caller's (`owner_scope` "law").
     public static func amendmentLawScope(_ input: Input) -> Bool {
-        guard input.routingIntentPolicyVersion == nil, input.explicitRouteSurfaces == nil,
-              ExecutionSteering.continuationParts(input.request) != nil else { return false }
+        guard input.routingIntentPolicyVersion == nil, input.explicitRouteSurfaces == nil else { return false }
+        let thread = readContinuation(input.routingWordsInput.request)
+        guard thread.originalDepth != 0 else { return false }
         let preference = normalizedPreference(input.providerPreference)
         let provider = ["codex", "claude"].contains(preference)
         guard preference == "auto" || provider else { return false }
         var blankedOriginal: String?
-        let reading = v1Reading(input, outputLanguage: OS1Localization.outputLanguage) { blankedOriginal = $0 }
+        let reading = v1Reading(input, outputLanguage: OS1Localization.outputLanguage, onBlankOriginal: { blankedOriginal = $0 },
+                                continuation: thread)
         switch reading.exact {
         case .none, .exact: break
         default: return false
@@ -661,7 +671,7 @@ public enum RCCNativeCatalogBuilder {
         } else if !provider {
             return false   // `auto` with nothing named: the law already routes it (byte-identical catalog)
         }
-        let segments = continuationSegments(input.routingWordsInput.request)
+        let segments = thread.segments
         for (index, segment) in segments.enumerated() {
             let v2 = RoutingIntent.parseV2(segment, knownModelIDs: known)
             // A v2 reading that does not resolve (a superlative such as "가장 똑똑한 모델로", a held name) is unsure: today's path.
@@ -835,15 +845,17 @@ public enum RCCNativeCatalogBuilder {
         v1Reading(input, outputLanguage: outputLanguage, onBlankOriginal: nil)
     }
 
-    private static func v1Reading(_ input: Input, outputLanguage: String, onBlankOriginal: ((String) -> Void)?)
+    private static func v1Reading(_ source: Input, outputLanguage: String, onBlankOriginal: ((String) -> Void)?,
+                                  onOperation: ((ReaderOperation) -> Void)? = nil, continuation: ContinuationReading? = nil)
         -> (exact: V1ExactReading, intent: RoutingIntent) {
-        guard input.routingIntentPolicyVersion == nil, input.explicitRouteSurfaces == nil else { return (.none, RoutingIntent()) }
-        let rawRequest = input.request
+        guard source.routingIntentPolicyVersion == nil, source.explicitRouteSurfaces == nil else { return (.none, RoutingIntent()) }
+        let rawRequest = source.request
         // Release 7a (S7-L18): the legacy reading reads the request without its speed words.
-        let input = input.routingWordsInput
+        let input = source.routingWordsInput
         let known = knownModelIDs(input)
         let legacy = RoutingIntent.parse(input.request)
-        guard ExecutionSteering.continuationParts(input.request) != nil else {
+        let thread = continuation ?? readContinuation(input.request, onOperation: onOperation)
+        guard thread.originalDepth != 0 else {
             let reading = CorrectionReading.exactReading(input.request, mentions: false, input: input, known: known)
             let whole = reading.exact
             func korean() -> Bool {
@@ -852,18 +864,19 @@ public enum RCCNativeCatalogBuilder {
             if case .exact(let model) = whole {
                 guard CorrectionReading.isHeld(model) else { return (whole, RoutingIntent(effort: legacy.effort, exactModel: model)) }
                 return CorrectionReading.heldBinding(model: model, legacy: legacy.effort, v2: reading.effort,
-                                                     input: input, korean: korean(), amendment: false)
+                                                     input: source, remaining: rawRequest, korean: korean(), amendment: false)
             }
             if case .none = whole,
-               let outcome = CorrectionReading.heldOutcome(text: input.request, raw: rawRequest, scan: heldNameScan(input.request, known: known),
-                                                           input: input, known: known, amendment: false, korean: korean()) {
+               let outcome = CorrectionReading.heldOutcome(text: input.request, raw: rawRequest, scan: heldNameScan(input.request, known: known, onOperation: onOperation),
+                                                           input: source, remaining: rawRequest, known: known, amendment: false,
+                                                           onOperation: onOperation, korean: korean()) {
                 switch outcome {
                 case .bind(let model, let v2Effort):
                     guard CorrectionReading.admitsModel(model, input) else {
                         return (.outOfScope(model), RoutingIntent(effort: legacy.effort))
                     }
                     return CorrectionReading.heldBinding(model: model, legacy: legacy.effort, v2: v2Effort,
-                                                         input: input, korean: korean(), amendment: false)
+                                                         input: source, remaining: rawRequest, korean: korean(), amendment: false)
                 case .hold(let sentence): return (.refused(sentence), RoutingIntent())
                 case .netOnly: return (.none, RoutingIntent(effort: legacy.effort))
                 case .blank(let text):
@@ -878,26 +891,111 @@ public enum RCCNativeCatalogBuilder {
         }
         // Lead decision S6D-L6 (release 6d): every correction rule lives in the one parser, `CorrectionReading`; the
         // response language (8a D4) goes with it (fix design T5-D4).
-        let segments = continuationSegments(input.request)
+        let segments = thread.segments
+        var rawParts: [String]?
+        var projected = false
+        func originalParts() -> [String]? {
+            if !projected {
+                rawParts = rawRequest == input.request ? segments : thread.project(onto: rawRequest)
+                projected = true
+            }
+            return rawParts
+        }
         return CorrectionReading.read(input, segments: segments, rawOriginal: {
-            guard rawRequest != input.request, mayContainHeldSpelling(rawRequest) else { return segments.last ?? input.request }
-            return continuationSegments(rawRequest).last ?? input.request
-        }, onBlankOriginal: onBlankOriginal,
-                                      known: known, legacy: legacy,
+            guard rawRequest != input.request, mayContainHeldSpelling(rawRequest, known: known) else {
+                return segments.last ?? input.request
+            }
+            return originalParts()?.last ?? segments.last ?? input.request
+        }, onBlankOriginal: onBlankOriginal, source: source, remaining: {
+            originalParts()?.reversed().joined(separator: "\n\n")
+        }, onOperation: onOperation, known: known, legacy: legacy,
                                       outputLanguage: outputLanguage)
     }
+
+    // Counts builder-owned splits, including raw correction delimiter searches,
+    // on the observed v1 pass. Inherited speed/provider walks are outside it.
+    enum ReaderOperation { case heldRegexScan, continuationSplit, boundaryProjection }
+
+    public static func stage8tReaderOperations(_ input: Input) -> (heldRegexScans: Int, continuationSplits: Int, boundaryProjections: Int) {
+        var count = (heldRegexScans: 0, continuationSplits: 0, boundaryProjections: 0)
+        _ = v1Reading(input, outputLanguage: "auto", onBlankOriginal: nil, onOperation: {
+            switch $0 {
+            case .heldRegexScan: count.heldRegexScans += 1
+            case .continuationSplit: count.continuationSplits += 1
+            case .boundaryProjection: count.boundaryProjections += 1
+            }
+        })
+        return count
+    }
+
+    private struct ContinuationReading {
+        let segments: [String]
+        let originalDepth: Int
+        let onOperation: ((ReaderOperation) -> Void)?
+
+        func freshBody(raw: String, speedFree: String) -> String? {
+            guard originalDepth != 0 else { return raw }
+            let parts = raw == speedFree ? segments : project(onto: raw)
+            return parts?.reversed().joined(separator: "\n\n")
+        }
+
+        // Speed removal rewrites leaves, not the ASCII envelope headers. The
+        // speed-free walk already decided the nesting. Reuse the suffix
+        // boundary when possible and account for a raw delimiter search if not.
+        func project(onto raw: String) -> [String]? {
+            onOperation?(.boundaryProjection)
+            let prefix = ExecutionSteering.continuation(original: "", correction: "")
+            guard let firstHeader = prefix.range(of: ExecutionSteering.continuationOriginalHeader) else { return nil }
+            let opening = prefix[..<firstHeader.upperBound]
+            var start = raw.startIndex, end = raw.endIndex
+            var corrections: [String] = []
+            for _ in 0..<originalDepth {
+                guard raw[start..<end].hasPrefix(opening) else { return nil }
+                start = raw.index(start, offsetBy: opening.count)
+                let header = ExecutionSteering.continuationCorrectionHeader
+                let suffix = header + segments[corrections.count]
+                if raw[start..<end].hasSuffix(suffix) {
+                    // A retained correction places its raw boundary by length;
+                    // no second delimiter search when only the original changed.
+                    let boundary = raw.index(end, offsetBy: -suffix.count)
+                    let correction = raw.index(boundary, offsetBy: header.count)
+                    corrections.append(String(raw[correction..<end]))
+                    end = boundary
+                } else {
+                    // A changed correction hides its raw offset. Finding the
+                    // delimiter is a structural split even inside projection.
+                    onOperation?(.continuationSplit)
+                    guard let boundary = raw.range(of: header, options: .backwards, range: start..<end) else { return nil }
+                    corrections.append(String(raw[boundary.upperBound..<end]))
+                    end = boundary.lowerBound
+                }
+            }
+            return corrections + [String(raw[start..<end])]
+        }
+    }
+
     /// The segments of a continuation text, latest first: each correction,
     /// then the original (S6-L45's order, nested continuations flattened to a
     /// depth of 8); the text alone when it is no continuation.
-    public static func continuationSegments(_ request: String) -> [String] {
+    private static func readContinuation(_ request: String, onOperation: ((ReaderOperation) -> Void)? = nil) -> ContinuationReading {
         var segments: [String] = []
-        func flatten(_ text: String, depth: Int) {
+        var originalDepth = 0
+        func flatten(_ text: String, depth: Int, original: Bool) {
             if depth < 8, let parts = ExecutionSteering.continuationParts(text) {
-                flatten(parts.correction, depth: depth + 1); flatten(parts.original, depth: depth + 1)
-            } else { segments.append(text) }
+                onOperation?(.continuationSplit)
+                flatten(parts.correction, depth: depth + 1, original: false)
+                flatten(parts.original, depth: depth + 1, original: original)
+            } else {
+                if original { originalDepth = depth }
+                segments.append(text)
+            }
         }
-        flatten(request, depth: 0)
-        return segments
+        flatten(request, depth: 0, original: true)
+        return ContinuationReading(segments: segments, originalDepth: originalDepth, onOperation: onOperation)
+    }
+
+    public static func continuationSegments(_ request: String) -> [String] {
+        readContinuation(request).segments
     }
     /// The provider whose rows could run `model`: its execution profile's,
     /// else the native inventory that lists it, else its id prefix.
@@ -1058,14 +1156,17 @@ public enum RCCNativeCatalogBuilder {
             language: OS1ReplyLanguage.forRequest(input.request, outputLanguage: outputLanguage))
         guard input.routingIntentPolicyVersion == nil, CorrectionReading.isHeld(model) else { return sentence }
         let request = input.routingWordsInput.request
-        let segments = continuationSegments(request)
+        let thread = readContinuation(request)
+        let segments = thread.segments
         let original = segments.last ?? request
         let newer = segments.dropLast().lazy.compactMap { RoutingIntent.parse($0).effort }.first
         let exactEffort = newer == nil ? RoutingIntent.parseV2ModelWords(original, knownModelIDs: knownModelIDs(input)).intent.effort : nil
         let effort = newer ?? RoutingIntent.parse(original).effort ?? exactEffort
         let clauses = CorrectionReading.heldClauses(model: model, effort: effort, tier: input.serviceTierReading,
                                                     input: input, korean: serviceTierKorean(input, outputLanguage: outputLanguage),
-                                                    sourceExactEffort: exactEffort)
+                                                    sourceExactEffort: exactEffort,
+                                                    remaining: thread.freshBody(raw: input.request, speedFree: request),
+                                                    amendment: thread.originalDepth != 0)
         return clauses.isEmpty ? sentence : sentence + " " + clauses
     }
 
@@ -1344,7 +1445,7 @@ public enum RCCNativeCatalogBuilder {
     /// the build must know, whatever one account's Claude cooldown. The
     /// default is the probe set: a cooled account is still never probed.
     public static func providersToProbe(_ input: Input, claudeCooldown: Bool = true) -> Set<String> {
-        providersToProbeUngated(namedOnlyGated(input), claudeCooldown: claudeCooldown)
+        providersToProbeUngated(namedOnlyGated(input.forNamedOnlyGate), claudeCooldown: claudeCooldown)
     }
     /// The probe set on an input the named-only gate has already applied (`providersToProbe` only).
     private static func providersToProbeUngated(_ input: Input, claudeCooldown: Bool) -> Set<String> {
@@ -1453,43 +1554,145 @@ public enum RCCNativeCatalogBuilder {
 
     static let heldModels = ModelTiers.heldFromFamilyWords.filter { ModelTiers.tier(of: $0) == nil }.sorted()
 
-    private static func heldLetters(_ text: String) -> String {
-        var kept = String.UnicodeScalarView()
-        for scalar in text.unicodeScalars where CharacterSet.alphanumerics.contains(scalar) { kept.append(scalar) }
-        return String(kept)
-    }
-    private static let heldPrefilterWords = heldModels.map { model -> (model: String, spellings: [String], version: String, family: [String]) in
+    private static let heldPrefilterWords = heldModels.map { model -> (model: String, version: String, family: [String]) in
         let family = RoutingIntent.rFamilyLiterals.filter { RoutingIntent.model(model, belongsTo: $0.family) }.flatMap(\.literals)
-        let version = heldLetters(model.split(separator: "-").filter { $0.first?.isNumber == true }.joined())
-        let versioned = version.isEmpty ? [] : family.flatMap { [version + $0, $0 + version] }
-        return (model, [heldLetters(model)] + versioned, version, family)
+        let version = model.split(separator: "-").filter { $0.first?.isNumber == true }.joined(separator: ".")
+        return (model, version, family)
     }
 
-    // Necessary substrings only. For a version-qualified form, netBody can
-    // erase quoted/fenced material between the version and family. Keep that
-    // exceptional case conservative without running the quote regex here.
-    private static func possibleHeldModels(_ body: String) -> [String] {
-        let kept = heldLetters(body)
-        let canMaskMaterial = body.contains { "`\"“‘'".contains($0) }
+    private static func heldSpace(_ scalar: Unicode.Scalar) -> Bool {
+        CharacterSet.whitespacesAndNewlines.contains(scalar) || scalar.value == 0x85
+    }
+
+    private static func asciiLetter(_ scalar: Unicode.Scalar) -> Bool { (97...122).contains(scalar.value) }
+    private static func asciiDigit(_ scalar: Unicode.Scalar) -> Bool { (48...57).contains(scalar.value) }
+
+    // Same masking surface as netBody, but no regex. This is used only after
+    // literal adjacency has failed and both words and a quote are present.
+    private static func heldMaskQuotes(_ body: String, known: Set<String>) -> String {
+        var units = Array(body.unicodeScalars)
+        if units.count > 2 {
+            for i in 1..<(units.count - 1) where units[i] == "’" &&
+                (asciiLetter(units[i - 1]) || asciiDigit(units[i - 1])) && asciiLetter(units[i + 1]) {
+                units[i] = "'"
+            }
+        }
+        func string(_ values: ArraySlice<Unicode.Scalar>) -> String {
+            var view = String.UnicodeScalarView()
+            view.append(contentsOf: values)
+            return String(view)
+        }
+        let ids = Set(known.map { $0.lowercased() })
+        func rewrite(_ open: String, _ close: String, fence: Bool = false, apostrophe: Bool = false) {
+            let start = Array(open.unicodeScalars)
+            let end = Array(close.unicodeScalars)
+            var out: [Unicode.Scalar] = [], i = 0
+            while i < units.count {
+                let content = i + start.count
+                guard units[i...].starts(with: start),
+                      !apostrophe || i == 0 || (!asciiLetter(units[i - 1]) &&
+                        !(asciiDigit(units[i - 1]) && content < units.count && asciiLetter(units[content]))) else {
+                    out.append(units[i]); i += 1; continue
+                }
+                var j = content
+                while j < units.count && (fence || units[j] != "\n") && !units[j...].starts(with: end) { j += 1 }
+                let after = j + end.count
+                guard j < units.count, units[j...].starts(with: end) else {
+                    // Nothing else can close before this line end (EOF for fences).
+                    out.append(contentsOf: units[i..<j]); i = j; continue
+                }
+                if apostrophe && after < units.count && asciiLetter(units[after]) {
+                    out.append(units[i]); i += 1; continue
+                }
+                if !fence && ids.contains(string(units[content..<j])) {
+                    let tail = units[after...].drop(while: heldSpace)
+                    let before = units[..<i].reversed().drop(while: heldSpace)
+                    func endsWord(_ reversed: [Unicode.Scalar], in prefix: ArraySlice<Unicode.Scalar>) -> Bool {
+                        guard prefix.starts(with: reversed) else { return false }
+                        guard let last = prefix.dropFirst(reversed.count).first else { return true }
+                        return !CharacterSet.alphanumerics.contains(last) && last != "_" &&
+                            !CharacterSet.nonBaseCharacters.contains(last)
+                    }
+                    let p = Array(before)[...]
+                    let modelBefore = p.first == ":" && endsWord(Array("ledom".unicodeScalars), in: p.dropFirst().drop(while: heldSpace))
+                    if tail.starts(with: "으로".unicodeScalars) || tail.starts(with: "로".unicodeScalars) ||
+                        tail.starts(with: "한테".unicodeScalars) || tail.starts(with: "에게".unicodeScalars) ||
+                        p.starts(with: "델모".unicodeScalars) || endsWord(Array("esu".unicodeScalars), in: p) || modelBefore {
+                        out.append(contentsOf: units[content..<j]); i = after; continue
+                    }
+                }
+                out.append(" "); i = after
+            }
+            units = out
+        }
+        rewrite("```", "```", fence: true)
+        rewrite("`", "`")
+        rewrite("\"", "\"")
+        rewrite("“", "”")
+        rewrite("‘", "’")
+        rewrite("'", "'", apostrophe: true)
+        return string(units[...])
+    }
+
+    private static func possibleHeldModels(_ body: String, known: Set<String>) -> [String] {
+        let units = body.unicodeScalars
+        func asciiWord(_ scalar: Unicode.Scalar) -> Bool { asciiLetter(scalar) || asciiDigit(scalar) }
+        func literal(_ model: String) -> Bool {
+            var from = body.startIndex
+            while let hit = body.range(of: model, options: .literal, range: from..<body.endIndex) {
+                let tail = units[hit.upperBound...]
+                if tail.first.map(asciiWord) != true { return true } // includes suffix-form mentions
+                from = hit.upperBound
+            }
+            return false
+        }
+        func adjacent(_ text: String, _ version: String, _ word: String) -> Bool {
+            let scalars = text.unicodeScalars
+            func gap(_ scalar: Unicode.Scalar) -> Bool { scalar == "-" || heldSpace(scalar) }
+            var from = text.startIndex
+            while let hit = text.range(of: version, options: .literal, range: from..<text.endIndex) {
+                let before = scalars[..<hit.lowerBound].reversed().drop(while: gap)
+                let after = scalars[hit.upperBound...].drop(while: gap)
+                if let preceding = scalars[..<hit.lowerBound].last, asciiDigit(preceding) || preceding == "." {
+                    from = hit.upperBound; continue
+                }
+                let family = word.unicodeScalars
+                let latin = family.first.map(asciiLetter) == true
+                if after.starts(with: family) && (!latin || after.dropFirst(family.count).first.map(asciiLetter) != true) { return true }
+                if before.starts(with: family.reversed()) && (!latin || before.dropFirst(family.count).first.map(asciiWord) != true) {
+                    let tail = scalars[hit.upperBound...]
+                    if tail.first.map(asciiDigit) != true &&
+                        !((tail.first == "." || tail.first == "-") && tail.dropFirst().first.map(asciiDigit) == true) { return true }
+                }
+                from = hit.upperBound
+            }
+            return false
+        }
+        var masked: String?
         return heldPrefilterWords.compactMap { entry in
-            if entry.spellings.contains(where: { kept.range(of: $0, options: .literal) != nil }) { return entry.model }
-            guard canMaskMaterial else { return nil }
-            guard !entry.version.isEmpty, kept.range(of: entry.version, options: .literal) != nil else { return nil }
-            return entry.family.contains { kept.range(of: $0, options: .literal) != nil } ? entry.model : nil
+            if literal(entry.model) { return entry.model }
+            guard !entry.version.isEmpty, body.range(of: entry.version, options: .literal) != nil else { return nil }
+            let words = entry.family.filter { body.range(of: $0, options: .literal) != nil }
+            if words.contains(where: { adjacent(body, entry.version, $0) }) { return entry.model }
+            guard !words.isEmpty, body.contains(where: { #"`"“‘'"#.contains($0) }) else { return nil }
+            if masked == nil { masked = heldMaskQuotes(body, known: known) }
+            guard let masked else { return nil }
+            return words.contains { adjacent(masked, entry.version, $0) } ? entry.model : nil
         }
     }
 
-    static func mayContainHeldSpelling(_ text: String) -> Bool {
-        !possibleHeldModels(text.precomposedStringWithCanonicalMapping.lowercased()).isEmpty
+    static func mayContainHeldSpelling(_ text: String, known: Set<String>) -> Bool {
+        !possibleHeldModels(text.precomposedStringWithCanonicalMapping.lowercased(), known: known).isEmpty
     }
 
     private static let heldSuffixTail = RIPattern(#"[a-z0-9.\-]*"#)
 
     /// R1: ranges refer to the NFC, lowercased source, not to a rewritten model name.
-    static func heldNameScan(_ text: String, known: Set<String>) -> HeldScan? {
+    static func heldNameScan(_ text: String, known: Set<String>, onOperation: ((ReaderOperation) -> Void)? = nil) -> HeldScan? {
         let body = text.precomposedStringWithCanonicalMapping.lowercased()
-        let possible = possibleHeldModels(body)
+        let possible = possibleHeldModels(body, known: known)
         guard !possible.isEmpty else { return nil }
+        onOperation?(.heldRegexScan)
         let ns = body as NSString
         var names: [HeldName] = []
         for model in possible {
@@ -1606,6 +1809,9 @@ public enum RCCNativeCatalogBuilder {
         out.codexQuotaBackoffModels = out.codexQuotaBackoffModels.filter { !same($0) }
         return out
     }
+    /// Apply R6 to a new lexical probe, without entering the catalog or availability gates.
+    static func exampleWordInput(_ input: Input) -> Input { namedOnlyGated(input) }
+
     /// The input without every named-only model the request does not engage (`engagesNamedOnly`, on `input` itself).
     static func namedOnlyGated(_ input: Input) -> Input {
         var out = input
@@ -1638,7 +1844,7 @@ public enum RCCNativeCatalogBuilder {
     /// refusal `Failure.claudePinsUnverified`; Auto, with Codex admitted,
     /// simply has no Claude row and routes to Codex.
     public static func build(_ input: Input) throws -> Output {
-        try buildUngated(namedOnlyGated(input))
+        try buildUngated(namedOnlyGated(input.forNamedOnlyGate))
     }
     /// The build on an input the named-only gate has already applied (`build` only).
     private static func buildUngated(_ input: Input) throws -> Output {
@@ -1649,7 +1855,9 @@ public enum RCCNativeCatalogBuilder {
         }
         // Lead decision S6-L27: the legacy reading refuses what v2 would refuse
         // when the owner names an exact id, and holds one outside its scope.
-        let legacyReading = v1Reading(input)
+        let lexical = input.routingWordsInput.request
+        let thread = input.routingIntentPolicyVersion == nil && input.explicitRouteSurfaces == nil ? readContinuation(lexical) : nil
+        let legacyReading = v1Reading(input, outputLanguage: OS1Localization.outputLanguage, onBlankOriginal: nil, continuation: thread)
         switch legacyReading.exact {
         case .unresolved, .refused: throw Failure.intentUnresolved
         case .outOfScope(let model): throw Failure.explicitConstraintUnavailable(model)
@@ -1661,9 +1869,10 @@ public enum RCCNativeCatalogBuilder {
             throw Failure.serviceTierUnresolved(ServiceTierIntent.message(refusal, korean: serviceTierKorean(input)))
         }
         if let tier = input.serviceTierReading {
-            if let message = serviceTierUnavailableMessage(input, tier: tier, v2: v2, legacy: legacyReading.intent) { throw Failure.serviceTierUnavailable(message) }
+            if let message = serviceTierUnavailableMessage(input, tier: tier, v2: v2, legacy: legacyReading.intent,
+                                                             continuation: thread) { throw Failure.serviceTierUnavailable(message) }
         }
-        let intent = intent(input)
+        let intent = legacyReading.intent
         let named = namedPending(input, intent, v2)
         let constrained = try build(input, intent: intent, v2: v2, namedPending: named)
         var output: Output
@@ -1744,7 +1953,7 @@ public enum RCCNativeCatalogBuilder {
     /// reading) or the host carries no routing law (Core then has no
     /// zero-model answer under a tile, and no ask-back or check-in).
     public static func pinsRefusalZeroModel(_ input: Input) throws -> [String: Any]? {
-        try pinsRefusalZeroModelUngated(namedOnlyGated(input))
+        try pinsRefusalZeroModelUngated(namedOnlyGated(input.forNamedOnlyGate))
     }
     /// The zero-model law facts on an input the named-only gate has already applied (`pinsRefusalZeroModel` only).
     private static func pinsRefusalZeroModelUngated(_ input: Input) throws -> [String: Any]? {
@@ -2511,9 +2720,9 @@ public enum RCCNativeCatalogBuilder {
     }
     /// T9, T10, T6, T7, T8 (DESIGN-7A §3.7) in that order, nil when the named tier can run on some row of the request's
     /// model constraint. The constraint is the v2 reading's (exact id, else family) or the legacy reading's.
-    static func serviceTierUnavailableMessage(_ input: Input, tier: String, v2: RCCRuntimeContract.RoutingIntentV2?,
-                                              legacy: RoutingIntent,
-                                              outputLanguage: String = OS1Localization.outputLanguage) -> String? {
+    private static func serviceTierUnavailableMessage(_ input: Input, tier: String, v2: RCCRuntimeContract.RoutingIntentV2?,
+                                                      legacy: RoutingIntent, continuation: ContinuationReading?,
+                                                      outputLanguage: String = OS1Localization.outputLanguage) -> String? {
         let korean = serviceTierKorean(input, outputLanguage: outputLanguage)
         let label = ServiceTiers.tiers[tier]?.label ?? tier
         func pick(_ ko: String, _ en: String) -> String { korean ? ko : en }
@@ -2528,18 +2737,24 @@ public enum RCCNativeCatalogBuilder {
                 : pick("\(speeds) Codex 모델에서만 쓸 수 있어. \(name)에서는 쓸 수 없어서 아무 모델도 실행하지 않았어.",
                        "\(speeds) exist only for Codex models. They cannot run on \(name), so no model was run.")
         }
+        func heldTail(_ model: String) -> String {
+            guard let continuation else { return "" }
+            return CorrectionReading.heldClauses(model: model, effort: legacy.effort, tier: tier, input: input, korean: korean,
+                remaining: continuation.freshBody(raw: input.request, speedFree: input.routingWordsInput.request),
+                amendment: continuation.originalDepth != 0)
+        }
         let claudeOnly = ["claude", "claude-chat"].contains(preference)
         if claudeOnly {
             let sentence = codexOnly("Claude")
             guard input.routingIntentPolicyVersion == nil, let model = legacy.exactModel,
                   CorrectionReading.isHeld(model) else { return sentence }
-            let clauses = CorrectionReading.heldClauses(model: model, effort: legacy.effort, tier: tier, input: input, korean: korean)
+            let clauses = heldTail(model)
             return clauses.isEmpty ? sentence : sentence + " " + clauses
         }
         let exact = v2?.exactModel ?? legacy.exactModel
         func withHeldClauses(_ sentence: String) -> String {
             guard input.routingIntentPolicyVersion == nil, let exact, CorrectionReading.isHeld(exact) else { return sentence }
-            let clauses = CorrectionReading.heldClauses(model: exact, effort: legacy.effort, tier: tier, input: input, korean: korean)
+            let clauses = heldTail(exact)
             return clauses.isEmpty ? sentence : sentence + " " + clauses
         }
         let family = exact == nil ? (v2?.modelFamily ?? legacy.modelFamily) : nil

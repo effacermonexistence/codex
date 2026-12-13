@@ -3493,8 +3493,8 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
         value.codexNativeIDs = value.codexModels.map(\.slug)
         value.claudeNativeIDs = value.claudeModels.map(\.model)
         value.codexQuota?.plan = ProviderPlan(key: "codex:promax", source: "fixture")
-        value.enableRoutingIntentV2 = marked
-        if marked { value.routingIntentPolicyVersion = RCCRuntimeContract.RoutingIntentV2.version }
+        value.enableRoutingIntentV2 = RCCRoutingIntentIngress.enableRoutingIntentV2
+        if marked { value.routingIntentPolicyVersion = RCCRoutingIntentIngress.versionForNewSubmission(provider: tile, request: text) }
         let known = Set(value.profiles.map(\.model))
         let speed = STI.read(text, knownModelIDs: known)
         value.intentText = speed.intentText == text ? nil : speed.intentText
@@ -3513,39 +3513,32 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
         }
     }
 
-    // These grid rows contain a steering header plus a neutral work body.
-    // Replace the header; appending an obsolete pin/setting is not a resend
-    // of the advice. Retain the pasted log as data when it is the work.
-    func payload(_ row: Row, omittedTier: Bool, omittedEffort: Bool) -> String {
-        var text = row.text
-        let heading: [String: String] = [
-            "B-N1": #"^[^ ]+(?:으로|로) "#,
-            "C-N1": #"^[^ ]+\[[^\]]+\](?:으로|로) "#,
-            "CR2-N14": #"^[^ ]+ 엑스하이로 "#,
-            "CR2-N19": #"^[^ ]+ 울트라코드로 "#,
-            "D-N1": #"^[^ ]+ ultracode로 "#,
-            "D-N2": #"^[^ ]+ persistent로 "#,
-            "D-N3": #"^[^ ]+로 해줘, reasoning: ultracode\. "#,
-            "D-N4": #"^[^ ]+로, reasoning: minimal\. "#,
-            "D-N5": #"^[^ ]+로, reasoning: none\. "#,
-            "E-N1": #"^[^ ]+ ultrafast "#,
-            "E-N3": #"^[^ ]+ 울트라패스트로 "#,
-            "E-N6": #"^[^ ]+ ultrafast로 "#,
-            "F-N1": #"^[^ ]+ 써서 "#,
-            "FW1-N2": #"^이번엔 [^ ]+ high로 "#,
-            "G-N1": #"^[^ ]+ 모델로 "#,
-            "I-N1": #"^[^ ]+ 최대 리즈닝으로 "#,
-            "K-N1": #"^`[^`]+`로 "#,
-            "S1-N1": #"^(?:gpt )?(?:[0-9.]+ [a-z]+|[a-z]+ [0-9.]+) "#,
-            "S1-N2": #"^(?:gpt )?(?:[0-9.]+ [a-z]+|[a-z]+ [0-9.]+) 모델로 "#,
-            "S1-N4": #"^(?:gpt )?(?:[0-9.]+ [a-z]+|[a-z]+ [0-9.]+) ultrafast "#,
-        ]
-        if let prefix = heading[row.kind] {
-            return text.replacingOccurrences(of: prefix, with: "", options: .regularExpression)
+    struct ReplaySpans {
+        let kept: [String]
+        let dropped: [String]
+        var remaining: String { kept.joined() }
+    }
+
+    // Independent ledger: partition the exact owner text, not a cleaned-up
+    // paraphrase and not the reader's intentText. Each named drop is unique.
+    func spans(_ text: String, dropping drops: [String], label: String) -> ReplaySpans {
+        let ranges = drops.compactMap { drop -> Range<String.Index>? in
+            guard let range = text.range(of: drop, options: .literal),
+                  text.range(of: drop, options: .literal, range: range.upperBound..<text.endIndex) == nil else {
+                check(false, label + " expected a unique dropped span")
+                return nil
+            }
+            return range
+        }.sorted { $0.lowerBound < $1.lowerBound }
+        var start = text.startIndex, kept: [String] = [], dropped: [String] = []
+        for range in ranges {
+            guard start <= range.lowerBound else { check(false, label + " overlapping ledger spans"); continue }
+            kept.append(String(text[start..<range.lowerBound]))
+            dropped.append(String(text[range]))
+            start = range.upperBound
         }
-        if omittedTier { text = text.replacingOccurrences(of: #" (?:울트라패스트|ultrafast|fast)(?:으로|로)?"#, with: "", options: .regularExpression) }
-        if omittedEffort { text = text.replacingOccurrences(of: #"\breasoning:\s*[a-z]+[,.]?"#, with: "", options: .regularExpression) }
-        return text
+        kept.append(String(text[start...]))
+        return ReplaySpans(kept: kept, dropped: dropped)
     }
 
     // Re-read only the submitted text and route; every inventory, plan and
@@ -3555,8 +3548,17 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
         next.request = text
         next.requestSHA256 = RCCRuntimeContract.digest(Data(text.utf8))
         next.providerPreference = tile
-        next.enableRoutingIntentV2 = marked
-        next.routingIntentPolicyVersion = marked ? RCCRuntimeContract.RoutingIntentV2.version : nil
+        next.providerCarried = false
+        if tile == "auto" && !marked {
+            if let parts = ExecutionSteering.continuationParts(text) {
+                next.providerPreference = ProviderRequest.autoProvider(forExecutionRequest: text, latest: parts.correction) ?? "auto"
+                next.providerCarried = next.providerPreference != "auto" && ProviderRequest.directed(parts.correction) == nil
+            } else {
+                next.providerPreference = ProviderRequest.directed(text) ?? "auto"
+            }
+        }
+        next.enableRoutingIntentV2 = RCCRoutingIntentIngress.enableRoutingIntentV2
+        next.routingIntentPolicyVersion = marked ? RCCRoutingIntentIngress.versionForNewSubmission(provider: tile, request: text) : nil
         next.correctionCheck = nil
         let speed = STI.read(text, knownModelIDs: Set(next.profiles.map(\.model)))
         next.intentText = speed.intentText == text ? nil : speed.intentText
@@ -3577,15 +3579,18 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
         catch { unexpected(error, label); return nil }
     }
 
-    func assertRun(_ sent: B.Input, model: String, effort: String?, tier: String?, language: String, label: String) {
+    func assertRun(_ sent: B.Input, model: String, effort: String?, tier: String?, language: String, label: String,
+                   retainedEffort: String? = nil, retainedTier: String? = nil) {
         let marked = sent.routingIntentPolicyVersion != nil
         let reading = B.v1Reading(sent, outputLanguage: language)
         guard let output = catalog(sent, label) else { return }
         let candidateEfforts = Set(output.candidates.filter { $0["model"] as? String == model }.compactMap { $0["effort"] as? String })
         let selected = marked ? output.intentV2?.effort : reading.intent.effort
         check((marked ? output.intentV2?.exactModel == model : reading.exact == .exact(model)) &&
-                  sent.serviceTierReading == tier && output.serviceTier == tier && nonlocal(output) == [model] &&
-                  selected == effort && (effort == nil || candidateEfforts == Set([effort].compactMap { $0 })),
+                  (sent.serviceTierReading == tier || (tier == nil && sent.serviceTierReading == retainedTier)) &&
+                  output.serviceTier == sent.serviceTierReading && nonlocal(output) == [model] &&
+                  (selected == effort || (effort == nil && selected == retainedEffort)) &&
+                  (selected == nil || candidateEfforts == Set([selected].compactMap { $0 })),
                   label)
     }
 
@@ -3598,106 +3603,196 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
         var effort: String? = nil
         var tier: String? = nil
     }
+    // Oracle for the row's independently authored sends. Do not derive the
+    // expected presence of a way from what the refusal happened to print.
+    func exampleBinds(_ sent: B.Input, model: String?, settings: ReplaySetting = .init(),
+                      retaining: ReplaySetting = .init(), language: String) -> Bool {
+        guard sent.serviceTierRefusal == nil,
+              sent.serviceTierReading == settings.tier || (settings.tier == nil && sent.serviceTierReading == retaining.tier)
+        else { return false }
+        let effort: String?
+        if sent.routingIntentPolicyVersion != nil {
+            let result = RoutingIntent.parseV2(sent.intentText ?? sent.request, knownModelIDs: Set(sent.profiles.map(\.model)))
+            guard result.valid, result.state == "resolved", result.exactModel == model,
+                  result.modelFamily == nil, result.allowedSurfaces.isEmpty, !result.requireNativeCeiling,
+                  result.qualityTarget == nil else { return false }
+            effort = result.effort
+        } else {
+            let result = B.v1Reading(sent, outputLanguage: language)
+            guard result.exact == (model.map { .exact($0) } ?? .none),
+                  result.intent.exactModel == model, result.intent.modelFamily == nil else { return false }
+            effort = result.intent.effort
+        }
+        return effort == settings.effort || (settings.effort == nil && effort == retaining.effort)
+    }
+
     enum AdviceKind: Equatable { case hold, wrongTile, speedRefusal }
     let autoScopes = [ReplayPath(tile: "auto"), ReplayPath(tile: "auto", marked: true)]
 
-    func assertMention(_ source: B.Input, mentionName: String, work: String, tile: String, language: String, label: String,
-                       also: [ReplayPath] = []) {
-        var paths: [ReplayPath] = []
-        for path in [ReplayPath(tile: tile)] + autoScopes + also where !paths.contains(path) { paths.append(path) }
+    func assertMention(_ source: B.Input, text: String, paths: [ReplayPath], language: String, label: String) {
         for path in paths {
-            let talk = resend(source, text: mentionName + " " + work, tile: path.tile, marked: path.marked)
+            let talk = resend(source, text: text, tile: path.tile, marked: path.marked)
             let key = label + " mention / " + path.label
             let view = B.v1Reading(talk, outputLanguage: language)
             guard let output = catalog(talk, key) else { continue }
             check(view.exact == .none && view.intent == RoutingIntent() &&
                       output.intentV2?.exactModel == nil && output.intentV2?.modelFamily == nil &&
-                      output.intentV2?.effort == nil && output.intentV2?.state != "unresolved" && output.serviceTier == nil, key)
+                      output.intentV2?.effort == nil && (path.marked ? output.intentV2?.state == "resolved" : true) &&
+                      output.serviceTier == nil, key)
         }
     }
 
-    // 8T-L25f: freeze the expected scope, model, settings, and allowed
-    // removals from the grid input and fixture inventory before reading a quote.
-    let dropEffort: [String: String] = ["CR2-N19": "ultracode", "D-N1": "ultracode", "D-N2": "persistent",
-                                        "D-N3": "ultracode", "D-N4": "minimal", "D-N5": "none"]
+    // The ledger fixes each candidate, its settings, path and exact edit
+    // before the copy is checked. Suppression needs a failed composed resend,
+    // not just an empty list of quotes.
+    let dropEffort: [String: String] = ["CR2-N19": "울트라코드로", "D-N1": "ultracode로", "D-N2": "persistent로",
+                                        "D-N3": "reasoning: ultracode. ", "D-N4": "reasoning: minimal. ", "D-N5": "reasoning: none. "]
     let carryEffort: [String: String] = ["CR2-N14": "xhigh", "FW1-N2": "high", "I-N1": "max"]
+    let dropSpeed: [String: String] = ["E-N1": " ultrafast", "S1-N4": " ultrafast", "E-N3": " 울트라패스트", "E-N6": " ultrafast"]
+    func commandQuotes(_ sentence: String) -> [String] { sentQuotes(sentence).filter { !$0.hasPrefix("`") } }
+
+    func scopedPaths(_ clause: Substring, provider: String) -> [ReplayPath]? {
+        if clause.contains("v2가 켜진 Auto 타일에서") || clause.contains("on marked Auto") { return [autoScopes[1]] }
+        if clause.contains("v2가 꺼진 Auto 타일에서") || clause.contains("on unmarked Auto") { return [autoScopes[0]] }
+        if clause.contains("Auto나 ") || clause.contains("on Auto or") { return [ReplayPath(tile: provider)] + autoScopes }
+        if clause.contains("Codex 타일에서 ") || clause.contains("on the Codex tile") { return [ReplayPath(tile: "codex")] }
+        if clause.contains("Claude 타일에서 ") || clause.contains("on the Claude tile") { return [ReplayPath(tile: "claude")] }
+        return nil
+    }
+
     func exampleChecks(_ sentence: String, row: Row, source: B.Input, label: String, amendment: Bool, kind: AdviceKind) {
-        let named = row.kind == "C-N1" ? row.model + "[1m]" : row.model
-        let model = source.profiles.contains(where: { $0.model == named }) ? named : row.model
-        let originalTile = source.providerPreference
-        let otherTile = originalTile != "auto" && originalTile != row.provider
-        let runsOn = otherTile ? [ReplayPath(tile: row.provider)] + autoScopes
-                               : originalTile == "auto" ? autoScopes : [ReplayPath(tile: originalTile)]
-        let speedHead = row.kind == "E-N1" || row.kind == "S1-N4"
-        let speedExact = ["E-N3", "E-N6"].contains(row.kind)
-        let shouldOmitSpeed = speedExact && row.model != "gpt-6.2-sol" || speedHead && row.model != "gpt-6.2-sol"
-        let tier = (speedHead || speedExact) && !shouldOmitSpeed ? STI.ultrafast : nil
-        let unavailableEffort = dropEffort[row.kind]
+        let name = row.kind == "C-N1" ? row.model + "[1m]" : row.model
+        let model = row.model
+        let tile = source.providerPreference
+        let provider = row.provider
+        let own = tile == provider
+        let cross = !own && tile != "auto"
+        let defaultPaths = cross ? [ReplayPath(tile: provider)] + autoScopes
+                          : tile == "auto" ? autoScopes : [ReplayPath(tile: tile)]
+        let permits = Set(defaultPaths.map(\.label) + [autoScopes[1].label])
+        let speedWord = dropSpeed[row.kind]
+        let omitSpeed = speedWord != nil && row.model != "gpt-6.2-sol"
+        let tier = speedWord != nil && !omitSpeed ? STI.ultrafast : nil
         let effort = carryEffort[row.kind] ?? (kind == .wrongTile && row.kind == "D-N4" ? "low" : nil)
-        var settings = [ReplaySetting(effort: effort, tier: tier)]
-        if kind == .hold, unavailableEffort != nil { settings.append(ReplaySetting(effort: "low")) }
-        if kind == .hold, speedHead, row.model == "gpt-6.3-astra" { settings.append(ReplaySetting(tier: STI.fast)) }
-        let shouldCorrect = kind == .hold && amendment && originalTile == row.provider &&
-            !speedHead && unavailableEffort == nil && model == row.model
-        let mentionName = "`" + named + "`"
-        let work = payload(row, omittedTier: shouldOmitSpeed, omittedEffort: unavailableEffort != nil)
-        let expectedScope = row.provider == "codex" ? "Auto나 Codex 타일에서" : "Auto나 Claude 타일에서"
-        let quotes = sentQuotes(sentence)
-        let runs = quotes.filter { $0.contains(model) && !$0.hasPrefix("`") && !$0.hasPrefix("그게 아니라") && !$0.hasPrefix("Actually,") }
-        let corrections = quotes.filter { $0.hasPrefix("그게 아니라") || $0.hasPrefix("Actually,") }
-        let mentionStart = amendment ? named + " 이야기만 한 거라면" : "실행하지 않고 " + named
-        let mentionRange = sentence.range(of: mentionStart)
-        let runCopy = mentionRange.map { String(sentence[..<$0.lowerBound]) } ?? sentence
-        let mentionCopy = mentionRange.map { String(sentence[$0.lowerBound...]) } ?? ""
-        check(runs.count == settings.count && quotes.contains(mentionName) &&
-                  (otherTile ? runCopy.contains(expectedScope) : !runCopy.contains("타일에서")) &&
-                  (!amendment || runCopy.contains("새 요청으로")) &&
-                  (amendment ? mentionCopy.contains("새 요청으로") : mentionCopy.contains("로·으로·한테·에게")) &&
-                  (named == model || (runCopy.contains("여기서 쓸 수 없어서") && !runs.contains(where: { $0.contains(named) }))),
-                  label + " scoped RUN and mention")
-        if let unavailableEffort {
-            let removal = kind == .hold ? runCopy.contains("「" + (row.kind == "CR2-N19" ? "울트라코드" : unavailableEffort) + "」") && runCopy.contains("빼고")
-                : runCopy.contains("지원하지 않는 리즈닝 지정은 빼고")
-            check(removal, label + " authorizes the dropped effort")
+        var drops: [String] = []
+        if let speedWord, omitSpeed { drops.append(speedWord) }
+        if let drop = dropEffort[row.kind] { drops.append(drop) }
+        let text = amendment ? row.text + "\n\n" + row.correction : row.text
+        let ledger = spans(text, dropping: drops, label: label)
+        let commands = commandQuotes(sentence)
+        let corrections = commands.filter { $0.hasPrefix("그게 아니라") || $0.hasPrefix("Actually,") }
+        let runs = commands.filter { !corrections.contains($0) }
+        let base = "\(model)로 해줘:"
+        var settings: [String: ReplaySetting] = [base: .init()]
+        if let effort {
+            settings["\(model) \(effort)로 해줘:"] = .init(effort: effort)
+            settings["모델: \(model), 리즈닝: \(effort), 해줘:"] = .init(effort: effort)
         }
-        if shouldOmitSpeed {
-            let removal = kind == .hold ? runCopy.contains("「Ultrafast」") && runCopy.contains("빼고")
-                : runCopy.contains("원래 속도 지정은 빼고")
-            check(removal, label + " authorizes the dropped tier")
+        if let tier {
+            settings["\(model) ultrafast로 해줘:"] = .init(tier: tier)
+            settings["speed: ultrafast, 모델: \(model),"] = .init(tier: tier)
         }
-        if settings.contains(where: { $0.tier != nil || $0.effort != nil }) {
-            check(runCopy.contains("괄호는 빼고"), label + " copy setting command without display delimiters")
+        var alternatives: [String: ReplaySetting] = [:]
+        if kind == .hold, dropEffort[row.kind] != nil {
+            alternatives["\(model) low로 해줘:"] = .init(effort: "low")
+            alternatives["모델: \(model), 리즈닝: low, 해줘:"] = .init(effort: "low")
         }
-        for (index, pair) in zip(runs, settings).enumerated() {
-            let (example, expected) = pair
-            for path in runsOn {
-                let sent = resend(source, text: example + " " + work, tile: path.tile, marked: path.marked)
-                assertRun(sent, model: model, effort: expected.effort, tier: expected.tier, language: row.language,
-                          label: label + " run example \(index + 1) / " + path.label)
+        if kind == .hold, omitSpeed, model == "gpt-6.3-astra" {
+            alternatives["\(model) fast로 해줘:"] = .init(tier: STI.fast)
+            alternatives["speed: fast, 모델: \(model),"] = .init(tier: STI.fast)
+        }
+        let candidatePaths = defaultPaths + autoScopes.filter { $0.marked && !defaultPaths.contains($0) }
+        func works(_ command: String, _ setting: ReplaySetting) -> Bool {
+            candidatePaths.contains { path in
+                exampleBinds(resend(source, text: command + " " + ledger.remaining, tile: path.tile, marked: path.marked),
+                             model: model, settings: setting,
+                             retaining: .init(effort: command == base ? effort : nil, tier: tier), language: row.language)
             }
         }
-        var mentionWork = work
-        if row.kind == "CR3-M2" {
-            // Preserve the pasted log, and use the advised mention spelling in it.
-            mentionWork = work.replacingOccurrences(of: row.model, with: mentionName)
-        } else if row.kind == "K-M4" {
-            // A value after model: is a pin, not the advised mention context.
-            mentionWork = work.replacingOccurrences(of: "model: " + row.model, with: mentionName)
+        let qualified = settings.filter { $0.key != base && works($0.key, $0.value) }
+        let firstWays = qualified.isEmpty ? (works(base, .init()) ? [base] : []) : Array(qualified.keys)
+        let secondWays = alternatives.filter { works($0.key, $0.value) }
+        let count = firstWays.isEmpty ? 0 : (secondWays.isEmpty ? 1 : 2)
+        check(runs.count == count && (runs.first.map(firstWays.contains) ?? firstWays.isEmpty) &&
+                  (runs.count < 2 || secondWays[runs[1]] != nil), label + " exact-body RUN, fallback or no verified RUN")
+        settings.merge(alternatives) { current, _ in current }
+        if !runs.isEmpty {
+            check(ledger.dropped.allSatisfy { sentence.contains("“" + $0 + "”") } &&
+                  (drops.isEmpty ? !sentence.contains("부분만 빼 줘") : sentence.contains("부분만 빼 줘")) &&
+                  sentence.contains("괄호 안의 문장만") && (!amendment || sentence.contains("새 요청으로")),
+                  label + " exact authorized spans and fresh request copy")
         }
-        assertMention(source, mentionName: mentionName, work: mentionWork, tile: originalTile, language: row.language,
-                      label: label, also: runsOn)
-        check(corrections.count == (shouldCorrect ? 1 : 0), label + " own-provider correction scope/settings")
-        if shouldCorrect, let correction = corrections.first {
-            let next = resend(source, text: ExecutionSteering.continuation(original: source.request, correction: correction), tile: originalTile)
-            assertRun(next, model: model, effort: effort, tier: nil, language: row.language, label: label + " correction example")
+        var cursor = sentence.startIndex
+        var paths = defaultPaths
+        for example in runs {
+            guard let expected = settings[example],
+                  let quote = sentence.range(of: "「" + example + "」", range: cursor..<sentence.endIndex) else {
+                check(false, label + " unexpected RUN syntax"); continue
+            }
+            if let scopes = scopedPaths(sentence[cursor..<quote.lowerBound], provider: provider) { paths = scopes }
+            cursor = quote.upperBound
+            check(paths.allSatisfy { permits.contains($0.label) }, label + " RUN scope")
+            if example == base, effort != nil || tier != nil {
+                check(sentence.contains("필요하면 따로 지정"), label + " base fallback names the unencoded setting")
+            }
+            for path in paths {
+                let sent = resend(source, text: example + " " + ledger.remaining, tile: path.tile, marked: path.marked)
+                // A plain prefix can leave a supported setting in the retained
+                // text. It may not create a different one. Encoded settings
+                // have a single expected value even on the full resend.
+                assertRun(sent, model: model, effort: expected.effort, tier: expected.tier, language: row.language,
+                          label: label + " full RUN / " + path.label,
+                          retainedEffort: example == base ? effort : nil, retainedTier: expected.tier == nil ? tier : nil)
+            }
+        }
+
+        let backtick = "`" + name + "`"
+        let original: String
+        switch row.kind {
+        case "B-N1", "C-N1", "D-N3", "D-N4", "D-N5": original = name + "로"
+        case "K-N1": original = backtick + "로"
+        case "K-M4": original = "model: " + model
+        case "S1-N1", "S1-N2", "S1-N4":
+            original = model == "gpt-6.3-astra" ? "gpt 6.3 astra" : model == "gpt-6.2-sol" ? "gpt 6.2 sol" :
+                model == "claude-fable-5-2" ? "fable 5.2" : "haiku 5.5"
+        default: original = name
+        }
+        let talk = spans(text, dropping: [original], label: label)
+        let send = talk.kept.joined(separator: backtick)
+        var mentionPaths: [ReplayPath] = []
+        for path in [ReplayPath(tile: tile)] + autoScopes + defaultPaths where !mentionPaths.contains(path) {
+            mentionPaths.append(path)
+        }
+        let canMention = mentionPaths.allSatisfy {
+            exampleBinds(resend(source, text: send, tile: $0.tile, marked: $0.marked), model: nil, language: row.language)
+        }
+        check(sentQuotes(sentence).filter { $0.hasPrefix("`") } == (canMention ? [backtick] : []),
+              label + " exact-body mention or no verified mention")
+        if canMention {
+            check(sentence.contains("“" + original + "” 부분만 「" + backtick + "」"), label + " exact mention edit")
+            assertMention(source, text: send, paths: mentionPaths, language: row.language, label: label)
+        }
+
+        let correction = "그게 아니라 \(model) 모델로 " + (effort.map { "리즈닝 \($0)로 " } ?? "") + "해줘"
+        let canCorrect = kind == .hold && amendment && own && speedWord == nil && dropEffort[row.kind] == nil
+        let correctionPaths = [tile, "auto"]
+        let nextText = ExecutionSteering.continuation(original: source.request, correction: correction)
+        let corrected = canCorrect && correctionPaths.allSatisfy {
+            exampleBinds(resend(source, text: nextText, tile: $0), model: model,
+                         settings: .init(effort: effort), language: row.language)
+        }
+        check(corrections == (corrected ? [correction] : []), label + " full-envelope next correction or no verified correction")
+        if corrected {
+            for path in correctionPaths {
+                assertRun(resend(source, text: nextText, tile: path), model: model, effort: effort, tier: nil,
+                          language: row.language, label: label + " full correction / " + path)
+            }
         }
     }
 
     let plain: Set<String> = ["A-N1", "A-M1", "B-M1", "C-M1", "F-M1", "G-M1", "K-M2", "K-M3", "CR3-M1", "CR3-M3",
                               "CR3-M8", "C-N2", "E-N11", "E-M1", "FW1-N1", "CR3-M9"]
     let bound: Set<String> = ["G-N1", "K-N1", "K-M4", "S1-N2"]
-    let unavailable = dropEffort
-    let effortExamples = carryEffort
     var cells = 0
     for row in grid {
         let paths = ["codex", "claude", "amendment-codex", "amendment-auto"] + (row.provider == "claude" ? ["amendment-claude"] : [])
@@ -3778,18 +3873,9 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
                     check(false, label + " expected held-name sentence")
                     continue
                 }
-                let speedHold = kind == "E-N1" || kind == "S1-N4"
-                let speedAvailable = speedHold && row.model == "gpt-6.2-sol"
-                let unsupported = unavailable[kind]
-                let effort = effortExamples[kind]
-                let speedWord = speedAvailable ? "ultrafast" : row.model == "gpt-6.3-astra" ? "fast" : nil
                 check(reading.intent == RoutingIntent() &&
-                          (unsupported == nil || sentence.contains(unsupported ?? "")) &&
-                          (effort == nil || sentence.contains(" " + (effort ?? "") + "로 해줘:")) &&
-                          (admitted || sentence.contains(row.provider == "codex" ? "Auto나 Codex" : "Auto나 Claude")) &&
-                          (!speedHold || fixture.speed.tier == "ultrafast" &&
-                              (speedWord == nil || sentence.lowercased().contains(" " + (speedWord ?? "") + "로 해줘:"))),
-                          label + " refusal settings")
+                          (!(kind == "E-N1" || kind == "S1-N4") || fixture.speed.tier == "ultrafast"),
+                          label + " refusal kind and first-send speed")
                 exampleChecks(sentence, row: row, source: fixture.value, label: label, amendment: amendment, kind: .hold)
             }
         }
@@ -3918,6 +4004,27 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
                   nonlocal(output).count > 1, "8t L25a replacement / marked Auto: plain catalog")
     }
 
+    // L23: the unclosed quote stops v2; Sol and Luna cancel in the
+    // installed legacy coupling. Blanking Sol alone would expose Luna.
+    let cancellationLabel = "8t WR5 L23 two-family cancellation"
+    let luna = "gpt-6-luna"
+    let cancellationFast = "Index \(replacementID) fast and \"\(luna) in the sample inventory."
+    let cancellationFree = "Index \(replacementID) and \"\(luna) in the sample inventory."
+    let cancellation = make(cancellationFast, tile: "codex", variant: luna)
+    let cancellationV2 = RoutingIntent.parseV2Explained(cancellationFree, knownModelIDs: cancellation.known)
+    let cancellationLegacy = RoutingIntent.parse(cancellationFree)
+    let withoutHeld = cancellationFree.replacingOccurrences(of: replacementID, with: String(repeating: " ", count: replacementID.utf16.count))
+    let withoutLuna = cancellationFree.replacingOccurrences(of: luna, with: String(repeating: " ", count: luna.utf16.count))
+    check(cancellation.known.contains(luna) && cancellationV2.reason == .quoted &&
+              cancellationV2.intent.exactModel == nil && cancellationV2.intent.modelFamily == nil &&
+              cancellationLegacy.exactModel == nil && cancellationLegacy.modelFamily == nil &&
+              RoutingIntent.parse(withoutHeld).modelFamily == "luna" && RoutingIntent.parse(withoutLuna).modelFamily == "sol",
+          cancellationLabel + " installed coupling is false but blank exposes Luna")
+    check(!STI.modelBinds(cancellationFree, knownModelIDs: cancellation.known) &&
+              cancellation.speed.tier == nil && cancellation.speed.refusal == nil &&
+              cancellation.speed.intentText == cancellationFast,
+          cancellationLabel + " no tier or rewrite")
+
     // Cases (2) and (3), with fixture-only native offers for the D rows.
     for (kind, supplied) in [("D-N3", "ultracode"), ("D-N4", "minimal")] {
         guard let row = grid.first(where: { $0.id == "62s-" + kind }) else {
@@ -3929,20 +4036,28 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
         if kind == "D-N3" {
             check(reading.exact == .exact(row.model) && reading.intent.effort == supplied, "8t R4 case 2 adopts v2-only offered effort")
         } else if case .refused(let sentence) = reading.exact {
-            check(sentence.contains("low") && sentence.contains("minimal") && sentence.contains("`\(row.model)`"),
+            check(sentence.contains("low") && sentence.contains("minimal"),
                       "8t R4 case 3 both readings were offered, do not choose")
             let expected = [
                 (command: "\(row.model) low로 해줘:", path: ReplayPath(tile: "codex"), effort: "low"),
                 (command: "모델: \(row.model), 리즈닝: minimal, 해줘:", path: ReplayPath(tile: "auto", marked: true), effort: "minimal"),
             ]
-            let commands = sentQuotes(sentence).filter { !$0.hasPrefix("`") }
-            check(commands == expected.map(\.command) && sentence.contains("v2가 켜진 Auto 타일에서 「" + expected[1].command),
-                  "8t R4 case 3: Low on Codex, verified Minimal on marked Auto")
-            for (command, plan) in zip(commands, expected) {
-                let sent = resend(fixture.value, text: command + " " + payload(row, omittedTier: false, omittedEffort: true),
-                                  tile: plan.path.tile, marked: plan.path.marked)
-                assertRun(sent, model: row.model, effort: plan.effort, tier: nil, language: "ko",
-                          label: "8t R4 case 3 / " + plan.path.label)
+            let ledger = spans(row.text, dropping: ["reasoning: minimal. "], label: "8t R4 case 3")
+            let commands = commandQuotes(sentence)
+            let base = "\(row.model)로 해줘:"
+            check(commands == expected.map(\.command) || commands == [base] || commands.isEmpty,
+                  "8t R4 case 3: qualified Low/Minimal pair, verified base, or no RUN")
+            if commands.count == 2 {
+                check(sentence.contains("v2가 켜진 Auto 타일에서 「" + expected[1].command),
+                      "8t R4 case 3: Minimal is scoped to marked Auto")
+            }
+            if !commands.isEmpty { check(sentence.contains("“" + ledger.dropped[0] + "”"), "8t R4 case 3 exact drop") }
+            for command in commands {
+                let plan = expected.first { $0.command == command }
+                let path = plan?.path ?? ReplayPath(tile: "codex")
+                assertRun(resend(fixture.value, text: command + " " + ledger.remaining, tile: path.tile, marked: path.marked),
+                          model: row.model, effort: plan?.effort, tier: nil, language: "ko",
+                          label: "8t R4 case 3 / " + path.label)
             }
         } else {
             check(false, "8t R4 case 3 must refuse the two offered readings")
@@ -4060,195 +4175,474 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
         check(speedPlain.speed.tier == nil && plainCatalog.serviceTier == nil, "8t marked Auto blanked speed fallback")
     }
 
-    // B2/S2: only the registered branch sends an exact variant. Replays
-    // inherit the original profiles and native IDs, including absence.
+    // B2/S2: a registered variant may be retried as that variant; an
+    // unregistered spelling is never offered as a RUN. Keep the full head.
     let caseSuffix = sol + "[1M]"
     for listing in [nil as String?, caseSuffix.lowercased()] {
-        let fixture = make(caseSuffix + "으로 " + workKO, tile: codex, variant: listing)
-        let refusal = B.v1Reading(fixture.value, outputLanguage: "ko")
-        let mention = "`" + caseSuffix + "`"
+        let head = caseSuffix + "으로"
+        let original = head + " " + workKO
+        let fixture = make(original, tile: codex, variant: listing)
+        let label = "8t bracket same-inventory / listed=\(listing != nil)"
         let command = listing == nil ? "\(sol)로 해줘:" : "모델: \(caseSuffix), 해줘:"
-        let notice = listing == nil ? " \(caseSuffix)은 여기서 쓸 수 없어서 기본 모델 \(sol) 예문을 안내할게." : ""
-        let expected = "\(caseSuffix)으로 실행하라는 말인지 확실하지 않아서 아무것도 실행하지 않았어.\(notice) " +
-            "\(listing == nil ? sol + "로" : caseSuffix + "으로") 실행하려면 맨 앞에 「\(command)」를 붙여 다시 보내 줘. " +
-            "실행하지 않고 \(caseSuffix) 이야기만 하려면 이름을 「\(mention)」처럼 백틱으로 감싸고, 닫는 백틱 바로 뒤에는 띄어 쓰더라도 '로·으로·한테·에게'로 시작하는 말을 두지 말고 보내 줘."
-        check(refusal.exact == .refused(expected), "8t mixed-case bracket snapshot / listed=\(listing != nil)")
-        assertRun(resend(fixture.value, text: command + " " + workKO, tile: codex), model: listing ?? sol,
-                      effort: nil, tier: nil, language: "ko", label: "8t bracket same-inventory executable retry")
-        assertMention(fixture.value, mentionName: mention, work: workKO, tile: codex, language: "ko", label: "8t bracket same-inventory")
+        let notice = listing == nil ? " \(caseSuffix)은 여기서 쓸 수 없어서 기본 모델은 \(sol)야." : ""
+        let mention = "`" + caseSuffix + "`"
+        let expected = "\(head) 실행하라는 말인지 확실하지 않아서 아무것도 실행하지 않았어." + notice +
+            " \(listing == nil ? sol + "로" : head) 실행하려면 맨 앞에 「\(command)」를 붙여 다시 보내 줘." +
+            " 맨 앞에 붙이는 예문은 괄호 안의 문장만 복사해 줘." +
+            " \(caseSuffix) 이야기만 하려면 “\(head)” 부분만 「\(mention)」으로 바꿔 보내 줘."
+        check(B.v1Reading(fixture.value, outputLanguage: "ko").exact == .refused(expected), label + " fixed ways and spelling")
+        let ledger = spans(original, dropping: [], label: label)
+        assertRun(resend(fixture.value, text: command + " " + ledger.remaining, tile: codex),
+                  model: listing ?? sol, effort: nil, tier: nil, language: "ko", label: label + " full RUN")
+        let talk = spans(original, dropping: [head], label: label)
+        assertMention(fixture.value, text: talk.kept.joined(separator: mention),
+                      paths: [ReplayPath(tile: codex)] + autoScopes, language: "ko", label: label)
     }
 
-    // Standard needs the explicit speed assignment. Both a base model and a
-    // registered context variant must retain it through the actual resend.
+    // Restore both Standard controls. The isolated old positive remains
+    // distinct from the full send, where the retained "standard: <work>"
+    // can itself be a config pair even without a second config field.
     for variant in [nil as String?, caseSuffix.lowercased()] {
         let model = variant ?? sol
-        let label = "8t Standard assignment / " + model
-        let fixture = make("이제, \(model) standard: " + workKO, tile: codex, variant: variant)
-        if case .refused(let sentence) = B.v1Reading(fixture.value, outputLanguage: "ko").exact,
-           let command = sentQuotes(sentence).first(where: { $0.hasPrefix("speed: standard, ") }) {
-            assertRun(resend(fixture.value, text: command + " " + workKO, tile: codex),
-                      model: model, effort: nil, tier: "default", language: "ko", label: label)
-        } else {
-            check(false, label + " held advice must contain the Standard assignment")
+        let label = "8t WR4 Standard / " + model
+        let original = "이제, \(model) standard: " + workKO
+        let fixture = make(original, tile: codex, variant: variant)
+        let prefix = "speed: standard, 모델: \(model),"
+        let base = variant == nil ? "\(model)로 해줘:" : "모델: \(model), 해줘:"
+        let ledger = spans(original, dropping: [], label: label)
+        let ownPath = ReplayPath(tile: codex)
+        assertRun(resend(fixture.value, text: prefix + " " + workKO, tile: codex), model: model, effort: nil,
+                  tier: STI.standard, language: "ko", label: label + " original isolated Standard positive")
+        guard case .refused(let sentence) = B.v1Reading(fixture.value, outputLanguage: "ko").exact else {
+            check(false, label + " Standard first-send hold"); continue
         }
+        let qualifiedSend = resend(fixture.value, text: prefix + " " + ledger.remaining, tile: codex)
+        check(qualifiedSend.serviceTierReading == nil, label + " retained colon head masks isolated Standard")
+        check(commandQuotes(sentence) == [base], label + " fixed Standard fallback")
+        let quote = sentence.range(of: "「" + base + "」")
+        let scope = quote.flatMap { scopedPaths(sentence[..<$0.lowerBound], provider: codex) } ?? [ownPath]
+        check(scope == [ownPath] && sentence.contains("속도 Standard는 필요하면 따로 지정"),
+              label + " Codex scope and separate Standard on fallback")
+        assertRun(resend(fixture.value, text: base + " " + ledger.remaining, tile: ownPath.tile),
+                  model: model, effort: nil, tier: nil, language: "ko", label: label + " exact-body Standard fallback replay")
     }
 
-    // B6: a profile alone is not evidence the tier can run in this install.
-    for byPlan in [true, false] {
-        var fixture = make("\(sol) ultrafast 이 빌드 로그 요약해줘", tile: codex).value
-        if byPlan { fixture.codexQuota?.plan = ProviderPlan(key: "codex:plus", source: "fixture") }
-        else { fixture.codexServiceTiers = [sol: ["priority"]] }
-        let reading = B.v1Reading(fixture, outputLanguage: "ko")
-        if case .refused(let sentence) = reading.exact {
-            let base = "\(sol)로 해줘:"
-            let fast = "\(sol) fast로 해줘:"
-            check(sentQuotes(sentence).contains(base) && sentQuotes(sentence).contains(fast) &&
-                      !sentQuotes(sentence).contains(where: { $0.contains(" ultrafast로") }) && sentence.contains("의 속도: Fast."),
-                      "8t rejected Ultrafast plan/advertisement: only eligible examples")
-            assertRun(resend(fixture, text: base + " " + workKO, tile: codex), model: sol, effort: nil, tier: nil,
-                          language: "ko", label: "8t rejected tier base retry")
-            assertRun(resend(fixture, text: fast + " " + workKO, tile: codex), model: sol, effort: nil, tier: "priority",
-                          language: "ko", label: "8t rejected tier eligible Fast retry")
-        } else {
-            check(false, "8t rejected tier must hold")
+    // L26a: an isolated Standard prefix works, but the very same prefix
+    // ahead of this request is masked by the retained unquoted config pair.
+    // Freeze the fallback for this witness: base + separate Standard
+    // instruction. The ordinary direct lead still reads with the entire body.
+    let standardText = "\(sol) standard: Summarize the checksum table; retries=7."
+    let standard = make(standardText, tile: codex)
+    let standardLedger = spans(standardText, dropping: [], label: "8t L26 Standard config")
+    let standardPrefix = "speed: standard, model: \(sol),"
+    assertRun(resend(standard.value, text: standardPrefix, tile: codex), model: sol, effort: nil, tier: "default",
+              language: "en", label: "8t L26 Standard prefix-alone control")
+    check(resend(standard.value, text: standardPrefix + " " + standardLedger.remaining, tile: codex).serviceTierReading == nil,
+          "8t L26 retained config masks the same Standard prefix")
+    if case .refused(let sentence) = B.v1Reading(standard.value, outputLanguage: "en").exact {
+        let commands = commandQuotes(sentence)
+        let fallback = "Use \(sol) for this:"
+        check(commands == [fallback] && !sentence.contains("Remove only"),
+              "8t L26 do not promise Standard over retained config")
+        if let command = commands.first {
+            check(sentence.contains("Set speed to 'Standard' separately if needed."), "8t L26 Standard fallback names the setting")
+            let path = sentence.contains("on marked Auto") ? autoScopes[1] : ReplayPath(tile: codex)
+            assertRun(resend(standard.value, text: command + " " + standardLedger.remaining, tile: path.tile, marked: path.marked),
+                      model: sol, effort: nil, tier: nil, language: "en", label: "8t L26 full Standard base fallback")
         }
-    }
-    for (language, text) in [("ko", "이제, \(sol) high: " + workKO), ("en", "Now, \(sol) high: " + work)] {
-        var fixture = make(text, tile: codex).value
-        fixture.profiles.removeAll { $0.model == sol }
-        fixture.codexModels.removeAll { $0.slug == sol }
-        fixture.codexNativeIDs?.removeAll { $0 == sol }
-        let reading = B.v1Reading(fixture, outputLanguage: language)
-        let expected = language == "ko"
-            ? "\(sol)은 여기서 쓸 수 없어서 아무 모델도 실행하지 않았어. 실행하지 않고 \(sol) 이야기만 하려면 이름을 「`\(sol)`」처럼 백틱으로 감싸고, 닫는 백틱 바로 뒤에는 띄어 쓰더라도 '로·으로·한테·에게'로 시작하는 말을 두지 말고 보내 줘."
-            : "\(sol) is not available here, so no model was run. To talk about \(sol) without running it, write the name in backticks as 「`\(sol)`」, with no 'use … for this' around it."
-        check(reading.exact == .refused(expected), "8t unavailable held ID has no RUN / " + language)
-        assertMention(fixture, mentionName: "`" + sol + "`", work: language == "ko" ? workKO : work, tile: codex,
-                      language: language, label: "8t unavailable ID verified mention")
-    }
+    } else { check(false, "8t L26 Standard witness first-send hold") }
 
-    // S1 and R1.9: full strings, independently specified. Delimiters and
-    // particles are part of the snapshot; the contents are the command to send.
-    let mentionKO = "실행하지 않고 \(sol) 이야기만 하려면 이름을 「`\(sol)`」처럼 백틱으로 감싸고, 닫는 백틱 바로 뒤에는 띄어 쓰더라도 '로·으로·한테·에게'로 시작하는 말을 두지 말고 보내 줘."
-    let mentionEN = "To talk about \(sol) without running it, write the name in backticks as 「`\(sol)`」, with no 'use … for this' around it."
-    let amendmentKO = "\(sol) 이야기만 한 거라면 새 요청으로 이름을 「`\(sol)`」처럼 백틱으로 감싸 보내 줘."
-    let amendmentEN = "If you only meant to talk about \(sol), send a new request with the name in backticks as 「`\(sol)`」."
-    let baseKO = "「\(sol)로 해줘:」"
-    let baseEN = "「Use \(sol) for this:」"
-    let headKO = "\(sol)로 37 곱하기 12는? 숫자만 알려줘"
+    // L26b: the review's unchanged Claude held-High case. The exact same
+    // signed inventory and failed primary pin are carried into the full retry.
+    if let row = grid.first(where: { $0.id == "f52-FW1-N2" }) {
+        var source = make(row.text, tile: "claude").value
+        source.claudePinsUnverified = "fixture primary Claude pin failed"
+        source.providerProbesDeferred = false
+        let label = "8t L26 f52-FW1-N2 failed primary pin"
+        let ledger = spans(row.text, dropping: [], label: label)
+        if case .refused(let sentence) = B.v1Reading(source, outputLanguage: row.language).exact,
+           let command = commandQuotes(sentence).first {
+            check(["\(row.model) high로 해줘:", "모델: \(row.model), 리즈닝: high, 해줘:"].contains(command) &&
+                  !sentence.contains("v2가 켜진 Auto") && !sentence.contains("부분만 빼 줘"), label + " verified own-tile High RUN")
+            let sent = resend(source, text: command + " " + ledger.remaining, tile: "claude")
+            do {
+                _ = try B.build(sent)
+                check(false, label + " expected availability refusal")
+            } catch B.Failure.claudePinsUnverified {
+                check(true, label + " recorded availability refusal")
+            } catch { unexpected(error, label) }
+        } else { check(false, label + " missing verified RUN") }
+    } else { check(false, "8t L26 failed-pin fixture source missing") }
+
+    // L26c: observe the actual v1 scanner and split entry points. The
+    // rejected prefilter witness still goes through the original 6d reader.
+    let unrelated = "Review section 6.3 and compare it with the quoted label “astra” in the table."
+    let amendmentTail = "Actually, put the result in a table"
+    let unrelatedThread = make(ExecutionSteering.continuation(original: "speed: standard, " + unrelated,
+                                                               correction: amendmentTail), tile: codex)
+    let noHeldOps = B.stage8tReaderOperations(unrelatedThread.value)
+    check(unrelatedThread.value.intentText != nil && noHeldOps.heldRegexScans == 0 &&
+          noHeldOps.continuationSplits == 1 && noHeldOps.boundaryProjections == 0, "8t L26 unrelated quote/version operation count")
+
+    let exposed = make("Review the label 6.3 `annotation` astra in the table.", tile: codex)
+    let exposedOps = B.stage8tReaderOperations(exposed.value)
+    check(exposedOps.heldRegexScans == 1 && exposedOps.continuationSplits == 0 &&
+          exposedOps.boundaryProjections == 0, "8t L26 mask-exposed name operation count")
+
+    // Positive control for re-splitting: the speed-free original and raw
+    // original are distinct, and both admit the mask-exposed spelling.
+    let exposedThread = make(ExecutionSteering.continuation(original: "speed: standard, " + exposed.value.request,
+                                                             correction: amendmentTail), tile: codex)
+    let threadOps = B.stage8tReaderOperations(exposedThread.value)
+    check(exposedThread.value.intentText != nil && threadOps.heldRegexScans == 2 &&
+          threadOps.continuationSplits == 1 && threadOps.boundaryProjections == 1, "8t L26 positive continuation uses one split")
+
+    // No tier rewrite: the named-tile 6d branch receives the very same
+    // envelope. This counter covers the builder only; the separate source pin
+    // bans direct re-splits in CorrectionReading (the provider walk is outside it).
+    let unchangedThreadText = ExecutionSteering.continuation(original: "Now, \(sol) high: " + work,
+                                                              correction: "Keep the headings.")
+    let unchangedThread = make(unchangedThreadText, tile: codex)
+    let unchangedOps = B.stage8tReaderOperations(unchangedThread.value)
+    if case .refused = B.v1Reading(unchangedThread.value, outputLanguage: "en").exact {
+        check(true, "8t WR4 named tile unchanged envelope / held first send")
+    } else { check(false, "8t WR4 named tile unchanged envelope / held first send") }
+    check(unchangedThread.speed.intentText == unchangedThreadText && unchangedThread.value.intentText == nil &&
+              unchangedThread.speed.tier == nil && !ExecutionSteering.isTaskReplacement("Keep the headings.") &&
+              unchangedOps.continuationSplits == 1 && unchangedOps.boundaryProjections == 0,
+          "8t WR4 named tile unchanged envelope / builder split")
+
+    // A consumed latest correction cannot use the unchanged-suffix shortcut.
+    let speedEditLabel = "8t WR6 changed correction / raw delimiter split"
+    let speedOriginal = "Now, \(sol) high: Order the sample tiles by width."
+    let speedThread = make(ExecutionSteering.continuation(original: speedOriginal, correction: "Speed: fast"), tile: codex)
+    let speedOps = B.stage8tReaderOperations(speedThread.value)
+    check(speedThread.speed.tier == STI.fast &&
+              speedThread.value.intentText == ExecutionSteering.continuation(original: speedOriginal, correction: "") &&
+              speedOps.continuationSplits == 2 && speedOps.boundaryProjections == 1, speedEditLabel)
+    do {
+        _ = try B.build(speedThread.value)
+        check(false, speedEditLabel + " expected legacy hold")
+    } catch B.Failure.intentUnresolved {
+        check(true, speedEditLabel + " production hold")
+    } catch { unexpected(error, speedEditLabel) }
+
+    // Restore the bilingual R5 snapshots with their original path and
+    // inventory distinctions. The refusal stem is literal; the expected
+    // suffix is a fixed send ledger checked independently on the whole body.
+    let headKO = grid.first { $0.id == "62s-B-N1" }!.text
     let headEN = "Now, \(sol) high: " + work
+    let highEN = "Use \(sol) for this: reasoning: high,"
+    let baseEN = "Use \(sol) for this:"
+    let baseKO = "\(sol)로 해줘:"
+    let lowKO = "\(sol) low로 해줘:"
+    let minimalAssignment = "모델: \(sol), 리즈닝: minimal, 해줘:"
     let r4KO = "\(sol)로, reasoning: ultracode. " + workKO
     let r4EN = "Use \(sol) for this: reasoning: ultracode, " + work
     let conflictKO = "\(sol)로, reasoning: minimal. " + workKO
     let conflictEN = "Use \(sol) for this: reasoning: minimal, " + work
-    let holdKO = "\(sol)로 실행하라는 말인지 확실하지 않아서 아무것도 실행하지 않았어."
-    let holdEN = "it is not clear whether \(sol) should run this request, so nothing was run."
-    let prefixKO = "\(sol)은 Codex 모델이라 이 Claude 타일에서는 아무것도 실행하지 않았어."
-    let prefixEN = "\(sol) is a Codex model, so nothing was run on this Claude tile."
-    let reasoningKO = "\(sol)에는 리즈닝 'ultracode'가 없어서 아무 모델도 실행하지 않았어. \(sol)의 리즈닝: low, medium, high, xhigh, max, ultra. 「ultracode」를 빼고 맨 앞에 \(baseKO)를 붙이거나 「\(sol) low로 해줘:」처럼 보내 줘. 예문의 괄호는 빼고 안의 문장만 보내 줘. " + mentionKO
-    let reasoningEN = "\(sol) has no 'ultracode' reasoning, so no model was run. Reasoning on \(sol): low, medium, high, xhigh, max, ultra. Remove 'ultracode' and send it starting with \(baseEN). " + mentionEN
-    let snapshots: [(id: String, language: String, text: String, tile: String, extra: String?, expected: String)] = [
-        ("a", "ko", headKO, codex, nil, "\(holdKO) \(sol)로 실행하려면 맨 앞에 \(baseKO)를 붙여 다시 보내 줘. \(mentionKO)"),
-        ("a", "en", headEN, codex, nil, "It is not clear whether \(sol) should run this request, so nothing was run. To run it on \(sol), send it again starting with \(baseEN). Keep the reasoning setting 'high'. \(mentionEN)"),
-        ("a-other", "ko", headKO, "claude", nil, "\(prefixKO) \(sol)로 실행하려면 Auto나 Codex 타일에서 맨 앞에 \(baseKO)를 붙여 보내 줘. \(mentionKO)"),
-        ("a-other", "en", headEN, "claude", nil, "\(prefixEN) To run it on \(sol), send it on Auto or the Codex tile starting with \(baseEN). Keep the reasoning setting 'high'. \(mentionEN)"),
-        ("amend-own", "ko", ExecutionSteering.continuation(original: headKO, correction: "결과는 표에 넣어줘"), codex, nil,
-         "처음 요청의 \(holdKO) \(sol)로 실행하려면 「그게 아니라 \(sol) 모델로 해줘」 안의 문장을 다음 수정으로 보내거나 새 요청으로 맨 앞에 \(baseKO)를 붙여 보내 줘. \(amendmentKO)"),
-        ("amend-own", "en", ExecutionSteering.continuation(original: headEN, correction: "Keep the headings."), codex, nil,
-         "In the original request, \(holdEN) To run it on \(sol), send the text inside 「Actually, use \(sol) at high」 as the next correction, or send a new request starting with \(baseEN). Keep the reasoning setting 'high'. \(amendmentEN)"),
-        ("amend-auto", "ko", ExecutionSteering.continuation(original: headKO, correction: "결과는 표에 넣어줘"), "auto", nil,
-         "처음 요청의 \(holdKO) \(sol)로 실행하려면 새 요청으로 맨 앞에 \(baseKO)를 붙여 보내 줘. \(amendmentKO)"),
-        ("amend-auto", "en", ExecutionSteering.continuation(original: headEN, correction: "Keep the headings."), "auto", nil,
-         "In the original request, \(holdEN) To run it on \(sol), send a new request starting with \(baseEN). Keep the reasoning setting 'high'. \(amendmentEN)"),
-        ("amend-other", "ko", ExecutionSteering.continuation(original: headKO, correction: "결과는 표에 넣어줘"), "claude", nil,
-         "\(prefixKO) \(sol)로 실행하려면 Auto나 Codex 타일에서 새 요청으로 맨 앞에 \(baseKO)를 붙여 보내 줘. \(amendmentKO)"),
-        ("amend-other", "en", ExecutionSteering.continuation(original: headEN, correction: "Keep the headings."), "claude", nil,
-         "\(prefixEN) To run it on \(sol), send it on Auto or the Codex tile as a new request starting with \(baseEN). Keep the reasoning setting 'high'. \(amendmentEN)"),
-        ("b1-effort", "ko", r4KO, codex, nil, reasoningKO),
-        ("b1-effort", "en", r4EN, codex, nil, reasoningEN),
-        ("b2", "ko", conflictKO, codex, "minimal",
-         "\(sol)에 리즈닝 'low'와 'minimal'이 다르게 읽혀 아무 모델도 실행하지 않았어. 원래 리즈닝 지정은 빼고 하나를 골라 새 요청 맨 앞에 「\(sol) low로 해줘:」 또는 v2가 켜진 Auto 타일에서 「모델: \(sol), 리즈닝: minimal, 해줘:」처럼 보내 줘. 예문의 괄호는 빼고 안의 문장만 보내 줘. \(mentionKO)"),
-        ("b2", "en", conflictEN, codex, "minimal",
-         "The request reads as both 'low' and 'minimal' reasoning for \(sol). Neither was chosen, so no model was run. To run without selecting either level, remove the original reasoning setting and send it starting with \(baseEN). \(mentionEN)"),
+    let koFollowup = "결과는 표에 넣어줘"
+    let enFollowup = "Keep the headings."
+
+    struct SnapshotRun {
+        let prefix: String
+        let settings: ReplaySetting
+        let paths: [ReplayPath]
+    }
+
+    func fixedRun(_ prefix: String, on paths: [ReplayPath], effort: String? = nil, tier: String? = nil) -> SnapshotRun {
+        SnapshotRun(prefix: prefix, settings: .init(effort: effort, tier: tier), paths: paths)
+    }
+
+    func replaySnapshotRuns(_ runs: [SnapshotRun], sentence: String, source: B.Input, ledger: ReplaySpans,
+                            defaultPaths: [ReplayPath], language: String, label: String, retaining: ReplaySetting = .init()) {
+        var after = sentence.startIndex
+        var paths = defaultPaths
+        for run in runs {
+            if let range = sentence.range(of: "「" + run.prefix + "」", range: after..<sentence.endIndex) {
+                if let named = scopedPaths(sentence[after..<range.lowerBound], provider: codex) { paths = named }
+                after = range.upperBound
+                check(Set(paths.map(\.label)) == Set(run.paths.map(\.label)), label + " RUN scope")
+            } else { check(false, label + " missing planned RUN") }
+            for path in run.paths {
+                assertRun(resend(source, text: run.prefix + " " + ledger.remaining, tile: path.tile, marked: path.marked),
+                          model: sol, effort: run.settings.effort, tier: run.settings.tier, language: language,
+                          label: label + " full RUN / " + path.label,
+                          retainedEffort: retaining.effort, retainedTier: retaining.tier)
+            }
+        }
+    }
+
+    let codexPath = ReplayPath(tile: codex)
+    let claudePath = ReplayPath(tile: "claude")
+    let crossPaths = autoScopes + [codexPath]
+    let codexBase = fixedRun(baseKO, on: [codexPath])
+    let englishBase = fixedRun(baseEN, on: [codexPath])
+    let codexLow = fixedRun(lowKO, on: [codexPath], effort: "low")
+    let markedMinimal = fixedRun(minimalAssignment, on: [autoScopes[1]], effort: "minimal")
+    // B6: a tier present in a profile can still be blocked by either inventory.
+    let rejectedTierText = grid.first { $0.id == "62s-E-N1" }!.text
+    let rejectedTierDrop = " ultrafast"
+    let offeredFast = fixedRun("\(sol) fast로 해줘:", on: [codexPath], tier: STI.fast)
+    for byPlan in [true, false] {
+        let label = "8t WR7 B6 rejected tier / " + (byPlan ? "plan" : "advertisement")
+        var source = make(rejectedTierText, tile: codex).value
+        if byPlan { source.codexQuota?.plan = ProviderPlan(key: "codex:plus", source: "fixture") }
+        else { source.codexServiceTiers = [sol: [STI.fast]] }
+        let ledger = spans(rejectedTierText, dropping: [rejectedTierDrop], label: label)
+        let expected = [codexBase, offeredFast]
+        let refusal: String
+        if case .refused(let sentence) = B.v1Reading(source, outputLanguage: "ko").exact {
+            refusal = sentence
+        } else {
+            check(false, label + " first-send hold")
+            refusal = ""
+        }
+        let stem = byPlan
+            ? "지금 Codex 요금제(codex:plus)에서는 \(sol)의 Ultrafast를 쓸 수 없어서 아무 모델도 실행하지 않았어."
+            : "Codex가 지금 \(sol)에 Ultrafast를 제공하지 않아서 아무 모델도 실행하지 않았어."
+        check(refusal.hasPrefix(stem + " \(sol)의 속도: Fast.") &&
+                  commandQuotes(refusal) == [codexBase.prefix, offeredFast.prefix] &&
+                  !sentQuotes(refusal).contains(where: { $0.contains(" ultrafast로") }) &&
+                  refusal.contains("다시 보내는 내용에서 “\(rejectedTierDrop)” 부분만 빼 줘."),
+              label + " fixed base/Fast commands and exact removal")
+        replaySnapshotRuns(expected, sentence: refusal, source: source, ledger: ledger,
+                           defaultPaths: [codexPath], language: "ko", label: label)
+    }
+
+    // L24/L32: an unregistered ID has no RUN, but its edited mention must be plain.
+    for (language, original) in [("ko", "이제, \(sol) high: " + workKO),
+                                 ("en", "Now, \(sol) high: " + work)] {
+        let ko = language == "ko"
+        let label = "8t WR7 unregistered held ID / " + language
+        var source = make(original, tile: codex).value
+        source.profiles.removeAll { $0.model == sol }
+        source.codexModels.removeAll { $0.slug == sol }
+        source.codexNativeIDs?.removeAll { $0 == sol }
+        let named = "`" + sol + "`"
+        let stem = ko ? "\(sol)은 여기서 쓸 수 없어서 아무 모델도 실행하지 않았어."
+                      : "\(sol) is not available here, so no model was run."
+        let mention = ko
+            ? " \(sol) 이야기만 하려면 “\(sol)” 부분만 「\(named)」으로 바꿔 보내 줘."
+            : " To talk about \(sol) without running it, replace only “\(sol)” with 「\(named)」 and send it again."
+        check(B.v1Reading(source, outputLanguage: language).exact == .refused(stem + mention),
+              label + " fixed unavailable copy and only the mention way")
+        let paths = [codexPath] + autoScopes
+        let talk = spans(original, dropping: [sol], label: label).kept.joined(separator: named)
+        assertMention(source, text: talk, paths: paths, language: language, label: label)
+        let unavailableRuns = ko ? [baseKO, "\(sol) high로 해줘:", "모델: \(sol), 리즈닝: high, 해줘:"]
+                                 : [baseEN, highEN]
+        for command in unavailableRuns {
+            for path in paths {
+                let sent = resend(source, text: command + " " + original, tile: path.tile, marked: path.marked)
+                let v1 = B.v1Reading(sent, outputLanguage: language)
+                let v2 = RoutingIntent.parseV2(sent.intentText ?? sent.request, knownModelIDs: Set(sent.profiles.map(\.model)))
+                check(path.marked ? sent.routingIntentPolicyVersion != nil && v2.exactModel != sol
+                                  : v1.exact != .exact(sol) && v1.intent.exactModel != sol,
+                      label + " composed base/High cannot bind / " + path.label)
+            }
+        }
+    }
+
+    // Explicit per-row outcomes, including unadvertised ways. These are
+    // expectations for the exact full body, never results of a reader probe.
+    let snapshots: [(id: String, language: String, original: String, tile: String, correction: String?,
+                     runs: [SnapshotRun], nextCorrection: Bool, mention: Bool)] = [
+        ("a", "ko", headKO, codex, nil, [codexBase], false, true),
+        ("a", "en", headEN, codex, nil, [fixedRun(highEN, on: [codexPath], effort: "high")], false, true),
+        ("a-other", "ko", headKO, "claude", nil, [fixedRun(baseKO, on: crossPaths)], false, true),
+        ("a-other", "en", headEN, "claude", nil, [fixedRun(highEN, on: crossPaths, effort: "high")], false, true),
+        ("amend-own", "ko", headKO, codex, koFollowup, [codexBase], true, true),
+        ("amend-own", "en", headEN, codex, enFollowup, [fixedRun(highEN, on: [codexPath], effort: "high")], true, true),
+        ("amend-auto", "ko", headKO, "auto", koFollowup, [fixedRun(baseKO, on: autoScopes)], false, true),
+        ("amend-auto", "en", headEN, "auto", enFollowup, [fixedRun(highEN, on: autoScopes, effort: "high")], false, true),
+        ("amend-other", "ko", headKO, "claude", koFollowup, [fixedRun(baseKO, on: crossPaths)], false, true),
+        ("amend-other", "en", headEN, "claude", enFollowup, [fixedRun(highEN, on: crossPaths, effort: "high")], false, true),
+        ("b1-effort", "ko", r4KO, codex, nil, [codexBase, codexLow], false, false),
+        ("b1-effort", "en", r4EN, codex, nil, [englishBase], false, false),
+        ("b2", "ko", conflictKO, codex, nil, [codexLow, markedMinimal], false, false),
+        ("b2", "en", conflictEN, codex, nil, [englishBase], false, false),
     ]
     for row in snapshots {
-        let fixture = make(row.text, tile: row.tile, extra: row.extra)
-        let reading = B.v1Reading(fixture.value, outputLanguage: row.language)
-        var expected = row.expected
-        if row.language == "en", row.expected.contains("Keep the reasoning setting 'high'.") {
-            let command = "Use \(sol) for this: reasoning: high,"
-            let paths = row.tile == "claude" ? [ReplayPath(tile: codex)] + autoScopes
-                      : row.tile == "auto" ? autoScopes : [ReplayPath(tile: codex)]
-            let qualified = paths.allSatisfy { path in
-                let sent = resend(fixture.value, text: command, tile: path.tile, marked: path.marked)
-                if path.marked {
-                    let parsed = RoutingIntent.parseV2(command, knownModelIDs: fixture.known)
-                    return parsed.state == "resolved" && parsed.exactModel == sol && parsed.effort == "high"
-                }
-                let parsed = B.v1Reading(sent)
-                return parsed.exact == .exact(sol) && parsed.intent.effort == "high"
-            }
-            if qualified {
-                expected = expected.replacingOccurrences(of: baseEN, with: "「" + command + "」")
-                    .replacingOccurrences(of: " Keep the reasoning setting 'high'.", with: " Send only the text inside the example brackets.")
+        let ko = row.language == "ko", amendment = row.correction != nil
+        let b1 = row.id == "b1-effort", b2 = row.id == "b2"
+        let request = row.correction.map { ExecutionSteering.continuation(original: row.original, correction: $0) } ?? row.original
+        let source = make(request, tile: row.tile, extra: b2 ? "minimal" : nil).value
+        let body = row.correction.map { row.original + "\n\n" + $0 } ?? row.original
+        let label = "8t WR4 R5 snapshot / \(row.id) / \(row.language)"
+        guard case .refused(let sentence) = B.v1Reading(source, outputLanguage: row.language).exact else {
+            check(false, label + " refusal"); continue
+        }
+        let prefix: String
+        if b1 {
+            prefix = ko ? "\(sol)에는 리즈닝 'ultracode'가 없어서 아무 모델도 실행하지 않았어. \(sol)의 리즈닝: low, medium, high, xhigh, max, ultra."
+                        : "\(sol) has no 'ultracode' reasoning, so no model was run. Reasoning on \(sol): low, medium, high, xhigh, max, ultra."
+        } else if b2 {
+            prefix = ko ? "\(sol)에 리즈닝 'low'와 'minimal'이 다르게 읽혀 아무 모델도 실행하지 않았어."
+                        : "The request reads as both 'low' and 'minimal' reasoning for \(sol). Neither was chosen, so no model was run."
+        } else if row.tile == "claude" {
+            prefix = ko ? "\(sol)은 Codex 모델이라 이 Claude 타일에서는 아무것도 실행하지 않았어."
+                        : "\(sol) is a Codex model, so nothing was run on this Claude tile."
+        } else if ko {
+            prefix = (amendment ? "처음 요청의 " : "") + "\(sol)로 실행하라는 말인지 확실하지 않아서 아무것도 실행하지 않았어."
+        } else {
+            prefix = (amendment ? "In the original request, it" : "It") + " is not clear whether \(sol) should run this request, so nothing was run."
+        }
+        check(sentence.hasPrefix(prefix), label + " refusal wording")
+        let drop = b1 ? (ko ? "reasoning: ultracode. " : "reasoning: ultracode, ")
+                     : b2 ? (ko ? "reasoning: minimal. " : "reasoning: minimal, ") : nil
+        let ledger = spans(body, dropping: drop.map { [$0] } ?? [], label: label)
+        let defaults = row.tile == "claude" ? crossPaths : row.tile == "auto" ? autoScopes : [codexPath]
+        let retained = ReplaySetting(effort: ko || b1 || b2 ? nil : "high")
+        let correction = ko ? "그게 아니라 \(sol) 모델로 해줘" : "Actually, use \(sol) at high"
+        check(commandQuotes(sentence) == (row.nextCorrection ? [correction] : []) + row.runs.map(\.prefix),
+              label + " fixed RUN and correction ways")
+        check((drop.map { sentence.contains("“" + $0 + "”") } ?? !sentence.contains(ko ? "부분만 빼 줘" : "Remove only")) &&
+                  (!amendment || sentence.contains(ko ? "새 요청으로" : "a new request")),
+              label + " exact edit and resend wording")
+        replaySnapshotRuns(row.runs, sentence: sentence, source: source, ledger: ledger, defaultPaths: defaults,
+                           language: row.language, label: label, retaining: retained)
+        if row.nextCorrection {
+            let next = ExecutionSteering.continuation(original: request, correction: correction)
+            for tile in [codex, "auto"] {
+                assertRun(resend(source, text: next, tile: tile), model: sol, effort: retained.effort, tier: nil,
+                          language: row.language, label: label + " full correction / " + tile)
             }
         }
-        check(reading.exact == .refused(expected), "8t full R5 snapshot / \(row.id) / \(row.language)")
-        if row.id == "b2" {
-            let task = row.language == "en" ? work : workKO
-            assertMention(fixture.value, mentionName: "`\(sol)`", work: task, tile: codex, language: row.language, label: "8t b2")
-            if row.language == "en" {
-                let command = "Use \(sol) for this:"
-                let sent = resend(fixture.value, text: command + " " + task, tile: codex)
-                assertRun(sent, model: sol, effort: nil, tier: nil, language: "en", label: "8t b2 English no-level retry")
-                check(B.v1Reading(sent).intent.effort == nil, "8t b2 English base does not choose either effort")
-            }
+        let mention = "`" + sol + "`"
+        let mentionSpan = ko ? sol + "로" : (b1 || b2 ? baseEN : sol)
+        let talk = spans(body, dropping: [mentionSpan], label: label).kept.joined(separator: mention)
+        let paths = row.tile == "claude" ? crossPaths + [claudePath] : defaults + autoScopes.filter { !defaults.contains($0) }
+        check(sentQuotes(sentence).filter { $0.hasPrefix("`") } == (row.mention ? [mention] : []) &&
+                  (!row.mention || sentence.contains("“" + mentionSpan + "”")), label + " fixed mention way")
+        if row.mention {
+            assertMention(source, text: talk, paths: paths, language: row.language, label: label)
+        } else {
+            // The instructed mention edit would leave the effort assignment.
+            let marked = resend(source, text: talk, tile: "auto", marked: true)
+            let markedReading = RoutingIntent.parseV2(marked.intentText ?? marked.request, knownModelIDs: Set(marked.profiles.map(\.model)))
+            check(marked.routingIntentPolicyVersion != nil &&
+                      markedReading.effort == (b1 ? "ultracode" : "minimal"),
+                  label + " no mention: marked replay still reads the retained effort")
         }
     }
 
-    // The same special level must work in a RUN on both first sends. A
-    // level 6b cannot encode must not appear in a correction example.
+    // The fixture-only Minimal offer must survive the edited full body on
+    // marked Auto. An isolated success cannot substitute for either full RUN.
+    let b1Minimal = make(r4KO, tile: codex, extra: "minimal").value
+    let minimalLabel = "8t WR4 b1 Minimal"
+    assertRun(resend(b1Minimal, text: baseKO + " " + workKO, tile: codex), model: sol, effort: nil, tier: nil,
+              language: "ko", label: minimalLabel + " isolated base")
+    assertRun(resend(b1Minimal, text: minimalAssignment + " " + workKO, tile: "auto", marked: true),
+              model: sol, effort: "minimal", tier: nil, language: "ko", label: minimalLabel + " isolated marked alternative")
+    let minimalLedger = spans(r4KO, dropping: ["reasoning: ultracode. "], label: minimalLabel)
+    if case .refused(let sentence) = B.v1Reading(b1Minimal, outputLanguage: "ko").exact {
+        let expected = [codexBase, markedMinimal]
+        check(commandQuotes(sentence) == expected.map(\.prefix) && sentence.contains("“reasoning: ultracode. ”"),
+              minimalLabel + " fixed Codex base and marked Minimal")
+        replaySnapshotRuns(expected, sentence: sentence, source: b1Minimal, ledger: minimalLedger,
+                           defaultPaths: [codexPath], language: "ko", label: minimalLabel)
+    } else { check(false, minimalLabel + " refusal") }
+
+    // A level no 6b correction template carries must never leak into the
+    // correction way; each offered initial or fresh RUN keeps the original.
     for amendment in [false, true] {
         let original = "이제, \(sol) ultracode: " + workKO
-        let text = amendment ? ExecutionSteering.continuation(original: original, correction: "결과는 표에 넣어줘") : original
+        let correction = "결과는 표에 넣어줘"
+        let text = amendment ? ExecutionSteering.continuation(original: original, correction: correction) : original
         let fixture = make(text, tile: codex, extra: "ultracode")
         let label = "8t L24 offered Ultracode / " + (amendment ? "amendment" : "tile")
-        let first = B.v1Reading(fixture.value, outputLanguage: "ko")
-        guard case .refused(let sentence) = first.exact else { check(false, label + " first-send hold"); continue }
-        let commands = sentQuotes(sentence).filter { !$0.hasPrefix("`") }
-        let allowed = ["\(sol) ultracode로 해줘:", "모델: \(sol), 리즈닝: ultracode, 해줘:"]
-        check(commands.count == 1 && commands.first.map { allowed.contains($0) } == true &&
-                  !sentence.contains("v2가 켜진") && (!amendment || sentence.contains("새 요청으로 맨 앞에")),
-              label + " only a verified effort RUN, no invalid correction")
-        if let command = commands.first {
-            assertRun(resend(fixture.value, text: command + " " + workKO, tile: codex), model: sol, effort: "ultracode", tier: nil,
-                      language: "ko", label: label + " executable Ultracode")
+        guard case .refused(let sentence) = B.v1Reading(fixture.value, outputLanguage: "ko").exact else {
+            check(false, label + " first-send hold"); continue
         }
+        let ledger = spans(amendment ? original + "\n\n" + correction : original, dropping: [], label: label)
+        let command = "모델: \(sol), 리즈닝: ultracode, 해줘:"
+        let expected = [fixedRun(command, on: [codexPath], effort: "ultracode")]
+        check(commandQuotes(sentence) == [command] &&
+                  (!amendment || sentence.contains("새 요청으로")), label + " fixed Ultracode RUN; no invalid correction")
+        replaySnapshotRuns(expected, sentence: sentence, source: fixture.value, ledger: ledger, defaultPaths: [codexPath],
+                           language: "ko", label: label)
     }
 
-    // A b1 alternative is verified just like b2. This inventory offers
-    // Minimal before Low, but only marked Auto reads this assignment as Minimal.
-    let b1Minimal = make(r4KO, tile: codex, extra: "minimal")
-    if case .refused(let sentence) = B.v1Reading(b1Minimal.value, outputLanguage: "ko").exact {
-        let commands = sentQuotes(sentence).filter { $0.contains(sol) && !$0.hasPrefix("`") }
-        let expected = ["\(sol)로 해줘:", "모델: \(sol), 리즈닝: minimal, 해줘:"]
-        check(commands == expected && sentence.contains("v2가 켜진 Auto 타일에서 「" + expected[1]),
-              "8t L24 b1 Minimal must be offered only on the verified scope")
-        for (index, command) in commands.prefix(2).enumerated() {
-            let marked = index == 1
-            assertRun(resend(b1Minimal.value, text: command + " " + workKO, tile: marked ? "auto" : codex, marked: marked),
-                      model: sol, effort: marked ? "minimal" : nil, tier: nil, language: "ko", label: "8t L24 b1 Minimal replay")
+    for (language, original) in [("ko", "이제, \(sol) ultrafast: " + workKO), ("en", "Now, \(sol) ultrafast: " + work)] {
+        let label = "8t WR4 b1 speed snapshot / " + language
+        let ko = language == "ko"
+        var source = make(original, tile: codex).value
+        source.codexQuota?.plan = ProviderPlan(key: "codex:plus", source: "fixture")
+        guard case .refused(let sentence) = B.v1Reading(source, outputLanguage: language).exact else {
+            check(false, label + " refusal"); continue
         }
-    } else { check(false, "8t L24 b1 Minimal first-send hold") }
+        let prefix = ko ? "지금 Codex 요금제(codex:plus)에서는 \(sol)의 Ultrafast를 쓸 수 없어서 아무 모델도 실행하지 않았어. \(sol)의 속도: Fast."
+                        : "The current Codex plan (codex:plus) does not include Ultrafast for \(sol), so no model was run. Speed on \(sol): Fast."
+        let ledger = spans(original, dropping: [" ultrafast"], label: label)
+        let expected = ko ? [codexBase, fixedRun("\(sol) fast로 해줘:", on: [codexPath], tier: STI.fast)] : [englishBase]
+        check(sentence.hasPrefix(prefix) && commandQuotes(sentence) == expected.map(\.prefix) &&
+                  sentence.contains("“ ultrafast”"), label + " exact drop and fixed offered tiers")
+        replaySnapshotRuns(expected, sentence: sentence, source: source, ledger: ledger, defaultPaths: [codexPath],
+                           language: language, label: label)
+    }
 
-    for (language, text) in [("ko", "이제, \(sol) ultrafast: " + workKO), ("en", "Now, \(sol) ultrafast: " + work)] {
-        var fixture = make(text, tile: codex).value
-        fixture.codexQuota?.plan = ProviderPlan(key: "codex:plus", source: "fixture")
-        let reading = B.v1Reading(fixture, outputLanguage: language)
-        let expected = language == "ko"
-            ? "지금 Codex 요금제(codex:plus)에서는 \(sol)의 Ultrafast를 쓸 수 없어서 아무 모델도 실행하지 않았어. \(sol)의 속도: Fast. 「ultrafast」를 빼고 맨 앞에 \(baseKO)를 붙이거나 「\(sol) fast로 해줘:」처럼 보내 줘. 예문의 괄호는 빼고 안의 문장만 보내 줘. \(mentionKO)"
-            : "The current Codex plan (codex:plus) does not include Ultrafast for \(sol), so no model was run. Speed on \(sol): Fast. Remove 'ultrafast' and send it starting with \(baseEN). \(mentionEN)"
-        check(reading.exact == .refused(expected), "8t full b1 speed snapshot / " + language)
+    // L24/L32(a): an exact directive and a quoted work label share an
+    // ID, not a displayed span. Resend the ledger's one edit on all paths.
+    let duplicateIDLabel = "8t WR5 L24 unique directive with duplicate ID"
+    let directive = "Use \(sol) for this:"
+    let quotedID = "`" + sol + "`"
+    let duplicateIDText = directive + " Place the tile labeled " + quotedID + " beside the sample diagram."
+    let duplicateID = make(duplicateIDText, tile: "claude").value
+    do {
+        _ = try B.build(duplicateID)
+        check(false, duplicateIDLabel + " expected wrong-tile refusal")
+    } catch B.Failure.explicitConstraintUnavailable(let model) {
+        check(model == sol, duplicateIDLabel + " wrong-tile refusal preserved")
+    } catch { unexpected(error, duplicateIDLabel) }
+    let duplicateIDCopy = B.explicitConstraintMessage(duplicateID, model: sol, outputLanguage: "en")
+    check(sentQuotes(duplicateIDCopy).filter { $0.hasPrefix("`") } == [quotedID] &&
+              duplicateIDCopy.contains("replace only “" + directive + "” with 「" + quotedID + "」"),
+          duplicateIDLabel + " displays the uniquely locatable edit")
+    let duplicateIDEdit = spans(duplicateIDText, dropping: [directive], label: duplicateIDLabel)
+    assertMention(duplicateID, text: duplicateIDEdit.kept.joined(separator: quotedID),
+                  paths: [claudePath, codexPath] + autoScopes, language: "en", label: duplicateIDLabel)
+
+    let repeatedSpanLabel = "8t WR5 L24 repeated displayed span"
+    let repeatedSpan = make(directive + " Stack the blank cards.\n" + directive + " Sort the blue cards.", tile: "claude").value
+    let repeatedSpanCopy = B.explicitConstraintMessage(repeatedSpan, model: sol, outputLanguage: "en")
+    check(!sentQuotes(repeatedSpanCopy).contains(quotedID), repeatedSpanLabel + " suppresses ambiguous edit")
+
+    let aliasLabel = "8t WR6 spelled head beside quoted ID"
+    let alias = "6.2 sol"
+    let aliasText = "Now, " + alias + " high: Stack the cards marked " + quotedID + " behind the divider."
+    let aliasInput = make(aliasText, tile: codex).value
+    if case .refused(let sentence) = B.v1Reading(aliasInput, outputLanguage: "en").exact {
+        check(sentQuotes(sentence).filter { $0.hasPrefix("`") } == [quotedID] &&
+                  sentence.contains("replace only “" + alias + "” with 「" + quotedID + "」 and send it again."),
+              aliasLabel + " exact displayed edit")
+    } else { check(false, aliasLabel + " expected strict High hold") }
+    let aliasEdit = spans(aliasText, dropping: [alias], label: aliasLabel)
+    assertMention(aliasInput, text: aliasEdit.kept.joined(separator: quotedID),
+                  paths: [codexPath] + autoScopes, language: "en", label: aliasLabel)
+
+    // A raw alias span must survive normalization before or after it.
+    let nfcAlias = "6.2 Sol"
+    let rawOpener = "이제".decomposedStringWithCanonicalMapping
+    let nfcAliasRows = [
+        (language: "en", lane: "after", text: "Now, \(nfcAlias) high: Put the cafe\u{0301} label next to \(quotedID)."),
+        (language: "ko", lane: "before", text: "\(rawOpener), \(nfcAlias) high: 견본 이름표 \(quotedID) 옆에 색종이를 놓아줘."),
+    ]
+    for row in nfcAliasRows {
+        let label = "8t WR7 raw alias NFC / " + row.lane
+        let source = make(row.text, tile: codex).value
+        let expectedEdit = row.language == "ko"
+            ? "“\(nfcAlias)” 부분만 「\(quotedID)」으로 바꿔 보내 줘."
+            : "replace only “\(nfcAlias)” with 「\(quotedID)」 and send it again."
+        check(row.text.utf16.count > row.text.precomposedStringWithCanonicalMapping.utf16.count,
+              label + " normalization changes raw length")
+        if case .refused(let sentence) = B.v1Reading(source, outputLanguage: row.language).exact {
+            check(sentQuotes(sentence).filter { $0.hasPrefix("`") } == [quotedID] && sentence.contains(expectedEdit),
+                  label + " unique raw edit")
+        } else { check(false, label + " first-send High hold") }
+        let edit = spans(row.text, dropping: [nfcAlias], label: label)
+        assertMention(source, text: edit.kept.joined(separator: quotedID), paths: [codexPath] + autoScopes,
+                      language: row.language, label: label)
     }
 
     for language in ["ko", "en"] {
@@ -4256,10 +4650,20 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
         let tileOut = make(ko ? "\(sol)로 해줘: " + workKO : "Use \(sol) for this: " + work, tile: "claude").value
         let oldScopeKO = "\(sol)은(는) 이 작업의 제공자(Claude)에서 실행할 수 없는 모델이라 아무 모델도 실행하지 않았어. 그 모델로 실행하려면 그 제공자를 고르거나 Auto로 다시 보내 줘."
         let oldScopeEN = "\(sol) cannot run on this task's provider (Claude), so no model was run. To run that model, choose its provider or send the request again in Auto."
-        let tail = ko ? "\(sol)로 실행하려면 Auto나 Codex 타일에서 새 요청으로 맨 앞에 \(baseKO)를 붙여 보내 줘. \(mentionKO)"
-                      : "To run it on \(sol), send it on Auto or the Codex tile as a new request starting with \(baseEN). \(mentionEN)"
-        check(B.explicitConstraintMessage(tileOut, model: sol, outputLanguage: language) == (ko ? oldScopeKO : oldScopeEN) + " " + tail,
-                  "8t full held explicit R1.9 snapshot / " + language)
+        let scopeCopy = B.explicitConstraintMessage(tileOut, model: sol, outputLanguage: language)
+        let exactLabel = "8t full held explicit R1.9 snapshot / " + language
+        let command = ko ? baseKO : baseEN
+        let named = "`" + sol + "`"
+        let tail = ko
+            ? " \(sol)로 실행하려면 Auto나 Codex 타일에서 새 요청으로 맨 앞에 「\(command)」를 붙여 보내 줘. 맨 앞에 붙이는 예문은 괄호 안의 문장만 복사해 줘. \(sol) 이야기만 하려면 “\(command)” 부분만 「\(named)」으로 바꿔 보내 줘."
+            : " To run it on \(sol), send it on Auto or the Codex tile as a new request starting with 「\(command)」. Copy the prefix without its display brackets. To talk about \(sol) without running it, replace only “\(command)” with 「\(named)」 and send it again."
+        check(scopeCopy == (ko ? oldScopeKO : oldScopeEN) + tail, exactLabel)
+        replaySnapshotRuns([fixedRun(command, on: crossPaths)], sentence: scopeCopy, source: tileOut,
+                           ledger: spans(tileOut.request, dropping: [], label: exactLabel), defaultPaths: crossPaths,
+                           language: language, label: exactLabel)
+        let mentionEdit = spans(tileOut.request, dropping: [command], label: exactLabel)
+        assertMention(tileOut, text: mentionEdit.kept.joined(separator: named), paths: [claudePath] + crossPaths,
+                      language: language, label: exactLabel)
 
         let nonheld = "gpt-6.1-sol"
         let oldScope = (ko ? oldScopeKO : oldScopeEN).replacingOccurrences(of: sol, with: nonheld)
@@ -4267,40 +4671,34 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
         check(B.explicitConstraintMessage(nc, model: nonheld, outputLanguage: language) == oldScope,
                   "8t full non-held explicit snapshot / " + language)
 
-        // Exact held, with reasoning preserved when the named speed is removed.
-        let originalSetting = ko ? "리즈닝: high, " : "reasoning: high, "
-        let effortText = (ko ? "모델: \(sol), " : "model: \(sol), ") + originalSetting + (ko ? workKO : work)
+        // Exact held: only the unsupported tier may be dropped; the old
+        // model/High assignments and the work are kept on the instructed send.
+        let head = ko ? "\(sol) high로 해줘:" : highEN
+        let setting = ko ? "모델: \(sol), 리즈닝: high, " : "model: \(sol), reasoning: high, "
+        let drop = "speed: ultrafast, "
+        let effortText = drop + setting + (ko ? workKO : work)
+        let ledger = spans(effortText, dropping: [drop], label: "8t R1.9 speed")
         var speedInput = make(effortText, tile: codex).value
-        speedInput.serviceTierReading = "ultrafast"
         speedInput.codexQuota?.plan = ProviderPlan(key: "codex:plus", source: "fixture")
-        let encoded = ko ? "\(sol) high로 해줘:" : "Use \(sol) for this: reasoning: high,"
-        let base = ko ? "\(sol)로 해줘:" : "Use \(sol) for this:"
-        let levelProbe = B.v1Reading(resend(speedInput, text: encoded, tile: codex))
-        let encodedExpected = levelProbe.exact == .exact(sol) && levelProbe.intent.effort == "high"
-        let expectedCommand = encodedExpected ? encoded : base
-        let expected = ko
-            ? "지금 Codex 요금제(codex:plus)에서는 \(sol)의 Ultrafast를 쓸 수 없어서 아무 모델도 실행하지 않았어. \(sol)로 실행하려면 맨 앞에 「\(expectedCommand)」를 붙여 보내 줘." +
-                (encodedExpected ? " 예문의 괄호는 빼고 안의 문장만 보내 줘." : " 리즈닝 'high' 지정은 그대로 두고 보내 줘.") +
-                " 원래 속도 지정은 빼고 보내 줘. \(sol)의 속도: Fast. \(mentionKO)"
-            : "The current Codex plan (codex:plus) does not include Ultrafast for \(sol), so no model was run. To run it on \(sol), send it starting with 「\(expectedCommand)」." +
-                (encodedExpected ? " Send only the text inside the example brackets." : " Keep the reasoning setting 'high'.") +
-                " Omit the original speed setting when resending. Speed on \(sol): Fast. \(mentionEN)"
         do {
             _ = try B.build(speedInput)
             check(false, "8t held speed fixture did not refuse")
         } catch B.Failure.serviceTierUnavailable(let message) {
-            check(message == expected, "8t full held speed R1.9 snapshot / " + language)
-            if let emitted = sentQuotes(message).first(where: { !$0.hasPrefix("`") }) {
-                let body = ko ? workKO : work
-                assertRun(resend(speedInput, text: emitted + " " + body, tile: codex), model: sol,
-                          effort: encodedExpected ? "high" : nil, tier: nil, language: language, label: "8t R1.9 emitted RUN")
-                if !encodedExpected {
-                    // Reattach the same input setting; do not invent a different level.
-                    assertRun(resend(speedInput, text: emitted + " " + originalSetting + body, tile: codex), model: sol,
-                              effort: "high", tier: nil, language: language, label: "8t R1.9 retain the input reasoning")
+            let prefix = ko ? "지금 Codex 요금제(codex:plus)에서는 \(sol)의 Ultrafast를 쓸 수 없어서 아무 모델도 실행하지 않았어."
+                            : "The current Codex plan (codex:plus) does not include Ultrafast for \(sol), so no model was run."
+            check(message.hasPrefix(prefix), "8t held speed R1.9 prefix / " + language)
+            let commands = commandQuotes(message)
+            check(commands == [head], "8t held speed R1.9 fixed High syntax; no base fallback")
+            if let command = commands.first, let range = message.range(of: "「" + command + "」") {
+                check(message.contains("“" + drop + "”") && message.contains(ko ? "의 속도: Fast." : "Speed on \(sol): Fast."),
+                      "8t R1.9 exact tier drop and offered tier")
+                let paths = scopedPaths(message[..<range.lowerBound], provider: codex) ?? [ReplayPath(tile: codex)]
+                for path in paths {
+                    assertRun(resend(speedInput, text: command + " " + ledger.remaining, tile: path.tile, marked: path.marked),
+                              model: sol, effort: "high", tier: nil, language: language, label: "8t R1.9 full speed resend")
                 }
-            } else { check(false, "8t R1.9 speed advice lacks RUN") }
-        } catch { unexpected(error, "8t full held speed R1.9 snapshot / " + language) }
+            }
+        } catch { unexpected(error, "8t held speed R1.9 / " + language) }
 
         var nonheldSpeed = make(ko ? "\(nonheld)로 해줘: " + workKO : "Use \(nonheld) for this: " + work, tile: codex).value
         nonheldSpeed.serviceTierReading = "ultrafast"
@@ -4315,24 +4713,54 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
         } catch { unexpected(error, "8t full non-held speed snapshot / " + language) }
     }
 
-    // B6 combined state on an out-of-scope speed request: the RUN binds
-    // High; the speed is kept explicitly as a separate setting, not promised by it.
-    let combinedText = "model: \(sol), reasoning: high, " + workKO
-    var combined = make(combinedText, tile: "claude").value
-    combined.serviceTierReading = "priority"
+    // B6 combined state: require the High head on the named destinations.
+    // The retained Fast axis is nil-or-Fast (L32c), not a second instruction.
+    let combinedLabel = "8t WR7 B6 combined High/Fast"
+    let combinedWork = workKO
+    let combinedText = "패스트 모드로, 모델: \(sol), 리즈닝: high, " + combinedWork
+    let combined = make(combinedText, tile: "claude").value
     let combinedMessage = B.explicitConstraintMessage(combined, model: sol, outputLanguage: "ko")
-    let command = "\(sol) high로 해줘:"
-    check(sentQuotes(combinedMessage).filter { !$0.hasPrefix("`") } == [command] &&
-              combinedMessage.contains("속도 Fast 지정은 그대로 두고 보내 줘."),
-              "8t one RUN, explicitly retain the other setting")
-    // First verify exactly the setting carried in the shown RUN. Then
-    // carry over the input's Fast separately, as the sentence directs.
-    if let shown = sentQuotes(combinedMessage).first(where: { !$0.hasPrefix("`") }) {
-        assertRun(resend(combined, text: shown + " " + workKO, tile: codex), model: sol, effort: "high", tier: nil,
-                  language: "ko", label: "8t combined emitted RUN alone")
-        assertRun(resend(combined, text: "패스트 모드로, " + shown + " " + workKO, tile: codex), model: sol, effort: "high", tier: "priority",
-                  language: "ko", label: "8t combined retained speed and reasoning dispatch")
-    } else { check(false, "8t combined advice is missing the RUN") }
+    let combinedLedger = spans(combinedText, dropping: [], label: combinedLabel)
+    let combinedHead = "\(sol) high로 해줘:"
+    let combinedRun = fixedRun(combinedHead, on: crossPaths, effort: "high")
+    check(combined.serviceTierReading == STI.fast &&
+              B.v1Reading(combined, outputLanguage: "ko").exact == .outOfScope(sol),
+          combinedLabel + " first-send wrong tile with Fast")
+    check(commandQuotes(combinedMessage) == [combinedHead] &&
+              combinedMessage.contains("Auto나 Codex 타일에서 새 요청으로 맨 앞에 「\(combinedHead)」") &&
+              combinedMessage.contains("속도 Fast는 필요하면 따로 지정해 줘.") &&
+              !combinedMessage.contains("부분만 빼 줘"), combinedLabel + " fixed High RUN and separate Fast")
+    replaySnapshotRuns([combinedRun], sentence: combinedMessage, source: combined, ledger: combinedLedger,
+                       defaultPaths: crossPaths, language: "ko", label: combinedLabel, retaining: .init(tier: STI.fast))
+    // Keep the old independent encoding controls, not a send of the optional note.
+    assertRun(resend(combined, text: combinedHead + " " + combinedWork, tile: codex),
+              model: sol, effort: "high", tier: nil, language: "ko", label: combinedLabel + " isolated High")
+    assertRun(resend(combined, text: "패스트 모드로, " + combinedHead + " " + combinedWork, tile: codex),
+              model: sol, effort: "high", tier: STI.fast, language: "ko", label: combinedLabel + " explicit Fast control")
+
+    // The original input shape supplies Fast in the field, not in the words.
+    let fieldLabel = "8t WR8 B6 combined High/Fast / tier field"
+    let fieldModel = "model: \(sol)"
+    let fieldTask = ", reasoning: high, 종이 리본을 길이순으로 놓아줘."
+    let fieldText = fieldModel + fieldTask
+    var fieldOnly = make(fieldText, tile: "claude").value
+    check(fieldOnly.intentText == nil && fieldOnly.serviceTierReading == nil && fieldOnly.serviceTierRefusal == nil,
+          fieldLabel + " no lexical tier or speed rewrite")
+    fieldOnly.serviceTierReading = STI.fast
+    check(B.v1Reading(fieldOnly, outputLanguage: "ko").exact == .outOfScope(sol),
+          fieldLabel + " first-send wrong tile")
+    let fieldMessage = B.explicitConstraintMessage(fieldOnly, model: sol, outputLanguage: "ko")
+    check(fieldMessage.hasPrefix("\(sol)은(는) 이 작업의 제공자(Claude)에서 실행할 수 없는 모델이라 아무 모델도 실행하지 않았어.") &&
+              sentQuotes(fieldMessage) == [combinedHead] &&
+              fieldMessage.contains("Auto나 Codex 타일에서 새 요청으로 맨 앞에 「\(combinedHead)」") &&
+              fieldMessage.contains("속도 Fast는 필요하면 따로 지정해 줘.") &&
+              !fieldMessage.contains("부분만 빼 줘"), fieldLabel + " fixed High RUN and separate Fast")
+    let fieldMention = resend(fieldOnly, text: "`\(sol)`" + fieldTask, tile: codex)
+    check(B.v1Reading(fieldMention, outputLanguage: "ko").intent.effort == "high",
+          fieldLabel + " mention edit still carries High")
+    let fieldLedger = spans(fieldText, dropping: [], label: fieldLabel)
+    replaySnapshotRuns([combinedRun], sentence: fieldMessage, source: fieldOnly, ledger: fieldLedger,
+                       defaultPaths: crossPaths, language: "ko", label: fieldLabel, retaining: .init(tier: STI.fast))
 
     var claudeEarly = make("Use claude-opus-5-5 for this: " + work, tile: "claude").value
     claudeEarly.serviceTierReading = "priority"

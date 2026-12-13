@@ -98,9 +98,9 @@ public enum CorrectionReading {
 
     enum HeldOutcome { case bind(model: String, v2Effort: String?), hold(String), blank(String), netOnly }
 
-    static func heldOutcome(text: String, raw: String, scan supplied: B.HeldScan?, input: B.Input, known: Set<String>,
-                            amendment: Bool, korean: @autoclosure () -> Bool) -> HeldOutcome? {
-        func scanRaw() -> B.HeldScan? { raw == text ? supplied : B.heldNameScan(raw, known: known) }
+    static func heldOutcome(text: String, raw: String, scan supplied: B.HeldScan?, input: B.Input, remaining: @autoclosure () -> String?, known: Set<String>,
+                            amendment: Bool, onOperation: ((B.ReaderOperation) -> Void)? = nil, korean: @autoclosure () -> Bool) -> HeldOutcome? {
+        func scanRaw() -> B.HeldScan? { raw == text ? supplied : B.heldNameScan(raw, known: known, onOperation: onOperation) }
         let rawOnly = supplied == nil ? scanRaw() : nil
         guard supplied != nil || rawOnly != nil else { return nil }
         let scan = supplied ?? B.HeldScan(body: text.precomposedStringWithCanonicalMapping.lowercased(), names: [])
@@ -109,7 +109,7 @@ public enum CorrectionReading {
            scan.names.contains(where: { !$0.suffixForm && $0.model == (ModelTiers.suffixBase(model) ?? model).lowercased() }) {
             return .bind(model: model, v2Effort: r.intent.effort)
         }
-        let rawScan = rawOnly ?? scanRaw() ?? scan
+        let rawScan = (supplied == nil ? rawOnly : scanRaw()) ?? scan
         let head = heldHead(rawScan, raw: raw)
         if r.intent.state != "resolved", let model = heldCause(r.reason, scan, known: known) {
             let body = rawScan.body as NSString
@@ -120,12 +120,12 @@ public enum CorrectionReading {
                 }.first
             return .hold(heldSentence(model: model, suffix: suffix, lexeme: head?.model == model ? head?.lexeme : nil,
                                       effort: RoutingIntent.parse(raw).effort, tier: input.serviceTierReading,
-                                      input: input, known: known, amendment: amendment, korean: korean()))
+                                      input: input, remaining: remaining(), known: known, amendment: amendment, korean: korean()))
         }
         if let head {
             return .hold(heldSentence(model: head.model, suffix: head.suffix, lexeme: head.lexeme,
                                       effort: RoutingIntent.parse(raw).effort, tier: input.serviceTierReading,
-                                      input: input, known: known, amendment: amendment, korean: korean()))
+                                      input: input, remaining: remaining(), known: known, amendment: amendment, korean: korean()))
         }
         if !scan.names.isEmpty, scan.names.allSatisfy({ $0.range.location == NSNotFound }) { return .netOnly }
         return .blank(blanked(scan))
@@ -133,25 +133,25 @@ public enum CorrectionReading {
 
     struct HeldRefusal: Error { let sentence: String }
 
-    static func exactEffort(model: String, legacy: String?, v2: String?, input: B.Input, korean: @autoclosure () -> Bool,
+    static func exactEffort(model: String, legacy: String?, v2: String?, input: B.Input, remaining: @autoclosure () -> String?, korean: @autoclosure () -> Bool,
                             amendment: Bool) -> Result<String?, HeldRefusal> {
         guard isHeld(model) else { return .success(legacy) }
         let offered = B.offeredEfforts(model, input)
         if let unsupported = [v2, legacy].compactMap({ $0 }).first(where: { !offered.contains($0) }) {
-            return .failure(HeldRefusal(sentence: notOffered(model, effort: unsupported, tier: nil, input: input, korean: korean(), amendment: amendment)))
+            return .failure(HeldRefusal(sentence: notOffered(model, effort: unsupported, tier: nil, input: input, remaining: remaining(), korean: korean(), amendment: amendment)))
         }
         if legacy == nil, let v2 { return .success(v2) }
         if let legacy, let v2, legacy != v2 {
-            return .failure(HeldRefusal(sentence: twoReadings(model, legacy, v2, input: input, amendment: amendment, korean: korean())))
+            return .failure(HeldRefusal(sentence: twoReadings(model, legacy, v2, input: input, remaining: remaining(), amendment: amendment, korean: korean())))
         }
         return .success(legacy)
     }
 
     static func heldBinding(model: String, legacy: String?, v2: String?, newer: String? = nil, input: B.Input,
-                            korean: @autoclosure () -> Bool, amendment: Bool) -> Reading {
+                            remaining: @autoclosure () -> String?, korean: @autoclosure () -> Bool, amendment: Bool) -> Reading {
         // A newer effort replaces both readings of the older request, but must still be offered.
         switch exactEffort(model: model, legacy: newer ?? legacy, v2: newer == nil ? v2 : nil,
-                           input: input, korean: korean(), amendment: amendment) {
+                           input: input, remaining: remaining(), korean: korean(), amendment: amendment) {
         case .success(let effort): return (.exact(model), RoutingIntent(effort: effort, exactModel: model))
         case .failure(let refusal): return (.refused(refusal.sentence), RoutingIntent())
         }
@@ -191,56 +191,88 @@ public enum CorrectionReading {
         let id: String?  // nil is MENTION: no naming, setting or refusal
         let effort: String?
         let tier: String?
+        var retainedEffort: String? = nil
+        var retainedTier: String? = nil
         var quoted: String { "「" + text + "」" }
         var explicitAutoScope: Bool { paths.count == 1 && paths[0].tile == "auto" }
     }
 
-    /// 8T-L24: one ordered gate for RUN, amendment correction and MENTION.
-    /// This is a reader probe, not a dispatch. Rejected probes keep their
-    /// refusal but do not render another sentence (and cannot recurse here).
-    private static func verifiedExample(_ candidates: [ExampleCandidate], input: B.Input) -> ExampleCandidate? {
-        let known = B.knownModelIDs(input)
+    /// 8T-L24/L26: check the instructed resend, not the display prefix alone.
+    /// Availability (including auth, pins and quota) is outside this verifier.
+    /// A rejected probe cannot render another held sentence or dispatch work.
+    private static func verifiedExample(_ candidates: [ExampleCandidate], input: B.Input, remaining: String) -> ExampleCandidate? {
+        let profileIDs = Set((input.heldExampleInventory?.profiles ?? input.profiles).map(\.model))
         return candidates.first { candidate in
             candidate.paths.allSatisfy { path in
                 var probe = input
                 probe.heldExampleProbe = true
-                probe.request = path.correction
-                    ? ExecutionSteering.continuation(original: input.request, correction: candidate.text)
-                    : candidate.text
-                probe.providerPreference = path.tile
-                if !path.correction { probe.providerCarried = false }
+                if let inventory = input.heldExampleInventory {
+                    probe.profiles = inventory.profiles
+                    probe.codexModels = inventory.codexModels
+                }
+                if path.correction {
+                    guard !ExecutionSteering.isTaskReplacement(candidate.text) else { return false }
+                    probe.request = ExecutionSteering.continuation(original: input.request, correction: candidate.text)
+                    probe.providerPreference = path.tile == "auto"
+                        ? ProviderRequest.autoProvider(forExecutionRequest: probe.request, latest: candidate.text) ?? "auto"
+                        : path.tile
+                    probe.providerCarried = path.tile == "auto" && probe.providerPreference != "auto" &&
+                        ProviderRequest.directed(candidate.text) == nil
+                } else {
+                    probe.request = candidate.text + (candidate.id == nil || remaining.isEmpty ? "" : " " + remaining)
+                    probe.providerCarried = false
+                    // Fanout would leave the single-route entry entirely, even on a named tile.
+                    guard !ProviderRequest.routesPerPart(probe.request), !RouteFanout.requestsProviderFanout(probe.request),
+                          !RouteAllIntent.recognizes(probe.request), !RouteAllIntent.namesLocalRoute(probe.request)
+                    else { return false }
+                    probe.providerPreference = path.tile == "auto" && !path.marked
+                        ? ProviderRequest.directed(probe.request) ?? "auto" : path.tile
+                }
                 probe.explicitRouteSurfaces = nil
                 probe.explicitRouteIntents = nil
-                probe.enableRoutingIntentV2 = path.marked
-                probe.routingIntentPolicyVersion = path.marked ? RCCRuntimeContract.RoutingIntentV2.version : nil
+                probe.explicitRouteInstructions = nil
+                probe.enableRoutingIntentV2 = input.enableRoutingIntentV2
+                probe.routingIntentPolicyVersion = nil
+                if path.marked {
+                    guard !ExecutionSteering.isDirectCorrection(probe.request),
+                          let version = RCCRoutingIntentIngress.versionForNewSubmission(provider: path.tile, request: probe.request,
+                                                                                      hostEnabled: probe.enableRoutingIntentV2)
+                    else { return false }
+                    probe.routingIntentPolicyVersion = version
+                }
                 probe.correctionCheck = nil
-                let speed = ServiceTierIntent.read(probe.request, knownModelIDs: known)
-                guard speed.refusal == nil, speed.tier == candidate.tier else { return false }
+                let speed = ServiceTierIntent.read(probe.request, knownModelIDs: profileIDs)
+                guard speed.refusal == nil,
+                      speed.tier == candidate.tier || (candidate.tier == nil && speed.tier == candidate.retainedTier) else { return false }
                 probe.intentText = speed.intentText == probe.request ? nil : speed.intentText
                 probe.serviceTierReading = speed.tier
-                probe.serviceTierRefusal = nil
+                probe.serviceTierRefusal = speed.refusal?.rawValue
+                probe = B.exampleWordInput(probe)
                 if let id = candidate.id {
                     guard admitsModel(id, probe),
                           candidate.effort.map({ B.offeredEfforts(id, probe).contains($0) }) ?? true,
                           candidate.tier.map({ runnableTier($0, model: id, input: probe) }) ?? true else { return false }
                 }
+                func matchesEffort(_ effort: String?) -> Bool {
+                    effort == candidate.effort || (candidate.effort == nil && effort == candidate.retainedEffort)
+                }
                 if path.marked {
                     guard let reading = B.intentV2(probe), reading.valid, reading.state == "resolved",
                           reading.modelFamily == nil, reading.allowedSurfaces.isEmpty,
                           !reading.requireNativeCeiling, reading.qualityTarget == nil else { return false }
-                    return reading.exactModel == candidate.id && reading.effort == candidate.effort
+                    return reading.exactModel == candidate.id && matchesEffort(reading.effort)
                 }
                 let reading = B.v1Reading(probe)
                 let expected = candidate.id.map { B.V1ExactReading.exact($0) } ?? .none
                 return reading.exact == expected &&
                     reading.intent.exactModel == candidate.id && reading.intent.modelFamily == nil &&
-                    reading.intent.effort == candidate.effort
+                    matchesEffort(reading.intent.effort)
             }
         }
     }
 
     private static func freshScopes(_ model: String, _ input: B.Input) -> [[ExamplePath]] {
-        let tile = B.normalizedPreference(input.providerPreference)
+        let tile = input.providerCarried ? "auto" : B.normalizedPreference(input.providerPreference)
         let auto = ExamplePath(tile: "auto")
         let marked = ExamplePath(tile: "auto", marked: true)
         if !admitsModel(model, input) {
@@ -277,31 +309,34 @@ public enum CorrectionReading {
     }
 
     private static func runAdvice(_ spelling: String, id: String, effort: String?, tier: String?, input: B.Input,
-                                  korean: Bool, allowBase: Bool = true) -> ExampleCandidate? {
+                                  remaining: String, korean: Bool, allowBase: Bool = true, keepEffort: String? = nil,
+                                  keepTier: String? = nil) -> ExampleCandidate? {
         let scopes = freshScopes(id, input)
-        let bases = scopes.map { ExampleCandidate(text: baseExample(spelling, korean: korean), paths: $0, id: id, effort: nil, tier: nil) }
-        guard let verifiedBase = verifiedExample(bases, input: input) else { return nil }
-        guard effort != nil || tier != nil else { return allowBase ? verifiedBase : nil }
-        // R5 heads carry one setting; the sentence tells the owner to retain
-        // the other. Try the head before assignment and the named scope before
-        // marked Auto. No effort-name exception selects a path.
+        // Settings first: a composed base need not work in a scope where
+        // the explicit setting form itself does. Never show an unverified base.
         let encodedTier = effort == nil ? tier : nil
         let texts = settingExamples(spelling, effort: effort, tier: encodedTier, korean: korean)
-        var candidates: [ExampleCandidate] = []
-        for base in bases where verifiedExample([base], input: input) != nil {
-            candidates += texts.map { ExampleCandidate(text: $0, paths: base.paths, id: id, effort: effort, tier: encodedTier) }
+        let candidates = scopes.flatMap { paths in
+            texts.map { ExampleCandidate(text: $0, paths: paths, id: id, effort: effort, tier: encodedTier,
+                                         retainedTier: keepTier ?? tier) }
         }
-        return verifiedExample(candidates, input: input) ?? (allowBase ? verifiedBase : nil)
+        if let qualified = verifiedExample(candidates, input: input, remaining: remaining) { return qualified }
+        guard allowBase else { return nil }
+        let bases = scopes.map {
+            ExampleCandidate(text: baseExample(spelling, korean: korean), paths: $0, id: id, effort: nil, tier: nil,
+                             retainedEffort: keepEffort ?? effort, retainedTier: keepTier ?? tier)
+        }
+        return verifiedExample(bases, input: input, remaining: remaining)
     }
 
     private static func retainedSettings(_ advice: ExampleCandidate?, effort: String?, tier: String?, korean: Bool) -> String {
         guard let advice else { return "" }
         var note = ""
         if let effort, advice.effort != effort {
-            note += korean ? " 리즈닝 '\(effort)' 지정은 그대로 두고 보내 줘." : " Keep the reasoning setting '\(effort)'."
+            note += korean ? " 리즈닝 '\(effort)'은 필요하면 따로 지정해 줘." : " Set reasoning to '\(effort)' separately if needed."
         }
         if let tier, advice.tier != tier {
-            note += korean ? " 속도 \(tierLabel(tier)) 지정은 그대로 두고 보내 줘." : " Keep the speed setting '\(tierLabel(tier))'."
+            note += korean ? " 속도 \(tierLabel(tier))는 필요하면 따로 지정해 줘." : " Set speed to '\(tierLabel(tier))' separately if needed."
         }
         return note
     }
@@ -309,31 +344,152 @@ public enum CorrectionReading {
     // STI masks speed inside display brackets; a bracket can also displace
     // an anchored reasoning head. Make the copied span explicit for settings.
     private static func settingCopyNote(_ advice: ExampleCandidate?, korean: Bool) -> String {
-        guard let advice, advice.effort != nil || advice.tier != nil else { return "" }
-        return korean ? " 예문의 괄호는 빼고 안의 문장만 보내 줘." : " Send only the text inside the example brackets."
+        guard advice != nil else { return "" }
+        return korean ? " 맨 앞에 붙이는 예문은 괄호 안의 문장만 복사해 줘." : " Copy the prefix without its display brackets."
     }
 
-    private static func verifiedMention(_ model: String, input: B.Input, amendment: Bool, korean: Bool) -> String {
+    private struct RetryEdit {
+        var remaining: String
+        var drops: [String] = []
+
+        mutating func remove(_ ranges: [NSRange]) {
+            let ns = remaining as NSString
+            var spans: [NSRange] = []
+            for range in ranges.sorted(by: { $0.location < $1.location }) {
+                if let last = spans.last, NSMaxRange(last) >= range.location {
+                    spans[spans.count - 1] = NSUnionRange(last, range)
+                } else { spans.append(range) }
+            }
+            // An exact quoted instruction must locate one occurrence, not
+            // leave the owner guessing which identical text to remove.
+            spans = spans.filter { range in
+                let fragment = ns.substring(with: range)
+                let first = ns.range(of: fragment, options: .literal)
+                guard first == range else { return false }
+                let suffix = NSRange(location: NSMaxRange(range), length: ns.length - NSMaxRange(range))
+                return ns.range(of: fragment, options: .literal, range: suffix).location == NSNotFound
+            }
+            drops += spans.map { ns.substring(with: $0) }
+            remaining = ServiceTierIntent.remove(spans, from: remaining)
+        }
+
+        func instruction(korean: Bool) -> String {
+            guard !drops.isEmpty else { return "" }
+            let spans = drops.map { "“" + $0 + "”" }.joined(separator: korean ? ", " : " and ")
+            return korean ? " 다시 보내는 내용에서 \(spans) 부분만 빼 줘." : " Remove only \(spans) from the resent text."
+        }
+    }
+
+    // A retry only removes ranges this sentence explicitly names. In particular,
+    // no model heading, pasted work, or supported setting is stripped for RUN.
+    private static func retryEdit(_ text: String, efforts: [String] = [], tier: String? = nil, headWord: String? = nil,
+                                  input: B.Input) -> RetryEdit {
+        var edit = RetryEdit(remaining: text)
+        if let tier {
+            let speed = ServiceTierIntent.analyze(text, correction: false, knownModelIDs: Set(input.profiles.map(\.model)))
+            if case .set(let value) = speed.decision, value == tier { edit.remove(speed.removed) }
+        }
+        let source = edit.remaining
+        let ns = source as NSString
+        let quoted = ServiceTierIntent.quotedRanges(source)
+        var cuts: [NSRange] = []
+        for effort in Set(efforts) {
+            let spelling = NSRegularExpression.escapedPattern(for: effort)
+            let setting = RoutingIntent.reasoningContext + #"\s*[:=]\s*"# + spelling + #"(?![a-z0-9-])[,.]?(?:[ \t]+|$)"#
+            cuts += RIPattern("(?i)" + setting).matches(source).map(\.range).filter { !ServiceTierIntent.inside($0, quoted) }
+        }
+        if let headWord, edit.drops.isEmpty {
+            let spelling = NSRegularExpression.escapedPattern(for: headWord)
+            // Only the already-identified setting at a literal model head,
+            // never a second occurrence in the work body.
+            let literalHead = #"^\s*(?:(?:이번엔|이번에는|그럼|자|음|좋아|오케이|ok|okay|now|please|이제|일단|다시)\s*,?\s*)?(?:gpt|claude)-[a-z0-9.\-]+(?:\[[^\]]*\])?\s+("#
+            let pattern = "(?i)" + literalHead + spelling + #"\s*(?:으로|로|(?=[,:]|$)))"#
+            if let head = RIPattern(pattern).matches(source).first, !ServiceTierIntent.inside(head.range(at: 1), quoted) {
+                let settingRange = head.range(at: 1)
+                // A strict held head can name a tier that S1 did not consume.
+                // Its retry removes the same leading separator as an S1 edit,
+                // not a dangling space before the retained head delimiter.
+                cuts.append(tier == nil ? settingRange : ServiceTierIntent.s1Range(settingRange, in: ns))
+            }
+        }
+        if !cuts.isEmpty { edit.remove(cuts) }
+        return edit
+    }
+
+    private static func freshBodyNote(amendment: Bool, korean: Bool) -> String {
+        guard amendment else { return "" }
+        return korean ? " 원래 요청과 수정 내용을 순서대로 이어서 넣고, 시스템 구분 문구는 빼 줘."
+                      : " Include the original request followed by each correction in order, without the system headers."
+    }
+
+    // The held scan uses NFC/lowercase offsets. Locate the same occurrence in
+    // the raw text; a length change anywhere else does not disqualify it.
+    private static func rawMentionSpan(_ spelling: String, at offset: Int, in source: NSString) -> NSRange? {
+        var rest = NSRange(location: 0, length: source.length)
+        while rest.length > 0 {
+            let match = source.range(of: spelling, options: .caseInsensitive, range: rest)
+            guard match.location != NSNotFound else { return nil }
+            let prefix = source.substring(to: match.location).precomposedStringWithCanonicalMapping.lowercased()
+            let location = prefix.utf16.count
+            if location > offset { return nil }
+            if location == offset,
+               source.substring(with: match).precomposedStringWithCanonicalMapping.lowercased() == spelling {
+                return match
+            }
+            let next = match.location + 1
+            rest = NSRange(location: next, length: source.length - next)
+        }
+        return nil
+    }
+
+    private static func verifiedMention(_ model: String, input: B.Input, remaining: String,
+                                        amendment: Bool, korean: Bool) -> String {
         let tile = B.normalizedPreference(input.providerPreference)
         var paths = [ExamplePath(tile: tile)]
         for path in [ExamplePath(tile: "auto"), ExamplePath(tile: "auto", marked: true)] +
             (freshScopes(model, input).first ?? []) where !paths.contains(path) {
             paths.append(path)
         }
-        let mention = ExampleCandidate(text: "`\(model)`", paths: paths, id: nil, effort: nil, tier: nil)
-        guard verifiedExample([mention], input: input) != nil else { return "" }
-        return mentionClause(model, amendment: amendment, korean: korean)
-    }
-
-    static func mentionClause(_ model: String, amendment: Bool, korean: Bool) -> String {
-        if amendment {
-            return korean
-                ? "\(model) 이야기만 한 거라면 새 요청으로 이름을 「`\(model)`」처럼 백틱으로 감싸 보내 줘."
-                : "If you only meant to talk about \(model), send a new request with the name in backticks as 「`\(model)`」."
+        let known = B.knownModelIDs(input)
+        let ns = remaining as NSString
+        let name = NSRegularExpression.escapedPattern(for: model)
+        let full = "(?i)" + #"(?:\buse\s+|(?:\bmodel|모델)\s*[:=]\s*)?`?"# + name +
+            #"`?(?![a-z0-9.\-])(?:[ \t]+for[ \t]+this:|(?:으로|로|한테|에게)(?:[ \t]+해줘:)?|(?=[ \t,]|$))?"#
+        var matches = RIPattern(full).matches(remaining).map(\.range)
+        // A literal reference elsewhere must not hide a spelled setting at the head.
+        let hasLiteralMatch = !matches.isEmpty
+        if let scan = B.heldNameScan(remaining, known: known) {
+            let normalized = scan.body as NSString
+            matches += scan.names.compactMap {
+                guard $0.model == model, !$0.suffixForm, $0.range.location != NSNotFound else { return nil }
+                let spelling = normalized.substring(with: $0.range)
+                // Keep the existing literal fallback, but don't add smaller
+                // canonical edits when the literal pattern already supplied candidates.
+                guard !hasLiteralMatch || spelling != model else { return nil }
+                return rawMentionSpan(spelling, at: $0.range.location, in: ns)
+            }
         }
-        return korean
-            ? "실행하지 않고 \(model) 이야기만 하려면 이름을 「`\(model)`」처럼 백틱으로 감싸고, 닫는 백틱 바로 뒤에는 띄어 쓰더라도 '로·으로·한테·에게'로 시작하는 말을 두지 말고 보내 줘."
-            : "To talk about \(model) without running it, write the name in backticks as 「`\(model)`」, with no 'use … for this' around it."
+        // L24/L32(a): the owner locates the displayed source string, not
+        // an ID occurrence. A separate quoted label need not make the edit ambiguous.
+        let mention = "`" + model + "`"
+        var seen = Set<NSRange>()
+        for range in matches where seen.insert(range).inserted {
+            guard range.length > 0 else { continue }
+            let displayed = ns.substring(with: range)
+            guard ns.range(of: displayed, options: .literal) == range else { continue }
+            // Start one code unit after the match starts to catch overlaps too.
+            let suffix = NSRange(location: range.location + 1, length: ns.length - range.location - 1)
+            guard ns.range(of: displayed, options: .literal, range: suffix).location == NSNotFound else { continue }
+            let send = ns.replacingCharacters(in: range, with: mention)
+            let candidate = ExampleCandidate(text: send, paths: paths, id: nil, effort: nil, tier: nil)
+            guard verifiedExample([candidate], input: input, remaining: "") != nil else { continue }
+            let edit = korean
+                ? "“\(displayed)” 부분만 「\(mention)」으로 바꿔 \(amendment ? "새 요청으로 " : "")보내 줘."
+                : "replace only “\(displayed)” with 「\(mention)」 and send \(amendment ? "a new request." : "it again.")"
+            return (korean ? "\(model) 이야기만 하려면 " : "To talk about \(model) without running it, ") +
+                edit + freshBodyNote(amendment: amendment, korean: korean)
+        }
+        return ""
     }
 
     private static func runScope(_ model: String, _ input: B.Input, advice: ExampleCandidate? = nil,
@@ -373,66 +529,75 @@ public enum CorrectionReading {
         known.first { $0.lowercased() == model.lowercased() }
     }
 
-    static func unavailableModel(_ model: String, input: B.Input, amendment: Bool, korean: Bool) -> String {
+    static func unavailableModel(_ model: String, input: B.Input, remaining: String?, amendment: Bool, korean: Bool) -> String {
         let sentence = korean ? "\(model)\(RoutingIntent.netEun(model)) 여기서 쓸 수 없어서 아무 모델도 실행하지 않았어."
                               : "\(model) is not available here, so no model was run."
-        return withMention(sentence, model, input: input, amendment: amendment, korean: korean)
+        return withMention(sentence, model, input: input, remaining: remaining, amendment: amendment, korean: korean)
     }
 
-    private static func withMention(_ sentence: String, _ model: String, input: B.Input, amendment: Bool, korean: Bool) -> String {
-        let mention = verifiedMention(model, input: input, amendment: amendment, korean: korean)
+    private static func withMention(_ sentence: String, _ model: String, input: B.Input, remaining: String?, amendment: Bool, korean: Bool) -> String {
+        guard let remaining else { return sentence }
+        let mention = verifiedMention(model, input: input, remaining: remaining, amendment: amendment, korean: korean)
         return [sentence, mention].filter { !$0.isEmpty }.joined(separator: " ")
     }
 
-    static func twoReadings(_ model: String, _ legacy: String, _ v2: String, input: B.Input, amendment: Bool, korean: Bool) -> String {
+    static func twoReadings(_ model: String, _ legacy: String, _ v2: String, input: B.Input, remaining: String?, amendment: Bool, korean: Bool) -> String {
         guard !input.heldExampleProbe else { return "" }
         let prefix: String
         var advice = ""
+        let edit = remaining.map { retryEdit($0, efforts: [legacy, v2], input: input) }
         if korean {
             let particle = RoutingIntent.netEun(v2) == "은" ? "이" : "가"
             prefix = "\(model)에 리즈닝 '\(legacy)'와 '\(v2)'\(particle) 다르게 읽혀 아무 모델도 실행하지 않았어."
-            if let base = runAdvice(model, id: model, effort: nil, tier: nil, input: input, korean: true) {
+            if let edit {
                 let choices = [legacy, v2].compactMap {
-                    runAdvice(model, id: model, effort: $0, tier: nil, input: input, korean: true, allowBase: false)
+                    runAdvice(model, id: model, effort: $0, tier: nil, input: input, remaining: edit.remaining, korean: true, allowBase: false)
                 }
                 if choices.count == 2 {
                     let examples = choices.map { runScope(model, input, advice: $0, amendment: false, korean: true) + $0.quoted }
-                    advice = " 원래 리즈닝 지정은 빼고 하나를 골라 새 요청 맨 앞에 \(examples.joined(separator: " 또는 "))처럼 보내 줘." +
+                    advice = " 하나를 골라 새 요청 맨 앞에 \(examples.joined(separator: " 또는 "))처럼 보내 줘." +
                         settingCopyNote(choices.first, korean: true)
-                } else {
-                    advice = " 원래 리즈닝 지정은 빼고 " + runScope(model, input, advice: base, amendment: true, korean: true) +
-                        "맨 앞에 \(base.quoted)를 붙여 보내 줘. 리즈닝 '\(legacy)'와 '\(v2)' 중 하나만 직접 지정해 줘."
+                } else if let base = runAdvice(model, id: model, effort: nil, tier: nil, input: input, remaining: edit.remaining, korean: true) {
+                    advice = " " + runScope(model, input, advice: base, amendment: true, korean: true) +
+                        "맨 앞에 \(base.quoted)를 붙여 보내 줘. 리즈닝 '\(legacy)'와 '\(v2)' 중 하나만 직접 지정해 줘." +
+                        settingCopyNote(base, korean: true)
                 }
             }
         } else {
             prefix = "The request reads as both '\(legacy)' and '\(v2)' reasoning for \(model). Neither was chosen, so no model was run."
-            if let base = runAdvice(model, id: model, effort: nil, tier: nil, input: input, korean: false) {
-                advice = " To run without selecting either level, remove the original reasoning setting and send it " +
-                    runScope(model, input, advice: base, amendment: amendment, korean: false) + "starting with \(base.quoted)."
+            if let edit, let base = runAdvice(model, id: model, effort: nil, tier: nil, input: input, remaining: edit.remaining, korean: false) {
+                advice = " To run without selecting either level, send it " +
+                    runScope(model, input, advice: base, amendment: amendment, korean: false) + "starting with \(base.quoted)." +
+                    settingCopyNote(base, korean: false)
             }
         }
-        return withMention(prefix + advice, model, input: input, amendment: amendment, korean: korean)
+        return withMention(prefix + advice + (advice.isEmpty ? "" : (edit?.instruction(korean: korean) ?? "") +
+            freshBodyNote(amendment: amendment, korean: korean)), model, input: input, remaining: remaining, amendment: amendment, korean: korean)
     }
 
-    static func notOffered(_ model: String, effort: String?, tier: String?, input: B.Input, korean: Bool,
+    static func notOffered(_ model: String, effort: String?, tier: String?, input: B.Input, remaining: String?, korean: Bool,
                            amendment: Bool, mentionID: String? = nil, phrase: String? = nil, keepEffort: String? = nil,
                            keepTier: String? = nil, variantNote: String = "", exampleID: String? = nil) -> String {
         guard !input.heldExampleProbe else { return "" }
         let levels = B.offeredEfforts(model, input)
         let efforts = B.effortOrder.filter { levels.contains($0) }
         let word = tier.map(tierLabel) ?? effort ?? ""
-        let omitted = phrase ?? word
+        let edit = remaining.map { retryEdit($0, efforts: effort.map { [$0] } ?? [], tier: tier, headWord: phrase, input: input) }
         let label = tier != nil ? word : (korean ? "리즈닝 '\(word)'" : "'\(word)' reasoning")
         let list = efforts.isEmpty ? (korean ? "없음" : "none") : efforts.joined(separator: ", ")
         let offered = tier == nil ? (korean ? "\(model)의 리즈닝: \(list)." : "Reasoning on \(model): \(list).")
                                   : speedsNote(model, input, korean: korean)
         let commandID = exampleID ?? model
-        let base = runAdvice(commandID, id: model, effort: nil, tier: nil, input: input, korean: korean)
-        let alternative = korean && base != nil
-            ? (tier == nil
-                ? efforts.lazy.compactMap { runAdvice(commandID, id: model, effort: $0, tier: nil, input: input, korean: true, allowBase: false) }.first
-                : offeredTiers(model, input).lazy.compactMap { runAdvice(commandID, id: model, effort: nil, tier: $0, input: input, korean: true, allowBase: false) }.first)
-            : nil
+        let base = edit.flatMap { runAdvice(commandID, id: model, effort: nil, tier: nil, input: input, remaining: $0.remaining,
+                                           korean: korean, keepEffort: keepEffort, keepTier: keepTier) }
+        let alternative: ExampleCandidate? = edit.flatMap { edit in
+            guard korean, base != nil else { return nil }
+            return tier == nil
+                ? efforts.lazy.compactMap { runAdvice(commandID, id: model, effort: $0, tier: nil, input: input,
+                    remaining: edit.remaining, korean: true, allowBase: false, keepTier: keepTier) }.first
+                : offeredTiers(model, input).lazy.compactMap { runAdvice(commandID, id: model, effort: nil, tier: $0, input: input,
+                    remaining: edit.remaining, korean: true, allowBase: false, keepEffort: keepEffort) }.first
+        }
         let prefix: String
         if let tier, offeredTier(tier, model: model, input: input), !runnableTier(tier, model: model, input: input) {
             prefix = B.serviceTierRunMessage(input, tier: tier, model: model, korean: korean)
@@ -453,36 +618,37 @@ public enum CorrectionReading {
                 return "붙이거나 " + alternativeScope + option.quoted + "처럼 보내 줘."
             } ?? "붙여 보내 줘."
             advice = korean
-                ? " 「\(omitted)」\(RoutingIntent.netEul(omitted)) 빼고 \(scope)맨 앞에 \(base.quoted)\(RoutingIntent.netEul(base.quoted)) " + other
-                : " Remove '\(omitted)' and send it \(scope)starting with \(base.quoted)."
+                ? " \(scope)맨 앞에 \(base.quoted)\(RoutingIntent.netEul(base.quoted)) " + other
+                : " Send it \(scope)starting with \(base.quoted)."
         }
-        let note = retainedSettings(base, effort: keepEffort, tier: keepTier, korean: korean) + settingCopyNote(alternative, korean: korean)
-        return withMention(prefix + variantNote + " " + offered + advice + note, mentionID ?? model,
-                           input: input, amendment: amendment, korean: korean)
+        let note = retainedSettings(base, effort: keepEffort, tier: keepTier, korean: korean) + settingCopyNote(base, korean: korean)
+        return withMention(prefix + variantNote + " " + offered + advice + note + (advice.isEmpty ? "" :
+            (edit?.instruction(korean: korean) ?? "") + freshBodyNote(amendment: amendment, korean: korean)), mentionID ?? model,
+                           input: input, remaining: remaining, amendment: amendment, korean: korean)
     }
 
-    static func heldSentence(model: String, suffix: String?, lexeme: String?, effort: String?, tier: String?, input: B.Input,
+    static func heldSentence(model: String, suffix: String?, lexeme: String?, effort: String?, tier: String?, input: B.Input, remaining: String?,
                              known: Set<String>, amendment: Bool, korean: Bool) -> String {
         guard !input.heldExampleProbe else { return "" }
         let named = model + (suffix ?? "")
         let variant = registeredID(named, known: known)
         guard let id = variant ?? registeredID(model, known: known) else {
-            return unavailableModel(named, input: input, amendment: amendment, korean: korean)
+            return unavailableModel(named, input: input, remaining: remaining, amendment: amendment, korean: korean)
         }
         let variantNote = variant == nil
-            ? (korean ? " \(named)\(RoutingIntent.netEun(named)) 여기서 쓸 수 없어서 기본 모델 \(id) 예문을 안내할게."
-                      : " \(named) is not available here, so the run example uses the base model \(id).")
+            ? (korean ? " \(named)\(RoutingIntent.netEun(named)) 여기서 쓸 수 없어서 기본 모델은 \(id)야."
+                      : " \(named) is not available here, so the base model is \(id).")
             : ""
         let commandID = variant == nil ? id : named
         let tier = tier ?? lexeme.flatMap { heldTierAliases[$0] }
         let effort = lexeme.flatMap { heldTierAliases[$0] == nil ? heldEffortAliases[$0] ?? $0 : nil } ?? effort
         let level = effort.flatMap { B.offeredEfforts(id, input).contains($0) ? $0 : nil }
         if let tier, !runnableTier(tier, model: id, input: input) {
-            return notOffered(id, effort: nil, tier: tier, input: input, korean: korean, amendment: amendment,
+            return notOffered(id, effort: nil, tier: tier, input: input, remaining: remaining, korean: korean, amendment: amendment,
                               mentionID: named, phrase: lexeme, keepEffort: level, variantNote: variantNote, exampleID: commandID)
         }
         if let effort, level == nil {
-            return notOffered(id, effort: effort, tier: nil, input: input, korean: korean, amendment: amendment,
+            return notOffered(id, effort: effort, tier: nil, input: input, remaining: remaining, korean: korean, amendment: amendment,
                               mentionID: named, phrase: lexeme, keepTier: tier, variantNote: variantNote, exampleID: commandID)
         }
         let ro = RoutingIntent.netRo(commandID)
@@ -501,20 +667,31 @@ public enum CorrectionReading {
                 ? "\(named)\(RoutingIntent.netEun(named)) \(provider) 모델이라 이 \(tile) 타일에서는 아무것도 실행하지 않았어."
                 : "\(named) is a \(provider) model, so nothing was run on this \(tile) tile."
         }
-        guard let advice = runAdvice(commandID, id: id, effort: effort, tier: tier, input: input, korean: korean) else {
-            return withMention(prefix + variantNote, named, input: input, amendment: amendment, korean: korean)
+        guard let remaining else { return prefix + variantNote }
+        let advice = runAdvice(commandID, id: id, effort: effort, tier: tier, input: input, remaining: remaining, korean: korean)
+        let tile = B.normalizedPreference(input.providerPreference)
+        let correction: ExampleCandidate?
+        if amendment, admitted, tier == nil, tile != "auto", !input.providerCarried, let provider = B.modelProvider(id, input) {
+            correction = verifiedExample([
+                ExampleCandidate(text: ModelCorrection.correctionExample(.id(id), provider: provider, effort: effort, korean: korean),
+                                 paths: [ExamplePath(tile: tile, correction: true), ExamplePath(tile: "auto", correction: true)],
+                                 id: id, effort: effort, tier: nil),
+            ], input: input, remaining: remaining)
+        } else { correction = nil }
+        guard let advice else {
+            if let correction {
+                let edit = korean ? " 다음 수정으로 \(correction.quoted) 안의 문장을 보내 줘."
+                                  : " Send the text inside \(correction.quoted) as the next correction."
+                return withMention(prefix + variantNote + edit, named, input: input, remaining: remaining, amendment: amendment, korean: korean)
+            }
+            return withMention(prefix + variantNote, named, input: input, remaining: remaining, amendment: amendment, korean: korean)
         }
         let scope = runScope(id, input, advice: advice, amendment: amendment, korean: korean)
         let command = advice.quoted
         let particle = RoutingIntent.netEul(command)
         let notes = retainedSettings(advice, effort: effort, tier: tier, korean: korean) + settingCopyNote(advice, korean: korean)
         let head: String
-        let tile = B.normalizedPreference(input.providerPreference)
-        if amendment, admitted, tier == nil, tile != "auto", let provider = B.modelProvider(id, input),
-           let correction = verifiedExample([
-               ExampleCandidate(text: ModelCorrection.correctionExample(.id(id), provider: provider, effort: effort, korean: korean),
-                                paths: [ExamplePath(tile: tile, correction: true)], id: id, effort: effort, tier: nil),
-           ], input: input) {
+        if let correction {
             head = korean
                 ? "\(correction.quoted) 안의 문장을 다음 수정으로 보내거나 \(scope)맨 앞에 \(command)\(particle) 붙여 보내 줘."
                 : "send the text inside \(correction.quoted) as the next correction, or " +
@@ -527,38 +704,38 @@ public enum CorrectionReading {
                    : "send it \(scope)starting with \(command).")
         }
         let run = korean ? " \(commandID)\(ro) 실행하려면 \(head)" : " To run it on \(commandID), \(head)"
-        return withMention(prefix + variantNote + run + notes, named, input: input, amendment: amendment, korean: korean)
+        return withMention(prefix + variantNote + run + notes + freshBodyNote(amendment: amendment, korean: korean), named, input: input, remaining: remaining, amendment: amendment, korean: korean)
     }
 
     static func heldClauses(model: String, effort: String?, tier: String?, input: B.Input, korean: Bool,
-                            sourceExactEffort: String? = nil) -> String {
-        let amendment = ExecutionSteering.continuationParts(input.request) != nil
+                            sourceExactEffort: String? = nil, remaining: @autoclosure () -> String?, amendment: Bool) -> String {
+        guard !input.heldExampleProbe, let remaining = remaining() else { return "" }
         guard let id = registeredID(model, known: B.knownModelIDs(input)) else {
-            return unavailableModel(model, input: input, amendment: amendment, korean: korean)
+            return unavailableModel(model, input: input, remaining: remaining, amendment: amendment, korean: korean)
         }
         let speed = tier.flatMap { runnableTier($0, model: model, input: input) ? $0 : nil }
         let offered = B.offeredEfforts(model, input)
         let level = effort.flatMap { offered.contains($0) ? $0 : nil }
-        guard let advice = runAdvice(model, id: id, effort: level, tier: speed, input: input, korean: korean) else {
-            return verifiedMention(model, input: input, amendment: amendment, korean: korean)
+        let omitted = [effort, sourceExactEffort].compactMap { $0 }.filter { !offered.contains($0) }
+        let edit = retryEdit(remaining, efforts: omitted, tier: speed == nil ? tier : nil, input: input)
+        guard let advice = runAdvice(model, id: id, effort: level, tier: speed, input: input, remaining: edit.remaining, korean: korean) else {
+            return verifiedMention(model, input: input, remaining: remaining, amendment: amendment, korean: korean)
         }
         let scope = runScope(model, input, advice: advice, amendment: amendment || !admitsModel(model, input), korean: korean)
         let notes = retainedSettings(advice, effort: level, tier: speed, korean: korean) + settingCopyNote(advice, korean: korean)
-        let omitEffort = [effort, sourceExactEffort].compactMap { $0 }.contains { !offered.contains($0) }
-        let koReplace = (tier != nil && speed == nil ? " 원래 속도 지정은 빼고 보내 줘. " + speedsNote(model, input, korean: true) : "") +
-            (omitEffort ? " 지원하지 않는 리즈닝 지정은 빼고 보내 줘." : "")
-        let enReplace = (tier != nil && speed == nil ? " Omit the original speed setting when resending. " + speedsNote(model, input, korean: false) : "") +
-            (omitEffort ? " Omit the unsupported reasoning setting." : "")
+        let replace = edit.instruction(korean: korean) + (tier != nil && speed == nil ? " " + speedsNote(model, input, korean: korean) : "")
         let run = korean
-            ? "\(model)\(RoutingIntent.netRo(model)) 실행하려면 \(scope)맨 앞에 \(advice.quoted)\(RoutingIntent.netEul(advice.quoted)) 붙여 보내 줘.\(notes)\(koReplace)"
-            : "To run it on \(model), send it \(scope)starting with \(advice.quoted).\(notes)\(enReplace)"
-        return withMention(run, model, input: input, amendment: amendment, korean: korean)
+            ? "\(model)\(RoutingIntent.netRo(model)) 실행하려면 \(scope)맨 앞에 \(advice.quoted)\(RoutingIntent.netEul(advice.quoted)) 붙여 보내 줘.\(notes)\(replace)"
+            : "To run it on \(model), send it \(scope)starting with \(advice.quoted).\(notes)\(replace)"
+        return withMention(run + freshBodyNote(amendment: amendment, korean: korean), model, input: input,
+                           remaining: remaining, amendment: amendment, korean: korean)
     }
 
     /// The reading of a continuation's `segments` (latest first, the last one the original): 6b's reading of every
     /// segment, read once, then the latest correction's answer gate on it (S6D-L16); `legacy` (the whole text's legacy
     /// reading) when no segment speaks about the model.
     static func read(_ input: B.Input, segments: [String], rawOriginal: () -> String, onBlankOriginal: ((String) -> Void)?,
+                     source: B.Input, remaining: () -> String?, onOperation: ((B.ReaderOperation) -> Void)?,
                      known: Set<String>, legacy: RoutingIntent, outputLanguage: String) -> Reading {
         // Fix design T5-D1 (with S6D-L14, FIXES-8A A-2/A-n3, cross-release-2 and D6): one language per correction thread,
         // the one request-language rule's on the whole request (`OS1ReplyLanguage.sentenceIsKorean`); every sentence this
@@ -570,13 +747,13 @@ public enum CorrectionReading {
         var scannedOriginal = false
         func originalScan() -> B.HeldScan? {
             if !scannedOriginal {
-                cachedOriginal = B.heldNameScan(segments.last ?? input.request, known: known)
+                cachedOriginal = B.heldNameScan(segments.last ?? input.request, known: known, onOperation: onOperation)
                 scannedOriginal = true
             }
             return cachedOriginal
         }
         let reading = readSegments(segments[...], rawOriginal: rawOriginal, originalScan: originalScan, onBlankOriginal: onBlankOriginal,
-                                   input: input, known: known, korean: korean)
+                                   input: input, source: source, remaining: remaining, onOperation: onOperation, known: known, korean: korean)
         // Lead decisions S6-L78 and S6-L79 (release 6c) and S6D-L7 (release 6d, item 3), as S6D-L16 amends them: the local
         // reader's answer counts for the newest segment of the whole continuation only, when 6b reads nothing from it
         // (`CorrectionCheck.readsNothing`) or only an effort (`CorrectionCheck.effortReading`; the host asked it the effort
@@ -599,7 +776,8 @@ public enum CorrectionReading {
                     let chatClosed = B.normalizedPreference(input.providerPreference) == "claude-chat" && !B.chatRowsAllowed(input)
                     // Lead decision S6D-L16 (option b): the 6c refusal's model example takes the leveled form when the plain one,
                     // sent as the next correction, would not run; the check reads that thread by words only.
-                    let leveled = nothing && !plainModelExampleRuns(input, codex: codex, korean: korean, outputLanguage: outputLanguage)
+                    let leveled = nothing && !plainModelExampleRuns(input, segments: segments, codex: codex,
+                                                                          korean: korean, outputLanguage: outputLanguage)
                     return (.refused(nothing ? CorrectionCheck.refusal(korean: korean, codex: codex, chatLaneClosed: chatClosed, leveled: leveled)
                                              : CorrectionCheck.effortRefusal(korean: korean, codex: codex, chatLaneClosed: chatClosed)), RoutingIntent())
                 }
@@ -622,14 +800,14 @@ public enum CorrectionReading {
     /// answer is read and no question is asked; the example is a template 6b reads, so the answer gate never sees it). On
     /// the Auto tile the provider is the one the App's Auto rule reads from that thread (`ProviderRequest.autoProvider`),
     /// as when the owner sends it; a tile keeps its preference. Refused, unresolved or held out of scope: it would not run.
-    static func plainModelExampleRuns(_ input: B.Input, codex: Bool, korean: Bool, outputLanguage: String) -> Bool {
+    static func plainModelExampleRuns(_ input: B.Input, segments: [String], codex: Bool, korean: Bool, outputLanguage: String) -> Bool {
         let example = CorrectionCheck.modelExample(codex ? "sol" : "opus", korean: korean, leveled: false)
         var next = input
         next.request = ExecutionSteering.continuation(original: input.request, correction: example)
         next.correctionCheck = nil
         let task = B.normalizedPreference(input.providerPreference)
         let taskProvider: String? = task == "codex" ? "codex" : ["claude", "claude-chat"].contains(task) ? "claude" : nil
-        let latest = B.continuationSegments(input.request).first ?? input.request
+        let latest = segments.first ?? input.request
         if taskProvider == nil || ProviderRequest.autoProvider(forExecutionRequest: input.request, latest: latest) == taskProvider {
             next.providerPreference = ProviderRequest.autoProvider(forExecutionRequest: next.request, latest: example) ?? "auto"
         }
@@ -726,13 +904,17 @@ public enum CorrectionReading {
     /// the local reader is read here); nil when no segment speaks about the model (the whole text's legacy
     /// reading then stands). The answer gate (S6D-L16) judges this reading of the whole continuation.
     static func readSegments(_ segments: ArraySlice<String>, rawOriginal: () -> String, originalScan: () -> B.HeldScan?,
-                             onBlankOriginal: ((String) -> Void)?, input: B.Input, known: Set<String>, korean: Bool) -> Reading? {
+                             onBlankOriginal: ((String) -> Void)?, input: B.Input, source: B.Input, remaining: () -> String?,
+                             onOperation: ((B.ReaderOperation) -> Void)?, known: Set<String>, korean: Bool) -> Reading? {
         let task = B.normalizedPreference(input.providerPreference)
         // Lead decision S6D-L5 (release 6d, item 4) as fix design T7-D1 amends it: the owner's tile ("codex", "claude"; nil
         // on Auto). A provider the App derives from the words on the Auto tile is never a tile: the builder recognises the
         // tile by the App's own Auto rule (critic conflict 19, `ProviderRequest.autoProvider` over the whole continuation).
         let taskProvider: String? = task == "codex" ? "codex" : ["claude", "claude-chat"].contains(task) ? "claude" : nil
-        let tile: String? = taskProvider.flatMap { ProviderRequest.autoProvider(forExecutionRequest: input.request, latest: B.continuationSegments(input.request).first ?? input.request) == $0 ? nil : $0 }
+        let tile: String? = taskProvider.flatMap { provider in
+            let latest = segments.first ?? input.request
+            return ProviderRequest.autoProvider(forExecutionRequest: input.request, latest: latest) == provider ? nil : provider
+        }
         // Fix design T6-2, lead decision 3 (T6 OQ4, critic conflict 16): on Claude chat with no chat row, every correction
         // sentence 6d shows ends with the full lane's label.
         let chatClosed = task == "claude-chat" && !B.chatRowsAllowed(input)
@@ -804,13 +986,14 @@ public enum CorrectionReading {
                 }
                 if case .none = own.exact,
                    let outcome = CorrectionReading.heldOutcome(text: segment, raw: rawOriginal(), scan: originalScan(),
-                                                               input: input, known: known, amendment: true, korean: korean) {
+                                                               input: source, remaining: remaining(), known: known, amendment: true,
+                                                               onOperation: onOperation, korean: korean) {
                     let newer = newerEffort()
                     switch outcome {
                     case .bind(let model, let v2Effort):
                         guard admitsModel(model, input) else { return (.outOfScope(model), RoutingIntent(effort: newer ?? words.effort)) }
                         return heldBinding(model: model, legacy: words.effort, v2: v2Effort, newer: newer,
-                                           input: input, korean: korean, amendment: true)
+                                           input: source, remaining: remaining(), korean: korean, amendment: true)
                     case .hold(let sentence): return (.refused(sentence), RoutingIntent())
                     case .netOnly:
                         let newest = newestEffort(segments)
@@ -844,7 +1027,7 @@ public enum CorrectionReading {
                     case .exact(let model):
                         guard isHeld(model) else { return (own.exact, RoutingIntent(effort: effort, exactModel: model)) }
                         return heldBinding(model: model, legacy: words.effort, v2: own.effort, newer: newerEffort(),
-                                           input: input, korean: korean, amendment: true)
+                                           input: source, remaining: remaining(), korean: korean, amendment: true)
                     case .outOfScope, .unresolved, .refused: return (own.exact, RoutingIntent(effort: effort, modelFamily: words.modelFamily))
                     // An id only mentioned, in a text v2 resolves with no model: this segment's own legacy words.
                     case .none: break

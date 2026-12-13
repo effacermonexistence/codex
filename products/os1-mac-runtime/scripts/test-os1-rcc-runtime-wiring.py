@@ -2474,14 +2474,17 @@ check("case .ask(let segment):" in run_body and "let receipt = await check([segm
 # calls it for every continuation and reads no answer itself.
 READER = (ROOT / "Sources/OS1Context/CorrectionReading.swift").read_text()
 reading_body = section(READER, "static func readSegments(_ segments: ArraySlice<String>, rawOriginal: () -> String, originalScan: () -> B.HeldScan?,\n"
-                       "                             onBlankOriginal: ((String) -> Void)?, input: B.Input, known: Set<String>, korean: Bool) -> Reading? {",
+                       "                             onBlankOriginal: ((String) -> Void)?, input: B.Input, source: B.Input, remaining: () -> String?,\n"
+                       "                             onOperation: ((B.ReaderOperation) -> Void)?, known: Set<String>, korean: Bool) -> Reading? {",
                        "\n        return answer(walk())\n    }\n}")  # fix design T7 (critic conflict 25): the walk and answer()
 check(BUILDER.count("input.correctionCheck") == 0 and READER.count("input.correctionCheck") == 1 and
-      "let segments = continuationSegments(input.request)\n        return CorrectionReading.read(input, segments: segments, rawOriginal: {" in BUILDER and
-      "        }, onBlankOriginal: onBlankOriginal,\n                                      known: known, legacy: legacy,\n"
+      "let segments = thread.segments" in BUILDER and
+      "return CorrectionReading.read(input, segments: segments, rawOriginal: {" in BUILDER and
+      "        }, onBlankOriginal: onBlankOriginal, source: source, remaining: {" in BUILDER and
+      "        }, onOperation: onOperation, known: known, legacy: legacy,\n"
       "                                      outputLanguage: outputLanguage)" in BUILDER and
       "let reading = readSegments(segments[...], rawOriginal: rawOriginal, originalScan: originalScan, onBlankOriginal: onBlankOriginal,\n"
-      "                                   input: input, known: known, korean: korean)\n" in READER and
+      "                                   input: input, source: source, remaining: remaining, onOperation: onOperation, known: known, korean: korean)\n" in READER and
       "if segments.count > 1, let answer = input.correctionCheck?[segments[0]], answer != .no {\n" in READER and
       "if nothing || CorrectionCheck.effortReading(segments[0], knownModelIDs: known) {\n" in READER and
       "if olderConstraint(older, basis, originalScan: originalScan) == true {" in READER and
@@ -2790,20 +2793,22 @@ check("func isSupportedEffort(_ value: String) -> Bool {\n"
 # host never reaches the gate's parts; the set is exactly gpt-6.3-astra.
 for public, private in [
         ("    public static func build(_ input: Input) throws -> Output {\n"
-         "        try buildUngated(namedOnlyGated(input))\n    }\n", "buildUngated("),
+         "        try buildUngated(namedOnlyGated(input.forNamedOnlyGate))\n    }\n", "buildUngated("),
         ("    public static func providersToProbe(_ input: Input, claudeCooldown: Bool = true) -> Set<String> {\n"
-         "        providersToProbeUngated(namedOnlyGated(input), claudeCooldown: claudeCooldown)\n    }\n",
+         "        providersToProbeUngated(namedOnlyGated(input.forNamedOnlyGate), claudeCooldown: claudeCooldown)\n    }\n",
          "providersToProbeUngated("),
         ("    public static func pinsRefusalZeroModel(_ input: Input) throws -> [String: Any]? {\n"
-         "        try pinsRefusalZeroModelUngated(namedOnlyGated(input))\n    }\n", "pinsRefusalZeroModelUngated(")]:
+         "        try pinsRefusalZeroModelUngated(namedOnlyGated(input.forNamedOnlyGate))\n    }\n", "pinsRefusalZeroModelUngated(")]:
     check(BUILDER.count(public) == 1,
           "8r gate: the public entry point calls the named-only gate first: " + public.splitlines()[0].strip())
     check(BUILDER.count("    private static func " + private) == 1 and BUILDER.count(private) == 2,
           "8r gate: the ungated body " + private + " is private and called exactly once (by its public entry point)")
-check(BUILDER.count("namedOnlyGated(") == 4 and "    static func namedOnlyGated(_ input: Input) -> Input {\n" in BUILDER and
+check(BUILDER.count("namedOnlyGated(") == 5 and "    static func namedOnlyGated(_ input: Input) -> Input {\n" in BUILDER and
+      "static func exampleWordInput(_ input: Input) -> Input { namedOnlyGated(input) }" in BUILDER and
+      "copy.heldExampleInventory = (profiles, codexModels)" in BUILDER and
       "for model in input.namedOnlyGate.sorted() where !engagesNamedOnly(model, input) {" in BUILDER and
       "public var namedOnlyGate: Set<String> = ModelTiers.namedOnlyGate\n" in BUILDER,
-      "8r gate: namedOnlyGated is defined once (engagement decided on the full input), used only by the three entry points; "
+      "8r gate: namedOnlyGated is defined once (engagement decided on the full input), used only by the three entry points and the lexical probe; "
       "Input.namedOnlyGate defaults to ModelTiers.namedOnlyGate")
 # Every host and reader source (the CLI, the App and the libraries), not only main.swift: the App builds an Input too
 # (OS1App.swift), and a host file that set the gate set to [] would switch the gate off where no Swift fixture can see it.
@@ -4380,7 +4385,9 @@ check("guard input.routingIntentPolicyVersion == nil, CorrectionReading.isHeld(m
       "CorrectionReading.isHeld(exact) else { return sentence }" in _8t_speed_unavailable,
       "8t round 1 R1.9: both refusal paths append only for a held subject")
 check("v1Reading(" not in _8t_speed_unavailable and
-      "serviceTierUnavailableMessage(input, tier: tier, v2: v2, legacy: legacyReading.intent)" in BUILDER,
+      "serviceTierUnavailableMessage(input, tier: tier, v2: v2, legacy: legacyReading.intent,\n"
+      "                                                             continuation: thread)" in BUILDER and
+      "continuation.freshBody(raw: input.request, speedFree: input.routingWordsInput.request)" in _8t_speed_unavailable,
       "8t round 1 B7: the speed refusal reads no legacy input again")
 _8t_older_gate = READER.split("static func olderConstraint(", 1)[1].split("static func exampleNamesCodex(", 1)[0]
 check("guard index == older.endIndex - 1 else { return segment }" in _8t_older_gate,
@@ -4388,24 +4395,257 @@ check("guard index == older.endIndex - 1 else { return segment }" in _8t_older_g
 check(r'RIPattern(escaped + #"(?=[.\-][a-z0-9])"#).matches(body)' in BUILDER and
       "heldSuffixTail.regex.firstMatch(in: body, options: .anchored" in BUILDER,
       "8t round 1 B4: suffix lookahead consumes only the ID; a separate tail probes known")
-# Round 2: pin the source of the segments as well as the 6d call itself.
-check(_8t_v1.index("let input = input.routingWordsInput") <
-      _8t_v1.index("let segments = continuationSegments(input.request)") <
-      _8t_v1.index("return CorrectionReading.read(input, segments: segments, rawOriginal: {"),
-      "8t round 2 L25e: 6d receives all segments from the speed-free envelope")
-check("guard rawRequest != input.request, mayContainHeldSpelling(rawRequest) else" in _8t_v1 and
-      "guard !possible.isEmpty else { return nil }" in BUILDER and
+# L25e/L26c: pin the speed-free origin, the complete handoff, and no
+# second structural split for the raw spelling.
+_8t_v1_reader = _8t_v1.split("enum ReaderOperation", 1)[0]
+check(_8t_v1_reader.index("let input = source.routingWordsInput") <
+      _8t_v1_reader.index("readContinuation(input.request, onOperation: onOperation)") <
+      _8t_v1_reader.index("let segments = thread.segments") <
+      _8t_v1_reader.index("return CorrectionReading.read(input, segments: segments, rawOriginal: {"),
+      "8t L25e: 6d receives every segment from the speed-free envelope")
+_8t_build_handoff = section(BUILDER, "private static func buildUngated(", "switch legacyReading.exact {")
+check([line for line in _code_lines(_8t_build_handoff) if line.startswith(("let lexical =", "let thread =", "let legacyReading ="))] == [
+    "let lexical = input.routingWordsInput.request",
+    "let thread = input.routingIntentPolicyVersion == nil && input.explicitRouteSurfaces == nil ? readContinuation(lexical) : nil",
+    "let legacyReading = v1Reading(input, outputLanguage: OS1Localization.outputLanguage, onBlankOriginal: nil, continuation: thread)",
+    ], "8t WR6 L25e: production hands v1 the thread split from routingWordsInput, not the raw request")
+check("rawRequest == input.request ? segments : thread.project(onto: rawRequest)" in _8t_v1_reader and
+      "mayContainHeldSpelling(rawRequest, known: known)" in _8t_v1_reader and
+      "return originalParts()?.last ?? segments.last ?? input.request" in _8t_v1_reader and
+      not re.search(r"(?:continuationSegments|readContinuation|continuationParts)\s*\(\s*rawRequest\b", _8t_v1_reader) and
       "guard let scan = originalScan() else {\n            return older.contains { segment in" in _8t_older_gate,
-      "8t round 2 L25d: the prefilter precedes the raw split and the 6c mask")
-check("let unblanked = RoutingIntent.parse(text)" in _8t_model_binds and
-      "if unblanked.exactModel != nil || unblanked.modelFamily != nil { return true }" in _8t_model_binds,
-      "8t round 2 L23: a held cause alone cannot add a tier")
+      "8t L26c: the builder projects the raw boundary and retains today's 6c fallback")
+_8t_projection = section(BUILDER, "private struct ContinuationReading {", "public static func continuationSegments(")
+_8t_fresh = section(_8t_projection, "func freshBody(", "func project(")
+_8t_counted_search = ("onOperation?(.continuationSplit)\n"
+                      "                    guard let boundary = raw.range(of: header, options: .backwards, range: start..<end) else { return nil }")
+check("let onOperation: ((ReaderOperation) -> Void)?" in _8t_projection and
+      "project(onto: raw)" in _8t_fresh and
+      "project(onto: raw, onOperation: nil)" not in _8t_fresh and
+      "ContinuationReading(segments: segments, originalDepth: originalDepth, onOperation: onOperation)" in _8t_projection and
+      _8t_projection.count("raw.range(of: header") == _8t_projection.count(_8t_counted_search) == 1 and
+      "8t WR6 changed correction / raw delimiter split" in FIXTURE and
+      "speedOps.continuationSplits == 2 && speedOps.boundaryProjections == 1" in FIXTURE and
+      "_ = try B.build(speedThread.value)" in FIXTURE,
+      "8t WR6 L26c: a raw delimiter search counts as a split wherever projection is called, including freshBody")
+# The provider implementation owns its existing string API. This pin is
+# scoped to CorrectionReading's handoff; it does not attest ProviderRequest
+# has stopped splitting that same envelope.
+_8t_6c_probe = section(READER, "static func plainModelExampleRuns(", "static func newestEffort")
+check("segments: [String]" in _8t_6c_probe and
+      "plainModelExampleRuns(input, segments: segments, codex: codex," in READER and
+      all("let latest = segments.first ?? input.request" in body and
+          "ProviderRequest.autoProvider(forExecutionRequest: input.request, latest: latest)" in body and
+          not re.search(r"(?:continuationSegments|readContinuation|continuationParts)\s*\(", body)
+          for body in (_8t_6c_probe, reading_body)),
+      "8t WR4 L26c: 6d and the 6c existing-envelope lookup use the handed-down latest segment")
+_8t_wr4_grid = section(FIXTURE, "func exampleChecks(", "let plain: Set<String>")
+_8t_retry_edit = section(READER, "private static func retryEdit(", "private static func freshBodyNote(")
+check("edit.remove(speed.removed)" in _8t_retry_edit and
+      "cuts.append(tier == nil ? settingRange : ServiceTierIntent.s1Range(settingRange, in: ns))" in _8t_retry_edit and
+      "if !cuts.isEmpty { edit.remove(cuts) }" in _8t_retry_edit,
+      "8t b1: a held tier head's fallback edit shares S1's leading separator; effort spans are unchanged")
+check("runs.count == count" in _8t_wr4_grid and "secondWays[runs[1]]" in _8t_wr4_grid and
+      "exampleBinds(resend(source, text: command + \" \" + ledger.remaining" in _8t_wr4_grid and
+      "== (canMention ? [backtick] : [])" in _8t_wr4_grid and
+      "corrections == (corrected ? [correction] : [])" in _8t_wr4_grid and
+      "ExecutionSteering.continuation(original: source.request, correction: correction)" in _8t_wr4_grid,
+      "8t WR4 L26d: grid presence and suppression are checked against independent composed sends")
+check("original isolated Standard positive" in FIXTURE and "for variant in [nil as String?, caseSuffix.lowercased()]" in FIXTURE and
+      "retained colon head masks isolated Standard" in FIXTURE and "exact-body Standard fallback replay" in FIXTURE and
+      "8t L26 Standard prefix-alone control" in FIXTURE and "8t L26 full Standard base fallback" in FIXTURE and
+      "8t WR4 named tile unchanged envelope / builder split" in FIXTURE,
+      "8t WR4: keep both Standard controls, the config witness and the unchanged-envelope control")
+check("8t WR4 b1 Minimal" in FIXTURE and
+      'let b1Minimal = make(r4KO, tile: codex, extra: "minimal").value' in FIXTURE and
+      "label: minimalLabel + \" isolated marked alternative\"" in FIXTURE and
+      "fixed Codex base and marked Minimal" in FIXTURE and
+      all(f'(\"{case}\", \"{language}\"' in FIXTURE
+          for case in ("a", "a-other", "amend-own", "amend-auto", "amend-other", "b1-effort", "b2")
+          for language in ("ko", "en")),
+      "8t WR4: preserve Minimal inventory and both languages on every prior R5 snapshot path")
+_8t_scan = section(BUILDER, "static func heldNameScan(", "/// Whether the request engages")
+check("let possible = possibleHeldModels(body, known: known)" in _8t_scan and
+      "guard !possible.isEmpty else { return nil }" in _8t_scan and
+      "onOperation?(.heldRegexScan)" in _8t_scan and
+      "for model in possible {" in _8t_scan and "for model in heldModels" not in _8t_scan,
+      "8t L26c: the nonempty guard and the regex iterator both use the filtered IDs")
+_8t_prefilter = section(BUILDER, "private static func heldMaskQuotes(", "private static let heldSuffixTail")
+check("adjacent(body, entry.version, $0)" in _8t_prefilter and "adjacent(masked, entry.version, $0)" in _8t_prefilter and
+      "heldMaskQuotes(body, known: known)" in _8t_prefilter and
+      not any(word in _8t_prefilter for word in ("NSRegularExpression", "RIPattern", ".regularExpression", "RoutingIntent.netBody(")),
+      "8t L26c: qualify by raw or mask-exposed adjacency, without regex")
+_8t_ceiling_steps = (
+    "let v2 = RoutingIntent.parseV2(text, knownModelIDs: knownModelIDs)",
+    "if v2.exactModel != nil || v2.modelFamily != nil { return true }",
+    "let unblanked = RoutingIntent.parse(text)",
+    "guard unblanked.exactModel != nil || unblanked.modelFamily != nil else { return false }",
+    "guard let scan = RCCNativeCatalogBuilder.heldNameScan(text, known: knownModelIDs) else { return true }",
+    "if CorrectionReading.heldCause(explained.reason, scan, known: knownModelIDs) != nil { return true }",
+    "let legacy = RoutingIntent.parse(CorrectionReading.blanked(scan))",
+    "return legacy.exactModel != nil || legacy.modelFamily != nil",
+)
+check(all(step in _8t_model_binds for step in _8t_ceiling_steps) and
+      all(_8t_model_binds.find(a) < _8t_model_binds.find(b) for a, b in zip(_8t_ceiling_steps, _8t_ceiling_steps[1:])) and
+      _8t_model_binds.count("return true") == 3 and
+      "8t WR5 L23 two-family cancellation" in FIXTURE and
+      'id: "f52-S1-N4"' in FIXTURE and 'id: "h55-S1-N4"' in FIXTURE,
+      "8t WR5 L23: installed coupling is a ceiling before held cause or blanked legacy fallback")
+_8t_mention = section(READER, "private static func verifiedMention(", "private static func runScope(")
+_8t_raw_mention = section(READER, "private static func rawMentionSpan(", "private static func verifiedMention(")
+_8t_mention_steps = (
+    "var matches = RIPattern(full).matches(remaining).map(\\.range)",
+    "let hasLiteralMatch = !matches.isEmpty",
+    "if let scan = B.heldNameScan(remaining, known: known) {",
+    "matches += scan.names.compactMap {",
+    "guard !hasLiteralMatch || spelling != model else { return nil }",
+    "return rawMentionSpan(spelling, at: $0.range.location, in: ns)",
+    "for range in matches where seen.insert(range).inserted {",
+    "let displayed = ns.substring(with: range)",
+    "guard ns.range(of: displayed, options: .literal) == range else { continue }",
+    "guard ns.range(of: displayed, options: .literal, range: suffix).location == NSNotFound else { continue }",
+    "let send = ns.replacingCharacters(in: range, with: mention)",
+    "ExampleCandidate(text: send, paths: paths, id: nil, effort: nil, tier: nil)",
+    'guard verifiedExample([candidate], input: input, remaining: "") != nil else { continue }',
+    "let edit = korean",
+)
+check(all(step in _8t_mention for step in _8t_mention_steps) and
+      all(_8t_mention.find(a) < _8t_mention.find(b) for a, b in zip(_8t_mention_steps, _8t_mention_steps[1:])) and
+      "matches.count" not in _8t_mention and _8t_mention.count("matches.isEmpty") == 1 and
+      "8t WR6 spelled head beside quoted ID" in FIXTURE and
+      "assertMention(aliasInput, text: aliasEdit.kept.joined(separator: quotedID)," in FIXTURE and
+      "8t WR5 L24 unique directive with duplicate ID" in FIXTURE and "8t WR5 L24 repeated displayed span" in FIXTURE,
+      "8t WR6 L24/L32a: merge literal and spelled spans, require a unique displayed span, and verify its composed mention")
+_8t_nfc_row = section(FIXTURE, "let nfcAlias =", 'for language in ["ko", "en"] {')
+check("source.range(of: spelling, options: .caseInsensitive, range: rest)" in _8t_raw_mention and
+      "source.substring(to: match.location).precomposedStringWithCanonicalMapping.lowercased()" in _8t_raw_mention and
+      "let location = prefix.utf16.count" in _8t_raw_mention and
+      "if location == offset," in _8t_raw_mention and
+      "source.substring(with: match).precomposedStringWithCanonicalMapping.lowercased() == spelling" in _8t_raw_mention and
+      "return match" in _8t_raw_mention and "scan.body.utf16.count" not in _8t_mention and
+      'lane: "after"' in _8t_nfc_row and 'lane: "before"' in _8t_nfc_row and
+      r"cafe\u{0301}" in _8t_nfc_row and '"이제".decomposedStringWithCanonicalMapping' in _8t_nfc_row and
+      "sentence.contains(expectedEdit)" in _8t_nfc_row and
+      "assertMention(source, text: edit.kept.joined(separator: quotedID), paths: [codexPath] + autoScopes," in _8t_nfc_row,
+      "8t WR7 L32a: recover the raw alias occurrence across NFC length changes and replay the exact edit")
+_8t_rejected_tier = section(FIXTURE, "let rejectedTierText =", "// L24/L32: an unregistered ID")
+check(all(token in _8t_rejected_tier for token in (
+      'grid.first { $0.id == "62s-E-N1" }!.text',
+      "for byPlan in [true, false]", 'source.codexQuota?.plan = ProviderPlan(key: "codex:plus"',
+      "source.codexServiceTiers = [sol: [STI.fast]]",
+      r'let offeredFast = fixedRun("\(sol) fast로 해줘:", on: [codexPath], tier: STI.fast)',
+      'let rejectedTierDrop = " ultrafast"', "spans(rejectedTierText, dropping: [rejectedTierDrop]",
+      "let expected = [codexBase, offeredFast]", "commandQuotes(refusal) == [codexBase.prefix, offeredFast.prefix]",
+      '!sentQuotes(refusal).contains(where: { $0.contains(" ultrafast로") }) &&',
+      r'refusal.contains("다시 보내는 내용에서 “\(rejectedTierDrop)” 부분만 빼 줘.")',
+      "replaySnapshotRuns(expected, sentence: refusal, source: source, ledger: ledger,",
+      'defaultPaths: [codexPath], language: "ko"')) and
+      not re.search(r"\bisEmpty\b|\|\|", _8t_rejected_tier),
+      "8t WR8 L28a B6: both denial inventories require the exact edit and base/Fast on Codex, with an all-quote Ultrafast veto")
+_8t_unregistered = section(FIXTURE, "// L24/L32: an unregistered ID", "// Explicit per-row outcomes")
+check(all(token in _8t_unregistered for token in (
+      'for (language, original) in [("ko",', '("en", "Now,',
+      "source.profiles.removeAll { $0.model == sol }", "source.codexModels.removeAll { $0.slug == sol }",
+      "source.codexNativeIDs?.removeAll { $0 == sol }",
+      ".exact == .refused(stem + mention)", "let paths = [codexPath] + autoScopes",
+      "spans(original, dropping: [sol], label: label).kept.joined(separator: named)",
+      "assertMention(source, text: talk, paths: paths, language: language, label: label)",
+      r'let unavailableRuns = ko ? [baseKO, "\(sol) high로 해줘:", "모델: \(sol), 리즈닝: high, 해줘:"]',
+      ": [baseEN, highEN]", "for command in unavailableRuns", 'text: command + " " + original',
+      "sent.routingIntentPolicyVersion != nil && v2.exactModel != sol",
+      "v1.exact != .exact(sol) && v1.intent.exactModel != sol")) and
+      not re.search(r"\b(?:if|guard|isEmpty)\b|\|\|", _8t_unregistered),
+      "8t WR7 L28a/L32b: bilingual unavailable copy, mandatory composed mention and independent no-RUN replays")
+_8t_combined = section(FIXTURE, "let combinedLabel =", "let fieldLabel =")
+check(all(token in _8t_combined for token in (
+      'let combined = make(combinedText, tile: "claude").value',
+      "combined.serviceTierReading == STI.fast", ".exact == .outOfScope(sol)",
+      "spans(combinedText, dropping: [], label: combinedLabel)",
+      'let combinedRun = fixedRun(combinedHead, on: crossPaths, effort: "high")',
+      "commandQuotes(combinedMessage) == [combinedHead]",
+      r'combinedMessage.contains("Auto나 Codex 타일에서 새 요청으로 맨 앞에 「\(combinedHead)」")',
+      'combinedMessage.contains("속도 Fast는 필요하면 따로 지정해 줘.")',
+      '!combinedMessage.contains("부분만 빼 줘")',
+      "replaySnapshotRuns([combinedRun], sentence: combinedMessage, source: combined, ledger: combinedLedger,",
+      'defaultPaths: crossPaths, language: "ko", label: combinedLabel, retaining: .init(tier: STI.fast)',
+      'label: combinedLabel + " isolated High"', 'label: combinedLabel + " explicit Fast control"')) and
+      not re.search(r"\b(?:if|guard|isEmpty)\b|\|\|", _8t_combined),
+      "8t WR7 L28a/L32c: combined wrong-tile copy requires the composed High RUN without forcing optional Fast")
+_8t_field = section(FIXTURE, "let fieldLabel =", "var claudeEarly =")
+check(all(token in _8t_field for token in (
+      r'let fieldModel = "model: \(sol)"', 'let fieldTask = ", reasoning: high, ',
+      "let fieldText = fieldModel + fieldTask",
+      'var fieldOnly = make(fieldText, tile: "claude").value',
+      "fieldOnly.intentText == nil && fieldOnly.serviceTierReading == nil && fieldOnly.serviceTierRefusal == nil",
+      "fieldOnly.serviceTierReading = STI.fast",
+      'B.v1Reading(fieldOnly, outputLanguage: "ko").exact == .outOfScope(sol)',
+      'B.explicitConstraintMessage(fieldOnly, model: sol, outputLanguage: "ko")',
+      "sentQuotes(fieldMessage) == [combinedHead]",
+      r'fieldMessage.contains("Auto나 Codex 타일에서 새 요청으로 맨 앞에 「\(combinedHead)」")',
+      'fieldMessage.contains("속도 Fast는 필요하면 따로 지정해 줘.")',
+      '!fieldMessage.contains("부분만 빼 줘")',
+      r'resend(fieldOnly, text: "`\(sol)`" + fieldTask, tile: codex)',
+      'B.v1Reading(fieldMention, outputLanguage: "ko").intent.effort == "high"',
+      "spans(fieldText, dropping: [], label: fieldLabel)",
+      "replaySnapshotRuns([combinedRun], sentence: fieldMessage, source: fieldOnly, ledger: fieldLedger,",
+      'defaultPaths: crossPaths, language: "ko", label: fieldLabel, retaining: .init(tier: STI.fast)')) and
+      _8t_field.index("fieldOnly.serviceTierReading == nil") < _8t_field.index("fieldOnly.serviceTierReading = STI.fast") <
+      _8t_field.index("B.explicitConstraintMessage(fieldOnly,") and
+      re.search(r"heldClauses\(model: model, effort: effort, tier: input\.serviceTierReading,\s*input: input,",
+                _8t_constraint) is not None and
+      not re.search(r"\b(?:if|guard|isEmpty)\b|\|\|", _8t_field),
+      "8t WR8 L28a/L32c: pass the tier field without lexical rewriting and replay the required High command on its named paths")
+_8t_fixed_replay = section(FIXTURE, "func replaySnapshotRuns(", "let codexPath =")
+check(re.search(r"\} else \{ check\(false, label \+ \" missing planned RUN\"\) \}\s+for path in run\.paths \{",
+                _8t_fixed_replay) is not None and
+      "Set(paths.map(\\.label)) == Set(run.paths.map(\\.label))" in _8t_fixed_replay and
+      'assertRun(resend(source, text: run.prefix + " " + ledger.remaining, tile: path.tile, marked: path.marked),' in _8t_fixed_replay and
+      "effort: run.settings.effort, tier: run.settings.tier" in _8t_fixed_replay and
+      "retainedEffort: retaining.effort, retainedTier: retaining.tier" in _8t_fixed_replay,
+      "8t WR7 L25f/L28a: check the printed scope but replay the fixed ledger even when a printed RUN is missing")
+_8t_bracket = section(FIXTURE, 'let caseSuffix = sol + "[1M]"', "// Restore both Standard controls.")
+_8t_exact_r19 = section(FIXTURE, 'let exactLabel = "8t full held explicit R1.9 snapshot / "', 'let nonheld = "gpt-6.1-sol"')
+check("for listing in [nil as String?, caseSuffix.lowercased()] {" in _8t_bracket and
+      "B.v1Reading(fixture.value, outputLanguage: \"ko\").exact == .refused(expected)" in _8t_bracket and
+      'assertRun(resend(fixture.value, text: command + " " + ledger.remaining, tile: codex),' in _8t_bracket and
+      "model: listing ?? sol, effort: nil, tier: nil" in _8t_bracket and
+      "assertMention(fixture.value, text: talk.kept.joined(separator: mention)," in _8t_bracket and
+      "paths: [ReplayPath(tile: codex)] + autoScopes" in _8t_bracket and
+      not re.search(r"\b(?:if|guard)\b|commands\.isEmpty", _8t_bracket),
+      "8t WR6 L28a: both B2/S2 inventories pin the full copy and always replay both prescribed ways")
+check("check(scopeCopy == (ko ? oldScopeKO : oldScopeEN) + tail, exactLabel)" in _8t_exact_r19 and
+      "replaySnapshotRuns([fixedRun(command, on: crossPaths)], sentence: scopeCopy, source: tileOut," in _8t_exact_r19 and
+      "assertMention(tileOut, text: mentionEdit.kept.joined(separator: named), paths: [claudePath] + crossPaths," in _8t_exact_r19 and
+      not re.search(r"\b(?:if|guard)\b|commandQuotes\(", _8t_exact_r19),
+      "8t WR6 L28a: bilingual exact R1.9 freezes the full tail and replays its fixed paths unconditionally")
+_8t_fixed_standard = section(FIXTURE, "// Restore both Standard controls.", "// L26a: an isolated Standard prefix")
+_8t_fixed_snapshots = section(FIXTURE, "// Restore the bilingual R5 snapshots", "// L24/L32(a): an exact directive")
+check("== [base]" in _8t_fixed_standard and "tile: ownPath.tile)" in _8t_fixed_standard and
+      "let eligible" not in _8t_fixed_standard and
+      "let expected = [codexBase, markedMinimal]" in _8t_fixed_snapshots and
+      "row.runs.map(" in _8t_fixed_snapshots and "replaySnapshotRuns(row.runs" in _8t_fixed_snapshots and
+      "row.nextCorrection ? [correction] : []" in _8t_fixed_snapshots and
+      "row.mention ? [mention] : []" in _8t_fixed_snapshots and
+      "snapshotRun(" not in _8t_fixed_snapshots and "exampleBinds(" not in _8t_fixed_snapshots,
+      "8t WR5 L28a: restored controls require fixed composed outcomes, not reader-selected expectations")
 _8t_verifier = section(READER, "private static func verifiedExample(", "private static func freshScopes(")
 check("return candidates.first { candidate in" in _8t_verifier and "candidate.paths.allSatisfy" in _8t_verifier and
       "B.v1Reading(probe)" in _8t_verifier and "B.intentV2(probe)" in _8t_verifier and
-      "ServiceTierIntent.read(probe.request" in _8t_verifier and "speed.tier == candidate.tier" in _8t_verifier and
-      "return verifiedExample(candidates, input: input) ?? (allowBase ? verifiedBase : nil)" in READER,
-      "8t round 2 L24: ordered, path-specific reader probes precede verified fallback")
+      "ServiceTierIntent.read(probe.request, knownModelIDs: profileIDs)" in _8t_verifier and
+      "speed.tier == candidate.tier" in _8t_verifier and
+      "if let qualified = verifiedExample(candidates, input: input, remaining: remaining)" in READER and
+      "return verifiedExample(bases, input: input, remaining: remaining)" in READER,
+      "8t L24: ordered, path-specific reader probes precede verified fallback")
+check('probe.request = candidate.text + (candidate.id == nil || remaining.isEmpty ? "" : " " + remaining)' in _8t_verifier and
+      "ExecutionSteering.continuation(original: input.request, correction: candidate.text)" in _8t_verifier and
+      "remaining: edit.remaining" in READER and "probe = B.exampleWordInput(probe)" in _8t_verifier and
+      "(input.heldExampleInventory?.profiles ?? input.profiles).map" in _8t_verifier and
+      "probe.enableRoutingIntentV2 = input.enableRoutingIntentV2" in _8t_verifier and
+      "RCCRoutingIntentIngress.versionForNewSubmission(provider: path.tile, request: probe.request," in _8t_verifier and
+      "ProviderRequest.directed(probe.request)" in _8t_verifier and
+      "ProviderRequest.autoProvider(forExecutionRequest: probe.request, latest: candidate.text)" in _8t_verifier and
+      "B.build(" not in _8t_verifier,
+      "8t L26a-b: verify the composed resend with fresh path, profile-only speed IDs and lexical R6, not availability")
 check("amendment: amendment || !admitsModel(model, input)" in READER,
       "8t round 2 L25b: a speed amendment names a fresh RUN on every scope")
 check(FIXTURE.count("try runNamedOnlyGateChecks()") == 1 and

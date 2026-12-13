@@ -322,7 +322,7 @@ public enum ServiceTierIntent {
         case clear(String?)
         case refuse(Refusal)
     }
-    struct Segment { var decision: Decision; var text: String }
+    struct Segment { var decision: Decision; var text: String; var removed: [NSRange] = [] }
     struct Occurrence { var lexeme: LexemeClass; var range: NSRange }
 
     /// Lead decision S7-L25 (P2-Q9): every pattern is compiled once. The model token is part of the pattern text,
@@ -549,7 +549,7 @@ public enum ServiceTierIntent {
                 return Segment(decision: .refuse(.unclearCorrection), text: text)
             }
         }
-        return Segment(decision: decision, text: rewritten)
+        return Segment(decision: decision, text: rewritten, removed: removals)
     }
 
     /// T5 (S7-L5, S7-L39): a standing switch addressed to the route. Either the sentence is the switch alone (with
@@ -716,16 +716,13 @@ public enum ServiceTierIntent {
     public static func modelBinds(_ text: String, knownModelIDs: Set<String>) -> Bool {
         let v2 = RoutingIntent.parseV2(text, knownModelIDs: knownModelIDs)
         if v2.exactModel != nil || v2.modelFamily != nil { return true }
-        guard let scan = RCCNativeCatalogBuilder.heldNameScan(text, known: knownModelIDs) else {
-            let legacy = RoutingIntent.parse(text)
-            return legacy.exactModel != nil || legacy.modelFamily != nil
-        }
+        // 8T-L23: the installed v2-or-unblanked-legacy coupling is a ceiling.
+        // Removing a held name can expose a singleton where two families cancelled.
+        let unblanked = RoutingIntent.parse(text)
+        guard unblanked.exactModel != nil || unblanked.modelFamily != nil else { return false }
+        guard let scan = RCCNativeCatalogBuilder.heldNameScan(text, known: knownModelIDs) else { return true }
         let explained = RoutingIntent.parseV2Explained(text, knownModelIDs: knownModelIDs)
-        if CorrectionReading.heldCause(explained.reason, scan, known: knownModelIDs) != nil {
-            // 8T-L23: a newly exposed hold cannot introduce a tier today did not read.
-            let unblanked = RoutingIntent.parse(text)
-            if unblanked.exactModel != nil || unblanked.modelFamily != nil { return true }
-        }
+        if CorrectionReading.heldCause(explained.reason, scan, known: knownModelIDs) != nil { return true }
         let legacy = RoutingIntent.parse(CorrectionReading.blanked(scan))
         return legacy.exactModel != nil || legacy.modelFamily != nil
     }
