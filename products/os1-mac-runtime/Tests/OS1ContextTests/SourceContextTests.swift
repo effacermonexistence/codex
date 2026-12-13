@@ -31,6 +31,7 @@ final class SourceContextTests {
         if CommandLine.arguments.contains("--simulation-control-only") { try runSimulationSessionControlFixtures(); return }
         if CommandLine.arguments.contains("--appearance-only") { try runAppearanceFixtures(); return }
         if CommandLine.arguments.contains("--simulation-presentation-only") { try runSimulationPresentationFixtures(); return }
+        if CommandLine.arguments.contains("--stage8t-reader-dump") { try runStage8tReaderDump(); return }
         codexDictationAuthorizationChildIfRequested()
         voiceProcessChildIfRequested()
         if try memoryWriteTransactionChildIfRequested() { return }
