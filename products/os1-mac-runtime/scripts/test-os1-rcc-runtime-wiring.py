@@ -3031,6 +3031,12 @@ check(_code_lines(_auth_binding)[:4] == ["let probed = await authProbe.value", _
       "8s 8S-L2/8S-L11: the line is written for every probed provider, unconditionally, BEFORE the guard that skips a "
       "nil observation (the loop's first four code lines, exactly)")
 check("        (provider, Task.detached { () async -> (auth: NativeSurfaceAuth?, ms: Int) in\n" in _auth_tasks and
+      # 8t (pins review): each anchor is present before .index reads it, so a moved line fails this pin, not a crash.
+      all(_anchor in _auth_tasks for _anchor in (
+          'if provider == "claude" { _ = await pinsResolution?.value }',
+          "            let started = ProcessInfo.processInfo.systemUptime\n", "let auth = observeNativeSurfaceAuth(",
+          "            return (auth, Int(max(0, (ProcessInfo.processInfo.systemUptime - started) * 1_000).rounded()))\n"))
+      and
       _auth_tasks.index('if provider == "claude" { _ = await pinsResolution?.value }') <
       _auth_tasks.index("            let started = ProcessInfo.processInfo.systemUptime\n") <
       _auth_tasks.index("let auth = observeNativeSurfaceAuth(") <
@@ -3176,4 +3182,339 @@ check(CLIENT.count("rpc_worker_ready") == 2 and
           if path.name != "RCCRuntimeGatewayClient.swift") and
       "rpc_worker_ready" not in RUNTIME + PLUGIN + INDEX,
       "8s 8S-L5: the rpc_worker_ready mark is written in rpcThroughWorker's ready branch and nowhere else")
+# Release 8t, decision 8S-L27 (DESIGN-8S.md section 16; pins writer, 2026-12-12): whole-region pins on the product
+# lines that the pins-and-mutants review of fix round 4 (stage8s/fix4/result-line5.json) showed no 8s pin compared as a
+# whole. Each list below is the exact committed text of dd7fde84 as code lines (comments that fill a whole line are
+# skipped; a trailing comment stays part of its line). These checks come after every 8s pin, so a mutant an 8s pin
+# kills still fails that pin first. The self-test rows themselves (each `try check(`, the check helpers, the
+# stalled-config peer) are NOT pinned here: decision 8S-L26 rewrites those fixtures in this release.
+# 8t 8S-L27 (1): the whole Codex branch of observeNativeSurfaceAuth, with the two hand-off lines after the seam; the
+# branch's mode and signedIn are set only there (and the Claude branch's two lines), nowhere else in the function.
+check(_code_lines(_auth_codex) ==
+      ['guard let executable = try? findExecutable("codex"),',
+       'let client = try? CodexAppServerClient(executable: executable, workspace: workspace) else { return nil }',
+       'defer { client.close() }',
+       'guard let observed = observeCodexSurfaceAuth(client, window: window, environment: effective) else { return nil }',
+       'mode = observed.mode',
+       'signedIn = observed.signedIn'] and
+      _auth_fn.count('    if provider == "codex" {\n') == 1 and
+      [line for line in _code_lines(_auth_fn) if re.search(r"\b(mode|signedIn)\s*=(?!=)", line)] ==
+      ['mode = observed.mode', 'signedIn = observed.signedIn',
+       'mode = nativeSurfaceAuthMode(provider: provider, status: status, configuration: nil, environment: effective)',
+       'signedIn = status["loggedIn"] as? Bool'],
+      "8t 8S-L27: observeNativeSurfaceAuth's Codex branch is exactly these code lines and hands the seam's mode and "
+      "signedIn on unchanged; mode and signedIn are set nowhere else in the function")
+# 8t 8S-L27 (1, the seam the branch calls): observeCodexSurfaceAuth's whole body, exactly.
+check(_code_lines(_auth_seam) ==
+      ['-> (mode: (LocalSurfaceRouting.AuthenticationMode, LocalSurfaceRouting.BillingMode), signedIn: Bool?)? {',
+       'let deadline = Date().addingTimeInterval(window.isFinite && window > 0 ? window : 12)',
+       'guard (try? client.initialize(deadline: deadline)) != nil,',
+       'let facts = try? client.surfaceAuthenticationMetadata(deadline: deadline) else { return nil }',
+       'return (nativeSurfaceAuthMode(provider: "codex", status: facts.account, configuration: facts.configuration, '
+       'environment: environment),',
+       'facts.account.keys.contains("account") ? facts.account["account"] is [String: Any] : nil)'],
+      "8t 8S-L27: observeCodexSurfaceAuth (the seam) is exactly these code lines: one deadline, initialize, the "
+      "metadata read, the return; no other exit")
+# 8t 8S-L27 (3): the sign-in probe task's whole body, exactly (8S-L15 pinned only its first three lines).
+check(_code_lines(_probe_task) ==
+      ['if provider == "codex" { codexAuthCap.begin(cap: 12) }',
+       'defer { if provider == "codex" { codexAuthCap.fire() } }',
+       'if provider == "claude" { _ = await pinsResolution?.value }',
+       'let started = ProcessInfo.processInfo.systemUptime',
+       'let auth = observeNativeSurfaceAuth(provider: provider, workspace: host.workspace, book: book,',
+       'window: readingDeadline.maximum)',
+       'return (auth, Int(max(0, (ProcessInfo.processInfo.systemUptime - started) * 1_000).rounded()))'],
+      "8t 8S-L27: the sign-in probe task is exactly these code lines (begin, defer fire, the Claude pins wait, "
+      "started, the probe, return); no other wait")
+# 8t 8S-L27 (2): the catalog host from `let codexAuthCap` to the monitor's `defer`, exactly, so no full await of a
+# sign-in probe (or anything else) can stand between the probe tasks and the monitor.
+_probe_host = section(catalog_fn, "    let codexAuthCap = RCCProbeCap()\n", "    defer { discoveryMonitor.cancel() }\n")
+check(catalog_fn.count("    let codexAuthCap = RCCProbeCap()\n") == 1 and
+      catalog_fn.count("    defer { discoveryMonitor.cancel() }\n") == 1 and
+      ["let codexAuthCap = RCCProbeCap()"] + _code_lines(_probe_host) + ["defer { discoveryMonitor.cancel() }"] ==
+      ['let codexAuthCap = RCCProbeCap()',
+       'let authProbes = probe.sorted().filter { !multiClaude || $0 != "claude" }.map { provider in',
+       '(provider, Task.detached { () async -> (auth: NativeSurfaceAuth?, ms: Int) in',
+       'if provider == "codex" { codexAuthCap.begin(cap: 12) }',
+       'defer { if provider == "codex" { codexAuthCap.fire() } }',
+       'if provider == "claude" { _ = await pinsResolution?.value }',
+       'let started = ProcessInfo.processInfo.systemUptime',
+       'let auth = observeNativeSurfaceAuth(provider: provider, workspace: host.workspace, book: book,',
+       'window: readingDeadline.maximum)',
+       'return (auth, Int(max(0, (ProcessInfo.processInfo.systemUptime - started) * 1_000).rounded()))',
+       '})',
+       '}',
+       'let accountProbes = probe.contains("claude") && multiClaude ? claudeDispatch.map { account in',
+       '(inventory: Task.detached { () async -> [ClaudeModelCapability] in',
+       '_ = await pinsResolution?.value',
+       'return (try? ModelAvailability.claudeCatalogs(workspace: host.workspace, config: config, account: account))'
+       '?.configured ?? []',
+       '},',
+       'auth: Task.detached { () async -> NativeSurfaceAuth? in',
+       '_ = await pinsResolution?.value',
+       'return observeNativeSurfaceAuth(provider: "claude", workspace: host.workspace, book: book, account: account)',
+       '})',
+       '} : []',
+       'let accountQuotaProbe = probe.contains("claude") && multiClaude ? Task.detached { () async -> '
+       '[ClaudeQuotaStore.Observation] in',
+       '_ = await pinsResolution?.value',
+       'let observations = ModelAvailability.claudeQuotaObservations(workspace: host.workspace, accounts: claudeDispatch)',
+       'return claudeDispatch.map { observations[$0.id] ?? ClaudeQuotaStore.Observation(snapshot: nil, probe: nil, '
+       'probed: false) }',
+       '} : nil',
+       'let discoveryMonitor = Task.detached {',
+       '_ = await cooledPinsResolution?.value   // 8a E: discovery also waits for the cooled pins',
+       '_ = await codexProbe?.value',
+       '_ = await claudeProbe?.value',
+       '_ = await quotaProbe?.value',
+       'for (provider, auth) in authProbes {',
+       'if provider == "codex" { await codexAuthCap.wait() } else { _ = await auth.value }',
+       '}',
+       'for probe in accountProbes { _ = await probe.inventory.value; _ = await probe.auth.value }',
+       '_ = await accountQuotaProbe?.value',
+       'readingDeadline.discoveryFinished()',
+       '}',
+       'defer { discoveryMonitor.cancel() }'],
+      "8t 8S-L27: the catalog host from `let codexAuthCap` to the monitor's defer is exactly these code lines (no "
+      "await of a sign-in probe before the monitor)")
+# 8t 8S-L27 (4): reads of a worker's `ready` latch, counted by regular expression, in any spelling. In
+# rpcThroughWorker the word `ready` stands only in 8r's two reads and in the comment of the line between them, and
+# `.ready` occurs exactly twice; `finished()` is exactly 8r's line. In RPCWorker the word stands only in the getter's
+# declaration and in the two lstat lines of the `ready` file; the getter's body is exact and its private latch
+# `readyObserved` has its four uses only there.
+_ready_getter = section(_rpc_worker, "        var ready: Bool {\n", "\n        }\n")
+check([line for line in _code_lines(_rpc_call) if re.search(r"\bready\b", line)] ==
+      ["if !worker.ready { workers.disable() }", "workers.retire() // stopped before its `ready` is read below",
+       "guard worker.ready else { workers.disable(); return nil }"] and
+      all(len(re.findall(r"\bready\b", line)) == 1 for line in _code_lines(_rpc_call)
+          if re.search(r"\bready\b", line)) and
+      len(re.findall(r"\.`?ready\b", _rpc_call)) == 2 and
+      [line for line in _code_lines(_rpc_call) if "finished()" in line and "func " in line] ==
+      ["func finished() -> Bool { var info = stat(); return lstat(done.path, &info) == 0 }"] and
+      _rpc_call.count("func finished()") == 1 and
+      [line for line in _code_lines(_rpc_worker) if re.search(r"\bready\b", line)] ==
+      ["var ready: Bool {", 'readyObserved = lstat(directory.appendingPathComponent("ready").path, &info) == 0',
+       'return lstat(directory.appendingPathComponent("ready").path, &info) == 0'] and
+      _code_lines(_ready_getter) ==
+      ["if !readyObserved {", "var info = stat()",
+       'readyObserved = lstat(directory.appendingPathComponent("ready").path, &info) == 0', "}", "return readyObserved"],
+      "8t 8S-L27: worker.ready is read in rpcThroughWorker exactly twice (counted by regex in any spelling), "
+      "finished() is 8r's line, and RPCWorker's ready getter is exact; `.ready` and .`ready` are counted in "
+      "rpcThroughWorker's whole text, comments included")
+# 8t 8S-L27, after the confirming review (PINS-8T-NOTES.md, "After the confirming review"): the getter's private latch,
+# split out of the check above so that its failure names the count.
+check(CLIENT.count("readyObserved") == 4 and _rpc_worker.count("readyObserved") == 4,
+      "8t 8S-L27 (confirm): RCCRuntimeGatewayClient.swift names readyObserved exactly 4 times (comments included), "
+      "all inside RPCWorker")
+# 8t 8S-L27 (5): the call sequence of the three 8s self-tests. Inside selfTest() the window and readback calls stand at
+# the function's top level (4 spaces), once each, between steeringProtocolSelfTest and claudeSteeringSelfTest, as
+# consecutive code lines; in `os1 self-test` the cap self-test follows selfTest() directly; the
+# self-test-codex-probe-close case is exactly the detach and the three calls.
+_self_test_calls = ["try steeringProtocolSelfTest()", "try codexSignInProbeWindowSelfTest()",
+                    "try codexStoppedReadbackSelfTest()", "try claudeSteeringSelfTest()"]
+_self_test_code = _code_lines(_self_test)
+check(all(_self_test_code.count(line) == 1 for line in _self_test_calls) and
+      _self_test_code[_self_test_code.index(_self_test_calls[0]) - 1].startswith("print(") and
+      _self_test_code[_self_test_code.index(_self_test_calls[0]):_self_test_code.index(_self_test_calls[0]) + 4] ==
+      _self_test_calls and
+      _self_test_code[_self_test_code.index(_self_test_calls[0]) + 4].startswith("for request in [") and
+      all("\n    " + line + "\n" in _self_test for line in _self_test_calls),
+      "8t 8S-L27: selfTest() calls the window and readback self-tests once each, at its top level, consecutively "
+      "between steeringProtocolSelfTest and claudeSteeringSelfTest")
+_self_test_case = section(MAIN, '            case "self-test":\n', '                try await routingOrderInterpreterHostSelfTest()\n')
+check(MAIN.count('            case "self-test":\n') == 1 and MAIN.count('            case "self-test-codex-probe-close":\n') == 1 and
+      _code_lines(_self_test_case) ==
+      ["LiveRunEnvironment.detachCurrentProcess()", "LocalModelSelection.activate(LocalModelSelection.baseline)",
+       "try selfTest()",
+       "try await codexSignInProbeCapSelfTest() // 8s 8S-L15: next to the two 8s self-tests inside selfTest()"] and
+      _code_lines(_probe_close) ==
+      ["LiveRunEnvironment.detachCurrentProcess()", "try codexSignInProbeWindowSelfTest()",
+       "try codexStoppedReadbackSelfTest()", "try await codexSignInProbeCapSelfTest()"],
+      "8t 8S-L27: `os1 self-test` runs selfTest() then the cap self-test, and self-test-codex-probe-close is exactly "
+      "the detach and the window, readback and cap self-tests")
+# 8t 8S-L27, after the pins review (stage8t/pins/PINS-8T-NOTES.md, "After the review"): the edges of the regions above.
+# These checks come after the first 8t pins, so every L27-a..i row still fails its first pin.
+# (1) observeNativeSurfaceAuth's head (signature, account, overrides, environment, declarations) and its tail (the
+# account-change guard and the returned value) are exact, so the branch's mode and signedIn reach the return unchanged.
+_auth_after = "    let after = BackendAccounts.load()\n"
+check(_auth_fn.count(_auth_after) == 1 and
+      _code_lines(_auth_fn.split('    if provider == "codex" {\n', 1)[0]) ==
+      ['provider: String, workspace: String, book: BackendAccountBook,',
+       'account dispatchAccount: BackendAccount? = nil,',
+       'window: TimeInterval = 12) -> NativeSurfaceAuth? {',
+       'let account = dispatchAccount ?? BackendAccounts.active(provider: provider, in: book)',
+       'let overrides = dispatchAccount.map(BackendAccounts.environment(for:)) ?? '
+       'BackendAccounts.environment(provider: provider, in: book)',
+       'let effective = ProcessInfo.processInfo.environment.merging(overrides) { _, new in new }',
+       'let mode: (LocalSurfaceRouting.AuthenticationMode, LocalSurfaceRouting.BillingMode)',
+       'let signedIn: Bool?'] and
+      _code_lines(_auth_fn.split(_auth_after, 1)[1]) ==
+      ['if let dispatchAccount {',
+       'guard BackendAccounts.dispatchAccount(id: dispatchAccount.id, provider: provider, in: after)?.homePath == '
+       'dispatchAccount.homePath else { return nil }',
+       '} else {',
+       'guard BackendAccounts.active(provider: provider, in: after).id == account.id,',
+       'BackendAccounts.environment(provider: provider, in: after) == overrides else { return nil }',
+       '}',
+       'return NativeSurfaceAuth(provider: provider, accountID: account.id, mode: mode.0, billing: mode.1,',
+       'observedAt: Date(), source: provider == "codex" ? "native_account_read_and_effective_config" : '
+       '"native_claude_auth_status",',
+       'signedIn: signedIn)'],
+      "8t 8S-L27 (review): observeNativeSurfaceAuth's head and tail are exactly these code lines; the return hands "
+      "mode and signedIn on unchanged")
+# (2) every `.ready` in the gateway client, in any spelling: the two limits.ready reads, neverLoaded's read and 8r's two
+# reads in rpcThroughWorker; RPCWorkers (the worker holder) is exact, so no helper there reads the latch.
+_rpc_workers = section(CLIENT, "    private final class RPCWorkers {\n", "\n    }\n")
+check(CLIENT.count("    private final class RPCWorkers {\n") == 1 and
+      len(re.findall(r"\.`?ready\b", CLIENT)) == 5 and
+      [line for line in _code_lines(CLIENT) if re.search(r"\.`?ready\b", line)] ==
+      ["let deadline = Date().addingTimeInterval(limits.ready)",
+       "let readinessDeadline = Date().addingTimeInterval(limits.ready)",
+       "let neverLoaded = !current.process.isRunning && !current.ready",
+       "if !worker.ready { workers.disable() }", "guard worker.ready else { workers.disable(); return nil }"] and
+      _code_lines(_rpc_workers) ==
+      ["var current: RPCWorker?", "private(set) var disabled = false",
+       "func retire() { current?.stop(); current = nil }", "func disable() { retire(); disabled = true }",
+       "func close() { current?.finish(); current = nil }"],
+      "8t 8S-L27 (review): the gateway client reads `.ready` exactly five times (limits twice, neverLoaded, 8r's two "
+      "reads) and RPCWorkers is exactly these code lines; `.ready` and the backtick form .`ready` are counted together "
+      "in the whole client file, comments included")
+
+
+def _swift_code_only(text):
+    # Swift text with comments and string contents blanked (newlines kept): the braces and words left are code.
+    out, n = [], len(text)
+
+    def blank(part):
+        return "".join("\n" if c == "\n" else " " for c in part)
+
+    def code(i, in_interpolation):
+        depth = 0
+        while i < n:
+            if text.startswith("//", i):
+                j = text.find("\n", i)
+                j = n if j < 0 else j
+                out.append(blank(text[i:j]))
+                i = j
+                continue
+            if text.startswith("/*", i):
+                level, j = 1, i + 2
+                while j < n and level:
+                    if text.startswith("/*", j):
+                        level, j = level + 1, j + 2
+                    elif text.startswith("*/", j):
+                        level, j = level - 1, j + 2
+                    else:
+                        j += 1
+                out.append(blank(text[i:j]))
+                i = j
+                continue
+            opener = re.match(r'(#*)("""|")', text[i:i + 12])
+            if opener:
+                i = string(i, len(opener.group(1)), opener.group(2))
+                continue
+            if in_interpolation and text[i] == "(":
+                depth += 1
+            elif in_interpolation and text[i] == ")":
+                if depth == 0:
+                    out.append(")")
+                    return i + 1
+                depth -= 1
+            out.append(text[i])
+            i += 1
+        return i
+
+    def string(i, hashes, quote):
+        close, escape, start = quote + "#" * hashes, "\\" + "#" * hashes, len(quote) + hashes
+        out.append(" " * start)
+        i += start
+        while i < n:
+            if text.startswith(close, i):
+                out.append(" " * len(close))
+                return i + len(close)
+            if text.startswith(escape + "(", i):
+                out.append(" " * (len(escape) + 1))
+                i = code(i + len(escape) + 1, True)
+                continue
+            if text.startswith(escape, i):
+                out.append(blank(text[i:i + len(escape) + 1]))
+                i += len(escape) + 1
+                continue
+            out.append("\n" if text[i] == "\n" else " ")
+            i += 1
+        return i
+
+    code(0, False)
+    return "".join(out)
+
+
+# (3) selfTest()'s four calls stand at its top level by brace depth (strings and comments skipped), and before the
+# first of them there is exactly the committed one `return` and no `exit` or `_exit`: no wrapper, no early exit skips
+# them. The `return` count includes closures and nested functions (the committed one is in the credential-command
+# closure). The lexer does not read Swift regex literals; the balance terms fail on one in selfTest().
+_self_test_bare = _swift_code_only(_self_test)
+_self_test_at = ["\n    " + line + "\n" for line in _self_test_calls]
+check(len(_self_test_bare) == len(_self_test) and _self_test_bare.count("{") == _self_test_bare.count("}") and
+      all(_self_test_bare.count(anchor) == 1 for anchor in _self_test_at) and
+      all(_self_test_bare[:_self_test_bare.index(anchor)].count("{") ==
+          _self_test_bare[:_self_test_bare.index(anchor)].count("}") for anchor in _self_test_at) and
+      len(re.findall(r"\breturn\b", _self_test_bare.split(_self_test_at[0], 1)[0])) == 1 and
+      not re.search(r"\b_?exit\b", _self_test_bare.split(_self_test_at[0], 1)[0]),
+      "8t 8S-L27 (review): selfTest()'s four calls stand at brace depth 0 of its body, and before them stands only the "
+      "committed return and no exit; exactly 1 `return` word stands before the first call, closures and nested "
+      "functions included (the committed one is in the credential-command closure; a return added inside a closure "
+      "there must raise this count), and no `exit` or `_exit` word; the selfTest lexer does not read regex literals, "
+      "so keep them out of selfTest()")
+# After the confirming review: no compile-time condition inside selfTest() (a `#if DEBUG` around the body would empty
+# it in a release build), and each of the four called names occurs once in its code, so no local declaration shadows
+# a call.
+check(not re.search(r"(?m)^[ \t]*#(if|elseif|else|endif)\b", _self_test_bare),
+      "8t 8S-L27 (confirm): selfTest()'s body holds no `#if`, `#elseif`, `#else` or `#endif` line")
+check(all(len(re.findall(r"\b" + re.escape(line[4:-2]) + r"\b", _self_test_bare)) == 1 for line in _self_test_calls),
+      "8t 8S-L27 (confirm): selfTest() names each of steeringProtocolSelfTest, codexSignInProbeWindowSelfTest, "
+      "codexStoppedReadbackSelfTest and claudeSteeringSelfTest exactly once in its code (strings and comments not "
+      "counted): no local declaration shadows a call")
+# (4) the catalog host names authProbes exactly four times (the definition, the monitor loop, the stop list, the
+# binding loop), so no await of a sign-in probe stands just past the monitor's defer either. After the confirming
+# review: accountProbes 5 times and discoveryMonitor twice (its definition and its defer), so no await of the monitor
+# or of the Claude account probes stands there either.
+check(catalog_fn.count("authProbes") == 4 and catalog_fn.count("accountProbes") == 5 and
+      catalog_fn.count("discoveryMonitor") == 2,
+      "8t 8S-L27 (review): rccNativeCatalog names authProbes exactly four times, accountProbes exactly 5 times and "
+      "discoveryMonitor exactly 2 times (its definition and its defer); comments are counted too")
+# (5) every case of the command switch is a plain string-literal case: no earlier `case let ... where` or other
+# pattern can catch `self-test` or `self-test-codex-probe-close` before their own cases. After the confirming review:
+# every `case` label at brace depth 0 of the switch body (strings and comments skipped, any indentation, a label may
+# span lines) is read up to its colon; its pattern must be string literals and commas only.
+_command_switch = section(MAIN, "            switch command {\n", "\n            }\n")
+_command_switch_bare = _swift_code_only(_command_switch)
+_command_cases = []
+for _case in re.finditer(r"(?m)(?:^|;)[ \t]*(case)\b", _command_switch_bare):
+    _before = _command_switch_bare[:_case.start(1)]
+    if _before.count("{") != _before.count("}"):
+        continue
+    _colon = _command_switch_bare.find(":", _case.end(1))
+    _command_cases.append(_command_switch[_case.end(1):_colon] if _colon >= 0 else _command_switch[_case.end(1):])
+_command_cases_bad = [pattern for pattern in _command_cases
+                      if not re.fullmatch(r'\s*"[^"\\\n]*"(\s*,\s*"[^"\\\n]*")*\s*', pattern)]
+check(MAIN.count("            switch command {\n") == 1 and '            case "self-test":\n' in _command_switch and
+      '            case "self-test-codex-probe-close":\n' in _command_switch and
+      len(_command_switch_bare) == len(_command_switch) and len(_command_cases) >= 2 and not _command_cases_bad,
+      "8t 8S-L27 (review): every case of the command switch is a plain string-literal case"
+      + ("; offending case pattern: " + repr(_command_cases_bad[0].strip()[:120]) if _command_cases_bad else ""))
+# After the confirming review: the code lines between `guard let command` and `switch command {` are exact, so no
+# early `if command == ... { return }` skips a case.
+check(MAIN.count("            guard let command = arguments.first else { usage(); return }\n") == 1 and
+      _code_lines(section(MAIN, "            guard let command = arguments.first else { usage(); return }\n",
+                          "            switch command {\n")) ==
+      ['if ProcessInfo.processInfo.environment["OS1_RCC_ADAPTER_CHILD"] == "1",',
+       '["run", "agent", "fleet-submit", "fleet-resume-submit", "self-repair", "self-update"].contains(command) {',
+       'throw OS1Error.message("RCC native executor cannot start a second task coordinator")',
+       '}',
+       'if try await selfUpdateCommand(arguments) { return }',
+       'if try await selfRepairCommand(arguments) { return }',
+       'if try await fleetCommand(arguments) { return }',
+       'if try await ManagedPreview.command(arguments) { return }'],
+      "8t 8S-L27 (confirm): the code lines between `guard let command` and `switch command {` in OS1Main are exactly "
+      "these 8")
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")
