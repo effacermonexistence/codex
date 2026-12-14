@@ -3580,10 +3580,13 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
     }
 
     func assertRun(_ sent: B.Input, model: String, effort: String?, tier: String?, language: String, label: String,
-                   retainedEffort: String? = nil, retainedTier: String? = nil) {
+                   retainedEffort: String? = nil, retainedTier: String? = nil, phase: ((String) -> Void)? = nil) {
         let marked = sent.routingIntentPolicyVersion != nil
+        phase?("starting resend reader")
         let reading = B.v1Reading(sent, outputLanguage: language)
+        phase?("starting catalog admission")
         guard let output = catalog(sent, label) else { return }
+        phase?("catalog returned")
         let candidateEfforts = Set(output.candidates.filter { $0["model"] as? String == model }.compactMap { $0["effort"] as? String })
         let selected = marked ? output.intentV2?.effort : reading.intent.effort
         check((marked ? output.intentV2?.exactModel == model : reading.exact == .exact(model)) &&
@@ -3655,6 +3658,7 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
         if clause.contains("v2가 꺼진 Auto 타일에서") || clause.contains("on unmarked Auto") { return [autoScopes[0]] }
         if clause.contains("Auto나 ") || clause.contains("on Auto or") { return [ReplayPath(tile: provider)] + autoScopes }
         if clause.contains("Codex 타일에서 ") || clause.contains("on the Codex tile") { return [ReplayPath(tile: "codex")] }
+        if clause.contains("Claude 채팅 타일에서 ") || clause.contains("on the Claude chat tile") { return [ReplayPath(tile: "claude-chat")] }
         if clause.contains("Claude 타일에서 ") || clause.contains("on the Claude tile") { return [ReplayPath(tile: "claude")] }
         return nil
     }
@@ -4107,6 +4111,22 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
     let work = "Summarize the checksum table."
     let workKO = "이 모듈 구조 요약해줘"
     let codex = "codex"
+    let wr17MixedLabel = "8t WR17 L41(a) mixed ordinary and suffix spans"
+    let wr17MixedMiddle = "이라는 표기가 붙은 `"
+    let wr17MixedBody = sol + wr17MixedMiddle + sol + "-sample.tsv`의 열 제목만 알려 줘."
+    let wr17MixedInput = make(wr17MixedBody, tile: codex).value
+    let wr17MixedSpans = B.stage8tHeldSpans(wr17MixedInput)
+    let wr17Ordinary = NSRange(location: 0, length: sol.utf16.count)
+    let wr17Suffix = NSRange(location: (sol + wr17MixedMiddle).utf16.count, length: sol.utf16.count)
+    check(wr17MixedSpans.allSatisfy { $0.model == sol } &&
+          Set(wr17MixedSpans.filter { !$0.suffixForm }.map(\.range)) == Set([wr17Ordinary]) &&
+          Set(wr17MixedSpans.filter(\.suffixForm).map(\.range)) == Set([wr17Suffix]),
+          wr17MixedLabel + " typed UTF-16 coordinates")
+    let wr17MixedRead = B.v1Reading(wr17MixedInput, outputLanguage: "ko")
+    check(wr17MixedRead.exact == .none && wr17MixedRead.intent == RoutingIntent() &&
+          wr17MixedInput.serviceTierReading == nil && wr17MixedInput.serviceTierRefusal == nil,
+          wr17MixedLabel + " composed request stays plain")
+
     for prefix in ["", "🧪 İ "] {
         let repeated = "\(prefix)\(sol).md-\(sol).md 파일의 열을 비교해줘"
         let fixture = make(repeated, tile: codex)
@@ -4369,7 +4389,8 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
     }
 
     func replaySnapshotRuns(_ runs: [SnapshotRun], sentence: String, source: B.Input, ledger: ReplaySpans,
-                            defaultPaths: [ReplayPath], language: String, label: String, retaining: ReplaySetting = .init()) {
+                            defaultPaths: [ReplayPath], language: String, label: String, retaining: ReplaySetting = .init(),
+                            phase: ((String) -> Void)? = nil) {
         var after = sentence.startIndex
         var paths = defaultPaths
         for run in runs {
@@ -4379,10 +4400,11 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
                 check(Set(paths.map(\.label)) == Set(run.paths.map(\.label)), label + " RUN scope")
             } else { check(false, label + " missing planned RUN") }
             for path in run.paths {
+                phase?("preparing full resend")
                 assertRun(resend(source, text: run.prefix + " " + ledger.remaining, tile: path.tile, marked: path.marked),
                           model: sol, effort: run.settings.effort, tier: run.settings.tier, language: language,
                           label: label + " full RUN / " + path.label,
-                          retainedEffort: retaining.effort, retainedTier: retaining.tier)
+                          retainedEffort: retaining.effort, retainedTier: retaining.tier, phase: phase)
             }
         }
     }
@@ -4954,6 +4976,31 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
               output.serviceTier == nil && nonlocal(output).count > 1, label + " plain without settings")
     }
 
+    func assertWR16Plain(_ body: String, _ label: String) {
+        let source = make(body, tile: codex).value
+        let reading = B.v1Reading(source, outputLanguage: "ko")
+        guard let output = catalog(source, label) else { return }
+        check(reading.exact == .none && reading.intent == RoutingIntent() &&
+              source.serviceTierReading == nil && source.serviceTierRefusal == nil &&
+              output.serviceTier == nil && nonlocal(output).count > 1, label + " plain without settings")
+    }
+    for (id, body) in [
+        ("regress-1 fast", "\(sol) standard, fast의 처리량 차이를 두 열로 보여줘."),
+        ("regress-1 colon", "\(sol) standard: fast는 어느 요금 행에 있는지 표시해줘."),
+        ("regress-1 effort", "\(sol) priority, high의 지연 시간 차이를 표로 보여줘."),
+        ("regress-1 three items", "\(sol) standard, priority랑 fast의 월별 비용 표를 만들어줘."),
+        ("grammar-1 priority", "\(sol) standard, priority의 응답 순서 차이를 한 줄로 요약해줘."),
+    ] {
+        assertWR16Plain(body, "8t WR16 " + id)
+    }
+    for closer in ["로", "으로"] {
+        for connector in [",", ":", "/", " and", " or", " vs", " versus", " 또는", " 혹은",
+                          " 이나", " 나", " 랑", " 이랑", " 하고", " 와", " 과", ", 혹은"] {
+            let label = "8t WR16 grammar-2 / " + closer + connector
+            assertWR16Plain("\(sol) standard\(closer)\(connector) priority로 보냈을 때 요금 차이를 비교해줘.", label)
+        }
+    }
+
     // These notices/lists are outside the closed grammar, not new exceptions.
     // The effort question with a request word is the reader's positive control.
     for (label, body, language) in [
@@ -4962,6 +5009,7 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
         ("8t WR12 A2 qualified conjunction after comma", "\(sol) standard, and also priority are headings in the index.", "en"),
         ("8t WR13 A1 leading family topic control", "\(sol) standard: Pricing differs across regions.", "en"),
         ("8t WR13 A2 detached availability note", "\(sol) standard: Availability varies by region.", "en"),
+        ("8t WR16 grammar-1 Hangul boundary control", "\(sol) standard: 패스트의 표본 번호를 적어줘.", "ko"),
         ("8t WR14 unlisted conjunction", "\(sol) standard: 그리고 priority labels the second column.", "en"),
         ("8t WR14 effort request with question mark", "\(sol) persistent: Please show the blue circles?", "en"),
     ] {
@@ -5121,6 +5169,44 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
     assertRun(resend(reachInput, text: baseKO + " " + reachBody, tile: codex),
               model: sol, effort: nil, tier: nil, language: "ko", label: reachLabel + " full Codex resend")
 
+    let wr16EffortLabel = "8t WR16 tier-1 newest amendment effort"
+    let wr16Original = "Now, \(sol) high: Alphabetize the names on these cards."
+    let wr16Followup = "Actually, effort: low"
+    let wr16Request = ExecutionSteering.continuation(original: wr16Original, correction: wr16Followup)
+    let wr16Thread = make(wr16Request, tile: codex).value
+    let wr16EffortMessage = B.unresolvedIntentMessage(wr16Thread, outputLanguage: "en")
+    let wr16Correction = "Actually, use \(sol) at low"
+    let lowEN = "Use \(sol) for this: reasoning: low,"
+    check(RoutingIntent.parse(wr16Original).effort == "high" &&
+          RoutingIntent.parse(wr16Followup).effort == "low" &&
+          wr16Thread.serviceTierReading == nil && wr16Thread.serviceTierRefusal == nil &&
+          B.v1Reading(wr16Thread, outputLanguage: "en").exact == .refused(wr16EffortMessage) &&
+          commandQuotes(wr16EffortMessage) == [wr16Correction, lowEN],
+          wr16EffortLabel + " hold carries Low on both ways")
+    let wr16Corrected = ExecutionSteering.continuation(original: wr16Request, correction: wr16Correction)
+    for tile in [codex, "auto"] {
+        assertRun(resend(wr16Thread, text: wr16Corrected, tile: tile), model: sol,
+                  effort: "low", tier: nil, language: "en", label: wr16EffortLabel + " composed correction / " + tile)
+    }
+    replaySnapshotRuns([fixedRun(lowEN, on: [codexPath], effort: "low")], sentence: wr16EffortMessage, source: wr16Thread,
+                       ledger: spans(wr16Original + "\n\n" + wr16Followup, dropping: [], label: wr16EffortLabel),
+                       defaultPaths: [codexPath], language: "en", label: wr16EffortLabel)
+
+    let wr16ScopeLabel = "8t WR16 sentences-1 R4 alternative owns its destination"
+    let wr16ScopeDrop = "reasoning: minimal. "
+    let wr16ScopeBody = "\(sol)로 해줘, \(wr16ScopeDrop)추론 강도를 낮춰서 견본 표의 빈 셀만 채워줘."
+    let wr16ScopeInput = make(wr16ScopeBody, tile: codex).value
+    let wr16ScopeMessage = B.unresolvedIntentMessage(wr16ScopeInput, outputLanguage: "ko")
+    let wr16ScopeLedger = spans(wr16ScopeBody, dropping: [wr16ScopeDrop], label: wr16ScopeLabel)
+    check(B.v1Reading(wr16ScopeInput, outputLanguage: "ko").exact == .refused(wr16ScopeMessage) &&
+          wr16ScopeMessage.contains("리즈닝 'minimal'") && wr16ScopeMessage.contains("“\(wr16ScopeDrop)” 부분만") &&
+          commandQuotes(wr16ScopeMessage) == [baseKO, lowKO] &&
+          !exampleBinds(resend(wr16ScopeInput, text: baseKO + " " + wr16ScopeLedger.remaining, tile: codex),
+                        model: sol, language: "ko"), wr16ScopeLabel + " exact edit and two fixed RUNs")
+    replaySnapshotRuns([fixedRun(baseKO, on: [autoScopes[1]]), codexLow], sentence: wr16ScopeMessage,
+                       source: wr16ScopeInput, ledger: wr16ScopeLedger,
+                       defaultPaths: [codexPath], language: "ko", label: wr16ScopeLabel)
+
     let r4FastLabel = "8t WR10 sentences-3 R4 keeps Fast"
     let r4FastDrop = "reasoning: ultracode. "
     let r4FastBody = "\(sol) fast로 해줘, \(r4FastDrop)색상표의 빈 칸만 채워줘."
@@ -5210,6 +5296,69 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
         assertRun(resend(distinctInput, text: baseEN + " " + distinctBody, tile: codex),
                   model: sol, effort: nil, tier: nil, language: "en", label: distinctLabel + " composed RUN")
     } else { check(false, distinctLabel + " first-send hold") }
+
+    let wr16DistinctLabel = "8t WR16 robust-1 timed distinct mention spellings"
+    let wr16Aliases = (0..<2_048).map { value -> String in
+        let gap = (0..<11).map { bit in (value & (1 << bit)) == 0 ? " " : "\t" }.joined()
+        return "sol" + gap + "6.2\n"
+    }.joined()
+    let wr16DistinctBody = "Now, \(sol) priority: Tally the entries in the sample register.\n" +
+        fence + "\n" + sol + "\n" + wr16Aliases + fence
+    let wr16DistinctInput = make(wr16DistinctBody, tile: codex).value
+    let wr16DistinctStart = ProcessInfo.processInfo.systemUptime
+    do {
+        _ = try B.build(wr16DistinctInput)
+        check(false, wr16DistinctLabel + " expected hold")
+    } catch B.Failure.intentUnresolved {
+        let elapsed = ProcessInfo.processInfo.systemUptime - wr16DistinctStart
+        check(wr16DistinctBody.utf8.count < 64_000 &&
+              elapsed < wr10Seconds, wr16DistinctLabel + " bounded build")
+        FileHandle.standardError.write(Data("\(wr16DistinctLabel) build seconds: \(elapsed); starting message and replay\n".utf8))
+    } catch { unexpected(error, wr16DistinctLabel) }
+    let wr16DistinctMessage = B.unresolvedIntentMessage(wr16DistinctInput, outputLanguage: "en")
+    check(sentQuotes(wr16DistinctMessage) == [baseEN] &&
+          !wr16DistinctMessage.contains("replace only"), wr16DistinctLabel + " base RUN, no mention edit")
+    assertRun(resend(wr16DistinctInput, text: baseEN + " " + wr16DistinctBody, tile: codex), model: sol,
+              effort: nil, tier: nil, language: "en", label: wr16DistinctLabel + " composed RUN")
+
+    let wr16InquiryLabel = "8t WR16 robust-2 timed effort inquiry window"
+    let wr16InquiryStarted = ProcessInfo.processInfo.systemUptime
+    func wr16InquiryPhase(_ phase: String) {
+        let elapsed = ProcessInfo.processInfo.systemUptime - wr16InquiryStarted
+        FileHandle.standardError.write(Data("\(wr16InquiryLabel): \(phase) (+\(elapsed) s)\n".utf8))
+    }
+    wr16InquiryPhase("preparing fixture")
+    let wr16InquiryTail = "none: Count the amber tiles in the sample."
+    let wr16InquiryBody = sol + String(repeating: "\n", count: 30_000) + wr16InquiryTail
+    let wr16InquiryInput = make(wr16InquiryBody, tile: codex).value
+    wr16InquiryPhase("starting timed hold")
+    let wr16InquiryStart = ProcessInfo.processInfo.systemUptime
+    let wr16InquiryRead = B.v1Reading(wr16InquiryInput, outputLanguage: "en")
+    let wr16InquiryTime = ProcessInfo.processInfo.systemUptime - wr16InquiryStart
+    wr16InquiryPhase("timed hold returned")
+    if case .refused(let sentence) = wr16InquiryRead.exact {
+        check(wr16InquiryTime < wr10Seconds && wr16InquiryRead.intent == RoutingIntent() &&
+              commandQuotes(sentence) == [baseEN] && !sentence.contains("Set reasoning"),
+              wr16InquiryLabel + " bounded hold, nil-effort RUN")
+        wr16InquiryPhase("starting stress resend reader only")
+        check(exampleBinds(resend(wr16InquiryInput, text: baseEN + " " + wr16InquiryBody, tile: codex),
+                           model: sol, language: "en"), wr16InquiryLabel + " stress resend binds with no settings")
+    } else { check(false, wr16InquiryLabel + " expected hold") }
+
+    // L42: keep the long reader stress case, but send an entire short twin
+    // through catalog admission. Do not trim the body of either example.
+    let wr17ReplayLabel = "8t WR17 L42 blank-line catalog resend"
+    let wr17ReplayBody = sol + String(repeating: "\n", count: 64) + wr16InquiryTail
+    let wr17ReplayInput = make(wr17ReplayBody, tile: codex).value
+    let wr17ReplayRead = B.v1Reading(wr17ReplayInput, outputLanguage: "en")
+    if case .refused(let sentence) = wr17ReplayRead.exact {
+        check(wr17ReplayRead.intent == RoutingIntent() &&
+              commandQuotes(sentence) == [baseEN] && !sentence.contains("Set reasoning"),
+              wr17ReplayLabel + " hold, nil-effort RUN")
+        replaySnapshotRuns([englishBase], sentence: sentence, source: wr17ReplayInput,
+                           ledger: spans(wr17ReplayBody, dropping: [], label: wr17ReplayLabel),
+                           defaultPaths: [codexPath], language: "en", label: wr17ReplayLabel, phase: wr16InquiryPhase)
+    } else { check(false, wr17ReplayLabel + " expected hold") }
 
     let maskText = "Count the samples in this table.\n" +
         String(repeating: #"{"m":"gpt-6.1-sol","v":6.25}"# + "\n", count: 1_900)

@@ -856,17 +856,31 @@ public enum RCCNativeCatalogBuilder {
         // Release 7a (S7-L18): the legacy reading reads the request without its speed words.
         let input = source.routingWordsInput
         let known = knownModelIDs(input)
-        let legacy = RoutingIntent.parse(input.request)
         let thread = continuation ?? readContinuation(input.request, onOperation: onOperation)
         guard thread.originalDepth != 0 else {
+            var parsedLegacy: RoutingIntent?
+            func legacy() -> RoutingIntent {
+                if let parsedLegacy { return parsedLegacy }
+                let parsed = RoutingIntent.parse(input.request)
+                parsedLegacy = parsed
+                return parsed
+            }
+            func heldLegacyEffort() -> String? {
+                if let parsedLegacy { return parsedLegacy.effort }
+                // A held exact binding or refusal needs only the legacy effort.
+                // Without an installed effort token, the family/effort walk
+                // (including every family word in pasted text) cannot set it.
+                guard CorrectionReading.hasInstalledEffortWord(input.request) else { return nil }
+                return legacy().effort
+            }
             let reading = CorrectionReading.exactReading(input.request, mentions: false, input: input, known: known)
             let whole = reading.exact
             func korean() -> Bool {
                 OS1ReplyLanguage.sentenceIsKorean(for: rawRequest, outputLanguage: outputLanguage)
             }
             if case .exact(let model) = whole {
-                guard CorrectionReading.isHeld(model) else { return (whole, RoutingIntent(effort: legacy.effort, exactModel: model)) }
-                return CorrectionReading.heldBinding(model: model, legacy: legacy.effort, v2: reading.effort,
+                guard CorrectionReading.isHeld(model) else { return (whole, RoutingIntent(effort: legacy().effort, exactModel: model)) }
+                return CorrectionReading.heldBinding(model: model, legacy: heldLegacyEffort(), v2: reading.effort,
                                                      input: source, remaining: rawRequest, korean: korean(), amendment: false)
             }
             if case .none = whole {
@@ -878,30 +892,31 @@ public enum RCCNativeCatalogBuilder {
                 // If the regex pass disproved a prefilter hit, do not scan
                 // those same words again just because speed was removed.
                 if let outcome = CorrectionReading.heldOutcome(text: input.request, raw: scanned && scan == nil ? input.request : rawRequest,
-                                                                scan: scan, legacyEffort: legacy.effort, input: source,
+                                                                scan: scan, holdEffort: heldLegacyEffort(), input: source,
                                                                 remaining: rawRequest, known: known, amendment: false,
                                                                 onOperation: onOperation, korean: korean()) {
                     switch outcome {
                     case .bind(let model, let v2Effort):
                         guard CorrectionReading.admitsModel(model, input) else {
-                            return (.outOfScope(model), RoutingIntent(effort: legacy.effort))
+                            return (.outOfScope(model), RoutingIntent(effort: heldLegacyEffort()))
                         }
-                        return CorrectionReading.heldBinding(model: model, legacy: legacy.effort, v2: v2Effort,
+                        return CorrectionReading.heldBinding(model: model, legacy: heldLegacyEffort(), v2: v2Effort,
                                                              input: source, remaining: rawRequest, korean: korean(), amendment: false)
                     case .hold(let sentence): return (.refused(sentence), RoutingIntent())
-                    case .netOnly: return (.none, RoutingIntent(effort: legacy.effort))
+                    case .netOnly: return (.none, RoutingIntent(effort: heldLegacyEffort()))
                     case .blank(let text):
                         let tb = CorrectionReading.exactReading(text, mentions: false, input: input, known: known).exact
                         var lb = RoutingIntent.parse(text)
-                        lb.effort = CorrectionReading.cappedEffort(lb.effort, unblanked: legacy.effort)
+                        lb.effort = CorrectionReading.cappedEffort(lb.effort, unblanked: heldLegacyEffort())
                         if case .exact(let model) = tb { return (tb, RoutingIntent(effort: lb.effort, exactModel: model)) }
                         if case .unresolved = tb { return (.unresolved(input.request), lb) }
                         return (tb, lb)
                     }
                 }
             }
-            return (whole, legacy)
+            return (whole, legacy())
         }
+        let legacy = RoutingIntent.parse(input.request)
         // Lead decision S6D-L6 (release 6d): every correction rule lives in the one parser, `CorrectionReading`; the
         // response language (8a D4) goes with it (fix design T5-D4).
         let segments = thread.segments
@@ -945,6 +960,13 @@ public enum RCCNativeCatalogBuilder {
     /// measured separately by the catalog fixtures.
     public static func stage8tHeldPrefilterMatches(_ input: Input) -> Bool {
         mayContainHeldSpelling(input.routingWordsInput.request, known: knownModelIDs(input))
+    }
+
+    /// Fixture projection of the typed UTF-16 spans, before blanking.
+    package static func stage8tHeldSpans(_ input: Input) -> [(range: NSRange, model: String, suffixForm: Bool)] {
+        heldNameScan(input.routingWordsInput.request, known: knownModelIDs(input))?.names.map {
+            (range: $0.range, model: $0.model, suffixForm: $0.suffixForm)
+        } ?? []
     }
 
     private struct ContinuationReading {
@@ -1305,7 +1327,11 @@ public enum RCCNativeCatalogBuilder {
     /// Fix design T6-2: whether the build can offer a Claude chat row for the request (read-only or an explicit route
     /// test, the host's chat-lane fact, no material attached); CorrectionReading's sentences name the full lane when not.
     static func chatRowsAllowed(_ input: Input) -> Bool {
-        (catalogReadOnly(input) || input.explicitRouteSurfaces != nil) && input.chatLaneEligible && !input.hasMaterialRefs
+        chatRowsAllowed(input, readOnly: catalogReadOnly(input))
+    }
+
+    private static func chatRowsAllowed(_ input: Input, readOnly: Bool) -> Bool {
+        (readOnly || input.explicitRouteSurfaces != nil) && input.chatLaneEligible && !input.hasMaterialRefs
     }
 
     private static func catalogReadOnly(_ input: Input) -> Bool {
@@ -1554,10 +1580,16 @@ public enum RCCNativeCatalogBuilder {
     /// family word together). Wider is safe: an engaged request keeps the full input.
     static func textNames(_ model: String, _ text: String, known: Set<String>, normalBody: String? = nil,
                           maskedBody: (() -> String)? = nil) -> Bool {
-        let pattern = NSRegularExpression.escapedPattern(for: model.lowercased()) + #"(?![a-z0-9]|[.\-][a-z0-9])"#
+        let pattern = NSRegularExpression.escapedPattern(for: model.lowercased()) + heldNameEnd
         func names(_ body: String) -> Bool {
             RoutingIntent.versionQualifiedModelIDs(body, knownModelIDs: known)
                 .range(of: pattern, options: .regularExpression) != nil
+        }
+        // Only the held scanner supplies both views. If a visible name
+        // already witnesses this OR, don't rewrite all the aliases in the
+        // pasted fence. A masked miss still checks the whole raw body.
+        if let normalBody, let maskedBody, normalBody.contains("```") {
+            return names(maskedBody()) || names(normalBody)
         }
         return names(normalBody ?? text.precomposedStringWithCanonicalMapping.lowercased()) ||
             names(maskedBody?() ?? RoutingIntent.netBody(text, knownModelIDs: known))
@@ -1723,6 +1755,8 @@ public enum RCCNativeCatalogBuilder {
     }
 
     private static let heldSuffixTail = RIPattern(#"[a-z0-9.\-]*"#)
+    private static let heldNameEnd = #"(?![a-z0-9]|[.\-][a-z0-9])"#
+    private static let heldNameEndAtStart = RIPattern("^" + heldNameEnd)
 
     /// R1: ranges refer to the NFC, lowercased source, not to a rewritten model name.
     static func heldNameScan(_ text: String, known: Set<String>, onOperation: ((ReaderOperation) -> Void)? = nil) -> HeldScan? {
@@ -1745,7 +1779,7 @@ public enum RCCNativeCatalogBuilder {
             guard mayNameNamedOnly(model, [text]) else { continue }
             let escaped = NSRegularExpression.escapedPattern(for: model)
             if textNames(model, text, known: known, normalBody: body, maskedBody: maskedBody) {
-                var spans = RIPattern(escaped + #"(?![a-z0-9]|[.\-][a-z0-9])"#).matches(body).map(\.range)
+                var spans = RIPattern(escaped + heldNameEnd).matches(body).map(\.range)
                 for (family, forms) in RoutingIntent.rVersionForms where RoutingIntent.model(model, belongsTo: family) {
                     let openAI = model.hasPrefix("gpt-")
                     var resolvedVersions: [String: String] = [:]
@@ -1759,6 +1793,11 @@ public enum RCCNativeCatalogBuilder {
                                 RoutingIntent.versionedModelID(family: family, version: number, knownModelIDs: known)
                             resolvedVersions[number] = resolved
                             guard resolved == model else { continue }
+                            // textNames witnesses the spelling somewhere, not at this occurrence.
+                            // The rewrite changes the prefix, not the two units that can extend it.
+                            let end = NSMaxRange(match.range)
+                            let tail = NSRange(location: end, length: min(2, ns.length - end))
+                            guard heldNameEndAtStart.test(ns.substring(with: tail)) else { continue }
                             spans.append(match.range)
                         }
                     }
@@ -2201,7 +2240,8 @@ public enum RCCNativeCatalogBuilder {
         }
         let readOnly = catalogReadOnly(input)
         let scopes = readOnly ? ["read_only"] : ["read_only", "workspace_write"]
-        let chatAllowed = chatRowsAllowed(input)
+        // The same immutable input already passed the complete scope resolver.
+        let chatAllowed = chatRowsAllowed(input, readOnly: readOnly)
         let nowMS = Int64(input.now.timeIntervalSince1970 * 1000)
         struct Row { var fields: [String: Any]; var provider: String; var model: String; var surface: String; var effort: String; var scope: String; var id: String; var remaining: Double?; var action: String; var pool: String; var unit: Int }
         // Stage 5: the dispatch pools, one per provider, or one Claude
