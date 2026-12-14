@@ -202,6 +202,14 @@ public enum RCCNativeCatalogBuilder {
         public var serviceTierRefusal: String? = nil
         /// Refusal example probes keep the reader's decision but do not render recursive advice.
         var heldExampleProbe = false
+        var heldSpeedMemo: ServiceTierIntent.HeldSpeedMemo?
+        var heldSpeed: ServiceTierIntent.HeldSpeedMemo { heldSpeedMemo ?? ServiceTierIntent.HeldSpeedMemo() }
+        var withHeldSpeedMemo: Input {
+            if heldSpeedMemo != nil { return self }
+            var copy = self
+            copy.heldSpeedMemo = ServiceTierIntent.HeldSpeedMemo()
+            return copy
+        }
         // A held sentence can be built after R6 filtered the triggering request.
         // The fresh resend must begin with the same lexical inventory as the host.
         var heldExampleInventory: (profiles: [Profile], codexModels: [CodexModel])?
@@ -848,11 +856,12 @@ public enum RCCNativeCatalogBuilder {
         v1Reading(input, outputLanguage: outputLanguage, onBlankOriginal: nil)
     }
 
-    private static func v1Reading(_ source: Input, outputLanguage: String, onBlankOriginal: ((String) -> Void)?,
+    private static func v1Reading(_ originalSource: Input, outputLanguage: String, onBlankOriginal: ((String) -> Void)?,
                                   onOperation: ((ReaderOperation) -> Void)? = nil, continuation: ContinuationReading? = nil,
                                   onOutOfScopeOriginalEffort: ((String?) -> Void)? = nil)
         -> (exact: V1ExactReading, intent: RoutingIntent) {
-        guard source.routingIntentPolicyVersion == nil, source.explicitRouteSurfaces == nil else { return (.none, RoutingIntent()) }
+        guard originalSource.routingIntentPolicyVersion == nil, originalSource.explicitRouteSurfaces == nil else { return (.none, RoutingIntent()) }
+        let source = originalSource.withHeldSpeedMemo
         let rawRequest = source.request
         // Release 7a (S7-L18): the legacy reading reads the request without its speed words.
         let input = source.routingWordsInput
@@ -866,14 +875,18 @@ public enum RCCNativeCatalogBuilder {
                 parsedLegacy = parsed
                 return parsed
             }
-            func capHeld(_ effort: String?) -> String? {
-                CorrectionReading.capHeldEffort(effort, raw: rawRequest, speedFree: input.request, input: source)
+            var cachedEfforts: (legacy: String?, v2: String?)?
+            func heldEfforts(model: String? = nil) -> (legacy: String?, v2: String?) {
+                if let cachedEfforts { return cachedEfforts }
+                let pair = CorrectionReading.heldEfforts(raw: rawRequest, speedFree: input.request, input: source,
+                                                         known: known, exactModel: model, legacy: { legacy().effort })
+                cachedEfforts = pair
+                return pair
             }
-            func heldLegacyEffort() -> String? {
-                // Without an installed effort token the legacy parser cannot
-                // set an effort. Keep its no-token shortcut on the held path.
-                if parsedLegacy == nil, !CorrectionReading.hasInstalledEffortWord(input.request) { return nil }
-                return capHeld(legacy().effort)
+            func heldLegacyEffort() -> String? { heldEfforts().legacy }
+            func heldCarry(model: String? = nil) -> String? {
+                let pair = heldEfforts(model: model)
+                return pair.legacy ?? pair.v2
             }
             let reading = CorrectionReading.exactReading(input.request, mentions: false, input: input, known: known)
             let whole = reading.exact
@@ -882,8 +895,12 @@ public enum RCCNativeCatalogBuilder {
             }
             if case .exact(let model) = whole {
                 guard CorrectionReading.isHeld(model) else { return (whole, RoutingIntent(effort: legacy().effort, exactModel: model)) }
-                return CorrectionReading.heldBinding(model: model, legacy: heldLegacyEffort(), v2: capHeld(reading.effort),
+                let pair = heldEfforts(model: model)
+                return CorrectionReading.heldBinding(model: model, legacy: pair.legacy, v2: pair.v2,
                                                      input: source, remaining: rawRequest, korean: korean(), amendment: false)
+            }
+            if case .outOfScope(let model) = whole, CorrectionReading.isHeld(model) {
+                return (whole, RoutingIntent(effort: heldCarry(model: model), modelFamily: legacy().modelFamily))
             }
             if case .none = whole {
                 var scanned = false
@@ -894,15 +911,16 @@ public enum RCCNativeCatalogBuilder {
                 // If the regex pass disproved a prefilter hit, do not scan
                 // those same words again just because speed was removed.
                 if let outcome = CorrectionReading.heldOutcome(text: input.request, raw: scanned && scan == nil ? input.request : rawRequest,
-                                                                scan: scan, holdEffort: heldLegacyEffort(), input: source,
+                                                                scan: scan, holdEffort: heldCarry(), input: source,
                                                                 remaining: rawRequest, known: known, amendment: false,
                                                                 onOperation: onOperation, korean: korean()) {
                     switch outcome {
-                    case .bind(let model, let v2Effort):
+                    case .bind(let model):
                         guard CorrectionReading.admitsModel(model, input) else {
-                            return (.outOfScope(model), RoutingIntent(effort: heldLegacyEffort()))
+                            return (.outOfScope(model), RoutingIntent(effort: heldCarry(model: model)))
                         }
-                        return CorrectionReading.heldBinding(model: model, legacy: heldLegacyEffort(), v2: capHeld(v2Effort),
+                        let pair = heldEfforts(model: model)
+                        return CorrectionReading.heldBinding(model: model, legacy: pair.legacy, v2: pair.v2,
                                                              input: source, remaining: rawRequest, korean: korean(), amendment: false)
                     case .hold(let sentence): return (.refused(sentence), RoutingIntent())
                     case .netOnly: return (.none, RoutingIntent(effort: heldLegacyEffort()))
@@ -1183,8 +1201,9 @@ public enum RCCNativeCatalogBuilder {
     /// S6-L27: the owner-facing sentence for an exact model outside the
     /// task's provider scope (`Failure.explicitConstraintUnavailable`), in the
     /// request's language: the model, that nothing ran, and how to run it.
-    public static func explicitConstraintMessage(_ input: Input, model: String,
+    public static func explicitConstraintMessage(_ source: Input, model: String,
                                                  outputLanguage: String = OS1Localization.outputLanguage) -> String {
+        let input = source.withHeldSpeedMemo
         let scope: String
         switch normalizedPreference(input.providerPreference) {
         case "codex": scope = "Codex"
@@ -1215,11 +1234,11 @@ public enum RCCNativeCatalogBuilder {
             // decided the model. Never use this value as the amendment's carry.
             exactEffort = reading.exact == .outOfScope(model) ? originalEditEffort : nil
         } else {
-            func cap(_ value: String?) -> String? {
-                CorrectionReading.capHeldEffort(value, raw: input.request, speedFree: request, input: input)
-            }
-            exactEffort = cap(RoutingIntent.parseV2ModelWords(request, knownModelIDs: knownModelIDs(input)).intent.effort)
-            effort = cap(RoutingIntent.parse(request).effort) ?? exactEffort
+            let pair = CorrectionReading.heldEfforts(raw: input.request, speedFree: request, input: input,
+                                                     known: knownModelIDs(input), exactModel: model,
+                                                     legacy: { RoutingIntent.parse(request).effort })
+            exactEffort = pair.v2
+            effort = pair.legacy ?? pair.v2
         }
         let clauses = CorrectionReading.heldClauses(model: model, effort: effort, tier: input.serviceTierReading,
                                                     input: input, korean: serviceTierKorean(input, outputLanguage: outputLanguage),
@@ -1958,7 +1977,7 @@ public enum RCCNativeCatalogBuilder {
     /// refusal `Failure.claudePinsUnverified`; Auto, with Codex admitted,
     /// simply has no Claude row and routes to Codex.
     public static func build(_ input: Input) throws -> Output {
-        try buildUngated(namedOnlyGated(input.forNamedOnlyGate))
+        try buildUngated(namedOnlyGated(input.withHeldSpeedMemo.forNamedOnlyGate))
     }
     /// The build on an input the named-only gate has already applied (`build` only).
     private static func buildUngated(_ input: Input) throws -> Output {

@@ -34,13 +34,105 @@ public enum CorrectionReading {
         blanked == unblanked ? blanked : nil
     }
 
-    static func capHeldEffort(_ effort: String?, raw: @autoclosure () -> String, speedFree: String,
-                              input: B.Input, originalSegment: Bool = false) -> String? {
-        guard let effort else { return nil }
+    // 8T-L50(a)/L51: both effort readers see the installed speed-free text.
+    // Only a structured setting actually read by net-off can exceed L.
+    static func heldEfforts(raw: String, speedFree: String, input: B.Input, known: Set<String>,
+                            exactModel: String? = nil,
+                            originalSegment: Bool = false, legacy: () -> String?) -> (legacy: String?, v2: String?) {
         let profiles = input.heldExampleInventory?.profiles ?? input.profiles
-        let installed = ServiceTierIntent.installedSpeedFreeText(raw(), knownModelIDs: Set(profiles.map(\.model)),
-                                                                originalSegment: originalSegment)
-        return installed == speedFree ? effort : cappedEffort(effort, unblanked: RoutingIntent.parse(installed).effort)
+        let ids = Set(profiles.map(\.model))
+        let installed = input.heldSpeed.installedText(raw, known: ids, originalSegment: originalSegment)
+        let l = hasInstalledEffortWord(installed)
+            ? (installed == speedFree ? legacy() : RoutingIntent.parse(installed).effort) : nil
+        let read = RoutingIntent.parseV2ExactIDs(installed, knownModelIDs: known)
+        let v = read.intent.effort
+        if let v, v != l, read.intent.valid, read.intent.state == "resolved" {
+            if readsEffortAssignment(v, in: installed, known: known) { return (l, v) }
+            if let exactModel, read.intent.exactModel == exactModel,
+               readsExactEffortTuple(v, model: exactModel, in: installed, known: known, original: read.intent) { return (l, v) }
+        }
+        return (l, cappedEffort(v, unblanked: l))
+    }
+
+    // The exact reader does not expose net-off source spans. Ask the SAME
+    // reader whether invalidating candidate assignment values trips its
+    // assignment-only error. A lexical hit in quotes or task data isn't proof.
+    private static func readsEffortAssignment(_ effort: String, in text: String, known: Set<String>) -> Bool {
+        let normalized = text.precomposedStringWithCanonicalMapping.lowercased()
+        let ns = normalized as NSString
+        // Use the reader's clause cuts: terminal periods end an assignment,
+        // and a dangling key must not swallow the key on the next line.
+        let clauses = RoutingIntent.rSentenceDot.replace(normalized, "\n")
+            .components(separatedBy: CharacterSet(charactersIn: "\n;!?。"))
+        var probe = "", cursor = 0, clauseStart = 0
+        for clause in clauses {
+            let clauseNS = clause as NSString
+            for match in RoutingIntent.rAssignEffort.matches(clause) {
+                let value = match.range(at: 1)
+                guard clauseNS.substring(with: value) == effort else { continue }
+                let start = clauseStart + value.location
+                probe += ns.substring(with: NSRange(location: cursor, length: start - cursor))
+                probe += "~"  // same width, no clause/quote delimiter; not a valid assignment value
+                cursor = start + 1
+            }
+            clauseStart += clauseNS.length + 1   // every clause separator is one UTF-16 unit
+        }
+        guard cursor > 0 else { return false }
+        probe += ns.substring(from: cursor)
+        return RoutingIntent.parseV2ExactIDs(probe, knownModelIDs: known).reason == .invalidEffort
+    }
+
+    private static let exactTupleValue = RIPattern("^(" + RoutingIntent.modelIDToken + #")\s+("# + RoutingIntent.rvEffortValue + ")$")
+
+    // Use the exact reader's tuple grammar (including its right boundary) to
+    // find candidates, then ask net-off if substituting only their effort
+    // changes the reading. A match in a quote, task argument, or negated
+    // phrase is not a kept tuple. A conflicting probe is also evidence when
+    // it retains the same model and only the effort became non-singleton.
+    private static func readsExactEffortTuple(_ effort: String, model: String, in text: String, known: Set<String>,
+                                              original: RCCRuntimeContract.RoutingIntentV2) -> Bool {
+        let body = RoutingIntent.versionQualifiedModelIDs(RoutingIntent.netBody(text, knownModelIDs: known), knownModelIDs: known)
+        let clauses = RoutingIntent.rSentenceDot.replace(body, "\n")
+            .components(separatedBy: CharacterSet(charactersIn: "\n;!?。"))
+        let ns = body as NSString
+        let id = model.lowercased()
+        // Neither bare word is the net-off standalone xhigh form.
+        let alternate = effort == "low" ? "medium" : "low"
+        var parsed: [String: Bool] = [:]
+        var probe = "", cursor = 0, clauseStart = 0
+        for clause in clauses {
+            let clauseNS = clause as NSString
+            // The anchored form comes first, then the use/using matches in order.
+            for pattern in RoutingIntent.rTupleLegacy {
+                for match in pattern.matches(clause) {
+                    let tuple = match.range(at: 1)
+                    let value = clauseNS.substring(with: tuple)
+                    let valueNS = value as NSString
+                    guard let parts = exactTupleValue.matches(value).first,
+                          valueNS.substring(with: parts.range(at: 1)) == id else { continue }
+                    let contributes = parsed[value] ?? (RoutingIntent.parse(value).effort == effort)
+                    parsed[value] = contributes
+                    guard contributes else { continue }
+                    let word = parts.range(at: 2)
+                    let start = clauseStart + tuple.location + word.location
+                    guard start >= cursor else { continue }
+                    probe += ns.substring(with: NSRange(location: cursor, length: start - cursor)) + alternate
+                    cursor = start + word.length
+                }
+            }
+            clauseStart += clauseNS.length + 1
+        }
+        guard cursor > 0 else { return false }
+        // Masking and alias rewrites are for locating candidates, not a new
+        // source of settings. The same net-off reader must agree on the view.
+        guard body == text || RoutingIntent.parseV2ExactIDs(body, knownModelIDs: known).intent == original else { return false }
+        probe += ns.substring(from: cursor)
+        let reread = RoutingIntent.parseV2ExactIDs(probe, knownModelIDs: known)
+        guard reread.intent.valid, reread.intent.exactModel == model, reread.intent.modelFamily == nil,
+              reread.intent.allowedSurfaces == original.allowedSurfaces, reread.intent.qualityTarget == original.qualityTarget,
+              !reread.intent.requireNativeCeiling else { return false }
+        return (reread.intent.state == "resolved" && reread.intent.effort == alternate) ||
+            (reread.reason == .conflicting && reread.intent.effort == nil)
     }
 
     private static let installedEffortPatterns = RoutingIntent.effortWords.map { RIPattern($0.pattern) }
@@ -80,7 +172,7 @@ public enum CorrectionReading {
     private static let heldCloser = #"(?:으로|로)(?![가-힣])"#
     private static let heldListJoin = #"(?:and|or|vs|versus|또는|혹은|이나|나|랑|이랑|하고|와|과)"#
     private static let heldListSpeed = ([heldSpeed, "default|표준"] +
-        ServiceTierIntent.lexicon.map { $0.1 }).joined(separator: "|")
+        ServiceTierIntent.lexicon.map { $0.1.replacingOccurrences(of: ServiceTierIntent.latinBefore, with: "") }).joined(separator: "|")
     private static let heldListEffort = ([heldEffort] + RoutingIntent.effortWords.map(\.pattern)).joined(separator: "|")
     // L39/L40: use each reader's Latin boundary; only Korean words
     // need the Hangul guard. Slash can introduce, but not end, a Latin speed word.
@@ -168,7 +260,7 @@ public enum CorrectionReading {
         return nil
     }
 
-    enum HeldOutcome { case bind(model: String, v2Effort: String?), hold(String), blank(String), netOnly }
+    enum HeldOutcome { case bind(model: String), hold(String), blank(String), netOnly }
 
     static func heldOutcome(text: String, raw: @autoclosure () -> String, scan supplied: B.HeldScan?, holdEffort: @autoclosure () -> String?,
                             input: B.Input, remaining: @autoclosure () -> String?, known: Set<String>, amendment: Bool,
@@ -183,7 +275,7 @@ public enum CorrectionReading {
         let r = RoutingIntent.parseV2Explained(text, knownModelIDs: known)
         if r.intent.valid, r.intent.state == "resolved", let model = r.intent.exactModel,
            scan.names.contains(where: { !$0.suffixForm && $0.model == (ModelTiers.suffixBase(model) ?? model).lowercased() }) {
-            return .bind(model: model, v2Effort: r.intent.effort)
+            return .bind(model: model)
         }
         let rawScan = (supplied == nil ? rawOnly : scanRaw()) ?? scan
         let head = heldHead(rawScan, raw: raw)
@@ -321,7 +413,7 @@ public enum CorrectionReading {
                     probe.routingIntentPolicyVersion = version
                 }
                 probe.correctionCheck = nil
-                let speed = ServiceTierIntent.read(probe.request, knownModelIDs: profileIDs)
+                let speed = input.heldSpeed.liveReading(probe.request, known: profileIDs)
                 guard speed.refusal == nil,
                       speed.tier == candidate.tier || (candidate.tier == nil && speed.tier == candidate.retainedTier) else { return false }
                 probe.intentText = speed.intentText == probe.request ? nil : speed.intentText
@@ -436,6 +528,7 @@ public enum CorrectionReading {
     }
 
     private struct RetryEdit {
+        static let maxDisplayedCuts = 8
         var remaining: String
         var drops: [String] = []
         var complete = true
@@ -446,7 +539,11 @@ public enum CorrectionReading {
             for range in ranges.sorted(by: { $0.location < $1.location }) {
                 if let last = spans.last, NSMaxRange(last) >= range.location {
                     spans[spans.count - 1] = NSUnionRange(last, range)
-                } else { spans.append(range) }
+                } else {
+                    // L50(d): beyond this many distinct cuts, no displayed RUN.
+                    guard spans.count < Self.maxDisplayedCuts else { complete = false; return false }
+                    spans.append(range)
+                }
             }
             // An exact quoted instruction must locate one occurrence, not
             // leave the owner guessing which identical text to remove.
@@ -460,7 +557,14 @@ public enum CorrectionReading {
                 return ns.range(of: fragment, options: .literal, range: suffix).location == NSNotFound
             }
             drops += spans.map { ns.substring(with: $0) }
-            remaining = ServiceTierIntent.remove(spans, from: remaining)
+            if !spans.isEmpty {
+                var rebuilt = "", cursor = 0
+                for span in spans {
+                    rebuilt += ns.substring(with: NSRange(location: cursor, length: span.location - cursor))
+                    cursor = NSMaxRange(span)
+                }
+                remaining = rebuilt + ns.substring(from: cursor)
+            }
             return spans.count == count
         }
 
@@ -478,7 +582,7 @@ public enum CorrectionReading {
         var edit = RetryEdit(remaining: text)
         var speedCuts: [NSRange] = []
         if let tier {
-            let speed = ServiceTierIntent.analyze(text, correction: false, knownModelIDs: Set(input.profiles.map(\.model)))
+            let speed = input.heldSpeed.liveSegment(text, known: Set(input.profiles.map(\.model)))
             if case .set(let value) = speed.decision, value == tier { speedCuts = speed.removed }
         }
         let ns = text as NSString
@@ -525,7 +629,7 @@ public enum CorrectionReading {
         if tier != nil, !efforts.isEmpty {
             // A combined retry must actually remove both settings, not
             // merely pass readback after one ambiguous edit was omitted.
-            edit.complete = !speedCuts.isEmpty && !effortCuts.isEmpty && allUnique
+            edit.complete = edit.complete && !speedCuts.isEmpty && !effortCuts.isEmpty && allUnique
         }
         return edit
     }
@@ -653,7 +757,7 @@ public enum CorrectionReading {
         if korean {
             let particle = RoutingIntent.netEun(v2) == "은" ? "이" : "가"
             prefix = "\(model)에 리즈닝 '\(legacy)'와 '\(v2)'\(particle) 다르게 읽혀 아무 모델도 실행하지 않았어."
-            if let edit {
+            if let edit, edit.complete {
                 let choices = [legacy, v2].compactMap {
                     runAdvice(model, id: model, effort: $0, tier: nil, input: input, remaining: edit.remaining, korean: true, allowBase: false, keepTier: keepTier)
                 }
@@ -669,7 +773,7 @@ public enum CorrectionReading {
             }
         } else {
             prefix = "The request reads as both '\(legacy)' and '\(v2)' reasoning for \(model). Neither was chosen, so no model was run."
-            if let edit, let base = runAdvice(model, id: model, effort: nil, tier: nil, input: input, remaining: edit.remaining, korean: false, keepTier: keepTier) {
+            if let edit, edit.complete, let base = runAdvice(model, id: model, effort: nil, tier: nil, input: input, remaining: edit.remaining, korean: false, keepTier: keepTier) {
                 advice = " To run without selecting either level, send it " +
                     runScope(model, input, advice: base, amendment: amendment, korean: false) + "starting with \(base.quoted)." +
                     settingCopyNote(base, korean: false)
@@ -724,7 +828,8 @@ public enum CorrectionReading {
         }
         let refusedEffort = effort.flatMap { level -> String? in
             guard tier != nil else { return nil }
-            return korean ? " 리즈닝 '\(level)'도 지원하지 않아." : " It also does not offer '\(level)' reasoning."
+            return korean ? " \(model) 모델은 리즈닝 '\(level)'도 지원하지 않아."
+                          : " \(model) also does not offer '\(level)' reasoning."
         } ?? ""
         var advice = ""
         if let base {
@@ -1112,32 +1217,42 @@ public enum CorrectionReading {
                 func newerEffort() -> String? {
                     segments[segments.startIndex..<index].lazy.compactMap { RoutingIntent.parse($0).effort }.first
                 }
-                func originalHeldEffort(_ effort: String?) -> String? {
-                    capHeldEffort(effort, raw: rawOriginal(), speedFree: segment, input: source, originalSegment: true)
+                var cachedEfforts: (legacy: String?, v2: String?)?
+                func originalHeldEfforts(model: String? = nil) -> (legacy: String?, v2: String?) {
+                    if let cachedEfforts { return cachedEfforts }
+                    let pair = heldEfforts(raw: rawOriginal(), speedFree: segment, input: source, known: known,
+                                           exactModel: model, originalSegment: true, legacy: { words.effort })
+                    cachedEfforts = pair
+                    return pair
+                }
+                func originalCarry(model: String? = nil) -> String? {
+                    let pair = originalHeldEfforts(model: model)
+                    return pair.legacy ?? pair.v2
                 }
                 if case .none = own.exact,
                    let outcome = CorrectionReading.heldOutcome(text: segment, raw: rawOriginal(), scan: originalScan(),
-                                                               holdEffort: newerEffort() ?? originalHeldEffort(words.effort), input: source, remaining: remaining(), known: known, amendment: true,
+                                                               holdEffort: newerEffort() ?? originalCarry(), input: source, remaining: remaining(), known: known, amendment: true,
                                                                onOperation: onOperation, korean: korean) {
                     switch outcome {
-                    case .bind(let model, let v2Effort):
+                    case .bind(let model):
                         let newer = newerEffort()
                         guard admitsModel(model, input) else {
-                            if newer == nil { onOutOfScopeOriginalEffort?(originalHeldEffort(own.effort)) }
-                            return (.outOfScope(model), RoutingIntent(effort: newer ?? originalHeldEffort(words.effort)))
+                            if newer == nil { onOutOfScopeOriginalEffort?(originalHeldEfforts(model: model).v2) }
+                            return (.outOfScope(model), RoutingIntent(effort: newer ?? originalCarry(model: model)))
                         }
-                        return heldBinding(model: model, legacy: originalHeldEffort(words.effort), v2: originalHeldEffort(v2Effort), newer: newer,
+                        let pair = originalHeldEfforts(model: model)
+                        return heldBinding(model: model, legacy: pair.legacy, v2: pair.v2, newer: newer,
                                            input: source, remaining: remaining(), korean: korean, amendment: true)
                     case .hold(let sentence): return (.refused(sentence), RoutingIntent())
                     case .netOnly:
                         let newest = newestEffort(segments.dropLast())
-                        return (.none, RoutingIntent(effort: newest.named ? newest.effort : originalHeldEffort(words.effort)))
+                        return (.none, RoutingIntent(effort: newest.named ? newest.effort : originalHeldEfforts().legacy))
                     case .blank(let text):
                         // The law gate still checks v2 on the original, but must not resurrect its removed legacy effort.
                         onBlankOriginal?(text)
                         let ownB = exactReading(text, mentions: true, input: input, known: known)
                         let wordsB = RoutingIntent.parse(text)
-                        let capped = cappedEffort(wordsB.effort, unblanked: originalHeldEffort(words.effort))
+                        let capped = cappedEffort(wordsB.effort, unblanked: originalHeldEfforts().legacy)
                         let effortB = newerEffort() ?? capped
                         guard ownB.words.any || wordsB.modelFamily != nil else {
                             let newest = newestEffort(segments.dropLast())
@@ -1160,12 +1275,13 @@ public enum CorrectionReading {
                     switch own.exact {
                     case .exact(let model):
                         guard isHeld(model) else { return (own.exact, RoutingIntent(effort: effort, exactModel: model)) }
-                        return heldBinding(model: model, legacy: originalHeldEffort(words.effort), v2: originalHeldEffort(own.effort), newer: newerEffort(),
+                        let pair = originalHeldEfforts(model: model)
+                        return heldBinding(model: model, legacy: pair.legacy, v2: pair.v2, newer: newerEffort(),
                                            input: source, remaining: remaining(), korean: korean, amendment: true)
                     case .outOfScope(let model) where isHeld(model):
                         let newer = newerEffort()
-                        if newer == nil { onOutOfScopeOriginalEffort?(originalHeldEffort(own.effort)) }
-                        return (own.exact, RoutingIntent(effort: newer ?? originalHeldEffort(words.effort), modelFamily: words.modelFamily))
+                        if newer == nil { onOutOfScopeOriginalEffort?(originalHeldEfforts(model: model).v2) }
+                        return (own.exact, RoutingIntent(effort: newer ?? originalCarry(model: model), modelFamily: words.modelFamily))
                     case .outOfScope, .unresolved, .refused: return (own.exact, RoutingIntent(effort: effort, modelFamily: words.modelFamily))
                     // An id only mentioned, in a text v2 resolves with no model: this segment's own legacy words.
                     case .none: break

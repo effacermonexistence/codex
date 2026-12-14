@@ -199,6 +199,48 @@ public enum ServiceTierIntent {
         read(request, knownModelIDs: knownModelIDs, bindsModel: modelBinds)
     }
 
+    // 8T-L50(d): one memo for a held read and its composed examples.
+    // Byte identity matters for raw substrings and speed cut offsets.
+    final class HeldSpeedMemo: @unchecked Sendable {
+        private struct Key: Hashable {
+            let raw: Data
+            let known: Set<String>
+            var originalSegment = false
+        }
+        private let lock = NSRecursiveLock()  // liveReading can share its fresh segment with RetryEdit
+        private var installed: [Key: String] = [:]
+        private var live: [Key: Reading] = [:]
+        private var segments: [Key: Segment] = [:]
+
+        func installedText(_ request: String, known: Set<String>, originalSegment: Bool) -> String {
+            lock.lock(); defer { lock.unlock() }
+            let key = Key(raw: Data(request.utf8), known: known, originalSegment: originalSegment)
+            if let hit = installed[key] { return hit }
+            let value = ServiceTierIntent.installedSpeedFreeText(request, knownModelIDs: known, originalSegment: originalSegment)
+            installed[key] = value
+            return value
+        }
+
+        func liveReading(_ request: String, known: Set<String>) -> Reading {
+            lock.lock(); defer { lock.unlock() }
+            let key = Key(raw: Data(request.utf8), known: known)
+            if let hit = live[key] { return hit }
+            let value = ServiceTierIntent.read(request, knownModelIDs: known, bindsModel: ServiceTierIntent.modelBinds,
+                                               freshAnalysis: { self.liveSegment($0, known: known) })
+            live[key] = value
+            return value
+        }
+
+        func liveSegment(_ text: String, known: Set<String>) -> Segment {
+            lock.lock(); defer { lock.unlock() }
+            let key = Key(raw: Data(text.utf8), known: known)
+            if let hit = segments[key] { return hit }
+            let value = ServiceTierIntent.analyze(text, correction: false, knownModelIDs: known)
+            segments[key] = value
+            return value
+        }
+    }
+
     // 8T-L43(a): reference text for the effort ceiling only. Do not feed
     // this rewrite back into the 8t speed reader or its 8T-L23 coupling.
     package static func installedSpeedFreeText(_ request: String, knownModelIDs: Set<String>, originalSegment: Bool) -> String {
@@ -207,7 +249,8 @@ public enum ServiceTierIntent {
     }
 
     private static func read(_ request: String, knownModelIDs: Set<String>,
-                             bindsModel: (String, Set<String>) -> Bool, splitContinuation: Bool = true) -> Reading {
+                             bindsModel: (String, Set<String>) -> Bool, splitContinuation: Bool = true,
+                             freshAnalysis: ((String) -> Segment)? = nil) -> Reading {
         let nfc = request.precomposedStringWithCanonicalMapping
         // Identity: no tier lexeme and no assignment anywhere (headers included) is the request byte for byte.
         guard !occurrences(nfc).isEmpty || !assignments(nfc).isEmpty else {
@@ -222,7 +265,7 @@ public enum ServiceTierIntent {
                 return correction.text == parts.correction && original == parts.original
                     ? text : ExecutionSteering.continuation(original: original, correction: correction.text)
             }
-            let segment = analyze(text, correction: false, knownModelIDs: knownModelIDs, bindsModel: bindsModel)
+            let segment = freshAnalysis?(text) ?? analyze(text, correction: false, knownModelIDs: knownModelIDs, bindsModel: bindsModel)
             results.append((segment, false))
             return segment.text
         }
@@ -500,9 +543,33 @@ public enum ServiceTierIntent {
             if matches(sentencePrefix(to: range.location, in: ns), conditionalWords) { conditional = true }
         }
         let model = modelToken(knownModelIDs)
+        let modelBeforeSpeed = "(?:" + model + #")(?:\s+"# + effortWord + #")?\s+$"#
+        // Index ICU whitespace runs once. The family grammar has at most four
+        // internal gaps (product, version, Daybreak Blue, trailing version);
+        // literal IDs can have more. Effort plus the final separator add at
+        // most three. Leave one earlier gap for the model's left lookbehind.
+        // Do not cap bytes or break on newlines inside a valid S1 suffix.
+        let spaceRuns = regex(#"\s++"#)
+        let idGaps = knownModelIDs.map {
+            spaceRuns?.numberOfMatches(in: $0, range: NSRange(location: 0, length: $0.utf16.count)) ?? 0
+        }.max() ?? 0
+        let suffixGaps = max(4, idGaps) + 3
+        let gaps = spaceRuns?.matches(in: text, range: NSRange(location: 0, length: ns.length)) ?? []
+        var gapIndex = 0
         for occurrence in found {
-            let prefix = ns.substring(to: occurrence.range.location)
-            let suffix = ns.substring(from: NSMaxRange(occurrence.range))
+            let location = occurrence.range.location
+            while gapIndex < gaps.count && gaps[gapIndex].range.location < location { gapIndex += 1 }
+            let afterModel: Bool
+            if gapIndex > 0 && NSMaxRange(gaps[gapIndex - 1].range) == location {
+                let start = gapIndex > suffixGaps ? gaps[gapIndex - suffixGaps - 1].range.location : 0
+                let suffix = ns.substring(with: NSRange(location: start, length: location - start))
+                afterModel = firstMatch(modelBeforeSpeed, in: suffix) != nil
+            } else {
+                afterModel = false
+            }
+            // Bare Fast has no negation or S2 route; outside S1 its spelling
+            // is unread regardless of its sentence, so do not copy a long log.
+            if occurrence.lexeme == .fastWord && !afterModel { unread += 1; continue }
             let isUltra = occurrence.lexeme == .ultrafast || occurrence.lexeme == .ultrafastSpaced
             // N-3 (release 7b): a condition counts only in the phrase's own sentence.
             let ownSentence = sentencePrefix(to: occurrence.range.location, in: ns)
@@ -514,7 +581,6 @@ public enum ServiceTierIntent {
                 } else { unread += 1 }
                 continue
             }
-            let afterModel = firstMatch("(?:" + model + #")(?:\s+"# + effortWord + #")?\s+$"#, in: prefix) != nil
             if occurrence.lexeme == .ultrafastSpaced && afterModel {
                 // N-2 (release 7b): T3 only where the model binds without the phrase; else the words are left alone.
                 let without = ns.replacingCharacters(in: s1Range(occurrence.range, in: ns), with: "")
@@ -535,6 +601,8 @@ public enum ServiceTierIntent {
             }
             // S2: a mode phrase (UF or FM; never bare Fast, S7-L12) heading its clause, in a setting clause (S7-L40).
             // Phrases consumed earlier in the segment ("패스트 모드 말고 …") do not stand before it.
+            let prefix = ns.substring(to: occurrence.range.location)
+            let suffix = ns.substring(from: NSMaxRange(occurrence.range))
             let effectivePrefix = remove(removals.filter { NSMaxRange($0) <= occurrence.range.location }, from: prefix)
             if occurrence.lexeme != .fastWord, let phrase = s2Range(occurrence.range, prefix: effectivePrefix, suffix: suffix, in: ns, knownModelIDs: knownModelIDs) {
                 sets.append(tier); removals.append(phrase)
@@ -577,8 +645,41 @@ public enum ServiceTierIntent {
     static func standingSwitch(_ text: String, _ found: [Occurrence], knownModelIDs: Set<String>) -> Refusal? {
         let ns = text as NSString
         let quiet = #"(?:[\s,.!~。…]|좀|그냥|이제|지금|(?<![a-z])(?:please|just|now|ok|okay)(?![a-z])|"# + standingWords + ")*"
+        // Necessary cues for a bare Fast standing switch. The full switch
+        // and sentence predicates still decide if a cue is actually present.
+        let switchVerb = #"켜|꺼|turn|switch|toggle|enable|disable|\s(?:on|off)(?![a-z])"#
+        let hasSwitchVerb = matches(text, switchVerb)
+        var marks: [NSTextCheckingResult]?
+        var beforeMark = 0, afterMark = 0
+        var cached = (range: NSRange(location: NSNotFound, length: 0), text: "", hasSwitchVerb: false)
         for occurrence in found {
-            let sentence = self.sentence(of: occurrence.range, in: ns)
+            let location = occurrence.range.location, after = NSMaxRange(occurrence.range)
+            let hasParticle = after < ns.length && (ns.character(at: after) == 0xB85C || ns.character(at: after) == 0xC73C)
+            if occurrence.lexeme == .fastWord && !hasSwitchVerb && !hasParticle { continue }
+            if marks == nil {
+                marks = regex(sentenceEnd)?.matches(in: text, range: NSRange(location: 0, length: ns.length)) ?? []
+            }
+            let ends = marks ?? []
+            // Speed occurrences are ordered. The old sliced prefix also
+            // treated an end mark touching the lexeme as an end ($), even
+            // when no whitespace follows it in the full text.
+            while beforeMark < ends.count && ends[beforeMark].range.location < location { beforeMark += 1 }
+            while afterMark < ends.count && ends[afterMark].range.location < after { afterMark += 1 }
+            var start = beforeMark == 0 ? 0 : NSMaxRange(ends[beforeMark - 1].range)
+            if location > 0 {
+                switch ns.character(at: location - 1) {
+                case 0x2E, 0x21, 0x3F, 0x0A: start = location
+                default: break
+                }
+            }
+            let stop = afterMark < ends.count ? NSMaxRange(ends[afterMark].range) : ns.length
+            let window = NSRange(location: start, length: stop - start)
+            if cached.range != window {
+                let sentence = ns.substring(with: window)
+                cached = (window, sentence, hasSwitchVerb && matches(sentence, switchVerb))
+            }
+            if occurrence.lexeme == .fastWord && !cached.hasSwitchVerb && !hasParticle { continue }
+            let sentence = cached.text
             if matches(sentence, #"\?"#) { continue }
             let lexeme = "(?:" + NSRegularExpression.escapedPattern(for: ns.substring(with: occurrence.range)) + ")"
             let koSwitch = "^" + quiet + lexeme + #"\s*+(?:을|를)?\s*(켜|꺼)\s*(?:줘|주세요|놔|놔\s*줘|둬|둬\s*줘|두세요)?"# + quiet + "$"
@@ -592,8 +693,8 @@ public enum ServiceTierIntent {
                 }
                 return words.contains { ["꺼", "off", "disable"].contains($0) } ? .standingSwitchOff : .standingSwitch
             }
-            let prefix = ns.substring(to: occurrence.range.location)
-            let own = sentencePrefix(to: occurrence.range.location, in: ns)
+            if occurrence.lexeme == .fastWord && !hasParticle { continue }
+            let own = ns.substring(with: NSRange(location: start, length: location - start))
             if occurrence.lexeme != .fastWord, let negation = negationRange(occurrence.range, in: ns) {
                 if negationLeads(negation, in: ns, before: [], knownModelIDs: knownModelIDs, standing: true) &&
                     standingGoverns(own: sentencePrefix(to: negation.location, in: ns), rest: rest(after: NSMaxRange(negation), in: ns),
@@ -602,7 +703,7 @@ public enum ServiceTierIntent {
             }
             var end: Int?
             if occurrence.lexeme != .fastWord {
-                end = s2Range(occurrence.range, prefix: prefix, suffix: ns.substring(from: NSMaxRange(occurrence.range)), in: ns,
+                end = s2Range(occurrence.range, prefix: ns.substring(to: location), suffix: ns.substring(from: after), in: ns,
                               knownModelIDs: knownModelIDs, standing: true).map { NSMaxRange($0) }
             } else if let particle = firstMatch(#"^(?:으로|로)"#, in: ns.substring(from: NSMaxRange(occurrence.range))),
                       matches(own, allowedBefore(knownModelIDs, standing: true)),
@@ -649,13 +750,15 @@ public enum ServiceTierIntent {
         return restKind(after, knownModelIDs: knownModelIDs, standing: standing) != .other
     }
 
+    private static let sentenceEnd = #"[.!?\n](?=\s|$)"#
+
     static func speedQuestion(_ range: NSRange, in ns: NSString) -> Bool {
         matches(sentence(of: range, in: ns), #"\?"#)
     }
 
     /// The sentence that holds `range` (between `.`, `!`, `?` and newlines), with its own end mark.
     static func sentence(of range: NSRange, in ns: NSString) -> String {
-        let end = #"[.!?\n](?=\s|$)"#
+        let end = sentenceEnd
         let prefix = ns.substring(to: range.location)
         let start = (regex(end)?.matches(in: prefix, range: NSRange(location: 0, length: (prefix as NSString).length)).last)
             .map { NSMaxRange($0.range) } ?? 0

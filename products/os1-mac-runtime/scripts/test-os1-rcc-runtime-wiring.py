@@ -2795,7 +2795,7 @@ check("func isSupportedEffort(_ value: String) -> Bool {\n"
 # host never reaches the gate's parts; the set is exactly gpt-6.3-astra.
 for public, private in [
         ("    public static func build(_ input: Input) throws -> Output {\n"
-         "        try buildUngated(namedOnlyGated(input.forNamedOnlyGate))\n    }\n", "buildUngated("),
+         "        try buildUngated(namedOnlyGated(input.withHeldSpeedMemo.forNamedOnlyGate))\n    }\n", "buildUngated("),
         ("    public static func providersToProbe(_ input: Input, claudeCooldown: Bool = true) -> Set<String> {\n"
          "        providersToProbeUngated(namedOnlyGated(input.forNamedOnlyGate), claudeCooldown: claudeCooldown)\n    }\n",
          "providersToProbeUngated("),
@@ -4374,7 +4374,7 @@ check(r'heldEffort = #"xhigh|high|max|low|medium|ultracode|ultra|minimal|none|pe
       "8t R1.4/L36(a)/L39: pin complete strict setting and suffix expressions and the non-Hangul closer")
 check(r'heldListJoin = #"(?:and|or|vs|versus|또는|혹은|이나|나|랑|이랑|하고|와|과)"#' in READER and
       ('heldListSpeed = ([heldSpeed, "default|표준"] +' "\n"
-       r'        ServiceTierIntent.lexicon.map { $0.1 }).joined(separator: "|")') in READER and
+       r'        ServiceTierIntent.lexicon.map { $0.1.replacingOccurrences(of: ServiceTierIntent.latinBefore, with: "") }).joined(separator: "|")') in READER and
       r'heldListEffort = ([heldEffort] + RoutingIntent.effortWords.map(\.pattern)).joined(separator: "|")' in READER and
       (r'heldList = RIPattern(#"^\s*(?:[,:/]\s*(?:"# + heldListJoin + #"\s+)?|"# + heldListJoin + #"\s+)(?:"# +' "\n"
        r'        "(?=[a-z])(?:" + heldListSpeed + ")" + ServiceTierIntent.latinAfter + "|" +' "\n"
@@ -4392,7 +4392,7 @@ check("let legacy = RoutingIntent.parse(CorrectionReading.blanked(scan))" in _8t
       "8t round 1 S3/R3a: the legacy S1/T3 fallback parses blanked text")
 check("let newest = newestEffort(segments.dropLast())" in _8t_walk and
       "return (.none, RoutingIntent(effort: newest.named ? newest.effort : capped))" in _8t_walk and
-      "let capped = cappedEffort(wordsB.effort, unblanked: originalHeldEffort(words.effort))" in _8t_walk,
+      "let capped = cappedEffort(wordsB.effort, unblanked: originalHeldEfforts().legacy)" in _8t_walk,
       "8t round 1 R2c/L36(d): blanked no-model branch returns with the capped original, not the envelope")
 _8t_exact_effort = READER.split("static func exactEffort(", 1)[1].split("static func heldBinding(", 1)[0]
 check("guard isHeld(model) else { return .success(legacy) }" in _8t_exact_effort,
@@ -4637,10 +4637,10 @@ check(all(token in _8t_head for token in (
       all(token not in READER for token in ("heldWH", "heldFamilyInquiry", "heldDetachedFamilyInquiry", "heldInquiryTopic", "heldListTail")),
       "8t L39 HEAD dispatch: test the actual setting in its original clause; no detached, family or topic heuristics")
 check(_8t_wr10_outcome.count("effort: holdEffort()") == 2 and "RoutingIntent.parse(raw)" not in _8t_wr10_outcome and
-      "holdEffort: heldLegacyEffort()" in _8t_v1 and
+      "holdEffort: heldCarry()" in _8t_v1 and
       "holdEffort: @autoclosure () -> String?" in _8t_wr10_outcome and
       "segments[segments.startIndex..<index].lazy.compactMap { RoutingIntent.parse($0).effort }.first" in _8t_walk and
-      "holdEffort: newerEffort() ?? originalHeldEffort(words.effort), input: source" in _8t_walk and
+      "holdEffort: newerEffort() ?? originalCarry(), input: source" in _8t_walk and
       "blanked == unblanked ? blanked : nil" in READER and
       "lb.effort = CorrectionReading.cappedEffort(lb.effort, unblanked: heldLegacyEffort())" in _8t_v1,
       "8t WR10 L36(d): held advice uses speed-free effort; both blank readers preserve the unblanked ceiling")
@@ -4753,15 +4753,16 @@ check(all(token in _8t_wr16_r4 for token in (
       "8t L40(e): alternative inherits only verified paths or names its own; require separate composed RUN scopes")
 _8t_wr16_cost = section(FIXTURE, 'let wr16DistinctLabel =', 'let maskText =')
 _8t_legacy_effort_gate = section(READER, "private static let installedEffortPatterns", "static func blanked(")
-_8t_wr52_effort = section(_8t_v1, "func heldLegacyEffort()", "let reading = CorrectionReading.exactReading")
+_8t_wr52_effort = section(_8t_v1, "func heldEfforts(model:", "let reading = CorrectionReading.exactReading")
 check("RoutingIntent.effortWords.map { RIPattern($0.pattern) }" in _8t_legacy_effort_gate and
       "let value = text.precomposedStringWithCanonicalMapping.lowercased()" in _8t_legacy_effort_gate and
       "return installedEffortPatterns.contains { $0.test(value) }" in _8t_legacy_effort_gate and
       "let parsed = RoutingIntent.parse(input.request)" in _8t_v1 and
-      "if parsedLegacy == nil, !CorrectionReading.hasInstalledEffortWord(input.request) { return nil }" in _8t_wr52_effort and
-      "return capHeld(legacy().effort)" in _8t_wr52_effort and
-      "CorrectionReading.capHeldEffort(effort, raw: rawRequest, speedFree: input.request, input: source)" in _8t_v1 and "return (whole, legacy())" in _8t_v1 and
-      "legacy: heldLegacyEffort(), v2: capHeld(reading.effort)" in _8t_v1 and
+      "let l = hasInstalledEffortWord(installed)" in READER and
+      "? (installed == speedFree ? legacy() : RoutingIntent.parse(installed).effort) : nil" in READER and
+      "CorrectionReading.heldEfforts(raw: rawRequest, speedFree: input.request, input: source," in _8t_wr52_effort and
+      "return (whole, legacy())" in _8t_v1 and
+      _8t_v1.count("heldBinding(model: model, legacy: pair.legacy, v2: pair.v2") == 2 and
       _8t_wr10_outcome.count('guard !input.heldExampleProbe else { return .hold("") }') == 2,
       "8t WR52: no legacy family walk for a held effort with no installed token; probe holds do not render or read carry")
 _8t_text_names = section(BUILDER, "static func textNames(", "struct HeldName")
@@ -4794,7 +4795,7 @@ check(all(token in _8t_wr17_stress for token in (
           'ledger: spans(wr17ReplayBody, dropping: [], label: wr17ReplayLabel)',
           'defaultPaths: [codexPath], language: "en"')),
       "8t WR17 L42: preserve the timed long reader and its full readback; catalog the entire short twin only")
-_8t_wr19_cap = section(READER, "static func capHeldEffort(", "private static let installedEffortPatterns")
+_8t_wr19_cap = section(READER, "static func heldEfforts(", "private static let installedEffortPatterns")
 _8t_wr19_installed = section(_8t_sti_source, "private static func installedModelBinds(", "/// S1/T3's binding condition")
 _8t_wr19_read = section(_8t_sti_source, "public static func read(", "static func analyze(")
 _8t_wr19_analyze = section(_8t_sti_source, "private static func analyze(", "/// T5 (S7-L5, S7-L39)")
@@ -4810,11 +4811,12 @@ check(_8t_wr19_installed == (
       "splitContinuation: !originalSegment" in _8t_wr19_read and
       _8t_wr19_read.count("knownModelIDs: knownModelIDs, bindsModel: bindsModel)") == 2 and
       _8t_wr19_analyze.count("bindsModel(without, knownModelIDs)") == 2 and
-      "ServiceTierIntent.installedSpeedFreeText(raw(), knownModelIDs: Set(profiles.map(\\.model))," in _8t_wr19_cap and
-      "cappedEffort(effort, unblanked: RoutingIntent.parse(installed).effort)" in _8t_wr19_cap and
-      "capHeldEffort(effort, raw: rawOriginal(), speedFree: segment, input: source, originalSegment: true)" in _8t_walk and
-      "legacy: originalHeldEffort(words.effort), v2: originalHeldEffort(v2Effort)" in _8t_walk and
-      "legacy: heldLegacyEffort(), v2: capHeld(v2Effort)" in _8t_v1 and
+      "input.heldSpeed.installedText(raw, known: ids, originalSegment: originalSegment)" in _8t_wr19_cap and
+      "return (l, cappedEffort(v, unblanked: l))" in _8t_wr19_cap and
+      "heldEfforts(raw: rawOriginal(), speedFree: segment, input: source, known: known," in _8t_walk and
+      "exactModel: model, originalSegment: true, legacy: { words.effort })" in _8t_walk and
+      _8t_walk.count("heldBinding(model: model, legacy: pair.legacy, v2: pair.v2") == 2 and
+      _8t_v1.count("heldBinding(model: model, legacy: pair.legacy, v2: pair.v2") == 2 and
       all(token in _8t_wr19_effort_fixture for token in (
           '"Haiku joined"', '"Fable front word"', '"Fable hyphenated"', '"original segment"', '["claude", codex, "auto"]',
           'RoutingIntent.parse(raw).effort == "ultra"', 'RoutingIntent.parse(bare).effort == nil',
@@ -4833,7 +4835,7 @@ _8t_wr19_template = section(FIXTURE, 'for (tile, model, provider) in', 'let wr19
 check("v1Reading(probe, outputLanguage: outputLanguage, onBlankOriginal: nil, continuation: thread," in _8t_constraint and
       "onOutOfScopeOriginalEffort: { originalEditEffort = $0 }" in _8t_constraint and
       "exactEffort = reading.exact == .outOfScope(model) ? originalEditEffort : nil" in _8t_constraint and
-      _8t_walk.count("if newer == nil { onOutOfScopeOriginalEffort?(originalHeldEffort(own.effort)) }") == 2 and
+      _8t_walk.count("if newer == nil { onOutOfScopeOriginalEffort?(originalHeldEfforts(model: model).v2) }") == 2 and
       "onOutOfScopeOriginalEffort" not in _8t_walk.split("switch ModelCorrection.readCorrection(", 1)[1] and
       "effort = reading.exact == .outOfScope(model) ? reading.intent.effort : nil" in _8t_constraint and
       "segments.dropLast()" not in _8t_constraint and
@@ -4861,7 +4863,7 @@ check("notOffered(model, effort: unsupported, tier: refusedTier" in _8t_exact_ef
       "let refusedTier = keepTier == nil ? input.serviceTierReading : nil" in _8t_exact_effort and
       "effort: level == nil ? effort : nil, tier: tier" in _8t_held_sentence and
       "effort.map { [$0] } ?? [], tier: tier" in _8t_wr16_r4 and
-      "edit.complete = !speedCuts.isEmpty && !effortCuts.isEmpty && allUnique" in _8t_retry_edit and
+      "edit.complete = edit.complete && !speedCuts.isEmpty && !effortCuts.isEmpty && allUnique" in _8t_retry_edit and
       "guard edit.complete else" in _8t_wr16_r4 and
       "let refusedEffort = effort.flatMap" in _8t_wr16_r4 and
       all(token in _8t_wr19_both for token in (
@@ -4892,8 +4894,9 @@ check(all(token in _8t_wr20_fixture for token in (
           'fixedRun(low, on: [claudePath], effort: "low")',
           'commandQuotes(sentence).isEmpty && !sentence.contains("부분만 빼 줘.")')),
       "8t WR20 S1: exact bind requires both literal drops and both full Claude resends; duplicates show no RUN")
-check("return installed == speedFree ? effort : cappedEffort(effort, unblanked: RoutingIntent.parse(installed).effort)" in _8t_wr19_cap and
-      "legacy: heldLegacyEffort(), v2: capHeld(reading.effort)" in _8t_v1 and
+check("let read = RoutingIntent.parseV2ExactIDs(installed, knownModelIDs: known)" in _8t_wr19_cap and
+      "readsEffortAssignment(v, in: installed, known: known) { return (l, v) }" in _8t_wr19_cap and
+      _8t_v1.count("heldBinding(model: model, legacy: pair.legacy, v2: pair.v2") == 2 and
       _8t_exact_effort.index("[v2, legacy].compactMap") < _8t_exact_effort.index("if legacy == nil, let v2 { return .success(v2) }"),
       "8t WR20 A1 / L47: preserve explicit net-off effort on identical speed-free input; R4 refusal precedes adoption")
 _8t_wr20_assignment = section(FIXTURE, '// WR20 A1 / L47:', 'let wr19Astra =')
@@ -5089,7 +5092,7 @@ check("== [base]" in _8t_fixed_standard and "tile: ownPath.tile)" in _8t_fixed_s
 _8t_verifier = section(READER, "private static func verifiedExample(", "private static func freshScopes(")
 check("return candidates.first { candidate in" in _8t_verifier and "candidate.paths.allSatisfy" in _8t_verifier and
       "B.v1Reading(probe)" in _8t_verifier and "B.intentV2(probe)" in _8t_verifier and
-      "ServiceTierIntent.read(probe.request, knownModelIDs: profileIDs)" in _8t_verifier and
+      "input.heldSpeed.liveReading(probe.request, known: profileIDs)" in _8t_verifier and
       "speed.tier == candidate.tier" in _8t_verifier and
       "if let qualified = verifiedExample(candidates, input: input, remaining: remaining)" in READER and
       "return verifiedExample(bases, input: input, remaining: remaining)" in READER,
@@ -5494,4 +5497,165 @@ check(native.count(_h4_seam_start) == 1 and native.count(_h4_seam_end) == 1 and
        'observedWorkspaceFingerprints = (a.workspaceBeforeHash, a.workspaceAfterHash)',
       ],
       "8t H4: the adapter execute timing seam is exactly the contiguous frozen code lines at its original depth")
+# 8t WR22 (L50): verify live wiring as well as the independent fixture outcomes.
+_wr22_fixture = section(FIXTURE, '// WR22 cap-1:', 'let fence = String(repeating: "`", count: 3)')
+_wr22_assignment = section(READER, "private static func readsEffortAssignment(", "private static let exactTupleValue")
+check(all(t in _8t_wr19_cap for t in (
+          "let l = hasInstalledEffortWord(installed)", "RoutingIntent.parse(installed).effort",
+          "RoutingIntent.parseV2ExactIDs(installed, knownModelIDs: known)",
+          "read.intent.valid, read.intent.state == \"resolved\"",
+          "readsEffortAssignment(v, in: installed, known: known) { return (l, v) }",
+          "return (l, cappedEffort(v, unblanked: l))")) and
+      all(t in _wr22_assignment for t in (
+          'RoutingIntent.rSentenceDot.replace(normalized, "\\n")',
+          'CharacterSet(charactersIn: "\\n;!?。")', "RoutingIntent.rAssignEffort.matches(clause)", "match.range(at: 1)",
+          "clauseNS.substring(with: value) == effort", 'probe += "~"',
+          "RoutingIntent.parseV2ExactIDs(probe, knownModelIDs: known).reason == .invalidEffort")) and
+      all(t in _wr22_fixture for t in (
+          "WR22 cap-1 declined effort", "Ultra reasoning is not necessary.", "Ultra reasoning?",
+          'assertRun(source, model: model, effort: nil, tier: nil',
+          "WR22 regress-1 split speed text", "(installed != fixture.speed.intentText) == report",
+          'assertRun(source, model: model, effort: "ultracode", tier: STI.fast',
+          "let label = \"8t WR22 regress-1", "never bind at nil")),
+      "8t WR22 cap-1/regress-1: installed text, independently verified assignment provenance, and R4 outcomes")
+_l51_tuple = section(READER, "private static let exactTupleValue", "private static let installedEffortPatterns")
+_l51_fixture = section(FIXTURE, '// L39 changes HEAD only.', 'let directiveLabel =')
+check("if let exactModel, read.intent.exactModel == exactModel," in _8t_wr19_cap and
+      "readsExactEffortTuple(v, model: exactModel, in: installed, known: known, original: read.intent) { return (l, v) }" in _8t_wr19_cap and
+      all(t in _l51_tuple for t in (
+          "RoutingIntent.rTupleLegacy", 'valueNS.substring(with: parts.range(at: 1)) == id',
+          "RoutingIntent.parse(value).effort == effort", "start + word.length",
+          "RoutingIntent.parseV2ExactIDs(probe, knownModelIDs: known)", "reread.intent.exactModel == model",
+          'reread.intent.effort == alternate', 'reread.reason == .conflicting && reread.intent.effort == nil')),
+      "8t L51: the installed reader must corroborate a tuple effort on the same exact bind")
+check("known: known, exactModel: model, legacy:" in _8t_wr52_effort and
+      "known: knownModelIDs(input), exactModel: model," in _8t_constraint and
+      _8t_v1.count("let pair = heldEfforts(model: model)\n                ") == 3 and
+      _8t_walk.count("let pair = originalHeldEfforts(model: model)\n                        ") == 2 and
+      all(t in _l51_fixture for t in (
+          "WR10 tier-3 exact tuple variant", "WR11 lead exact tuple inquiry",
+          'assertRun(source, model: sol, effort: "xhigh", tier: nil',
+          'xhigh is really not needed.',
+          'STI.installedSpeedFreeText(l51NegatedBody, knownModelIDs: l51Negated.known, originalSegment: false)',
+          'RoutingIntent.parse(l51NegatedInstalled).effort == nil',
+          'RoutingIntent.parseV2ExactIDs(l51NegatedInstalled, knownModelIDs: l51Negated.known)',
+          'l51NegatedRead.intent.state == "resolved" && l51NegatedRead.intent.exactModel == sol',
+          'l51NegatedRead.intent.effort == "xhigh"',
+          'assertRun(l51Negated.value, model: sol, effort: nil, tier: nil',
+          'l51UnsupportedRead.intent.effort == "ultra"',
+          '!B.offeredEfforts(l51Haiku, l51Unsupported.value).contains("ultra")',
+          'case .refused(let sentence) = l51Refusal.exact', 'catch B.Failure.intentUnresolved')),
+      "8t L51: fresh and amendment exact binds share the cap; both inquiry rows, prose cap, and R4 refusal stay pinned")
+check("effort = pair.legacy ?? pair.v2" in _8t_constraint and
+      "sourceExactEffort: exactEffort" in _8t_constraint and
+      "effort: newer ?? originalCarry(model: model)" in _8t_walk and
+      all(t in _wr22_fixture for t in (
+          "WR22 cap-2 R1.9", "read.exact == .outOfScope(sol) && read.intent.effort == nil",
+          "wr19ExpectedRun([(prefix, nil, nil)]", 'replaySnapshotRuns(expected.map { [$0] } ?? []',
+          '!sentence.contains("reasoning: ultra")', "let mentionPaths = [claudePath] + crossPaths",
+          "assertMention(source, text: candidate, paths: mentionPaths")),
+      "8t WR22 cap-2: fresh and amendment R1.9 share capped effort and replay only valid unset RUNs")
+check(all(t in _wr22_fixture for t in (
+          '["fast-mode", "fastmode", "ultrafastmode"]', "WR22 grammar-2 slash list",
+          '(sol, codex, true)', "reading.exact == .none && reading.intent == RoutingIntent()",
+          "source.serviceTierRefusal == nil && output.serviceTier == nil")),
+      "8t WR22 grammar-2: full slash-introduced speed lexicon with composed plain catalogs")
+check(all(t in _8t_wr16_r4 for t in (
+          "prefix = B.serviceTierRunMessage(input, tier: tier, model: model, korean: korean)",
+          r'\(model) 모델은 리즈닝', r"\(model) also does not offer")) and
+      all(t in _wr22_fixture for t in (
+          "WR22 sentences-1 attributed dual refusal", 'for unknownPlan in [false, true]',
+          "sentence.hasPrefix(planPrefix)", "sentence.contains(effortClause)",
+          "dropping: [speedDrop, effortDrop]", "replaySnapshotRuns(runs")),
+      "8t WR22 sentences-1: bilingual plan/model attribution and two-drop verification")
+_wr22_memo = section(_8t_sti_source, "final class HeldSpeedMemo", "// 8T-L43(a): reference text")
+check(all(t in _wr22_memo for t in (
+          'raw: Data(request.utf8)', 'known: known, originalSegment: originalSegment',
+          'if let hit = installed[key] { return hit }', 'installed[key] = value',
+          'if let hit = live[key] { return hit }', 'live[key] = value',
+          'freshAnalysis: { self.liveSegment($0, known: known) }',
+          'if let hit = segments[key] { return hit }', 'segments[key] = value')) and
+      'freshAnalysis?(text) ?? analyze(text, correction: false' in _8t_sti_source and
+      'input.heldSpeed.liveSegment(text, known:' in _8t_retry_edit and
+      'input.heldSpeed.liveReading(probe.request, known: profileIDs)' in _8t_verifier and
+      all(t in _8t_sti_source for t in (
+          'afterModel = firstMatch(modelBeforeSpeed, in: suffix) != nil',
+          'if occurrence.lexeme == .fastWord && !afterModel { unread += 1; continue }',
+          "if occurrence.lexeme == .fastWord && !hasSwitchVerb && !hasParticle { continue }")) and
+      all(t in _wr22_fixture for t in (
+          "WR22 robust-1 speed-log memo", "(1...2_600)", "elapsed < wr10Seconds",
+          "fixture.speed.intentText == body", "(timedRUN ? [base] : [])", "replaySnapshotRuns([fixedRun(base, on: [claudePath])]")),
+      "8t WR22 robust-1: request-local installed/live memo, cheap unread Fast, timed full refusal and RUN")
+_wr22_cuts = section(READER, "private struct RetryEdit {", "private static func retryEdit(")
+check(all(t in _wr22_cuts for t in (
+          'static let maxDisplayedCuts = 8',
+          'guard spans.count < Self.maxDisplayedCuts else { complete = false; return false }',
+          'guard first == range else { return false }', 'let next = range.location + 1',
+          'options: .literal, range: suffix).location == NSNotFound',
+          'remaining = rebuilt + ns.substring(from: cursor)')) and
+      _wr22_cuts.index('guard spans.count < Self.maxDisplayedCuts') < _wr22_cuts.index('spans = spans.filter') and
+      'ServiceTierIntent.remove' not in _wr22_cuts and
+      'if let edit, edit.complete {' in READER and
+      'if let edit, edit.complete, let base = runAdvice' in READER and
+      'guard edit.complete,' in READER and
+      all(t in _wr22_fixture for t in (
+          "WR22 robust-2 cut budget", "(0..<3_500)", "elapsed < wr10Seconds",
+          '(timedRUN ? [base] : [])', '!sentence.contains("Remove only")')),
+      "8t WR22 robust-2: bounded literal uniqueness, one rebuild, timed absence past the cut budget")
+_wr24_speed_fixture = section(FIXTURE, "// Exact held: only the unsupported tier may be dropped;", "var nonheldSpeed =")
+_wr23_held_clauses = section(READER, "static func heldClauses(", "/// The reading of a continuation's `segments`")
+check(all(t in _wr24_speed_fixture for t in (
+          '실행하려면 맨 앞에', 'send it starting with',
+          r'다시 보내는 내용에서 “\(drop)” 부분만 빼 줘.', r'Remove only “\(drop)” from the resent text.',
+          'check(message == prefix + run + remove + offered, "8t WR24 B24-1 full speed refusal / " + language)',
+          'commandQuotes(message) == [head]', 'dropping: [modelSetting]',
+          'mentionEdit.kept.joined(separator: "`" + sol + "`")',
+          'mention.serviceTierReading == STI.ultrafast && mention.serviceTierRefusal == nil',
+          'replaySnapshotRuns([fixedRun(head, on: [codexPath], effort: "high")]',
+          'ledger: ledger, defaultPaths: [codexPath]')) and
+      all(t in _wr22_cuts for t in (r'다시 보내는 내용에서 \(spans) 부분만 빼 줘.', r'Remove only \(spans) from the resent text.')) and
+      'remaining: edit.remaining' in _wr23_held_clauses and
+      'let replace = edit.instruction(korean: korean)' in _wr23_held_clauses,
+      "8t WR24 B24-1: require the whole bilingual refusal, prove mention suppression and replay the High-only resend")
+_wr23_s1 = section(_8t_sti_source, "let modelBeforeSpeed =", "if occurrence.lexeme == .fastWord && !afterModel")
+_wr23_log_fixture = section(FIXTURE, "// WR23 S23-1:", 'let fence = String(repeating: "`", count: 3)')
+check(all(t in _wr23_s1 for t in (
+          r'let spaceRuns = regex(#"\s++"#)', 'spaceRuns?.numberOfMatches(in: $0,',
+          'let suffixGaps = max(4, idGaps) + 3', 'let gaps = spaceRuns?.matches(in: text,',
+          'while gapIndex < gaps.count && gaps[gapIndex].range.location < location { gapIndex += 1 }',
+          'if gapIndex > 0 && NSMaxRange(gaps[gapIndex - 1].range) == location',
+          'gapIndex > suffixGaps ? gaps[gapIndex - suffixGaps - 1].range.location : 0',
+          'ns.substring(with: NSRange(location: start, length: location - start))',
+          'afterModel = firstMatch(modelBeforeSpeed, in: suffix) != nil')) and
+      _wr23_s1.index('let gaps =') < _wr23_s1.index('for occurrence in found') and
+      'ns.substring(to:' not in _wr23_s1 and 'barrier' not in _wr23_s1 and
+      all(t in _wr23_log_fixture for t in (
+          '(1...2_000)', '$0.isMultiple(of: 3)', '("8t WR23 S23-1 colon-free speed log / long", wr23Log)', 'elapsed < wr10Seconds',
+          '!log.contains(":")', 'guard case .refused(let sentence) = reading.exact',
+          'fixture.speed == STI.Reading(tier: nil, intentText: body, refusal: nil)', 'commandQuotes(sentence) == [base]',
+          'replaySnapshotRuns([fixedRun(base, on: [claudePath])]',
+          'STI.read(wr23AcrossLine', 'STI.installedSpeedFreeText(wr23AcrossLine')) and
+      _wr23_log_fixture.index('let start =') < _wr23_log_fixture.index('let fixture = make(') < _wr23_log_fixture.index('let reading = B.v1Reading('),
+      "8t WR23 S23-1: one whitespace index, bounded S1 suffixes, timed colon-free refusal and full replay")
+_wr24_switch = section(_8t_sti_source, "static func standingSwitch(", "static func standingGoverns(")
+check(all(t in _wr24_switch for t in (
+          'if marks == nil {', 'marks = regex(sentenceEnd)?.matches(in: text,',
+          'while beforeMark < ends.count && ends[beforeMark].range.location < location { beforeMark += 1 }',
+          'while afterMark < ends.count && ends[afterMark].range.location < after { afterMark += 1 }',
+          'case 0x2E, 0x21, 0x3F, 0x0A: start = location',
+          'if cached.range != window {', 'cached = (window, sentence, hasSwitchVerb && matches(sentence, switchVerb))',
+          'if occurrence.lexeme == .fastWord && !cached.hasSwitchVerb && !hasParticle { continue }',
+          'if occurrence.lexeme == .fastWord && !hasParticle { continue }',
+          'let own = ns.substring(with: NSRange(location: start, length: location - start))')) and
+      r'private static let sentenceEnd = #"[.!?\n](?=\s|$)"#' in _8t_sti_source and
+      'self.sentence(of:' not in _wr24_switch and 'sentencePrefix(to: occurrence.range.location' not in _wr24_switch and
+      _wr24_switch.index('if occurrence.lexeme == .fastWord && !hasParticle') < _wr24_switch.index('ns.substring(to: location)') and
+      all(t in _wr23_log_fixture for t in (
+          r'let wr24SwitchLog = "Turn the dial.\n"', r'(1...2_000).map { "Bin \($0) cooled fast." }',
+          '("8t WR24 S24-1 unrelated switch cue", wr24SwitchLog)',
+          'elapsed < wr10Seconds', r'sentence.contains("Remove only “\(wr22UltraAssignment)” from the resent text.")',
+          'ledger: spans(body, dropping: [wr22UltraAssignment]', 'language: "en", label: label, model: wr19Haiku, provider: "claude"',
+          'wr24SwitchControls', '.standingSwitch)', '.standingSwitchOff)', '"Turn on fast?", nil',
+          'STI.Reading(tier: nil, intentText: body, refusal: refusal)')),
+      "8t WR24 S24-1: indexed switch sentences, local bare-Fast cue, timed unrelated-cue refusal and full replay")
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")
