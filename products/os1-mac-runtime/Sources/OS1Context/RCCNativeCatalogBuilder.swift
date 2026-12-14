@@ -599,7 +599,7 @@ public enum RCCNativeCatalogBuilder {
             input.claudeAccounts.flatMap(\.models).map(\.model))
     }
     /// R4: the model's offered levels, using the same Claude units and native row identity as the build.
-    static func offeredEfforts(_ model: String, _ input: Input) -> Set<String> {
+    package static func offeredEfforts(_ model: String, _ input: Input) -> Set<String> {
         var offered = Set(input.profiles.filter { $0.model == model }.map(\.effort))
         offered.formUnion(input.codexModels.filter { $0.slug == model }.flatMap(\.supportedEfforts))
         let claudeLists = input.claudeAccounts.count >= 2 ? input.claudeAccounts.map { account in
@@ -849,7 +849,8 @@ public enum RCCNativeCatalogBuilder {
     }
 
     private static func v1Reading(_ source: Input, outputLanguage: String, onBlankOriginal: ((String) -> Void)?,
-                                  onOperation: ((ReaderOperation) -> Void)? = nil, continuation: ContinuationReading? = nil)
+                                  onOperation: ((ReaderOperation) -> Void)? = nil, continuation: ContinuationReading? = nil,
+                                  onOutOfScopeOriginalEffort: ((String?) -> Void)? = nil)
         -> (exact: V1ExactReading, intent: RoutingIntent) {
         guard source.routingIntentPolicyVersion == nil, source.explicitRouteSurfaces == nil else { return (.none, RoutingIntent()) }
         let rawRequest = source.request
@@ -865,13 +866,14 @@ public enum RCCNativeCatalogBuilder {
                 parsedLegacy = parsed
                 return parsed
             }
+            func capHeld(_ effort: String?) -> String? {
+                CorrectionReading.capHeldEffort(effort, raw: rawRequest, speedFree: input.request, input: source)
+            }
             func heldLegacyEffort() -> String? {
-                if let parsedLegacy { return parsedLegacy.effort }
-                // A held exact binding or refusal needs only the legacy effort.
-                // Without an installed effort token, the family/effort walk
-                // (including every family word in pasted text) cannot set it.
-                guard CorrectionReading.hasInstalledEffortWord(input.request) else { return nil }
-                return legacy().effort
+                // Without an installed effort token the legacy parser cannot
+                // set an effort. Keep its no-token shortcut on the held path.
+                if parsedLegacy == nil, !CorrectionReading.hasInstalledEffortWord(input.request) { return nil }
+                return capHeld(legacy().effort)
             }
             let reading = CorrectionReading.exactReading(input.request, mentions: false, input: input, known: known)
             let whole = reading.exact
@@ -880,7 +882,7 @@ public enum RCCNativeCatalogBuilder {
             }
             if case .exact(let model) = whole {
                 guard CorrectionReading.isHeld(model) else { return (whole, RoutingIntent(effort: legacy().effort, exactModel: model)) }
-                return CorrectionReading.heldBinding(model: model, legacy: heldLegacyEffort(), v2: reading.effort,
+                return CorrectionReading.heldBinding(model: model, legacy: heldLegacyEffort(), v2: capHeld(reading.effort),
                                                      input: source, remaining: rawRequest, korean: korean(), amendment: false)
             }
             if case .none = whole {
@@ -900,7 +902,7 @@ public enum RCCNativeCatalogBuilder {
                         guard CorrectionReading.admitsModel(model, input) else {
                             return (.outOfScope(model), RoutingIntent(effort: heldLegacyEffort()))
                         }
-                        return CorrectionReading.heldBinding(model: model, legacy: heldLegacyEffort(), v2: v2Effort,
+                        return CorrectionReading.heldBinding(model: model, legacy: heldLegacyEffort(), v2: capHeld(v2Effort),
                                                              input: source, remaining: rawRequest, korean: korean(), amendment: false)
                     case .hold(let sentence): return (.refused(sentence), RoutingIntent())
                     case .netOnly: return (.none, RoutingIntent(effort: heldLegacyEffort()))
@@ -936,8 +938,8 @@ public enum RCCNativeCatalogBuilder {
             return originalParts()?.last ?? segments.last ?? input.request
         }, onBlankOriginal: onBlankOriginal, source: source, remaining: {
             originalParts()?.reversed().joined(separator: "\n\n")
-        }, onOperation: onOperation, known: known, legacy: legacy,
-                                      outputLanguage: outputLanguage)
+        }, onOperation: onOperation, known: known, legacy: legacy, outputLanguage: outputLanguage,
+           onOutOfScopeOriginalEffort: onOutOfScopeOriginalEffort)
     }
 
     // Counts builder-owned splits, including raw correction delimiter searches,
@@ -1198,11 +1200,27 @@ public enum RCCNativeCatalogBuilder {
         guard input.routingIntentPolicyVersion == nil, CorrectionReading.isHeld(model) else { return sentence }
         let request = input.routingWordsInput.request
         let thread = readContinuation(request)
-        let segments = thread.segments
-        let original = segments.last ?? request
-        let newer = segments.dropLast().lazy.compactMap { RoutingIntent.parse($0).effort }.first
-        let exactEffort = newer == nil ? RoutingIntent.parseV2ModelWords(original, knownModelIDs: knownModelIDs(input)).intent.effort : nil
-        let effort = newer ?? RoutingIntent.parse(original).effort ?? exactEffort
+        let effort: String?, exactEffort: String?
+        if thread.originalDepth != 0 {
+            // Use the same segment walk that returned outOfScope. A template
+            // can read an effort the raw legacy text parser misses, or clear
+            // the original effort entirely. Never fall back to the original.
+            var probe = input
+            probe.heldExampleProbe = true
+            var originalEditEffort: String?
+            let reading = v1Reading(probe, outputLanguage: outputLanguage, onBlankOriginal: nil, continuation: thread,
+                                    onOutOfScopeOriginalEffort: { originalEditEffort = $0 })
+            effort = reading.exact == .outOfScope(model) ? reading.intent.effort : nil
+            // Deletion only, and only when the original is the segment that
+            // decided the model. Never use this value as the amendment's carry.
+            exactEffort = reading.exact == .outOfScope(model) ? originalEditEffort : nil
+        } else {
+            func cap(_ value: String?) -> String? {
+                CorrectionReading.capHeldEffort(value, raw: input.request, speedFree: request, input: input)
+            }
+            exactEffort = cap(RoutingIntent.parseV2ModelWords(request, knownModelIDs: knownModelIDs(input)).intent.effort)
+            effort = cap(RoutingIntent.parse(request).effort) ?? exactEffort
+        }
         let clauses = CorrectionReading.heldClauses(model: model, effort: effort, tier: input.serviceTierReading,
                                                     input: input, korean: serviceTierKorean(input, outputLanguage: outputLanguage),
                                                     sourceExactEffort: exactEffort,

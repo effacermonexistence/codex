@@ -4390,19 +4390,20 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
 
     func replaySnapshotRuns(_ runs: [SnapshotRun], sentence: String, source: B.Input, ledger: ReplaySpans,
                             defaultPaths: [ReplayPath], language: String, label: String, retaining: ReplaySetting = .init(),
-                            phase: ((String) -> Void)? = nil) {
+                            phase: ((String) -> Void)? = nil, model: String = "gpt-6.2-sol",
+                            provider: String = "codex") {
         var after = sentence.startIndex
         var paths = defaultPaths
         for run in runs {
             if let range = sentence.range(of: "「" + run.prefix + "」", range: after..<sentence.endIndex) {
-                if let named = scopedPaths(sentence[after..<range.lowerBound], provider: codex) { paths = named }
+                if let named = scopedPaths(sentence[after..<range.lowerBound], provider: provider) { paths = named }
                 after = range.upperBound
                 check(Set(paths.map(\.label)) == Set(run.paths.map(\.label)), label + " RUN scope")
             } else { check(false, label + " missing planned RUN") }
             for path in run.paths {
                 phase?("preparing full resend")
                 assertRun(resend(source, text: run.prefix + " " + ledger.remaining, tile: path.tile, marked: path.marked),
-                          model: sol, effort: run.settings.effort, tier: run.settings.tier, language: language,
+                          model: model, effort: run.settings.effort, tier: run.settings.tier, language: language,
                           label: label + " full RUN / " + path.label,
                           retainedEffort: retaining.effort, retainedTier: retaining.tier, phase: phase)
             }
@@ -4954,7 +4955,7 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
         ("8t WR11 A2 conjunction after comma", "\(sol) standard, and priority are labels on the sample cards."),
         ("8t WR11 A2 conjunction after colon", "\(sol) standard: or priority are labels on the sample cards."),
         ("8t WR13 A3 slash-separated efforts", "\(sol) standard, and low/high, are the labels in the sample booklet."),
-        ("8t WR14 slash-separated speeds", "\(sol) standard: priority/standard are marks on the card."),
+        ("8t WR19 grammar-1 slash before second speed", "\(sol) priority/fast: Two headings on the index cards."),
     ] {
         let source = make(body, tile: codex).value
         let reading = B.v1Reading(source, outputLanguage: "en")
@@ -4999,6 +5000,56 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
             let label = "8t WR16 grammar-2 / " + closer + connector
             assertWR16Plain("\(sol) standard\(closer)\(connector) priority로 보냈을 때 요금 차이를 비교해줘.", label)
         }
+    }
+
+    func wr19CheckMention(_ sentence: String, source: B.Input, body: String, model: String,
+                          paths: [ReplayPath], language: String, label: String) {
+        let edit = "`" + model + "`"
+        let candidate = body.replacingOccurrences(of: model, with: edit)
+        let plain = paths.allSatisfy { path in
+            exampleBinds(resend(source, text: candidate, tile: path.tile, marked: path.marked), model: nil, language: language)
+        }
+        check(sentQuotes(sentence).filter { $0.hasPrefix("`") } == (plain ? [edit] : []),
+              label + " exact mention or evidenced suppression")
+        if plain {
+            let editText = language == "ko" ? "“\(model)” 부분만 「\(edit)」" : "replace only “\(model)” with 「\(edit)」"
+            check(sentence.contains(editText), label + " exact mention span")
+            assertMention(source, text: candidate, paths: paths, language: language, label: label)
+        }
+    }
+
+    for (id, body, tile, language) in [
+        ("8t WR14 slash-separated speeds", "\(sol) standard: priority/standard are marks on the card.", codex, "en"),
+        ("8t WR19 grammar-1 comma", "\(sol) priority, fast/simple 답이면 돼: 이 안내문을 두 줄로 요약해줘", codex, "ko"),
+        ("8t WR19 grammar-1 Korean closer", "\(sol) priority로, fast/simple 답이면 돼. 이 안내문을 두 줄로 요약해줘", codex, "ko"),
+        ("8t WR19 grammar-1 colon", "\(sol) priority: fast/short answers only. Summarize the sample cards below.", codex, "en"),
+        ("8t WR19 grammar-1 Standard", "\(sol) standard: fast/simple wording, please. Rewrite the sample caption.", codex, "en"),
+        ("8t WR19 grammar-1 wrong tile", "\(sol) priority, fast/simple 답이면 돼: 이 안내문을 두 줄로 요약해줘", "claude", "ko"),
+    ] {
+        let source = make(body, tile: tile).value
+        let reading = B.v1Reading(source, outputLanguage: language)
+        guard case .refused(let sentence) = reading.exact else {
+            check(false, id + " expected strict-head hold"); continue
+        }
+        let wrongTile = tile != codex
+        let expected = language == "en" ? baseEN : baseKO
+        let stem = wrongTile ? "\(sol)은 Codex 모델이라 이 Claude 타일에서는 아무것도 실행하지 않았어."
+            : language == "en" ? "It is not clear whether \(sol) should run this request"
+                               : "\(sol)로 실행하라는 말인지 확실하지 않아서"
+        check(reading.intent == RoutingIntent() && source.serviceTierReading == nil && source.serviceTierRefusal == nil &&
+              sentence.hasPrefix(stem) && commandQuotes(sentence) == [expected] &&
+              !sentence.contains("Remove only") && !sentence.contains("부분만 빼 줘"), id + " nil-setting hold and base RUN")
+        do {
+            _ = try B.build(source)
+            check(false, id + " must not reach the normal pool")
+        } catch B.Failure.intentUnresolved {
+            check(true, id + " catalog refuses")
+        } catch { unexpected(error, id) }
+        let paths = wrongTile ? crossPaths : [codexPath]
+        replaySnapshotRuns([fixedRun(expected, on: paths)], sentence: sentence, source: source,
+                           ledger: spans(body, dropping: [], label: id), defaultPaths: paths, language: language, label: id)
+        wr19CheckMention(sentence, source: source, body: body, model: sol,
+                         paths: wrongTile ? [claudePath] + crossPaths : [codexPath] + autoScopes, language: language, label: id)
     }
 
     // These notices/lists are outside the closed grammar, not new exceptions.
@@ -5103,15 +5154,15 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
         let label = "8t WR10 " + id
         let source = make(body, tile: codex).value
         let sentence = B.unresolvedIntentMessage(source, outputLanguage: "ko")
-        let unverifiedHead = resend(source, text: ultraRun + " " + body, tile: codex)
-        // The head can consume its own speed but leave the body's speed
-        // text visible to the effort reader. The assignment pins the model
-        // even while S1 checks the body occurrence with only that word removed.
+        // 8T-L45: the installed effort cap keeps this full-body head speed-only.
+        let headResend = resend(source, text: ultraRun + " " + body, tile: codex)
         check(source.serviceTierReading == STI.ultrafast &&
               RoutingIntent.parse(source.intentText ?? source.request).effort == nil &&
               B.v1Reading(source, outputLanguage: "ko").exact == .refused(sentence) &&
-              !exampleBinds(unverifiedHead, model: sol, settings: .init(tier: STI.ultrafast), language: "ko") &&
-              commandQuotes(sentence) == [assignedUltraRun] && !sentence.contains("리즈닝"), label + " exact speed-only RUN")
+              exampleBinds(headResend, model: sol, settings: .init(tier: STI.ultrafast), language: "ko") &&
+              commandQuotes(sentence) == [ultraRun] && !sentence.contains("리즈닝"), label + " exact speed-only RUN")
+        assertRun(headResend, model: sol, effort: nil, tier: STI.ultrafast, language: "ko",
+                  label: label + " head speed-only resend")
         assertRun(resend(source, text: assignedUltraRun + " " + body, tile: codex), model: sol, effort: nil,
                   tier: STI.ultrafast, language: "ko", label: label + " speed-only resend")
     }
@@ -5191,6 +5242,275 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
     replaySnapshotRuns([fixedRun(lowEN, on: [codexPath], effort: "low")], sentence: wr16EffortMessage, source: wr16Thread,
                        ledger: spans(wr16Original + "\n\n" + wr16Followup, dropping: [], label: wr16EffortLabel),
                        defaultPaths: [codexPath], language: "en", label: wr16EffortLabel)
+
+    // Independent L37 oracle for the cases that can legitimately omit a RUN.
+    // The paths and commands are fixed here, never extracted from the renderer.
+    func wr19ExpectedRun(_ commands: [(prefix: String, effort: String?, tier: String?)], scopes: [[ReplayPath]],
+                         source: B.Input, body: String, model: String, language: String,
+                         retainedEffort: String? = nil) -> SnapshotRun? {
+        for paths in scopes {
+            for command in commands where paths.allSatisfy({ path in
+                let send = resend(source, text: command.prefix + " " + body, tile: path.tile, marked: path.marked)
+                return exampleBinds(send, model: model, settings: .init(effort: command.effort, tier: command.tier),
+                                    retaining: .init(effort: retainedEffort), language: language)
+            }) {
+                return fixedRun(command.prefix, on: paths, effort: command.effort, tier: command.tier)
+            }
+        }
+        return nil
+    }
+
+    let wr19Haiku = "claude-haiku-5-5"
+    for (key, model, raw, bare, language, amendment) in [
+        ("Haiku joined", wr19Haiku, "\(wr19Haiku) 울트라패스트", wr19Haiku, "ko", false),
+        ("Fable front word", fable, "이번엔 \(fable) 울트라패스트", "이번엔 \(fable)", "ko", false),
+        ("Fable hyphenated", fable, "now, \(fable) ultra-fast", "now, \(fable)", "en", false),
+        ("original segment", fable, "now, \(fable) ultra-fast", "now, \(fable)", "en", true),
+    ] {
+        let followup = "Keep the sample headings."
+        let request = amendment ? ExecutionSteering.continuation(original: raw, correction: followup) : raw
+        let body = amendment ? raw + "\n\n" + followup : raw
+        for tile in amendment ? ["claude"] : ["claude", codex, "auto"] {
+            let label = "8t WR19 regress-1 " + key + " / " + tile
+            let source = make(request, tile: tile).value
+            let reading = B.v1Reading(source, outputLanguage: language)
+            guard case .refused(let sentence) = reading.exact else {
+                check(false, label + " expected held head"); continue
+            }
+            check(source.intentText == nil && source.serviceTierReading == nil && source.serviceTierRefusal == nil &&
+                  RoutingIntent.parse(raw).effort == "ultra" && RoutingIntent.parse(bare).effort == nil &&
+                  reading.intent == RoutingIntent() && !sentence.contains("'ultra'") &&
+                  !sentence.contains("Remove only") && !sentence.contains("부분만 빼 줘"),
+                  label + " installed cap removes Ultra without instructing a deletion")
+            let lead = language == "ko" ? "\(model)로 해줘:" : "Use \(model) for this:"
+            let scopes = tile == codex ? [autoScopes + [claudePath], [claudePath], [autoScopes[1]]]
+                : tile == "auto" ? [autoScopes, [autoScopes[1]], [claudePath]] : [[claudePath], [autoScopes[1]]]
+            let run = wr19ExpectedRun([(lead, nil, nil)], scopes: scopes, source: source, body: body,
+                                      model: model, language: language)
+            let next = "Actually, use " + model
+            check(commandQuotes(sentence) == (amendment ? [next] : []) + (run.map { [$0.prefix] } ?? []),
+                  label + " exact nil-setting ways or proved fresh RUN absence")
+            if amendment {
+                let corrected = ExecutionSteering.continuation(original: request, correction: next)
+                for destination in ["claude", "auto"] {
+                    assertRun(resend(source, text: corrected, tile: destination), model: model, effort: nil, tier: nil,
+                              language: language, label: label + " composed correction / " + destination)
+                }
+            }
+            replaySnapshotRuns(run.map { [$0] } ?? [], sentence: sentence, source: source,
+                               ledger: spans(body, dropping: [], label: label),
+                               defaultPaths: tile == "auto" ? autoScopes : [.init(tile: tile)],
+                               language: language, label: label, model: model, provider: "claude")
+            wr19CheckMention(sentence, source: source, body: body, model: model,
+                             paths: [.init(tile: tile)] + autoScopes + (tile == codex ? [claudePath] : []),
+                             language: language, label: label)
+        }
+    }
+
+    for (tile, model, provider) in [(codex, fable, "claude"), ("claude", sol, codex)] {
+        for effort in ["high" as String?, nil] {
+            let label = "8t WR19 tier-1 template effort / " + provider + " / " + (effort ?? "unset")
+            let original = "Summarize the sample receipt with low reasoning."
+            let correction = "Actually, use \(model)" + (effort.map { " at " + $0 } ?? "")
+            let request = ExecutionSteering.continuation(original: original, correction: correction)
+            let source = make(request, tile: tile).value
+            let read = B.v1Reading(source, outputLanguage: "en")
+            check(RoutingIntent.parse(original).effort == "low" && RoutingIntent.parse(correction).effort == nil &&
+                  read.exact == .outOfScope(model) && read.intent.effort == effort,
+                  label + " the deciding template replaces the original effort")
+            do {
+                _ = try B.build(source)
+                check(false, label + " expected out-of-scope refusal")
+            } catch B.Failure.explicitConstraintUnavailable(let blocked) {
+                check(blocked == model, label + " refuses only the named model")
+            } catch { unexpected(error, label) }
+            let sentence = B.explicitConstraintMessage(source, model: model, outputLanguage: "en")
+            let base = "Use \(model) for this:"
+            let body = original + "\n\n" + correction
+            let paths = ReplayPath(tile: provider)
+            let scopes = [autoScopes + [paths], [paths], [autoScopes[1]]]
+            let setting = effort.flatMap { level in
+                wr19ExpectedRun([(base + " reasoning: " + level + ",", level, nil)], scopes: scopes,
+                                source: source, body: body, model: model, language: "en")
+            }
+            let fallback = setting == nil ? wr19ExpectedRun([(base, nil, nil)], scopes: scopes, source: source,
+                body: body, model: model, language: "en", retainedEffort: effort) : nil
+            let run = setting ?? fallback
+            check(commandQuotes(sentence) == (run.map { [$0.prefix] } ?? []) &&
+                  !sentence.contains("reasoning: low,") && !sentence.contains("Set reasoning to 'low'"),
+                  label + " exact verified High or unset RUN, never superseded Low")
+            replaySnapshotRuns(run.map { [$0] } ?? [], sentence: sentence, source: source,
+                               ledger: spans(body, dropping: [], label: label), defaultPaths: scopes[0],
+                               language: "en", label: label, retaining: .init(effort: fallback == nil ? nil : effort),
+                               model: model, provider: provider)
+        }
+    }
+
+    let wr19SpeedDrop = " ultrafast"
+    for (shape, connector, amendment) in [("hold", "", false), ("bind", "로,", false), ("amendment hold", "", true)] {
+        let label = "8t WR19 sentences-1 both refused / " + shape
+        let effortDrop = "리즈닝: ultra"
+        let original = "\(wr19Haiku)\(wr19SpeedDrop)\(connector) 이 견본 메모를 요약해줘. " + effortDrop
+        let followup = "그게 아니라 제목은 유지해줘"
+        let request = amendment ? ExecutionSteering.continuation(original: original, correction: followup) : original
+        let body = amendment ? original + "\n\n" + followup : original
+        let source = make(request, tile: "claude").value
+        let reading = B.v1Reading(source, outputLanguage: "ko")
+        guard case .refused(let sentence) = reading.exact else {
+            check(false, label + " expected both-settings refusal"); continue
+        }
+        let speedFree = source.intentText ?? source.request
+        let anchor = ExecutionSteering.continuationParts(speedFree)?.original ?? speedFree
+        let direct = RoutingIntent.parseV2ModelWords(anchor, knownModelIDs: Set(source.profiles.map(\.model)))
+        let net = RoutingIntent.parseV2(anchor, knownModelIDs: Set(source.profiles.map(\.model)))
+        let ledger = spans(body, dropping: [wr19SpeedDrop, effortDrop], label: label)
+        let base = "\(wr19Haiku)로 해줘:"
+        let low = "\(wr19Haiku) low로 해줘:"
+        check(source.serviceTierReading == STI.ultrafast && source.serviceTierRefusal == nil &&
+              RoutingIntent.parse(anchor).effort == "ultra" &&
+              (shape == "bind" ? direct.intent.exactModel == wr19Haiku && direct.words.exactIDSetting :
+                 direct.intent.exactModel == nil && net.state != "resolved") &&
+              sentence.contains("Ultrafast") && sentence.contains("리즈닝 'ultra'") &&
+              sentence.contains("“\(wr19SpeedDrop)”, “\(effortDrop)” 부분만") &&
+              commandQuotes(sentence) == [base, low], label + " both settings, both deletions and fixed RUNs")
+        do {
+            _ = try B.build(source)
+            check(false, label + " expected refusal")
+        } catch B.Failure.intentUnresolved {
+            check(true, label + " catalog refuses")
+        } catch { unexpected(error, label) }
+        replaySnapshotRuns([fixedRun(base, on: [claudePath]), fixedRun(low, on: [claudePath], effort: "low")],
+                           sentence: sentence, source: source, ledger: ledger, defaultPaths: [claudePath],
+                           language: "ko", label: label, model: wr19Haiku, provider: "claude")
+    }
+
+    // WR20 S1: S1 exposes a literal model bind; the rejected effort is
+    // a separate directive, not an assignment or a setting at the head.
+    for duplicate in [false, true] {
+        let label = "8t WR20 S1 exact bind / " + (duplicate ? "duplicate directive" : "unique directive")
+        let directive = "Use ultra reasoning."
+        let task = "로, 초록 카드와 파란 카드를 따로 세어 줘.\n"
+        let tail = directive + (duplicate ? "\n" + directive : "")
+        let body = wr19Haiku + wr19SpeedDrop + task + tail
+        let fixture = make(body, tile: "claude")
+        let source = fixture.value
+        let speedFree = fixture.speed.intentText
+        let direct = RoutingIntent.parseV2ModelWords(speedFree, knownModelIDs: fixture.known)
+        check(speedFree == wr19Haiku + task + tail &&
+              fixture.speed.tier == STI.ultrafast && fixture.speed.refusal == nil &&
+              direct.intent.exactModel == wr19Haiku && direct.words.exactIDSetting &&
+              RoutingIntent.parse(speedFree).effort == "ultra", label + " S1, exact route and installed effort")
+        let reading = B.v1Reading(source, outputLanguage: "ko")
+        guard case .refused(let sentence) = reading.exact else {
+            check(false, label + " expected both-settings refusal"); continue
+        }
+        check(reading.intent == RoutingIntent() && sentence.contains("Ultrafast") &&
+              sentence.contains("리즈닝 'ultra'도 지원하지 않아."), label + " both settings refused")
+        do {
+            _ = try B.build(source)
+            check(false, label + " expected refusal")
+        } catch B.Failure.intentUnresolved {
+            check(true, label + " catalog refuses")
+        } catch { unexpected(error, label) }
+        if duplicate {
+            check(commandQuotes(sentence).isEmpty && !sentence.contains("부분만 빼 줘."),
+                  label + " no RUN or ambiguous deletion")
+        } else {
+            let base = "\(wr19Haiku)로 해줘:"
+            let low = "\(wr19Haiku) low로 해줘:"
+            let ledger = spans(body, dropping: [wr19SpeedDrop, directive], label: label)
+            check(ledger.remaining == wr19Haiku + task &&
+                  sentence.contains("“\(wr19SpeedDrop)”, “\(directive)” 부분만 빼 줘.") &&
+                  commandQuotes(sentence) == [base, low], label + " exact two-drop RUNs")
+            replaySnapshotRuns([fixedRun(base, on: [claudePath]), fixedRun(low, on: [claudePath], effort: "low")],
+                               sentence: sentence, source: source, ledger: ledger, defaultPaths: [claudePath],
+                               language: "ko", label: label, model: wr19Haiku, provider: "claude")
+        }
+    }
+
+    // WR20 A1 / L47: on identical speed-free text, R4 still reads the
+    // explicit net-off effort independently of the installed legacy lexicon.
+    let wr20Assignment = "reasoning: ultracode,"
+    let wr20Task = "\nCount the circles in the sample diagram."
+    let wr20Body = "model: \(wr19Haiku), " + wr20Assignment + wr20Task
+    let wr20Fixture = make(wr20Body, tile: "claude")
+    let wr20Source = wr20Fixture.value
+    let wr20Direct = RoutingIntent.parseV2ModelWords(wr20Fixture.speed.intentText, knownModelIDs: wr20Fixture.known)
+    check(wr20Source.routingIntentPolicyVersion == nil && wr20Fixture.speed.intentText == wr20Body &&
+          wr20Fixture.speed.tier == nil && wr20Fixture.speed.refusal == nil &&
+          STI.installedSpeedFreeText(wr20Body, knownModelIDs: wr20Fixture.known, originalSegment: false) == wr20Body &&
+          wr20Direct.words.exactIDSetting && wr20Direct.intent.exactModel == wr19Haiku &&
+          wr20Direct.intent.effort == "ultracode" && RoutingIntent.parse(wr20Body).effort == nil,
+          "8t WR20 A1 unchanged speed text, exact model, independent explicit V")
+    for offered in [false, true] {
+        var source = wr20Source
+        let label = "8t WR20 A1 / " + (offered ? "R4 case 2 offered" : "R4 case 1 unoffered")
+        if offered {
+            guard let row = source.claudeModels.firstIndex(where: { $0.model == wr19Haiku }) else {
+                check(false, label + " missing fixture inventory row"); continue
+            }
+            // Only the offer changes. The request, path and speed result are identical.
+            source.claudeModels[row].supportedEfforts.append("ultracode")
+            source.profiles.append(.init(action: "8t_wr20_haiku_ultracode", provider: "claude", model: wr19Haiku, effort: "ultracode"))
+        }
+        check(B.offeredEfforts(wr19Haiku, source).contains("ultracode") == offered, label + " fixture offer")
+        if offered {
+            assertRun(source, model: wr19Haiku, effort: "ultracode", tier: nil, language: "en", label: label)
+        } else {
+            let reading = B.v1Reading(source, outputLanguage: "en")
+            guard case .refused(let sentence) = reading.exact else {
+                check(false, label + " must refuse, not bind Haiku with nil effort"); continue
+            }
+            let base = "Use \(wr19Haiku) for this:"
+            let ledger = spans(wr20Body, dropping: [wr20Assignment], label: label)
+            check(reading.intent == RoutingIntent() &&
+                  sentence.hasPrefix("\(wr19Haiku) has no 'ultracode' reasoning, so no model was run. Reasoning on \(wr19Haiku): low, medium, high, xhigh, max.") &&
+                  ledger.remaining == "model: \(wr19Haiku), " + wr20Task &&
+                  sentence.contains("Remove only “\(wr20Assignment)” from the resent text.") &&
+                  commandQuotes(sentence) == [base], label + " exact refusal, offer list, deletion and RUN")
+            do {
+                _ = try B.build(source)
+                check(false, label + " original must not run")
+            } catch B.Failure.intentUnresolved {
+                check(true, label + " catalog refuses")
+            } catch { unexpected(error, label) }
+            replaySnapshotRuns([fixedRun(base, on: [claudePath])], sentence: sentence, source: source,
+                               ledger: ledger, defaultPaths: [claudePath], language: "en", label: label,
+                               model: wr19Haiku, provider: "claude")
+        }
+    }
+
+    let wr19Astra = "gpt-6.3-astra"
+    let wr19KeepBody = "\(wr19Astra)\(wr19SpeedDrop) 이 견본 메모를 요약해줘. 리즈닝: high"
+    let wr19KeepInput = make(wr19KeepBody, tile: codex).value
+    for language in ["ko", "en"] {
+        let label = "8t WR19 sentences-2 retained High / " + language
+        let reading = B.v1Reading(wr19KeepInput, outputLanguage: language)
+        guard case .refused(let sentence) = reading.exact else {
+            check(false, label + " expected speed refusal"); continue
+        }
+        let ledger = spans(wr19KeepBody, dropping: [wr19SpeedDrop], label: label)
+        let base = language == "ko" ? "\(wr19Astra)로 해줘:" : "Use \(wr19Astra) for this:"
+        let variants = language == "ko" ? ["\(wr19Astra) fast로 해줘:"] :
+            [base + ", speed: fast,", "speed: fast, model: \(wr19Astra),"]
+        // The English formatted prefix can hit the installed tier's
+        // assignment mask. Always require a verified Fast way, including
+        // its assignment form if that is the one the reader accepts.
+        guard let fast = wr19ExpectedRun(variants.map { ($0, nil, STI.fast) }, scopes: [[codexPath], [autoScopes[1]]],
+                                         source: wr19KeepInput, body: ledger.remaining,
+                                         model: wr19Astra, language: language, retainedEffort: "high") else {
+            check(false, label + " fixture must have a complete Fast + High candidate"); continue
+        }
+        check(wr19KeepInput.serviceTierReading == STI.ultrafast && wr19KeepInput.serviceTierRefusal == nil &&
+              sentence.contains("“\(wr19SpeedDrop)”") && !sentence.contains("“리즈닝: high”") &&
+              commandQuotes(sentence) == [base, fast.prefix], label + " base and Fast retain the owner's High")
+        // These sends must read High, not merely pass the nil-or-High
+        // retention allowance of the production candidate verifier.
+        replaySnapshotRuns([fixedRun(base, on: [codexPath], effort: "high"),
+                            fixedRun(fast.prefix, on: fast.paths, effort: "high", tier: STI.fast)],
+                           sentence: sentence, source: wr19KeepInput, ledger: ledger,
+                           defaultPaths: [codexPath], language: language, label: label, model: wr19Astra)
+    }
 
     let wr16ScopeLabel = "8t WR16 sentences-1 R4 alternative owns its destination"
     let wr16ScopeDrop = "reasoning: minimal. "
@@ -5359,6 +5679,20 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
                            ledger: spans(wr17ReplayBody, dropping: [], label: wr17ReplayLabel),
                            defaultPaths: [codexPath], language: "en", label: wr17ReplayLabel, phase: wr16InquiryPhase)
     } else { check(false, wr17ReplayLabel + " expected hold") }
+
+    let wr19FrontLabel = "8t WR19 robust-1 timed front-word mention"
+    let wr19FrontBody = "ok" + String(repeating: " ", count: 32_000) + "the sample index below mentions \(sol) twice."
+    let wr19FrontInput = make(wr19FrontBody, tile: codex).value
+    let wr19FrontStart = ProcessInfo.processInfo.systemUptime
+    let wr19FrontRead = B.v1Reading(wr19FrontInput, outputLanguage: "en")
+    let wr19FrontElapsed = ProcessInfo.processInfo.systemUptime - wr19FrontStart
+    check(wr19FrontBody.utf8.count < 64_000 && wr19FrontElapsed < wr10Seconds &&
+          wr19FrontRead.exact == .none && wr19FrontRead.intent == RoutingIntent() &&
+          wr19FrontInput.serviceTierReading == nil && wr19FrontInput.serviceTierRefusal == nil,
+          wr19FrontLabel + " bounded plain reader with no model, effort or tier")
+    if let output = catalog(wr19FrontInput, wr19FrontLabel) {
+        check(output.serviceTier == nil && nonlocal(output).count > 1, wr19FrontLabel + " ordinary Codex pool")
+    }
 
     let maskText = "Count the samples in this table.\n" +
         String(repeating: #"{"m":"gpt-6.1-sol","v":6.25}"# + "\n", count: 1_900)

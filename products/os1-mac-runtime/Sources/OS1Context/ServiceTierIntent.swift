@@ -196,6 +196,18 @@ public enum ServiceTierIntent {
     }
 
     public static func read(_ request: String, knownModelIDs: Set<String>) -> Reading {
+        read(request, knownModelIDs: knownModelIDs, bindsModel: modelBinds)
+    }
+
+    // 8T-L43(a): reference text for the effort ceiling only. Do not feed
+    // this rewrite back into the 8t speed reader or its 8T-L23 coupling.
+    package static func installedSpeedFreeText(_ request: String, knownModelIDs: Set<String>, originalSegment: Bool) -> String {
+        read(request, knownModelIDs: knownModelIDs, bindsModel: installedModelBinds,
+             splitContinuation: !originalSegment).intentText
+    }
+
+    private static func read(_ request: String, knownModelIDs: Set<String>,
+                             bindsModel: (String, Set<String>) -> Bool, splitContinuation: Bool = true) -> Reading {
         let nfc = request.precomposedStringWithCanonicalMapping
         // Identity: no tier lexeme and no assignment anywhere (headers included) is the request byte for byte.
         guard !occurrences(nfc).isEmpty || !assignments(nfc).isEmpty else {
@@ -203,14 +215,14 @@ public enum ServiceTierIntent {
         }
         var results: [(Segment, Bool)] = []   // latest first; Bool: a correction segment
         func walk(_ text: String, depth: Int) -> String {
-            if depth < 8, let parts = ExecutionSteering.continuationParts(text) {
-                let correction = analyze(parts.correction, correction: true, knownModelIDs: knownModelIDs)
+            if splitContinuation, depth < 8, let parts = ExecutionSteering.continuationParts(text) {
+                let correction = analyze(parts.correction, correction: true, knownModelIDs: knownModelIDs, bindsModel: bindsModel)
                 results.append((correction, true))
                 let original = walk(parts.original, depth: depth + 1)
                 return correction.text == parts.correction && original == parts.original
                     ? text : ExecutionSteering.continuation(original: original, correction: correction.text)
             }
-            let segment = analyze(text, correction: false, knownModelIDs: knownModelIDs)
+            let segment = analyze(text, correction: false, knownModelIDs: knownModelIDs, bindsModel: bindsModel)
             results.append((segment, false))
             return segment.text
         }
@@ -456,6 +468,11 @@ public enum ServiceTierIntent {
 
     /// One segment: what it decides and its text with every consumed phrase removed.
     static func analyze(_ text: String, correction: Bool, knownModelIDs: Set<String>) -> Segment {
+        analyze(text, correction: correction, knownModelIDs: knownModelIDs, bindsModel: modelBinds)
+    }
+
+    private static func analyze(_ text: String, correction: Bool, knownModelIDs: Set<String>,
+                                bindsModel: (String, Set<String>) -> Bool) -> Segment {
         let ns = text as NSString
         // S7-L42 (release 7b): an assignment selects only at the head of the request (only setting words before it, a
         // clause end after it) and never among other `key: value` pairs; any other assignment is masked (its value
@@ -501,7 +518,7 @@ public enum ServiceTierIntent {
             if occurrence.lexeme == .ultrafastSpaced && afterModel {
                 // N-2 (release 7b): T3 only where the model binds without the phrase; else the words are left alone.
                 let without = ns.replacingCharacters(in: s1Range(occurrence.range, in: ns), with: "")
-                if modelBinds(without, knownModelIDs: knownModelIDs) { return Segment(decision: .refuse(.ultraFastAfterModel), text: text) }
+                if bindsModel(without, knownModelIDs) { return Segment(decision: .refuse(.ultraFastAfterModel), text: text) }
                 unread += 1; continue
             }
             if speedQuestion(occurrence.range, in: ns) { unread += 1; continue }
@@ -510,7 +527,7 @@ public enum ServiceTierIntent {
             if afterModel && occurrence.lexeme != .ultrafastSpaced {
                 let removal = s1Range(occurrence.range, in: ns)
                 let without = ns.replacingCharacters(in: removal, with: "")
-                if modelBinds(without, knownModelIDs: knownModelIDs) {
+                if bindsModel(without, knownModelIDs) {
                     sets.append(tier); removals.append(removal)
                     if matches(ownSentence, conditionalWords) { conditional = true }
                 } else { unread += 1 }
@@ -564,7 +581,7 @@ public enum ServiceTierIntent {
             let sentence = self.sentence(of: occurrence.range, in: ns)
             if matches(sentence, #"\?"#) { continue }
             let lexeme = "(?:" + NSRegularExpression.escapedPattern(for: ns.substring(with: occurrence.range)) + ")"
-            let koSwitch = "^" + quiet + lexeme + #"\s*(?:을|를)?\s*(켜|꺼)\s*(?:줘|주세요|놔|놔\s*줘|둬|둬\s*줘|두세요)?"# + quiet + "$"
+            let koSwitch = "^" + quiet + lexeme + #"\s*+(?:을|를)?\s*(켜|꺼)\s*(?:줘|주세요|놔|놔\s*줘|둬|둬\s*줘|두세요)?"# + quiet + "$"
             let enSwitch = "^" + quiet + #"(?:(?<![a-z])(?:turn|switch|toggle)\s+(on|off)\s+(?:the\s+)?"# + lexeme +
                 #"|(?<![a-z])(enable|disable)\s+(?:the\s+)?"# + lexeme + "|" + lexeme + #"\s+(on|off))(?![a-z])"# + quiet + "$"
             let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -611,7 +628,7 @@ public enum ServiceTierIntent {
     /// go on in Hangul are no negation of the route.
     static func negationRange(_ range: NSRange, in ns: NSString) -> NSRange? {
         let suffix = ns.substring(from: NSMaxRange(range))
-        if let after = firstMatch(#"^\s*(?:는|은|를|을)?\s*(?:말고|빼고|없이|쓰지\s*마(?:세요|요|라)?|안\s*써(?:도\s*돼)?)(?![가-힣])"#, in: suffix) {
+        if let after = firstMatch(#"^\s*+(?:는|은|를|을)?\s*(?:말고|빼고|없이|쓰지\s*마(?:세요|요|라)?|안\s*써(?:도\s*돼)?)(?![가-힣])"#, in: suffix) {
             return NSRange(location: range.location, length: range.length + after.range.length)
         }
         let prefix = ns.substring(to: range.location)
@@ -650,7 +667,7 @@ public enum ServiceTierIntent {
     /// S1 removal: the space before the tier word and the tier word itself (its particle then attaches to the model).
     static func s1Range(_ range: NSRange, in ns: NSString) -> NSRange {
         let prefix = ns.substring(to: range.location)
-        let space = (prefix.range(of: #"\s+$"#, options: .regularExpression)).map { (String(prefix[$0]) as NSString).length } ?? 0
+        let space = (prefix.range(of: #"(?<!\s)\s++$"#, options: .regularExpression)).map { (String(prefix[$0]) as NSString).length } ?? 0
         return NSRange(location: range.location - space, length: range.length + space)
     }
 
@@ -693,14 +710,14 @@ public enum ServiceTierIntent {
     /// whitespace before it), and a separating comma when the phrase starts the text.
     static func phraseRange(_ range: NSRange, in ns: NSString) -> NSRange {
         let after = ns.substring(from: NSMaxRange(range))
-        if range.location == 0, let separator = firstMatch(#"^\s*[,;:]?\s*"#, in: after) {
+        if range.location == 0, let separator = firstMatch(#"^\s*+[,;:]?\s*"#, in: after) {
             return NSRange(location: range.location, length: range.length + separator.range.length)
         }
         if let trailing = firstMatch(#"^\s+(?=\S)"#, in: after), !matches(after, #"^\s+[,;:.!?]"#) {
             return NSRange(location: range.location, length: range.length + trailing.range.length)
         }
         let before = ns.substring(to: range.location)
-        let leading = (before.range(of: #"\s+$"#, options: .regularExpression)).map { (String(before[$0]) as NSString).length } ?? 0
+        let leading = (before.range(of: #"(?<!\s)\s++$"#, options: .regularExpression)).map { (String(before[$0]) as NSString).length } ?? 0
         return NSRange(location: range.location - leading, length: range.length + leading)
     }
 
@@ -714,6 +731,14 @@ public enum ServiceTierIntent {
         }
         for range in merged.reversed() { result = result.replacingCharacters(in: range, with: "") as NSString }
         return result as String
+    }
+
+    /// Installed S1/T3 predicate (dd7fde84), for the effort cap only.
+    private static func installedModelBinds(_ text: String, knownModelIDs: Set<String>) -> Bool {
+        let v2 = RoutingIntent.parseV2(text, knownModelIDs: knownModelIDs)
+        if v2.exactModel != nil || v2.modelFamily != nil { return true }
+        let legacy = RoutingIntent.parse(text)
+        return legacy.exactModel != nil || legacy.modelFamily != nil
     }
 
     /// S1/T3's binding condition on the sentence without the tier word.
