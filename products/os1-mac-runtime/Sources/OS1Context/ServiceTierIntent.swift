@@ -504,7 +504,7 @@ public enum ServiceTierIntent {
                 if modelBinds(without, knownModelIDs: knownModelIDs) { return Segment(decision: .refuse(.ultraFastAfterModel), text: text) }
                 unread += 1; continue
             }
-            if matches(sentence(of: occurrence.range, in: ns), #"\?"#) { unread += 1; continue }
+            if speedQuestion(occurrence.range, in: ns) { unread += 1; continue }
             let tier = isUltra ? ultrafast : fast
             // S1: directly after a model; selects only where that model binds without the tier word.
             if afterModel && occurrence.lexeme != .ultrafastSpaced {
@@ -630,6 +630,10 @@ public enum ServiceTierIntent {
         let after = rest(after: NSMaxRange(negation), in: ns)
         if matches(after, #"^[\s,:;]*(?:다른|딴|(?<![a-z])(?:other|another|alternative|anything|something)(?![a-z]))"#) { return false }
         return restKind(after, knownModelIDs: knownModelIDs, standing: standing) != .other
+    }
+
+    static func speedQuestion(_ range: NSRange, in ns: NSString) -> Bool {
+        matches(sentence(of: range, in: ns), #"\?"#)
     }
 
     /// The sentence that holds `range` (between `.`, `!`, `?` and newlines), with its own end mark.

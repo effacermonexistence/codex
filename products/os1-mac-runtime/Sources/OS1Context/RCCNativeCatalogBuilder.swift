@@ -676,7 +676,10 @@ public enum RCCNativeCatalogBuilder {
             let v2 = RoutingIntent.parseV2(segment, knownModelIDs: known)
             // A v2 reading that does not resolve (a superlative such as "가장 똑똑한 모델로", a held name) is unsure: today's path.
             let legacyEffort: String?
-            if index == segments.count - 1, let blankedOriginal { legacyEffort = RoutingIntent.parse(blankedOriginal).effort }
+            if index == segments.count - 1, let blankedOriginal {
+                legacyEffort = CorrectionReading.cappedEffort(RoutingIntent.parse(blankedOriginal).effort,
+                                                             unblanked: RoutingIntent.parse(segment).effort)
+            }
             else { legacyEffort = RoutingIntent.parse(segment).effort }
             if legacyEffort != nil || v2.effort != nil || v2.requireNativeCeiling || v2.qualityTarget != nil ||
                 v2.state != "resolved" {
@@ -866,25 +869,35 @@ public enum RCCNativeCatalogBuilder {
                 return CorrectionReading.heldBinding(model: model, legacy: legacy.effort, v2: reading.effort,
                                                      input: source, remaining: rawRequest, korean: korean(), amendment: false)
             }
-            if case .none = whole,
-               let outcome = CorrectionReading.heldOutcome(text: input.request, raw: rawRequest, scan: heldNameScan(input.request, known: known, onOperation: onOperation),
-                                                           input: source, remaining: rawRequest, known: known, amendment: false,
-                                                           onOperation: onOperation, korean: korean()) {
-                switch outcome {
-                case .bind(let model, let v2Effort):
-                    guard CorrectionReading.admitsModel(model, input) else {
-                        return (.outOfScope(model), RoutingIntent(effort: legacy.effort))
+            if case .none = whole {
+                var scanned = false
+                let scan = heldNameScan(input.request, known: known) { operation in
+                    scanned = true
+                    onOperation?(operation)
+                }
+                // If the regex pass disproved a prefilter hit, do not scan
+                // those same words again just because speed was removed.
+                if let outcome = CorrectionReading.heldOutcome(text: input.request, raw: scanned && scan == nil ? input.request : rawRequest,
+                                                                scan: scan, legacyEffort: legacy.effort, input: source,
+                                                                remaining: rawRequest, known: known, amendment: false,
+                                                                onOperation: onOperation, korean: korean()) {
+                    switch outcome {
+                    case .bind(let model, let v2Effort):
+                        guard CorrectionReading.admitsModel(model, input) else {
+                            return (.outOfScope(model), RoutingIntent(effort: legacy.effort))
+                        }
+                        return CorrectionReading.heldBinding(model: model, legacy: legacy.effort, v2: v2Effort,
+                                                             input: source, remaining: rawRequest, korean: korean(), amendment: false)
+                    case .hold(let sentence): return (.refused(sentence), RoutingIntent())
+                    case .netOnly: return (.none, RoutingIntent(effort: legacy.effort))
+                    case .blank(let text):
+                        let tb = CorrectionReading.exactReading(text, mentions: false, input: input, known: known).exact
+                        var lb = RoutingIntent.parse(text)
+                        lb.effort = CorrectionReading.cappedEffort(lb.effort, unblanked: legacy.effort)
+                        if case .exact(let model) = tb { return (tb, RoutingIntent(effort: lb.effort, exactModel: model)) }
+                        if case .unresolved = tb { return (.unresolved(input.request), lb) }
+                        return (tb, lb)
                     }
-                    return CorrectionReading.heldBinding(model: model, legacy: legacy.effort, v2: v2Effort,
-                                                         input: source, remaining: rawRequest, korean: korean(), amendment: false)
-                case .hold(let sentence): return (.refused(sentence), RoutingIntent())
-                case .netOnly: return (.none, RoutingIntent(effort: legacy.effort))
-                case .blank(let text):
-                    let tb = CorrectionReading.exactReading(text, mentions: false, input: input, known: known).exact
-                    let lb = RoutingIntent.parse(text)
-                    if case .exact(let model) = tb { return (tb, RoutingIntent(effort: lb.effort, exactModel: model)) }
-                    if case .unresolved = tb { return (.unresolved(input.request), lb) }
-                    return (tb, lb)
                 }
             }
             return (whole, legacy)
@@ -926,6 +939,12 @@ public enum RCCNativeCatalogBuilder {
             }
         })
         return count
+    }
+
+    /// Fixture probe for the added prefilter alone; inherited readers are
+    /// measured separately by the catalog fixtures.
+    public static func stage8tHeldPrefilterMatches(_ input: Input) -> Bool {
+        mayContainHeldSpelling(input.routingWordsInput.request, known: knownModelIDs(input))
     }
 
     private struct ContinuationReading {
@@ -1533,13 +1552,15 @@ public enum RCCNativeCatalogBuilder {
     /// start anywhere, as their route patterns allow ("codex-<id>로"); and the rewrite is tried on the raw text and on
     /// the v2 reader's body (`RoutingIntent.netBody`: quotes and fences removed, which can bring a version and its
     /// family word together). Wider is safe: an engaged request keeps the full input.
-    static func textNames(_ model: String, _ text: String, known: Set<String>) -> Bool {
+    static func textNames(_ model: String, _ text: String, known: Set<String>, normalBody: String? = nil,
+                          maskedBody: (() -> String)? = nil) -> Bool {
         let pattern = NSRegularExpression.escapedPattern(for: model.lowercased()) + #"(?![a-z0-9]|[.\-][a-z0-9])"#
-        let bodies = [text.precomposedStringWithCanonicalMapping.lowercased(), RoutingIntent.netBody(text, knownModelIDs: known)]
-        return bodies.contains { body in
+        func names(_ body: String) -> Bool {
             RoutingIntent.versionQualifiedModelIDs(body, knownModelIDs: known)
                 .range(of: pattern, options: .regularExpression) != nil
         }
+        return names(normalBody ?? text.precomposedStringWithCanonicalMapping.lowercased()) ||
+            names(maskedBody?() ?? RoutingIntent.netBody(text, knownModelIDs: known))
     }
     struct HeldName {
         let range: NSRange
@@ -1566,6 +1587,7 @@ public enum RCCNativeCatalogBuilder {
 
     private static func asciiLetter(_ scalar: Unicode.Scalar) -> Bool { (97...122).contains(scalar.value) }
     private static func asciiDigit(_ scalar: Unicode.Scalar) -> Bool { (48...57).contains(scalar.value) }
+    private static func hangulSyllable(_ scalar: Unicode.Scalar) -> Bool { (0xAC00...0xD7A3).contains(scalar.value) }
 
     // Same masking surface as netBody, but no regex. This is used only after
     // literal adjacency has failed and both words and a quote are present.
@@ -1607,13 +1629,14 @@ public enum RCCNativeCatalogBuilder {
                 if !fence && ids.contains(string(units[content..<j])) {
                     let tail = units[after...].drop(while: heldSpace)
                     let before = units[..<i].reversed().drop(while: heldSpace)
-                    func endsWord(_ reversed: [Unicode.Scalar], in prefix: ArraySlice<Unicode.Scalar>) -> Bool {
+                    func endsWord<S: Sequence>(_ reversed: [Unicode.Scalar], in prefix: S) -> Bool where S.Element == Unicode.Scalar {
                         guard prefix.starts(with: reversed) else { return false }
-                        guard let last = prefix.dropFirst(reversed.count).first else { return true }
+                        var tail = prefix.dropFirst(reversed.count).makeIterator()
+                        guard let last = tail.next() else { return true }
                         return !CharacterSet.alphanumerics.contains(last) && last != "_" &&
                             !CharacterSet.nonBaseCharacters.contains(last)
                     }
-                    let p = Array(before)[...]
+                    let p = before
                     let modelBefore = p.first == ":" && endsWord(Array("ledom".unicodeScalars), in: p.dropFirst().drop(while: heldSpace))
                     if tail.starts(with: "으로".unicodeScalars) || tail.starts(with: "로".unicodeScalars) ||
                         tail.starts(with: "한테".unicodeScalars) || tail.starts(with: "에게".unicodeScalars) ||
@@ -1634,7 +1657,7 @@ public enum RCCNativeCatalogBuilder {
         return string(units[...])
     }
 
-    private static func possibleHeldModels(_ body: String, known: Set<String>) -> [String] {
+    private static func possibleHeldModels(_ body: String, known: Set<String>, masked: inout String?) -> [String] {
         let units = body.unicodeScalars
         func asciiWord(_ scalar: Unicode.Scalar) -> Bool { asciiLetter(scalar) || asciiDigit(scalar) }
         func literal(_ model: String) -> Bool {
@@ -1646,43 +1669,57 @@ public enum RCCNativeCatalogBuilder {
             }
             return false
         }
-        func adjacent(_ text: String, _ version: String, _ word: String) -> Bool {
-            let scalars = text.unicodeScalars
+        // Search a materialized scalar buffer. A new Foundation search on
+        // each succeeding Swift String range can repeatedly bridge the same
+        // pasted body. Each occurrence here has bounded literal comparisons;
+        // a gap is walked only from the neighbouring version boundary.
+        var rawUnits: [Unicode.Scalar]?, maskedUnits: [Unicode.Scalar]?
+        func adjacent(_ scalars: [Unicode.Scalar], _ version: String, _ word: String) -> Bool {
+            let digits = Array(version.unicodeScalars)
+            guard !digits.isEmpty, digits.count <= scalars.count else { return false }
             func gap(_ scalar: Unicode.Scalar) -> Bool { scalar == "-" || heldSpace(scalar) }
-            var from = text.startIndex
-            while let hit = text.range(of: version, options: .literal, range: from..<text.endIndex) {
-                let before = scalars[..<hit.lowerBound].reversed().drop(while: gap)
-                let after = scalars[hit.upperBound...].drop(while: gap)
-                if let preceding = scalars[..<hit.lowerBound].last, asciiDigit(preceding) || preceding == "." {
-                    from = hit.upperBound; continue
-                }
-                let family = word.unicodeScalars
-                let latin = family.first.map(asciiLetter) == true
-                if after.starts(with: family) && (!latin || after.dropFirst(family.count).first.map(asciiLetter) != true) { return true }
-                if before.starts(with: family.reversed()) && (!latin || before.dropFirst(family.count).first.map(asciiWord) != true) {
-                    let tail = scalars[hit.upperBound...]
+            let family = word.unicodeScalars
+            let latin = family.first.map(asciiLetter) == true
+            let last = scalars.count - digits.count
+            var from = 0
+            while from <= last {
+                guard scalars[from...].starts(with: digits) else { from += 1; continue }
+                let start = from
+                from += digits.count  // same nonoverlapping hits as the literal search
+                if start > 0, asciiDigit(scalars[start - 1]) || scalars[start - 1] == "." { continue }
+                let before = scalars[..<start].reversed().drop(while: gap)
+                let after = scalars[from...].drop(while: gap)
+                if after.starts(with: family) &&
+                    after.dropFirst(family.count).first.map({ latin ? asciiLetter($0) : word == "솔" && hangulSyllable($0) }) != true { return true }
+                if before.starts(with: family.reversed()) &&
+                    before.dropFirst(family.count).first.map({ latin ? asciiWord($0) : hangulSyllable($0) }) != true {
+                    let tail = scalars[from...]
                     if tail.first.map(asciiDigit) != true &&
                         !((tail.first == "." || tail.first == "-") && tail.dropFirst().first.map(asciiDigit) == true) { return true }
                 }
-                from = hit.upperBound
             }
             return false
         }
-        var masked: String?
         return heldPrefilterWords.compactMap { entry in
             if literal(entry.model) { return entry.model }
             guard !entry.version.isEmpty, body.range(of: entry.version, options: .literal) != nil else { return nil }
             let words = entry.family.filter { body.range(of: $0, options: .literal) != nil }
-            if words.contains(where: { adjacent(body, entry.version, $0) }) { return entry.model }
-            guard !words.isEmpty, body.contains(where: { #"`"“‘'"#.contains($0) }) else { return nil }
+            guard !words.isEmpty else { return nil }
+            let unmasked = rawUnits ?? Array(units)
+            rawUnits = unmasked
+            if words.contains(where: { adjacent(unmasked, entry.version, $0) }) { return entry.model }
+            guard body.contains(where: { #"`"“‘'"#.contains($0) }) else { return nil }
             if masked == nil { masked = heldMaskQuotes(body, known: known) }
             guard let masked else { return nil }
-            return words.contains { adjacent(masked, entry.version, $0) } ? entry.model : nil
+            let visible = maskedUnits ?? Array(masked.unicodeScalars)
+            maskedUnits = visible
+            return words.contains { adjacent(visible, entry.version, $0) } ? entry.model : nil
         }
     }
 
     static func mayContainHeldSpelling(_ text: String, known: Set<String>) -> Bool {
-        !possibleHeldModels(text.precomposedStringWithCanonicalMapping.lowercased(), known: known).isEmpty
+        var masked: String?
+        return !possibleHeldModels(text.precomposedStringWithCanonicalMapping.lowercased(), known: known, masked: &masked).isEmpty
     }
 
     private static let heldSuffixTail = RIPattern(#"[a-z0-9.\-]*"#)
@@ -1690,25 +1727,38 @@ public enum RCCNativeCatalogBuilder {
     /// R1: ranges refer to the NFC, lowercased source, not to a rewritten model name.
     static func heldNameScan(_ text: String, known: Set<String>, onOperation: ((ReaderOperation) -> Void)? = nil) -> HeldScan? {
         let body = text.precomposedStringWithCanonicalMapping.lowercased()
-        let possible = possibleHeldModels(body, known: known)
+        var masked: String?
+        let possible = possibleHeldModels(body, known: known, masked: &masked)
         guard !possible.isEmpty else { return nil }
         onOperation?(.heldRegexScan)
         let ns = body as NSString
+        func maskedBody() -> String {
+            if let masked { return masked }
+            let value = heldMaskQuotes(body, known: known)
+            masked = value
+            return value
+        }
         var names: [HeldName] = []
+        let knownTokens = Set(known.map { $0.lowercased() })
+        let maxTokenLength = knownTokens.lazy.map { $0.utf16.count }.max() ?? 0
         for model in possible {
             guard mayNameNamedOnly(model, [text]) else { continue }
             let escaped = NSRegularExpression.escapedPattern(for: model)
-            if textNames(model, text, known: known) {
+            if textNames(model, text, known: known, normalBody: body, maskedBody: maskedBody) {
                 var spans = RIPattern(escaped + #"(?![a-z0-9]|[.\-][a-z0-9])"#).matches(body).map(\.range)
                 for (family, forms) in RoutingIntent.rVersionForms where RoutingIntent.model(model, belongsTo: family) {
                     let openAI = model.hasPrefix("gpt-")
+                    var resolvedVersions: [String: String] = [:]
                     for (form, pattern) in forms {
                         for match in pattern.matches(body) {
                             let word = match.range(at: 1)
                             if word.location != NSNotFound, (ns.substring(with: word) == "gpt") != openAI { continue }
                             let number = ns.substring(with: match.range(at: 2))
                             if form == 0, word.location == NSNotFound, !number.contains(".") { continue }
-                            guard RoutingIntent.versionedModelID(family: family, version: number, knownModelIDs: known) == model else { continue }
+                            let resolved = resolvedVersions[number] ??
+                                RoutingIntent.versionedModelID(family: family, version: number, knownModelIDs: known)
+                            resolvedVersions[number] = resolved
+                            guard resolved == model else { continue }
                             spans.append(match.range)
                         }
                     }
@@ -1720,17 +1770,24 @@ public enum RCCNativeCatalogBuilder {
             for match in RIPattern(escaped + #"(?=[.\-][a-z0-9])"#).matches(body) {
                 let range = match.range
                 let end = NSMaxRange(range)
-                let rest = NSRange(location: end, length: ns.length - end)
+                // One code unit beyond the longest known ID suffices to
+                // rule out an arbitrarily long filename suffix.
+                let limit = max(0, maxTokenLength + 1 - range.length)
+                let rest = NSRange(location: end, length: min(ns.length - end, limit))
                 let tail = heldSuffixTail.regex.firstMatch(in: body, options: .anchored, range: rest)?.range.length ?? 0
                 let token = ns.substring(with: NSRange(location: range.location, length: range.length + tail))
-                guard !known.contains(where: { $0.lowercased() == token }) else { continue }
+                guard !knownTokens.contains(token) else { continue }
                 names.append(HeldName(range: range, model: model, suffixForm: true))
             }
         }
-        let nameRanges = names.filter { !$0.suffixForm && $0.range.location != NSNotFound }.map(\.range)
         guard !names.isEmpty else { return nil }
+        guard names.contains(where: \.suffixForm) else { return HeldScan(body: body, names: names) }
+        var covered = Array(repeating: false, count: ns.length)
+        for name in names where !name.suffixForm && name.range.location != NSNotFound {
+            for index in name.range.location..<NSMaxRange(name.range) { covered[index] = true }
+        }
         return HeldScan(body: body, names: names.filter { name in
-            !name.suffixForm || !nameRanges.contains { NSIntersectionRange($0, name.range).length > 0 }
+            !name.suffixForm || !covered[name.range.location..<NSMaxRange(name.range)].contains(true)
         })
     }
 

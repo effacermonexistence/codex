@@ -30,13 +30,17 @@ public enum CorrectionReading {
         B.heldModels.contains((ModelTiers.suffixBase(model) ?? model).lowercased())
     }
 
+    static func cappedEffort(_ blanked: String?, unblanked: String?) -> String? {
+        blanked == unblanked ? blanked : nil
+    }
+
     static func blanked(_ scan: B.HeldScan) -> String {
         // Replace in place in UTF-16 coordinates; overlapping spans are harmless.
-        let body = NSMutableString(string: scan.body)
+        var body = Array(scan.body.utf16)
         for name in scan.names where name.range.location != NSNotFound {
-            body.replaceCharacters(in: name.range, with: String(repeating: " ", count: name.range.length))
+            for index in name.range.location..<NSMaxRange(name.range) { body[index] = 0x20 }
         }
-        return body as String
+        return String(decoding: body, as: UTF16.self)
     }
 
     static func heldCause(_ reason: RoutingIntent.UnresolvedReason?, _ scan: B.HeldScan, known: Set<String>) -> String? {
@@ -53,29 +57,62 @@ public enum CorrectionReading {
     }
 
     static let heldFront = RIPattern(#"^\s*(?:이번엔|이번에는|그럼|자|음|좋아|오케이|ok|okay|now|please|이제|일단|다시)\s*,?\s*$"#)
-    static let heldHeadSetting = RIPattern(#"^(\[[^\]]*\])?\s*(xhigh|high|max|low|medium|ultracode|ultrafast|ultra|minimal|none|persistent|fast|standard|priority|엑스하이|하이|미디엄|로우|울트라코드|울트라패스트|울트라(?!\s+패스트)|최대|패스트|스탠다드)\s*(?:으로|로|[,:]|$)"#)
-    static let heldHeadSuffix = RIPattern(#"^(\[[^\]]*\])(?:으로|로)"#)
-    static let heldSuffix = RIPattern(#"^\[[^\]]*\]"#)
+    private static let heldEffort = #"xhigh|high|max|low|medium|ultracode|ultra|minimal|none|persistent|엑스하이|하이|미디엄|로우|울트라코드|울트라(?!\s+패스트)|최대"#
+    private static let heldSpeed = #"ultra-?fast|fast|standard|priority|울트라패스트|패스트|스탠다드"#
+    private static let heldCloser = #"(?:으로|로)(?![가-힣])"#
+    private static let heldListJoin = #"(?:and|or|vs|versus|또는|혹은|이나|나|랑|이랑|하고|와|과)"#
+    private static let heldListWord = ([heldSpeed, heldEffort, "default|표준"] +
+        ServiceTierIntent.lexicon.map { $0.1 } + RoutingIntent.effortWords.map(\.pattern)).joined(separator: "|")
+    // L39: punctuation, a conjunction, or punctuation with one conjunction.
+    // A slash can end the second token; an internal hyphen cannot.
+    private static let heldList = RIPattern(#"^\s*(?:[,:/]\s*(?:"# + heldListJoin + #"\s+)?|"# + heldListJoin + #"\s+)(?:"# +
+        heldListWord + ")(?:" + heldCloser + "|(?=/)|" + ServiceTierIntent.latinAfter + #"(?![가-힣]))"#)
+    static let heldHeadSetting = RIPattern(#"^(\[[^\]]*\])?\s*(("# + heldSpeed + ")|" + heldEffort +
+        #")\s*(?:"# + heldCloser + #"|[,:]|$)"#)
+    static let heldHeadSuffix = RIPattern(#"^(\[[^\]]*\])"# + heldCloser)
 
-    /// Only the normalized scan owns the ranges. Locate the corresponding
-    /// bracket in the raw spelling by comparing normalized prefix lengths.
-    private static func rawSuffix(_ raw: String, at normalizedOffset: Int) -> String? {
-        let source = raw as NSString
-        var remaining = NSRange(location: 0, length: source.length)
-        while remaining.length > 0 {
-            let open = source.range(of: "[", options: .literal, range: remaining)
-            guard open.location != NSNotFound else { return nil }
-            let prefix = source.substring(to: open.location).precomposedStringWithCanonicalMapping.lowercased()
-            let offset = (prefix as NSString).length
-            if offset > normalizedOffset { return nil }
-            remaining = NSRange(location: NSMaxRange(open), length: source.length - NSMaxRange(open))
-            if offset == normalizedOffset {
-                let close = source.range(of: "]", options: .literal, range: remaining)
-                guard close.location != NSNotFound else { return nil }
-                return source.substring(with: NSRange(location: open.location, length: NSMaxRange(close) - open.location))
+    /// One raw UTF-16 offset map, with no normalization of growing prefixes.
+    private struct RawOffsets {
+        let raw: NSString
+        let boundaries: [Int]?
+
+        init(_ text: String) {
+            raw = text as NSString
+            if text.utf8.allSatisfy({ $0 < 0x80 }) {
+                boundaries = nil   // ASCII lowercasing preserves every offset.
+                return
             }
+            var offsets = [0], cursor = 0
+            for character in text {
+                let slice = String(character)
+                let width = slice.utf16.count
+                let normalized = slice.precomposedStringWithCanonicalMapping.lowercased().utf16.count
+                if normalized > 1 {
+                    for i in 1..<normalized { offsets.append(width == normalized ? cursor + i : -1) }
+                }
+                cursor += width
+                offsets.append(cursor)
+            }
+            boundaries = offsets
         }
-        return nil
+
+        func offset(_ index: Int) -> Int? {
+            guard let boundaries else { return index <= raw.length ? index : nil }
+            guard index < boundaries.count, boundaries[index] >= 0 else { return nil }
+            return boundaries[index]
+        }
+
+        func span(_ range: NSRange) -> NSRange? {
+            guard let start = offset(range.location), let end = offset(NSMaxRange(range)), start < end else { return nil }
+            return NSRange(location: start, length: end - start)
+        }
+
+        func suffix(at index: Int) -> String? {
+            guard let start = offset(index), start < raw.length, raw.character(at: start) == 0x5B else { return nil }
+            let close = raw.range(of: "]", options: .literal, range: NSRange(location: start + 1, length: raw.length - start - 1))
+            guard close.location != NSNotFound else { return nil }
+            return raw.substring(with: NSRange(location: start, length: NSMaxRange(close) - start))
+        }
     }
 
     static func heldHead(_ scan: B.HeldScan, raw: String) -> (model: String, lexeme: String?, suffix: String?)? {
@@ -89,17 +126,31 @@ public enum CorrectionReading {
         let rest = body.substring(from: start)
         let ns = rest as NSString
         if let setting = heldHeadSetting.matches(rest).first {
+            let word = setting.range(at: 2)
+            guard !heldList.test(ns.substring(from: NSMaxRange(word))) else { return nil }
+            let range = NSRange(location: start + word.location, length: word.length)
+            let inquiry = setting.range(at: 3).location != NSNotFound
+                ? ServiceTierIntent.speedQuestion(range, in: body)
+                : RoutingIntent.heldHeadEffortInquiry(range, in: body)
+            guard !inquiry else { return nil }
             let suffix = setting.range(at: 1)
-            return (first.model, ns.substring(with: setting.range(at: 2)), suffix.location == NSNotFound ? nil : rawSuffix(raw, at: start + suffix.location))
+            return (first.model, ns.substring(with: word),
+                    suffix.location == NSNotFound ? nil : RawOffsets(raw).suffix(at: start + suffix.location))
         }
-        if heldHeadSuffix.test(rest) { return (first.model, nil, rawSuffix(raw, at: start)) }
+        if heldHeadSuffix.test(rest) {
+            return (first.model, nil, RawOffsets(raw).suffix(at: start))
+        }
         return nil
     }
 
     enum HeldOutcome { case bind(model: String, v2Effort: String?), hold(String), blank(String), netOnly }
 
-    static func heldOutcome(text: String, raw: String, scan supplied: B.HeldScan?, input: B.Input, remaining: @autoclosure () -> String?, known: Set<String>,
-                            amendment: Bool, onOperation: ((B.ReaderOperation) -> Void)? = nil, korean: @autoclosure () -> Bool) -> HeldOutcome? {
+    static func heldOutcome(text: String, raw: @autoclosure () -> String, scan supplied: B.HeldScan?, legacyEffort: String?,
+                            input: B.Input, remaining: @autoclosure () -> String?, known: Set<String>, amendment: Bool,
+                            onOperation: ((B.ReaderOperation) -> Void)? = nil, korean: @autoclosure () -> Bool) -> HeldOutcome? {
+        // A negative original scan never needs the second (raw) envelope split.
+        guard !amendment || supplied != nil else { return nil }
+        let raw = raw()
         func scanRaw() -> B.HeldScan? { raw == text ? supplied : B.heldNameScan(raw, known: known, onOperation: onOperation) }
         let rawOnly = supplied == nil ? scanRaw() : nil
         guard supplied != nil || rawOnly != nil else { return nil }
@@ -113,18 +164,20 @@ public enum CorrectionReading {
         let head = heldHead(rawScan, raw: raw)
         if r.intent.state != "resolved", let model = heldCause(r.reason, scan, known: known) {
             let body = rawScan.body as NSString
-            let suffix = rawScan.names.lazy.filter { !$0.suffixForm && $0.model == model && $0.range.location != NSNotFound }
-                .compactMap { name -> String? in
-                    let rest = body.substring(from: NSMaxRange(name.range))
-                    return heldSuffix.test(rest) ? rawSuffix(raw, at: NSMaxRange(name.range)) : nil
-                }.first
+            let suffixHead = rawScan.names.first { name in
+                guard !name.suffixForm, name.model == model, name.range.location != NSNotFound else { return false }
+                let end = NSMaxRange(name.range)
+                return end < body.length && body.character(at: end) == 0x5B
+            }
+            let suffix = head?.model == model && head?.suffix != nil
+                ? head?.suffix : suffixHead.flatMap { RawOffsets(raw).suffix(at: NSMaxRange($0.range)) }
             return .hold(heldSentence(model: model, suffix: suffix, lexeme: head?.model == model ? head?.lexeme : nil,
-                                      effort: RoutingIntent.parse(raw).effort, tier: input.serviceTierReading,
+                                      effort: legacyEffort, tier: input.serviceTierReading,
                                       input: input, remaining: remaining(), known: known, amendment: amendment, korean: korean()))
         }
         if let head {
             return .hold(heldSentence(model: head.model, suffix: head.suffix, lexeme: head.lexeme,
-                                      effort: RoutingIntent.parse(raw).effort, tier: input.serviceTierReading,
+                                      effort: legacyEffort, tier: input.serviceTierReading,
                                       input: input, remaining: remaining(), known: known, amendment: amendment, korean: korean()))
         }
         if !scan.names.isEmpty, scan.names.allSatisfy({ $0.range.location == NSNotFound }) { return .netOnly }
@@ -137,12 +190,16 @@ public enum CorrectionReading {
                             amendment: Bool) -> Result<String?, HeldRefusal> {
         guard isHeld(model) else { return .success(legacy) }
         let offered = B.offeredEfforts(model, input)
+        let keepTier = input.serviceTierReading.flatMap { runnableTier($0, model: model, input: input) ? $0 : nil }
         if let unsupported = [v2, legacy].compactMap({ $0 }).first(where: { !offered.contains($0) }) {
-            return .failure(HeldRefusal(sentence: notOffered(model, effort: unsupported, tier: nil, input: input, remaining: remaining(), korean: korean(), amendment: amendment)))
+            return .failure(HeldRefusal(sentence: notOffered(model, effort: unsupported, tier: nil, input: input,
+                                                              remaining: remaining(), korean: korean(),
+                                                              amendment: amendment, keepTier: keepTier)))
         }
         if legacy == nil, let v2 { return .success(v2) }
         if let legacy, let v2, legacy != v2 {
-            return .failure(HeldRefusal(sentence: twoReadings(model, legacy, v2, input: input, remaining: remaining(), amendment: amendment, korean: korean())))
+            return .failure(HeldRefusal(sentence: twoReadings(model, legacy, v2, input: input, remaining: remaining(),
+                                                                amendment: amendment, korean: korean(), keepTier: keepTier)))
         }
         return .success(legacy)
     }
@@ -156,11 +213,6 @@ public enum CorrectionReading {
         case .failure(let refusal): return (.refused(refusal.sentence), RoutingIntent())
         }
     }
-
-    static let heldEffortAliases = ["엑스하이": "xhigh", "하이": "high", "미디엄": "medium", "로우": "low",
-                                    "울트라코드": "ultracode", "울트라": "ultra", "최대": "max"]
-    static let heldTierAliases = ["fast": "priority", "패스트": "priority", "priority": "priority",
-                                  "ultrafast": "ultrafast", "울트라패스트": "ultrafast", "standard": "default", "스탠다드": "default"]
 
     static func offeredTier(_ tier: String, model: String, input: B.Input) -> Bool {
         if tier == "default" {
@@ -194,7 +246,6 @@ public enum CorrectionReading {
         var retainedEffort: String? = nil
         var retainedTier: String? = nil
         var quoted: String { "「" + text + "」" }
-        var explicitAutoScope: Bool { paths.count == 1 && paths[0].tile == "auto" }
     }
 
     /// 8T-L24/L26: check the instructed resend, not the display prefix alone.
@@ -277,9 +328,16 @@ public enum CorrectionReading {
         let marked = ExamplePath(tile: "auto", marked: true)
         if !admitsModel(model, input) {
             let provider = ExamplePath(tile: B.modelProvider(model, input) ?? tile)
-            return [[auto, marked, provider], [provider], [marked], [auto]]
+            return [[auto, marked, provider], [provider], [marked]]
         }
-        return tile == "auto" ? [[auto, marked], [auto], [marked]] : [[ExamplePath(tile: tile)], [marked]]
+        // Unmarked Auto can be a compatibility check, not a fresh destination.
+        if tile == "auto" {
+            if let provider = B.modelProvider(model, input) {
+                return [[auto, marked], [marked], [ExamplePath(tile: provider)]]
+            }
+            return [[auto, marked], [marked]]
+        }
+        return [[ExamplePath(tile: tile)], [marked]]
     }
 
     private static func baseExample(_ model: String, korean: Bool) -> String {
@@ -406,7 +464,7 @@ public enum CorrectionReading {
             let pattern = "(?i)" + literalHead + spelling + #"\s*(?:으로|로|(?=[,:]|$)))"#
             if let head = RIPattern(pattern).matches(source).first, !ServiceTierIntent.inside(head.range(at: 1), quoted) {
                 let settingRange = head.range(at: 1)
-                // A strict held head can name a tier that S1 did not consume.
+                // A carried tier may have no locally consumed phrase in this body.
                 // Its retry removes the same leading separator as an S1 edit,
                 // not a dangling space before the retained head delimiter.
                 cuts.append(tier == nil ? settingRange : ServiceTierIntent.s1Range(settingRange, in: ns))
@@ -422,26 +480,6 @@ public enum CorrectionReading {
                       : " Include the original request followed by each correction in order, without the system headers."
     }
 
-    // The held scan uses NFC/lowercase offsets. Locate the same occurrence in
-    // the raw text; a length change anywhere else does not disqualify it.
-    private static func rawMentionSpan(_ spelling: String, at offset: Int, in source: NSString) -> NSRange? {
-        var rest = NSRange(location: 0, length: source.length)
-        while rest.length > 0 {
-            let match = source.range(of: spelling, options: .caseInsensitive, range: rest)
-            guard match.location != NSNotFound else { return nil }
-            let prefix = source.substring(to: match.location).precomposedStringWithCanonicalMapping.lowercased()
-            let location = prefix.utf16.count
-            if location > offset { return nil }
-            if location == offset,
-               source.substring(with: match).precomposedStringWithCanonicalMapping.lowercased() == spelling {
-                return match
-            }
-            let next = match.location + 1
-            rest = NSRange(location: next, length: source.length - next)
-        }
-        return nil
-    }
-
     private static func verifiedMention(_ model: String, input: B.Input, remaining: String,
                                         amendment: Bool, korean: Bool) -> String {
         let tile = B.normalizedPreference(input.providerPreference)
@@ -455,61 +493,58 @@ public enum CorrectionReading {
         let name = NSRegularExpression.escapedPattern(for: model)
         let full = "(?i)" + #"(?:\buse\s+|(?:\bmodel|모델)\s*[:=]\s*)?`?"# + name +
             #"`?(?![a-z0-9.\-])(?:[ \t]+for[ \t]+this:|(?:으로|로|한테|에게)(?:[ \t]+해줘:)?|(?=[ \t,]|$))?"#
-        var matches = RIPattern(full).matches(remaining).map(\.range)
-        // A literal reference elsewhere must not hide a spelled setting at the head.
-        let hasLiteralMatch = !matches.isEmpty
-        if let scan = B.heldNameScan(remaining, known: known) {
-            let normalized = scan.body as NSString
-            matches += scan.names.compactMap {
-                guard $0.model == model, !$0.suffixForm, $0.range.location != NSNotFound else { return nil }
-                let spelling = normalized.substring(with: $0.range)
-                // Keep the existing literal fallback, but don't add smaller
-                // canonical edits when the literal pattern already supplied candidates.
-                guard !hasLiteralMatch || spelling != model else { return nil }
-                return rawMentionSpan(spelling, at: $0.range.location, in: ns)
-            }
-        }
-        // L24/L32(a): the owner locates the displayed source string, not
-        // an ID occurrence. A separate quoted label need not make the edit ambiguous.
+        let literal = RIPattern(full).matches(remaining).map(\.range)
+        // L24/L32(a): uniqueness includes overlapping raw hits and text
+        // outside the held scan. Check each exact displayed spelling once.
         let mention = "`" + model + "`"
         var seen = Set<NSRange>()
-        for range in matches where seen.insert(range).inserted {
-            guard range.length > 0 else { continue }
+        var checkedText = Set<[UInt16]>()
+        func tryMention(_ range: NSRange, spelling: String? = nil) -> String? {
+            guard range.length > 0, seen.insert(range).inserted else { return nil }
             let displayed = ns.substring(with: range)
-            guard ns.range(of: displayed, options: .literal) == range else { continue }
-            // Start one code unit after the match starts to catch overlaps too.
+            guard checkedText.insert(Array(displayed.utf16)).inserted,
+                  ns.range(of: displayed, options: .literal) == range else { return nil }
             let suffix = NSRange(location: range.location + 1, length: ns.length - range.location - 1)
-            guard ns.range(of: displayed, options: .literal, range: suffix).location == NSNotFound else { continue }
+            guard ns.range(of: displayed, options: .literal, range: suffix).location == NSNotFound else { return nil }
+            if let spelling, displayed.precomposedStringWithCanonicalMapping.lowercased() != spelling { return nil }
             let send = ns.replacingCharacters(in: range, with: mention)
             let candidate = ExampleCandidate(text: send, paths: paths, id: nil, effort: nil, tier: nil)
-            guard verifiedExample([candidate], input: input, remaining: "") != nil else { continue }
+            guard verifiedExample([candidate], input: input, remaining: "") != nil else { return nil }
             let edit = korean
                 ? "“\(displayed)” 부분만 「\(mention)」으로 바꿔 \(amendment ? "새 요청으로 " : "")보내 줘."
                 : "replace only “\(displayed)” with 「\(mention)」 and send \(amendment ? "a new request." : "it again.")"
             return (korean ? "\(model) 이야기만 하려면 " : "To talk about \(model) without running it, ") +
                 edit + freshBodyNote(amendment: amendment, korean: korean)
         }
+        // A successful literal directive needs no scan of the pasted work.
+        for range in literal { if let advice = tryMention(range) { return advice } }
+        if let scan = B.heldNameScan(remaining, known: known) {
+            let normalized = scan.body as NSString
+            let offsets = RawOffsets(remaining)
+            for name in scan.names where name.model == model && !name.suffixForm && name.range.location != NSNotFound {
+                let spelling = normalized.substring(with: name.range)
+                // A literal reference elsewhere must not hide a spelled head.
+                guard literal.isEmpty || spelling != model else { continue }
+                if let range = offsets.span(name.range), let advice = tryMention(range, spelling: spelling) { return advice }
+            }
+        }
         return ""
+    }
+
+    private static func namesFreshDestination(_ advice: ExampleCandidate, _ input: B.Input) -> Bool {
+        guard advice.paths.count == 1, let path = advice.paths.first else { return false }
+        let tile = input.providerCarried ? "auto" : B.normalizedPreference(input.providerPreference)
+        return path.marked || path.tile != tile
     }
 
     private static func runScope(_ model: String, _ input: B.Input, advice: ExampleCandidate? = nil,
                                  amendment: Bool, korean: Bool) -> String {
-        if let advice, advice.paths.count == 1, let path = advice.paths.first {
-            let destination: (String, String)?
-            if path.marked {
-                destination = ("v2가 켜진 Auto 타일에서 ", "on marked Auto ")
-            } else if path.tile == "auto" {
-                destination = ("v2가 꺼진 Auto 타일에서 ", "on unmarked Auto ")
-            } else if !admitsModel(model, input) {
-                let label = path.tile == "codex" ? "Codex" : "Claude"
-                destination = ("\(label) 타일에서 ", "on the \(label) tile ")
-            } else {
-                destination = nil
-            }
-            if let destination {
-                return korean ? destination.0 + (amendment ? "새 요청으로 " : "")
-                              : destination.1 + (amendment ? "as a new request " : "")
-            }
+        if let advice, namesFreshDestination(advice, input), let path = advice.paths.first {
+            let label = path.tile == "codex" ? "Codex" : "Claude"
+            let destination = path.marked ? ("v2가 켜진 Auto 타일에서 ", "on marked Auto ")
+                : ("\(label) 타일에서 ", "on the \(label) tile ")
+            return korean ? destination.0 + (amendment ? "새 요청으로 " : "")
+                          : destination.1 + (amendment ? "as a new request " : "")
         }
         let label = B.modelProvider(model, input) == "codex" ? "Codex" : "Claude"
         if !admitsModel(model, input) {
@@ -541,7 +576,7 @@ public enum CorrectionReading {
         return [sentence, mention].filter { !$0.isEmpty }.joined(separator: " ")
     }
 
-    static func twoReadings(_ model: String, _ legacy: String, _ v2: String, input: B.Input, remaining: String?, amendment: Bool, korean: Bool) -> String {
+    static func twoReadings(_ model: String, _ legacy: String, _ v2: String, input: B.Input, remaining: String?, amendment: Bool, korean: Bool, keepTier: String?) -> String {
         guard !input.heldExampleProbe else { return "" }
         let prefix: String
         var advice = ""
@@ -551,13 +586,13 @@ public enum CorrectionReading {
             prefix = "\(model)에 리즈닝 '\(legacy)'와 '\(v2)'\(particle) 다르게 읽혀 아무 모델도 실행하지 않았어."
             if let edit {
                 let choices = [legacy, v2].compactMap {
-                    runAdvice(model, id: model, effort: $0, tier: nil, input: input, remaining: edit.remaining, korean: true, allowBase: false)
+                    runAdvice(model, id: model, effort: $0, tier: nil, input: input, remaining: edit.remaining, korean: true, allowBase: false, keepTier: keepTier)
                 }
                 if choices.count == 2 {
                     let examples = choices.map { runScope(model, input, advice: $0, amendment: false, korean: true) + $0.quoted }
                     advice = " 하나를 골라 새 요청 맨 앞에 \(examples.joined(separator: " 또는 "))처럼 보내 줘." +
                         settingCopyNote(choices.first, korean: true)
-                } else if let base = runAdvice(model, id: model, effort: nil, tier: nil, input: input, remaining: edit.remaining, korean: true) {
+                } else if let base = runAdvice(model, id: model, effort: nil, tier: nil, input: input, remaining: edit.remaining, korean: true, keepTier: keepTier) {
                     advice = " " + runScope(model, input, advice: base, amendment: true, korean: true) +
                         "맨 앞에 \(base.quoted)를 붙여 보내 줘. 리즈닝 '\(legacy)'와 '\(v2)' 중 하나만 직접 지정해 줘." +
                         settingCopyNote(base, korean: true)
@@ -565,7 +600,7 @@ public enum CorrectionReading {
             }
         } else {
             prefix = "The request reads as both '\(legacy)' and '\(v2)' reasoning for \(model). Neither was chosen, so no model was run."
-            if let edit, let base = runAdvice(model, id: model, effort: nil, tier: nil, input: input, remaining: edit.remaining, korean: false) {
+            if let edit, let base = runAdvice(model, id: model, effort: nil, tier: nil, input: input, remaining: edit.remaining, korean: false, keepTier: keepTier) {
                 advice = " To run without selecting either level, send it " +
                     runScope(model, input, advice: base, amendment: amendment, korean: false) + "starting with \(base.quoted)." +
                     settingCopyNote(base, korean: false)
@@ -640,8 +675,8 @@ public enum CorrectionReading {
                       : " \(named) is not available here, so the base model is \(id).")
             : ""
         let commandID = variant == nil ? id : named
-        let tier = tier ?? lexeme.flatMap { heldTierAliases[$0] }
-        let effort = lexeme.flatMap { heldTierAliases[$0] == nil ? heldEffortAliases[$0] ?? $0 : nil } ?? effort
+        // L36(d): HEAD can hold a name and locate its spelling for an edit;
+        // only the supplied carry from the installed readers can set effort or tier.
         let level = effort.flatMap { B.offeredEfforts(id, input).contains($0) ? $0 : nil }
         if let tier, !runnableTier(tier, model: id, input: input) {
             return notOffered(id, effort: nil, tier: tier, input: input, remaining: remaining, korean: korean, amendment: amendment,
@@ -695,11 +730,11 @@ public enum CorrectionReading {
             head = korean
                 ? "\(correction.quoted) 안의 문장을 다음 수정으로 보내거나 \(scope)맨 앞에 \(command)\(particle) 붙여 보내 줘."
                 : "send the text inside \(correction.quoted) as the next correction, or " +
-                    (advice.explicitAutoScope ? "send it \(scope)starting with \(command)." : "send a new request starting with \(command).")
+                    (namesFreshDestination(advice, input) ? "send it \(scope)starting with \(command)." : "send a new request starting with \(command).")
         } else {
             head = korean
                 ? "\(scope)맨 앞에 \(command)\(particle) 붙여 \(admitted && !amendment ? "다시 " : "")보내 줘."
-                : (admitted && !advice.explicitAutoScope
+                : (admitted && !namesFreshDestination(advice, input)
                    ? (amendment ? "send a new request starting with \(command)." : "send it again starting with \(command).")
                    : "send it \(scope)starting with \(command).")
         }
@@ -853,10 +888,10 @@ public enum CorrectionReading {
         }
         return older.indices.contains { index in
             let segment = older[index]
-            let words = RoutingIntent.parse({
-                guard index == older.endIndex - 1 else { return segment }
-                return blanked(scan)
-            }())
+            var words = RoutingIntent.parse(index == older.endIndex - 1 ? blanked(scan) : segment)
+            if index == older.endIndex - 1 {
+                words.effort = cappedEffort(words.effort, unblanked: RoutingIntent.parse(segment).effort)
+            }
             return words.effort != nil || words.modelFamily != nil || ProviderRequest.directed(segment) != nil
         }
     }
@@ -986,7 +1021,7 @@ public enum CorrectionReading {
                 }
                 if case .none = own.exact,
                    let outcome = CorrectionReading.heldOutcome(text: segment, raw: rawOriginal(), scan: originalScan(),
-                                                               input: source, remaining: remaining(), known: known, amendment: true,
+                                                               legacyEffort: words.effort, input: source, remaining: remaining(), known: known, amendment: true,
                                                                onOperation: onOperation, korean: korean) {
                     let newer = newerEffort()
                     switch outcome {
@@ -1003,11 +1038,11 @@ public enum CorrectionReading {
                         onBlankOriginal?(text)
                         let ownB = exactReading(text, mentions: true, input: input, known: known)
                         let wordsB = RoutingIntent.parse(text)
-                        let effortB = newer ?? wordsB.effort
+                        let capped = cappedEffort(wordsB.effort, unblanked: words.effort)
+                        let effortB = newer ?? capped
                         guard ownB.words.any || wordsB.modelFamily != nil else {
-                            let blankedSegments = Array(segments.dropLast()) + [text]
-                            let newest = newestEffort(blankedSegments)
-                            return (.none, RoutingIntent(effort: newest.named ? newest.effort : nil))
+                            let newest = newestEffort(segments.dropLast())
+                            return (.none, RoutingIntent(effort: newest.named ? newest.effort : capped))
                         }
                         if ownB.words.exactID {
                             switch ownB.exact {
@@ -1118,5 +1153,46 @@ public enum CorrectionReading {
             }), RoutingIntent(effort: pending.newer))
         }
         return answer(walk())
+    }
+}
+
+// L39: RoutingIntent.parseDetailed's question test is local to that function
+// and RoutingIntent.swift is immutable in 8t. Invoke the same test at the
+// identified word; the wiring check compares this adapter to the source.
+fileprivate extension RoutingIntent {
+    static func heldHeadEffortInquiry(_ range: NSRange, in ns: NSString) -> Bool {
+        func after(_ range: NSRange, _ length: Int = 24) -> String {
+            let start = range.location + range.length
+            return ns.substring(with: NSRange(location: start, length: min(length, ns.length - start)))
+        }
+        func before(_ range: NSRange, _ length: Int = 24) -> String {
+            let start = max(0, range.location - length)
+            return ns.substring(with: NSRange(location: start, length: range.location - start))
+        }
+        func matches(_ text: String, _ pattern: String) -> Bool {
+            text.range(of: pattern, options: .regularExpression) != nil
+        }
+        func terminates(_ index: Int) -> Bool {
+            let c = ns.character(at: index)
+            if c == 0x21 || c == 0x3F || c == 0x0A || c == 0xFF1F { return true }
+            guard c == 0x2E else { return false }
+            guard index + 1 < ns.length else { return true }
+            return [0x20, 0x09, 0x0A].contains(ns.character(at: index + 1))
+        }
+        func sentence(_ range: NSRange) -> (text: String, question: Bool) {
+            var start = range.location
+            while start > 0, !terminates(start - 1) { start -= 1 }
+            var end = range.location + range.length
+            while end < ns.length, !terminates(end) { end += 1 }
+            let question = end < ns.length && [0x3F, 0xFF1F].contains(ns.character(at: end))
+            return (ns.substring(with: NSRange(location: start, length: end - start)), question)
+        }
+        let directive = matches(after(range, 24), directiveAfter) || matches(before(range, 24), directiveBefore)
+        let clause = sentence(range)
+        let inquiry = matches(after(range, 48), inquiryAfter) ||
+            matches(before(range, range.location), inquiryBefore) ||
+            clause.question && (matches(before(range, range.location), auxiliaryBefore) ||
+                                !matches(clause.text, requestWords))
+        return inquiry && !directive
     }
 }

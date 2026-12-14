@@ -4336,7 +4336,7 @@ _8t_walk = READER.split("func walk() -> Reading?", 1)[1].split("func answer(", 1
 _8t_sti_source = (ROOT / "Sources/OS1Context/ServiceTierIntent.swift").read_text()
 _8t_model_binds = _8t_sti_source.split("static func modelBinds(", 1)[1].split("static func correctionRestReadable(", 1)[0]
 check(BUILDER.count("CorrectionReading.heldOutcome(") == 1 and
-      "return CorrectionReading.heldBinding(" in _8t_v1 and "if case .none = whole," in _8t_v1 and
+      "return CorrectionReading.heldBinding(" in _8t_v1 and "if case .none = whole {" in _8t_v1 and
       _8t_v1.find("return CorrectionReading.heldBinding(") < _8t_v1.find("CorrectionReading.heldOutcome("),
       "8t reader R1: one tile helper call after the exact return, inside v1Reading")
 check(READER.count("CorrectionReading.heldOutcome(") == 1 and "CorrectionReading.heldOutcome(text: segment" in _8t_walk and
@@ -4349,7 +4349,9 @@ check(BUILDER.count("static func heldNameScan(") == 1 and
       "8t reader R1: one heldNameScan declaration, in the builder")
 check("onBlankOriginal?(text)" in _8t_walk and
       "let v2 = RoutingIntent.parseV2(segment, knownModelIDs: known)" in BUILDER and
-      "if index == segments.count - 1, let blankedOriginal { legacyEffort = RoutingIntent.parse(blankedOriginal).effort }" in BUILDER and
+      "if index == segments.count - 1, let blankedOriginal {" in BUILDER and
+      "CorrectionReading.cappedEffort(RoutingIntent.parse(blankedOriginal).effort," in BUILDER and
+      "unblanked: RoutingIntent.parse(segment).effort)" in BUILDER and
       "else { legacyEffort = RoutingIntent.parse(segment).effort }" in BUILDER,
       "8t reader R2: the amendment-law effort check uses the blank original, but v2 sees the original")
 _8t_held_models = BUILDER.split("static let heldModels = ", 1)[1].splitlines()[0]
@@ -4361,9 +4363,20 @@ check(hashlib.sha256((ROOT / "Sources/OS1Context/RoutingIntent.swift").read_byte
       "8t reader: RoutingIntent.swift is byte-identical to a5d2d3a2")
 check(r'#"^\s*(?:이번엔|이번에는|그럼|자|음|좋아|오케이|ok|okay|now|please|이제|일단|다시)\s*,?\s*$"#' in READER,
       "8t reader R1.4: the closed front-word regex and start/end anchors are pinned")
-check(r'#"^(\[[^\]]*\])?\s*(xhigh|high|max|low|medium|ultracode|ultrafast|ultra|minimal|none|persistent|fast|standard|priority|엑스하이|하이|미디엄|로우|울트라코드|울트라패스트|울트라(?!\s+패스트)|최대|패스트|스탠다드)\s*(?:으로|로|[,:]|$)"#' in READER and
-      r'#"^(\[[^\]]*\])(?:으로|로)"#' in READER,
-      "8t reader R1.4: the closed setting lexicon, suffix branch and strict ending are pinned")
+check(r'heldEffort = #"xhigh|high|max|low|medium|ultracode|ultra|minimal|none|persistent|엑스하이|하이|미디엄|로우|울트라코드|울트라(?!\s+패스트)|최대"#' in READER and
+      r'heldSpeed = #"ultra-?fast|fast|standard|priority|울트라패스트|패스트|스탠다드"#' in READER and
+      (r'static let heldHeadSetting = RIPattern(#"^(\[[^\]]*\])?\s*(("# + heldSpeed + ")|" + heldEffort +' "\n"
+       r'        #")\s*(?:"# + heldCloser + #"|[,:]|$)"#)') in READER and
+      r'static let heldHeadSuffix = RIPattern(#"^(\[[^\]]*\])"# + heldCloser)' in READER and
+      r'heldCloser = #"(?:으로|로)(?![가-힣])"#' in READER,
+      "8t R1.4/L36(a)/L39: pin complete strict setting and suffix expressions and the non-Hangul closer")
+check(r'heldListJoin = #"(?:and|or|vs|versus|또는|혹은|이나|나|랑|이랑|하고|와|과)"#' in READER and
+      ('heldListWord = ([heldSpeed, heldEffort, "default|표준"] +' "\n"
+       r'        ServiceTierIntent.lexicon.map { $0.1 } + RoutingIntent.effortWords.map(\.pattern)).joined(separator: "|")') in READER and
+      (r'heldList = RIPattern(#"^\s*(?:[,:/]\s*(?:"# + heldListJoin + #"\s+)?|"# + heldListJoin + #"\s+)(?:"# +' "\n"
+       r'        heldListWord + ")(?:" + heldCloser + "|(?=/)|" + ServiceTierIntent.latinAfter + #"(?![가-힣]))"#)') in READER and
+      r'latinAfter = #"(?![a-z0-9_\-/])(?!\.[a-z0-9])"#' in _8t_sti_source,
+      "8t L39 LIST: exact joiners followed by a complete setting; slash separates, hyphenated task words do not")
 check(all(word not in source for source in (READER, _8t_sti_source) for word in ("namedOnlyGate", "mayNameNamedOnly")),
       "8t reader isolation: CR and STI use the held scan, not the catalog gate or its prefilter")
 # Round 1: pin the operations, not just the presence of their regexes/helpers.
@@ -4372,9 +4385,10 @@ check("guard prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || h
       "8t round 1 S3: the head guard enforces the start/front-word boundary")
 check("let legacy = RoutingIntent.parse(CorrectionReading.blanked(scan))" in _8t_model_binds,
       "8t round 1 S3/R3a: the legacy S1/T3 fallback parses blanked text")
-check("let blankedSegments = Array(segments.dropLast()) + [text]" in _8t_walk and
-      "let newest = newestEffort(blankedSegments)\n                            return (.none, RoutingIntent(effort: newest.named ? newest.effort : nil))" in _8t_walk,
-      "8t round 1 R2c: the no-model blank branch returns instead of falling through to the envelope")
+check("let newest = newestEffort(segments.dropLast())" in _8t_walk and
+      "return (.none, RoutingIntent(effort: newest.named ? newest.effort : capped))" in _8t_walk and
+      "let capped = cappedEffort(wordsB.effort, unblanked: words.effort)" in _8t_walk,
+      "8t round 1 R2c/L36(d): blanked no-model branch returns with the capped original, not the envelope")
 _8t_exact_effort = READER.split("static func exactEffort(", 1)[1].split("static func heldBinding(", 1)[0]
 check("guard isHeld(model) else { return .success(legacy) }" in _8t_exact_effort,
       "8t round 1 O2d: R4 keeps its held-only boundary")
@@ -4390,7 +4404,8 @@ check("v1Reading(" not in _8t_speed_unavailable and
       "continuation.freshBody(raw: input.request, speedFree: input.routingWordsInput.request)" in _8t_speed_unavailable,
       "8t round 1 B7: the speed refusal reads no legacy input again")
 _8t_older_gate = READER.split("static func olderConstraint(", 1)[1].split("static func exampleNamesCodex(", 1)[0]
-check("guard index == older.endIndex - 1 else { return segment }" in _8t_older_gate,
+check("RoutingIntent.parse(index == older.endIndex - 1 ? blanked(scan) : segment)" in _8t_older_gate and
+      "words.effort = cappedEffort(words.effort, unblanked: RoutingIntent.parse(segment).effort)" in _8t_older_gate,
       "8t round 1 B5: the 6c gate can mask only the original segment")
 check(r'RIPattern(escaped + #"(?=[.\-][a-z0-9])"#).matches(body)' in BUILDER and
       "heldSuffixTail.regex.firstMatch(in: body, options: .anchored" in BUILDER,
@@ -4465,13 +4480,16 @@ check("8t WR4 b1 Minimal" in FIXTURE and
           for language in ("ko", "en")),
       "8t WR4: preserve Minimal inventory and both languages on every prior R5 snapshot path")
 _8t_scan = section(BUILDER, "static func heldNameScan(", "/// Whether the request engages")
-check("let possible = possibleHeldModels(body, known: known)" in _8t_scan and
+check("let possible = possibleHeldModels(body, known: known, masked: &masked)" in _8t_scan and
       "guard !possible.isEmpty else { return nil }" in _8t_scan and
       "onOperation?(.heldRegexScan)" in _8t_scan and
       "for model in possible {" in _8t_scan and "for model in heldModels" not in _8t_scan,
       "8t L26c: the nonempty guard and the regex iterator both use the filtered IDs")
 _8t_prefilter = section(BUILDER, "private static func heldMaskQuotes(", "private static let heldSuffixTail")
-check("adjacent(body, entry.version, $0)" in _8t_prefilter and "adjacent(masked, entry.version, $0)" in _8t_prefilter and
+check("adjacent(unmasked, entry.version, $0)" in _8t_prefilter and "adjacent(visible, entry.version, $0)" in _8t_prefilter and
+      "let unmasked = rawUnits ?? Array(units)" in _8t_prefilter and
+      "let visible = maskedUnits ?? Array(masked.unicodeScalars)" in _8t_prefilter and
+      "scalars[from...].starts(with: digits)" in _8t_prefilter and
       "heldMaskQuotes(body, known: known)" in _8t_prefilter and
       not any(word in _8t_prefilter for word in ("NSRegularExpression", "RIPattern", ".regularExpression", "RoutingIntent.netBody(")),
       "8t L26c: qualify by raw or mask-exposed adjacency, without regex")
@@ -4492,42 +4510,213 @@ check(all(step in _8t_model_binds for step in _8t_ceiling_steps) and
       'id: "f52-S1-N4"' in FIXTURE and 'id: "h55-S1-N4"' in FIXTURE,
       "8t WR5 L23: installed coupling is a ceiling before held cause or blanked legacy fallback")
 _8t_mention = section(READER, "private static func verifiedMention(", "private static func runScope(")
-_8t_raw_mention = section(READER, "private static func rawMentionSpan(", "private static func verifiedMention(")
+_8t_raw_offsets = section(READER, "private struct RawOffsets {", "static func heldHead(")
 _8t_mention_steps = (
-    "var matches = RIPattern(full).matches(remaining).map(\\.range)",
-    "let hasLiteralMatch = !matches.isEmpty",
-    "if let scan = B.heldNameScan(remaining, known: known) {",
-    "matches += scan.names.compactMap {",
-    "guard !hasLiteralMatch || spelling != model else { return nil }",
-    "return rawMentionSpan(spelling, at: $0.range.location, in: ns)",
-    "for range in matches where seen.insert(range).inserted {",
-    "let displayed = ns.substring(with: range)",
-    "guard ns.range(of: displayed, options: .literal) == range else { continue }",
-    "guard ns.range(of: displayed, options: .literal, range: suffix).location == NSNotFound else { continue }",
+    "let literal = RIPattern(full).matches(remaining).map(\.range)",
+    "func tryMention(_ range: NSRange, spelling: String? = nil) -> String?",
+    "seen.insert(range).inserted",
+    "ns.range(of: displayed, options: .literal) == range",
+    "let suffix = NSRange(location: range.location + 1",
+    "guard ns.range(of: displayed, options: .literal, range: suffix).location == NSNotFound",
     "let send = ns.replacingCharacters(in: range, with: mention)",
     "ExampleCandidate(text: send, paths: paths, id: nil, effort: nil, tier: nil)",
-    'guard verifiedExample([candidate], input: input, remaining: "") != nil else { continue }',
+    'guard verifiedExample([candidate], input: input, remaining: "") != nil else { return nil }',
     "let edit = korean",
+    "for range in literal { if let advice = tryMention(range) { return advice } }",
+    "if let scan = B.heldNameScan(remaining, known: known)",
+    "let offsets = RawOffsets(remaining)",
+    "guard literal.isEmpty || spelling != model else { continue }",
+    "offsets.span(name.range), let advice = tryMention(range, spelling: spelling)",
 )
 check(all(step in _8t_mention for step in _8t_mention_steps) and
       all(_8t_mention.find(a) < _8t_mention.find(b) for a, b in zip(_8t_mention_steps, _8t_mention_steps[1:])) and
-      "matches.count" not in _8t_mention and _8t_mention.count("matches.isEmpty") == 1 and
+      "_ = tryMention" not in _8t_mention and
       "8t WR6 spelled head beside quoted ID" in FIXTURE and
       "assertMention(aliasInput, text: aliasEdit.kept.joined(separator: quotedID)," in FIXTURE and
       "8t WR5 L24 unique directive with duplicate ID" in FIXTURE and "8t WR5 L24 repeated displayed span" in FIXTURE,
-      "8t WR6 L24/L32a: merge literal and spelled spans, require a unique displayed span, and verify its composed mention")
+      "8t WR6/10 L24/L32a: lazy literal and spelled spans still require a unique raw display and verify its composed mention")
 _8t_nfc_row = section(FIXTURE, "let nfcAlias =", 'for language in ["ko", "en"] {')
-check("source.range(of: spelling, options: .caseInsensitive, range: rest)" in _8t_raw_mention and
-      "source.substring(to: match.location).precomposedStringWithCanonicalMapping.lowercased()" in _8t_raw_mention and
-      "let location = prefix.utf16.count" in _8t_raw_mention and
-      "if location == offset," in _8t_raw_mention and
-      "source.substring(with: match).precomposedStringWithCanonicalMapping.lowercased() == spelling" in _8t_raw_mention and
-      "return match" in _8t_raw_mention and "scan.body.utf16.count" not in _8t_mention and
+check("for character in text" in _8t_raw_offsets and "slice.precomposedStringWithCanonicalMapping.lowercased().utf16.count" in _8t_raw_offsets and
+      "displayed.precomposedStringWithCanonicalMapping.lowercased() != spelling" in _8t_mention and
+      "let start = offset(range.location), let end = offset(NSMaxRange(range))" in _8t_raw_offsets and
+      "substring(to:" not in _8t_raw_offsets and "rawMentionSpan(" not in READER and "rawSuffix(" not in READER and
+      "scan.body.utf16.count" not in _8t_mention and
       'lane: "after"' in _8t_nfc_row and 'lane: "before"' in _8t_nfc_row and
       r"cafe\u{0301}" in _8t_nfc_row and '"이제".decomposedStringWithCanonicalMapping' in _8t_nfc_row and
       "sentence.contains(expectedEdit)" in _8t_nfc_row and
-      "assertMention(source, text: edit.kept.joined(separator: quotedID), paths: [codexPath] + autoScopes," in _8t_nfc_row,
-      "8t WR7 L32a: recover the raw alias occurrence across NFC length changes and replay the exact edit")
+      "assertMention(source, text: edit.kept.joined(separator: quotedID)," in _8t_nfc_row,
+      "8t WR7/10 L32a: map raw alias and bracket offsets once; keep both NFC fixtures and exact replays")
+_8t_wr10_outcome = section(READER, "static func heldOutcome(", "struct HeldRefusal:")
+_8t_ri_source = (ROOT / "Sources/OS1Context/RoutingIntent.swift").read_text()
+_8t_effort_scope = section(_8t_ri_source, "private static func parseDetailed(", "var familyIntents = Set<String>()")
+_8t_effort_adapter = section(READER, "static func heldHeadEffortInquiry(_ range: NSRange, in ns: NSString) -> Bool {\n",
+                             "\n    }\n}")
+_8t_effort_pieces = [
+    "func after(" + section(_8t_effort_scope, "func after(", "func negated("),
+    "func terminates(" + section(_8t_effort_scope, "func terminates(", "// Effort words, longest-first;"),
+    "let directive = matches(after(range, 24), directiveAfter)" +
+    section(_8t_effort_scope, "let directive = matches(after(range, 24), directiveAfter)", "// Describing a noun"),
+]
+check(" ".join(_8t_effort_adapter.split()) ==
+      " ".join((" ".join(_8t_effort_pieces) + " return inquiry && !directive").split()) and
+      "(inquiry && !directive)" in _8t_effort_scope,
+      "8t L39 INQUIRY/effort: adapter equals the immutable installed predicate, offsets and bounds")
+_8t_speed_question = section(_8t_sti_source, "static func speedQuestion(", "static func s1Range(")
+check(r'matches(sentence(of: range, in: ns), #"\?"#)' in _8t_speed_question and
+      "if speedQuestion(occurrence.range, in: ns) { unread += 1; continue }" in _8t_sti_source,
+      "8t L39 INQUIRY/speed: one unchanged question test shared by TierReader and HEAD")
+check(all(token in _8t_head for token in (
+          "let word = setting.range(at: 2)",
+          "guard !heldList.test(ns.substring(from: NSMaxRange(word))) else { return nil }",
+          "let range = NSRange(location: start + word.location, length: word.length)",
+          "let inquiry = setting.range(at: 3).location != NSNotFound",
+          "? ServiceTierIntent.speedQuestion(range, in: body)",
+          ": RoutingIntent.heldHeadEffortInquiry(range, in: body)",
+          "guard !inquiry else { return nil }", "if heldHeadSuffix.test(rest)")) and
+      all(token not in READER for token in ("heldWH", "heldFamilyInquiry", "heldDetachedFamilyInquiry", "heldInquiryTopic", "heldListTail")),
+      "8t L39 HEAD dispatch: test the actual setting in its original clause; no detached, family or topic heuristics")
+check(_8t_wr10_outcome.count("effort: legacyEffort") == 2 and "RoutingIntent.parse(raw)" not in _8t_wr10_outcome and
+      "legacyEffort: legacy.effort" in _8t_v1 and "legacyEffort: words.effort" in _8t_walk and
+      "blanked == unblanked ? blanked : nil" in READER and
+      "lb.effort = CorrectionReading.cappedEffort(lb.effort, unblanked: legacy.effort)" in _8t_v1,
+      "8t WR10 L36(d): held advice uses speed-free effort; both blank readers preserve the unblanked ceiling")
+_8t_held_sentence = section(READER, "static func heldSentence(", "static func heldClauses(")
+check(_8t_wr10_outcome.count("effort: legacyEffort, tier: input.serviceTierReading") == 2 and
+      not re.search(r'\b(?:let|var)\s+(?:effort|tier)\b(?=\s*[:=])', _8t_held_sentence) and
+      "let level = effort.flatMap { B.offeredEfforts(id, input).contains($0) ? $0 : nil }" in _8t_held_sentence and
+      'if let effort, level == nil {' in _8t_held_sentence and
+      'notOffered(id, effort: effort, tier: nil' in _8t_held_sentence and
+      'notOffered(id, effort: nil, tier: tier' in _8t_held_sentence and
+      'runAdvice(commandID, id: id, effort: effort, tier: tier' in _8t_held_sentence and
+      'retainedSettings(advice, effort: effort, tier: tier' in _8t_held_sentence,
+      "8t WR12 A4/L36(d): held advice uses only reader-supplied effort and tier, never the HEAD lexeme as a setting")
+check('8t WR11 A1 colon task holds on wrong tile' in FIXTURE and
+      "directiveReading.exact == .refused(directiveCopy)" in FIXTURE and
+      "must not reach the Claude pool" in FIXTURE and
+      "replaySnapshotRuns([fixedRun(baseEN, on: crossPaths)], sentence: directiveCopy," in FIXTURE and
+      all(f'8t WR11 A2 conjunction after {mark}' in FIXTURE for mark in ("comma", "colon")) and
+      '8t WR11 B1 setting branch Korean closer' in FIXTURE and 'for particle in ["로", "으로"]' in FIXTURE,
+      "8t WR11 A1/A2/B1: hold and replay the directive; retain both joined-list and Korean closer controls")
+check('8t WR11 A3 bare priority does not supply Fast' in FIXTURE and
+      'unreadInput.serviceTierReading == nil' in FIXTURE and '!unreadCopy.contains("Fast")' in FIXTURE and
+      'text: fableBase + " " + unreadBody' in FIXTURE and
+      'fixture.speed.tier == nil && scope == [ownPath] && !sentence.contains("Standard")' in FIXTURE and
+      'standard.speed.tier == nil && commandQuotes(sentence) == [fallback]' in FIXTURE,
+      "8t WR11 A3: unread Fast/Standard stay absent")
+_8t_wr14_directives = section(FIXTURE, '"8t WR12 A1 whole-word task after colon"', '"8t WR11 A2 conjunction after comma"')
+check(all(token in _8t_wr14_directives for token in (
+          "8t WR12 A3 hyphenated task after colon", "8t WR13 A1 task noun after colon", "Claude otherwise runnable",
+          "case .refused(let sentence) = reading.exact", "source.serviceTierReading == nil", "catch B.Failure.intentUnresolved",
+          "replaySnapshotRuns([fixedRun(baseEN, on: crossPaths)]", "spans(body, dropping: [], label: label)")),
+      "8t L39 WR12 A1/A3 and WR13 A1: wrong-tile directives refuse and replay the fixed nil-setting RUN")
+_8t_wr14_plain = section(FIXTURE, '("8t WR11 A2 conjunction after comma"', '// These notices/lists')
+check(all(token in _8t_wr14_plain for token in (
+          '"8t WR11 A2 conjunction after colon"', '"8t WR13 A3 slash-separated efforts"',
+          r'\(sol) standard, and low/high,', '"8t WR14 slash-separated speeds"',
+          'for join in ["and", "or", "vs", "versus", "또는", "혹은", "이나", "나", "랑", "이랑", "하고", "와", "과"]')) and
+      _8t_wr14_plain.count("guard let output = catalog(source, label)") == 2 and
+      _8t_wr14_plain.count("reading.exact == .none && reading.intent == RoutingIntent()") == 2 and
+      _8t_wr14_plain.count("output.serviceTier == nil && nonlocal(output).count > 1") == 2,
+      "8t L39 WR11 A2 and WR13 A3: enforce plain composed catalogs for the closed joiners and both slash forms")
+_8t_wr14_limits = section(FIXTURE, "// These notices/lists", "let unreadEffortLabel = ")
+check(all(token in _8t_wr14_limits for token in (
+          "8t WR10 tier-3 inquiry without question mark", "8t WR11 A1 complete inquiry word",
+          "8t WR12 A2 qualified conjunction after comma", "8t WR13 A1 leading family topic control",
+          "8t WR13 A2 detached availability note", "8t WR14 unlisted conjunction", "8t WR14 effort request with question mark",
+          "case .refused(let sentence) = reading.exact", "commandQuotes(sentence) == [expected.prefix]",
+          "catch B.Failure.intentUnresolved", "replaySnapshotRuns([expected]", "spans(body, dropping: [], label: label)")),
+      "8t L39 declared limits and effort-request control: required hold, no setting or deletion, whole-body RUN")
+_8t_wr14_inquiry = section(FIXTURE, "let wr10Plain:", "let directiveLabel = ")
+check(all(token in _8t_wr14_inquiry for token in (
+          '("tier-3",', '("tier-3 English speed question",', '("WR14 effort question",',
+          "guard let output = catalog(source, label)", "reading.exact == .none && reading.intent == RoutingIntent()",
+          "source.serviceTierReading == nil && source.serviceTierRefusal == nil",
+          '"8t WR10 tier-3 exact tuple variant"', '"8t WR11 lead exact tuple inquiry"',
+          'assertRun(source, model: sol, effort: "xhigh", tier: nil')),
+      "8t L39 inquiry controls: plain on genuine speed/effort questions; preserve inherited exact tuple Xhigh")
+_8t_wr14_examples = section(FIXTURE, 'let dropEffort:', "let plain: Set<String> = ")
+check('let carryEffort: [String: String] = ["FW1-N2": "high", "I-N1": "max"]' in _8t_wr14_examples and
+      all(token in _8t_wr14_examples for token in (
+          'let noCarryHead = row.kind == "CR2-N14"', 'runs == [base] && effort == nil && tier == nil',
+          '!sentence.contains("필요하면 따로 지정")', 'assertRun(sent, model: model, effort: expected.effort, tier: expected.tier',
+          'let corrected = canCorrect && (noCarryHead || correctionPaths.allSatisfy',
+          'corrections == (corrected ? [correction] : [])',
+          'assertRun(resend(source, text: nextText, tile: path), model: model, effort: effort, tier: nil')) and
+      all(f'.init(id: "{row}-CR2-N14"' in FIXTURE for row in ("63a", "62s", "f52", "h55")),
+      "8t L39 B1: four CR2-N14 rows require base/no note and nil-effort eligible correction, with full replays")
+_8t_wr14_panel_settings = section(FIXTURE, '("Korean Max",', "let reachLabel = ")
+check(all(token in _8t_wr14_panel_settings for token in (
+          '("English Low",', '("6.2 Astra",', '("6.3 Astra",', '("hyphenated",', '("uppercase",',
+          "RoutingIntent.parse(blank).effort == exposed", "reading.exact == .none && reading.intent == RoutingIntent()",
+          "label + \" no invented Ultra\"", "label + \" composed speed-only RUN\"", "label + \" composed base RUN\"")),
+      "8t L36(d) panel variants: keep the effort ceiling and replay speed without adding Ultra")
+_8t_wr14_distinct = section(FIXTURE, "let distinctAliases =", "let maskText = ")
+check(all(token in _8t_wr14_distinct for token in (
+          "(0..<400).map", "(0..<9).map", "sentQuotes(sentence) == [baseEN]",
+          'text: baseEN + " " + distinctBody', "effort: nil, tier: nil")),
+      "8t L24/L32: distinct-spelling control requires a full RUN and no invalid mention edit")
+_8t_wr12_unread = section(FIXTURE, 'let unreadEffortLabel = ', 'let unreadLabel = ')
+check(all(token in _8t_wr12_unread for token in (
+          "8t WR12 A4 unread persistent", "unreadEffortInput.speed.intentText).effort == nil",
+          "knownModelIDs: unreadEffortInput.known).effort == nil", "commandQuotes(sentence) == [baseEN]",
+          'replaySnapshotRuns([englishBase]', 'spans(unreadEffortBody, dropping: [], label: unreadEffortLabel)')),
+      "8t WR12 A4: unread level keeps the complete original body in a fixed nil-effort RUN")
+_8t_wr12_b1 = section(FIXTURE, 'let label = "8t WR4 b1 speed snapshot / "', '// Separate renderer control:')
+check(all(token in _8t_wr12_b1 for token in (
+          "let fixture = make(original, tile: codex)", "var source = fixture.value",
+          'source.codexQuota?.plan = ProviderPlan(key: "codex:plus", source: "fixture")',
+          "B.v1Reading(source, outputLanguage: language)", "fixture.speed.tier == nil && fixture.speed.refusal == nil",
+          "source.serviceTierReading == nil", "commandQuotes(sentence).isEmpty && sentQuotes(sentence) == [mention]",
+          "assertMention(source, text: talk.kept.joined(separator: mention), paths: [codexPath] + autoScopes,",
+          "for path in [codexPath, autoScopes[1]]", 'text: (ko ? baseKO : baseEN) + " " + original',
+          "sent.serviceTierReading == STI.ultrafast")) and
+      not re.search(r'\bsource\.(?:serviceTierReading|serviceTierRefusal|intentText)\s*=(?!=)', _8t_wr12_b1) and
+      '8t WR12 B1 injected denial control / ' in FIXTURE,
+      "8t WR12 B1: both original inputs reach v1 with the TierReader fields unchanged; prove the fixed no-RUN result")
+_8t_wr12_b2 = section(FIXTURE, "// Cases (2) and (3)", "// R4 scope mutants")
+check((r'check(commandQuotes(sentence) == expected.map(\.command) &&' "\n"
+       '                  sentence.contains("v2가 켜진 Auto 타일에서 「" + expected[1].command) &&' "\n"
+       '                  sentence.contains("“reasoning: minimal. ” 부분만 빼 줘."),') in _8t_wr12_b2 and
+      all(token in _8t_wr12_b2 for token in (
+          "8t R4 case 3: fixed Low on Codex and Minimal on marked Auto with exact drop",
+          "for plan in expected {", 'text: plan.command + " " + ledger.remaining', "tile: plan.path.tile, marked: plan.path.marked",
+          "model: row.model, effort: plan.effort, tier: nil", "8t R4 case 3: no mention because marked replay still reads Minimal")) and
+      "commands.isEmpty" not in _8t_wr12_b2,
+      "8t WR12 B2: the R4 case-3 ledger requires both displayed RUNs and replays both independent of the output")
+check("let wr10Seconds: TimeInterval = 5" in FIXTURE and
+      all(token in FIXTURE for token in ("fencedTime < wr10Seconds", "recordTime < wr10Seconds",
+                                         "maskTime < wr10Seconds", "count: 2_000", "try B.build(fencedInput)",
+                                         "try B.build(recordInput)")) and
+      "checkedText.insert(Array(displayed.utf16)).inserted" in _8t_mention,
+      "8t WR10 L36(e): timed composed R1.9 and R1.4 witnesses and no repeated raw uniqueness probe for one spelling")
+check(FIXTURE.index("try B.build(recordInput)") < FIXTURE.index("let recordTime =") <
+      FIXTURE.index("B.unresolvedIntentMessage(recordInput") and
+      FIXTURE.index("B.stage8tHeldPrefilterMatches(maskInput)") < FIXTURE.index("let maskTime =") <
+      FIXTURE.index("B.stage8tReaderOperations(maskInput)") and
+      "maskTime < wr10Seconds && !maskHit && maskOps.heldRegexScans == 0" in FIXTURE and
+      "maskReading.exact == .none && maskReading.intent == RoutingIntent.parse(maskText)" in FIXTURE,
+      "8t group repair: time one held build and the no-held prefilter, preserving full-path parity checks")
+check("resolvedVersions[number] = resolved" in _8t_scan and
+      "let resolved = resolvedVersions[number] ??" in _8t_scan and "guard resolved == model else { continue }" in _8t_scan,
+      "8t group repair: repeated aliases share one version resolution without losing any source spans")
+_8t_wr10_scopes = section(READER, "private static func freshScopes(", "private static func baseExample(")
+check("[[auto, marked], [marked], [ExamplePath(tile: provider)]]" in _8t_wr10_scopes and
+      "[auto]" not in _8t_wr10_scopes and "on unmarked Auto" not in READER and
+      "namesFreshDestination(advice, input)" in READER and "8t WR10 sentences-2" in FIXTURE,
+      "8t WR10 L36(f): marked Auto or a named tile, never a legacy-only fresh Auto resend")
+_8t_wr10_conflict = section(READER, "static func twoReadings(", "static func notOffered(")
+check("runnableTier($0, model: model, input: input) ? $0 : nil" in _8t_exact_effort and
+      _8t_exact_effort.count("keepTier: keepTier") == 2 and _8t_wr10_conflict.count("keepTier: keepTier") == 3 and
+      "r4FastRetry.serviceTierReading == STI.fast" in FIXTURE,
+      "8t WR10 L36(g): both R4 refusal forms verify with the owner's runnable speed")
+check("Array(before)" not in _8t_prefilter and "let before = units[..<i].reversed().drop(while: heldSpace)" in _8t_prefilter and
+      "maskedBody: maskedBody" in _8t_scan and "let value = heldMaskQuotes(body, known: known)" in _8t_scan and
+      "maxTokenLength + 1 - range.length" in _8t_scan and "covered[name.range.location..<NSMaxRange(name.range)]" in _8t_scan,
+      "8t WR10 L36(e,g): bounded quote look-behind, one masked view per scan and linear suffix overlap lookup")
+check( 'word == "솔" && hangulSyllable($0)' in _8t_prefilter and "scanned && scan == nil ? input.request : rawRequest" in _8t_v1 and
+      _8t_wr10_outcome.index("guard !amendment || supplied != nil") < _8t_wr10_outcome.index("let raw = raw()") and
+      "ops.continuationSplits == (amendment ? 1 : 0) && ops.boundaryProjections == 0" in FIXTURE,
+      "8t WR10 L36(g): a no-name prefilter hit cannot force the second scan or raw projection")
 _8t_rejected_tier = section(FIXTURE, "let rejectedTierText =", "// L24/L32: an unregistered ID")
 check(all(token in _8t_rejected_tier for token in (
       'grid.first { $0.id == "62s-E-N1" }!.text',
