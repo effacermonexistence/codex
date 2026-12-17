@@ -2476,17 +2476,17 @@ READER = (ROOT / "Sources/OS1Context/CorrectionReading.swift").read_text()
 reading_body = section(READER, "static func readSegments(_ segments: ArraySlice<String>, rawOriginal: () -> String, originalScan: () -> B.HeldScan?,\n"
                        "                             onBlankOriginal: ((String) -> Void)?, input: B.Input, source: B.Input, remaining: () -> String?,\n"
                        "                             onOperation: ((B.ReaderOperation) -> Void)?, known: Set<String>, korean: Bool,\n"
-                       "                             onOutOfScopeOriginalEffort: ((String?) -> Void)? = nil) -> Reading? {",
+                       "                             onOutOfScopeOriginalEffort: ((String?) -> Void)? = nil, onOutOfScopeCorrection: ((Int) -> Void)? = nil) -> Reading? {",
                        "\n        return answer(walk())\n    }\n}")  # fix design T7 (critic conflict 25): the walk and answer()
 check(BUILDER.count("input.correctionCheck") == 0 and READER.count("input.correctionCheck") == 1 and
       "let segments = thread.segments" in BUILDER and
       "return CorrectionReading.read(input, segments: segments, rawOriginal: {" in BUILDER and
       "        }, onBlankOriginal: onBlankOriginal, source: source, remaining: {" in BUILDER and
       "        }, onOperation: onOperation, known: known, legacy: legacy, outputLanguage: outputLanguage,\n"
-      "           onOutOfScopeOriginalEffort: onOutOfScopeOriginalEffort)" in BUILDER and
+      "           onOutOfScopeOriginalEffort: onOutOfScopeOriginalEffort, onOutOfScopeCorrection: onOutOfScopeCorrection)" in BUILDER and
       "let reading = readSegments(segments[...], rawOriginal: rawOriginal, originalScan: originalScan, onBlankOriginal: onBlankOriginal,\n"
       "                                   input: input, source: source, remaining: remaining, onOperation: onOperation, known: known, korean: korean,\n"
-      "                                   onOutOfScopeOriginalEffort: onOutOfScopeOriginalEffort)\n" in READER and
+      "                                   onOutOfScopeOriginalEffort: onOutOfScopeOriginalEffort, onOutOfScopeCorrection: onOutOfScopeCorrection)\n" in READER and
       "if segments.count > 1, let answer = input.correctionCheck?[segments[0]], answer != .no {\n" in READER and
       "if nothing || CorrectionCheck.effortReading(segments[0], knownModelIDs: known) {\n" in READER and
       "if olderConstraint(older, basis, originalScan: originalScan) == true {" in READER and
@@ -4349,7 +4349,7 @@ check("heldNameScan(" in _8t_model_binds, "8t reader R3: the S1/T3 binding predi
 check(BUILDER.count("static func heldNameScan(") == 1 and
       all("static func heldNameScan(" not in p.read_text() for p in _r6_others),
       "8t reader R1: one heldNameScan declaration, in the builder")
-check("onBlankOriginal?(text)" in _8t_walk and
+check("onBlankOriginal?(filler)" in _8t_walk and
       "let v2 = RoutingIntent.parseV2(segment, knownModelIDs: known)" in BUILDER and
       "if index == segments.count - 1, let blankedOriginal {" in BUILDER and
       "CorrectionReading.cappedEffort(RoutingIntent.parse(blankedOriginal).effort," in BUILDER and
@@ -4388,7 +4388,7 @@ check(all(word not in source for source in (READER, _8t_sti_source) for word in 
 _8t_head = READER.split("static func heldHead(", 1)[1].split("enum HeldOutcome", 1)[0]
 check("guard prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || heldFront.test(prefix) else { return nil }" in _8t_head,
       "8t round 1 S3: the head guard enforces the start/front-word boundary")
-check("let legacy = RoutingIntent.parse(CorrectionReading.blanked(scan))" in _8t_model_binds,
+check("let legacy = RoutingIntent.parse(CorrectionReading.legacyBlanked(scan))" in _8t_model_binds,
       "8t round 1 S3/R3a: the legacy S1/T3 fallback parses blanked text")
 check("let newest = newestEffort(segments.dropLast())" in _8t_walk and
       "return (.none, RoutingIntent(effort: newest.named ? newest.effort : capped))" in _8t_walk and
@@ -4409,7 +4409,7 @@ check("v1Reading(" not in _8t_speed_unavailable and
       "continuation.freshBody(raw: input.request, speedFree: input.routingWordsInput.request)" in _8t_speed_unavailable,
       "8t round 1 B7: the speed refusal reads no legacy input again")
 _8t_older_gate = READER.split("static func olderConstraint(", 1)[1].split("static func exampleNamesCodex(", 1)[0]
-check("RoutingIntent.parse(index == older.endIndex - 1 ? blanked(scan) : segment)" in _8t_older_gate and
+check("RoutingIntent.parse(index == older.endIndex - 1 ? legacyBlanked(scan) : segment)" in _8t_older_gate and
       "words.effort = cappedEffort(words.effort, unblanked: RoutingIntent.parse(segment).effort)" in _8t_older_gate,
       "8t round 1 B5: the 6c gate can mask only the original segment")
 check(r'RIPattern(escaped + #"(?=[.\-][a-z0-9])"#).matches(body)' in BUILDER and
@@ -4526,7 +4526,7 @@ _8t_ceiling_steps = (
     "guard unblanked.exactModel != nil || unblanked.modelFamily != nil else { return false }",
     "guard let scan = RCCNativeCatalogBuilder.heldNameScan(text, known: knownModelIDs) else { return true }",
     "if CorrectionReading.heldCause(explained.reason, scan, known: knownModelIDs) != nil { return true }",
-    "let legacy = RoutingIntent.parse(CorrectionReading.blanked(scan))",
+    "let legacy = RoutingIntent.parse(CorrectionReading.legacyBlanked(scan))",
     "return legacy.exactModel != nil || legacy.modelFamily != nil",
 )
 check(all(step in _8t_model_binds for step in _8t_ceiling_steps) and
@@ -4763,7 +4763,7 @@ check("RoutingIntent.effortWords.map { RIPattern($0.pattern) }" in _8t_legacy_ef
       "CorrectionReading.heldEfforts(raw: rawRequest, speedFree: input.request, input: source," in _8t_wr52_effort and
       "return (whole, legacy())" in _8t_v1 and
       _8t_v1.count("heldBinding(model: model, legacy: pair.legacy, v2: pair.v2") == 2 and
-      _8t_wr10_outcome.count('guard !input.heldExampleProbe else { return .hold("") }') == 2,
+      _8t_wr10_outcome.count('guard !input.heldExampleProbe else { return .hold("") }') == 3,
       "8t WR52: no legacy family walk for a held effort with no installed token; probe holds do not render or read carry")
 _8t_text_names = section(BUILDER, "static func textNames(", "struct HeldName")
 check('if let normalBody, let maskedBody, normalBody.contains("```") {' in _8t_text_names and
@@ -4806,11 +4806,11 @@ check(_8t_wr19_installed == (
           "        if v2.exactModel != nil || v2.modelFamily != nil { return true }\n"
           "        let legacy = RoutingIntent.parse(text)\n"
           "        return legacy.exactModel != nil || legacy.modelFamily != nil\n    }\n\n    ") and
-      "read(request, knownModelIDs: knownModelIDs, bindsModel: modelBinds)" in _8t_wr19_read and
-      "read(request, knownModelIDs: knownModelIDs, bindsModel: installedModelBinds," in _8t_wr19_read and
+      "read(request, knownModelIDs: knownModelIDs, heldCoupling: true)" in _8t_wr19_read and
+      "read(request, knownModelIDs: knownModelIDs, heldCoupling: false," in _8t_wr19_read and
       "splitContinuation: !originalSegment" in _8t_wr19_read and
-      _8t_wr19_read.count("knownModelIDs: knownModelIDs, bindsModel: bindsModel)") == 2 and
-      _8t_wr19_analyze.count("bindsModel(without, knownModelIDs)") == 2 and
+      _8t_wr19_read.count("knownModelIDs: knownModelIDs, heldCoupling: heldCoupling)") == 2 and
+      _8t_wr19_analyze.count("bindsModel(without)") == 2 and
       "input.heldSpeed.installedText(raw, known: ids, originalSegment: originalSegment)" in _8t_wr19_cap and
       "return (l, cappedEffort(v, unblanked: l))" in _8t_wr19_cap and
       "heldEfforts(raw: rawOriginal(), speedFree: segment, input: source, known: known," in _8t_walk and
@@ -5658,4 +5658,793 @@ check(all(t in _wr24_switch for t in (
           'wr24SwitchControls', '.standingSwitch)', '.standingSwitchOff)', '"Turn on fast?", nil',
           'STI.Reading(tier: nil, intentText: body, refusal: refusal)')),
       "8t WR24 S24-1: indexed switch sentences, local bare-Fast cue, timed unrelated-cue refusal and full replay")
+# WR26 L54: the executable acceptance rows and their predicate shapes are frozen.
+_wr26_fixture = section(FIXTURE, "private func runWR26Checks(", "private func runStage8tHeldReaderChecks(")
+_wr26_rows = _wr26_fixture.split('let witness = #"""\n', 1)[1].split('\n"""#', 1)[0]
+check(hashlib.sha256(_wr26_rows.encode()).hexdigest() == "b4b5b1040978e96d207ed085e5929b15b3cb203e929c54a78a46745f84aa313f" and
+      all(token in _wr26_fixture for token in (
+          "let got = outcome(input)", "let output = try B.build(input)", 'case "plain": pass = got.plain',
+          'case "same_as_base": pass = (value as? Bool) == true && baseMatches(',
+          'case "sentence_has":', 'case "sentence_lacks":', "check(pass, label +", "check(cells == 216")) and
+      "runWR26Checks(makeInput:" in FIXTURE,
+      "8t WR26: all 85 lead input rows, 216 paths and their predicates reach the composed builder")
+
+_wr32_n3 = section(READER, "private static func heldInUnresolvedSentence(", "enum HeldOutcome")
+_wr26_outcome = section(READER, "static func heldOutcome(", "struct HeldRefusal")
+_wr33_n3_call = "if n1 || n2 || (r.reason != .invalidText && heldInUnresolvedSentence(scan, text: text, known: known)) {"
+check(all(token in _wr26_outcome for token in (
+          "if let head {", "let n1 = r.intent.exactModel.map",
+          "let n2 = !n1 && (r.reason == .qualityWithSetting || r.reason == .conflicting)",
+          'RoutingIntent.parseV2Explained(blanked(scan), knownModelIDs: known).intent.state == "resolved"',
+          _wr33_n3_call,
+          "return .hold(RoutingIntent.unresolvedMessage(text, knownModelIDs: known, korean: korean()))")) and
+      _wr26_outcome.index("if let head {") < _wr26_outcome.index("let n1 =") < _wr26_outcome.index("let n2 =") <
+      _wr26_outcome.index(_wr33_n3_call) <
+      _wr26_outcome.index("return .hold(RoutingIntent.unresolvedMessage(") < _wr26_outcome.index("return .blank(scan)") and
+      'got.sentence == RoutingIntent.unresolvedMessage(lexical, knownModelIDs: known, korean: korean)' in _wr26_fixture,
+      "8t WR26 L54(a) / L58(c1): ordered v2-only N1/N2/N3 after the head and before blank; no N3 for invalid text; whole v2 refusal")
+
+_wr26_negation = section(READER, "private static func declinedEffort(", "private static func readsEffortAssignment(")
+check(all(token in _wr26_negation for token in (
+          "max(0, range.location - 24)", "min(48, ns.length - end)",
+          "suffix.range(of: RoutingIntent.negationAfter", "prefix.range(of: RoutingIntent.negationBefore")) and
+      "guard !declinedEffort(NSRange(location: start, length: value.length), in: ns) else { continue }" in _wr22_assignment and
+      "!declinedEffort(NSRange(location: lower, length: upper - lower), in: installed) else { continue }" in _l51_tuple,
+      "8t WR26 L54(b): the installed 24/48 negation windows gate both structured effort exemptions")
+
+_wr26_segment = section(_8t_wr19_analyze, "func bindsModel(", "// S7-L42 (release 7b)")
+check(all(token in _wr26_segment for token in (
+          "if heldCoupling && !correction", "heldNameScan(text, known: knownModelIDs)",
+          "scan?.names.contains(where: { !$0.suffixForm })",
+          "if holdsName == true { return modelBinds(without, knownModelIDs: knownModelIDs) }",
+          "return installedModelBinds(without, knownModelIDs: knownModelIDs)")) and
+      _8t_wr19_analyze.count("if bindsModel(without)") == 2 and
+      "onOutOfScopeCorrection?(index)" in _8t_walk and
+      "rawParts[correctionIndex] != thread.segments[correctionIndex]" in _8t_constraint and
+      "if scan?.names.contains(where: { !$0.suffixForm && $0.model == model }) != true { return sentence }" in _8t_constraint,
+      "8t WR26 L54(c): S1/T3 choose by the raw non-correction segment; keep correction-only refusal parity")
+
+_wr26_blank = section(READER, "static func blanked(", "static func heldCause(")
+check(all(token in _wr26_blank for token in (
+          "unit: UInt16 = 0x20", "Array(scan.body.utf16)", "name.range.location..<NSMaxRange(name.range)",
+          "body[index] = unit", "String(decoding: body, as: UTF16.self)", "blanked(scan, unit: 0xE000)")) and
+      all(token in _8t_v1 for token in (
+          "let tb = CorrectionReading.exactReading(CorrectionReading.blanked(scan), mentions: false",
+          "var lb = RoutingIntent.parse(CorrectionReading.legacyBlanked(scan))")) and
+      all(token in _8t_walk for token in (
+          "let filler = legacyBlanked(scan)", "onBlankOriginal?(filler)",
+          "let ownB = exactReading(blanked(scan), mentions: true", "let wordsB = RoutingIntent.parse(filler)")) and
+      "RoutingIntent.parse(index == older.endIndex - 1 ? legacyBlanked(scan) : segment)" in _8t_older_gate and
+      "CorrectionReading.cappedEffort(RoutingIntent.parse(blankedOriginal).effort," in BUILDER and
+      "RoutingIntent.parse(CorrectionReading.legacyBlanked(scan))" in _8t_model_binds,
+      "8t WR26 L54(d): all five legacy blank consumers take opaque UTF-16; v2 keeps spaces and the cap stays")
+
+_wr27_fixture = section(FIXTURE, "// WR27: a quote", "// WR28: the quantity rewrite")
+check(all(token in _l51_tuple for token in (
+          "let installed = text.precomposedStringWithCanonicalMapping.lowercased() as NSString",
+          "RoutingIntent.sourceReplay(installed as String, knownModelIDs: known)",
+          "let body = replay.body",
+          "let end = start + word.length",
+          "let lower = replay.map[start].lowerBound, upper = replay.map[end - 1].upperBound",
+          "!declinedEffort(NSRange(location: lower, length: upper - lower), in: installed)",
+          "body == text || RoutingIntent.parseV2ExactIDs(body, knownModelIDs: known).intent == original")) and
+      all(token in _wr27_fixture for token in (
+          "WR27 tuple windows", r'("literal", sol, "\"Legend?\" is not necessary.", "xhigh")',
+          r'("version alias", "6.2 sol", "\"Caption?\" is not required.", "xhigh")',
+          '("declined", sol, "is not necessary.", nil)',
+          "RoutingIntent.parse(installed).effort == nil",
+          'exact.exactModel == sol && exact.effort == "xhigh"',
+          'assertRun(fixture.value, model: sol, effort: effort, tier: nil')),
+      "8t WR27-1: project the tuple value to the installed UTF-16 negation windows before certifying it")
+
+check(all(token in _wr32_n3 for token in (
+          r'RoutingIntent.rSentenceDot.replace(scan.body, "\n")',
+          "for offset in cutUnits.indices where quoted[offset] { cutUnits[offset] = 0x20 }",
+          "isCut(_ unit: UInt16) -> Bool { unit == 0x0A || unit == 0x3B || unit == 0x21 || unit == 0x3F || unit == 0x3002 }",
+          "index == cutUnits.count || isCut(cutUnits[index])",
+          "if index > open { sentences.append(open..<index) }",
+          "open = index + 1")) and
+      all(token in _wr27_fixture for token in (
+          "WR27 quoted N3", r'("sentence", "\"Opening. Use \(sol). Closing.\"")',
+          r'("colon", "\"Opening. Use \(sol): red. Closing.\"")',
+          r'("neutral twin", "\"Opening. Use zzz-9.9-foo. Closing.\"")',
+          ".reason == .superlative", "!RoutingIntent.parseV2ExactIDs(text, knownModelIDs: fixture.known).namedExactID",
+          "let output = catalog(fixture.value, label)",
+          "output.intent == RoutingIntent() && output.serviceTier == nil && nonlocal(output).count > 1")),
+      "8t WR27-2 / L59(b): N3 cuts outside v2-collapsed quotes/fences in the cut view")
+
+_wr28_quotes = section(READER, "private static func collapsedQuoteRanges(", "// 8T-L57 N3:")
+_wr28_fixture = section(FIXTURE, "// WR28: the quantity rewrite", "let directiveLabel =")
+check(all(token in _wr28_quotes for token in (
+          "RoutingIntent.MappedBody(units: units, map: units.indices.map { $0..<($0 + 1) })",
+          "func recordCollapse(_ range: NSRange)",
+          "mapped.map[range.location].lowerBound", "mapped.map[NSMaxRange(range) - 1].upperBound",
+          "collapsed.append(start..<end)", "RoutingIntent.rApostrophe.matches(mapped.string)",
+          "RoutingIntent.rFence.matches(mapped.string)", 'recordCollapse(match.range)\n            return (match.range, " ")',
+          "mapped.replace(fences)", "for pattern in RoutingIntent.rQuotes",
+          "RoutingIntent.rLiteralPinBefore.test", "RoutingIntent.rLiteralPinAfter.test",
+          'if !literalPin { recordCollapse(match.range) }\n                return (match.range, literalPin ? content : " ")',
+          "mapped.replace(edits)")) and
+      _wr28_quotes.index("RoutingIntent.rApostrophe") < _wr28_quotes.index("RoutingIntent.rFence") < _wr28_quotes.index("RoutingIntent.rQuotes") and
+      not any(token in _wr28_quotes for token in ("versionQualifiedModelIDs", "replay.body", "RIPattern(", "NSRegularExpression")) and
+      _wr32_n3.count("collapsedQuoteRanges(scan.body, known: known)") == 1 and
+      _wr32_n3.index("collapsedQuoteRanges(scan.body, known: known)") < _wr32_n3.index("for name in first") and
+      all(token in _wr28_fixture for token in (
+          "WR28 pre-rewrite quote spans", r'("quote before alias rewrite", "\"Preface. Use \(sol). Appendix.\"")',
+          r'("fence before alias rewrite", "```\nPreface. Use \(sol). Appendix.\n```")',
+          r'("neutral twin", "\"Preface. Use zzz-9.9-foo. Appendix.\"")',
+          r'23 \(sample) terra bins.\nUse the best model.',
+          ".reason == .superlative", "!RoutingIntent.parseV2ExactIDs(text, knownModelIDs: fixture.known).namedExactID",
+          "read.exact == .none && read.intent == RoutingIntent()", "let output = catalog(fixture.value, label)",
+          "output.intent == RoutingIntent() && output.serviceTier == nil && nonlocal(output).count > 1")),
+      "8t WR28: record exact collapsed quote/fence source ranges before version rewrites; pin plain composed rows")
+
+# L57(a) and L59(a,b): mark quotes once before selecting the first four names and placing them in the replay.
+_wr34_first = section(_wr32_n3, "-> Bool {", "let source =")
+_wr34_replay = section(_wr32_n3, "let source = Array(text.utf16)", "var cutUnits =")
+_wr32_names = section(_wr32_n3, "for name in first {", "func isCut(")
+check(_code_lines(_wr34_first) == [
+          "let body = Array(scan.body.utf16)",
+          "var quoted = [Bool](repeating: false, count: body.count)",
+          "for range in collapsedQuoteRanges(scan.body, known: known) {",
+          "for offset in range { quoted[offset] = true }", "}",
+          "var first: [B.HeldName] = []",
+          "for name in scan.names where !name.suffixForm && name.range.location != NSNotFound {",
+          "if (name.range.location..<NSMaxRange(name.range)).allSatisfy({ quoted[$0] }) { continue }",
+          "if first.contains(where: { $0.range == name.range && $0.model == name.model }) { continue }",
+          "let index = first.firstIndex(where: { $0.range.location > name.range.location }) ?? first.endIndex",
+          "if index < 4 {", "first.insert(name, at: index)", "if first.count > 4 { first.removeLast() }",
+          "}", "}", "guard !first.isEmpty else { return false }"] and
+      "collapsed.contains(where:" not in _wr32_n3 and
+      "private static func heldInUnresolvedSentence(_ scan: B.HeldScan, text: String, known: Set<String>) -> Bool {" in READER and
+      _wr32_n3.count("RawOffsets(text)") == 1 and
+      _wr32_n3.count("RoutingIntent.sourceReplay(") == 2 and
+      _wr32_n3.count("RoutingIntent.NetScope(") == 1 and
+      _code_lines(_wr34_replay) == [
+          "let offsets = RawOffsets(text)",
+          "let received = offsets.offset(body.count) == source.count ? RoutingIntent.sourceReplay(text, knownModelIDs: known) : nil",
+          "guard let replay = received ?? RoutingIntent.sourceReplay(scan.body, knownModelIDs: known) else { return false }",
+          "let aligned = received != nil",
+          "var starts: [Bool] = []",
+          "func characterStarts() -> [Bool] {",
+          "if starts.isEmpty {",
+          "starts = [Bool](repeating: false, count: source.count)",
+          "var cursor = 0",
+          "for character in text {",
+          "starts[cursor] = true",
+          "cursor += String(character).utf16.count",
+          "}",
+          "}",
+          "return starts",
+          "}",
+          "let scope = RoutingIntent.NetScope(body: replay.body)"] and
+      _wr32_n3.index("let source = Array(text.utf16)") < _wr32_n3.index("for name in first {") and
+      all(token in _wr32_n3 for token in (
+          "var replayUnits = replay.body.utf16.makeIterator()", "var replayOffset = 0, line = 0")) and
+      _code_lines(_wr32_names) == [
+          "guard let start = aligned ? offsets.offset(name.range.location) : name.range.location else { continue }",
+          "while replayOffset < replay.map.count && replay.map[replayOffset].upperBound <= start {",
+          "if replayUnits.next() == 0x0A { line += 1 }",
+          "replayOffset += 1", "}",
+          "if replayOffset < replay.map.count, scope.owns(line) { owned.append(name) }", "}",
+          "guard !owned.isEmpty else { return false }"],
+      "8t L57(a) / L59(a,b) / L60(a1,a2) / L61(j): mark quotes before four-place selection; one replay and scope, mapped lines and lazy character starts")
+
+_wr32_content = section(_wr32_n3, "var contentUnits = cutUnits", "var replayUnits =")
+_wr32_candidates = section(_wr32_n3, "var singles:", "func inert(")
+# Pin the complete predicate: no unit-wise scalar test or rLetterOrDigit.
+check(_code_lines(_wr32_content) == [
+          "for name in scan.names where name.range.location != NSNotFound {",
+          "for offset in name.range.location..<NSMaxRange(name.range) { contentUnits[offset] = 0x20 }",
+          "}",
+          "func content(_ range: Range<Int>) -> Bool {",
+          "String(decoding: contentUnits[range], as: UTF16.self).unicodeScalars.contains { scalar in",
+          "switch scalar.properties.generalCategory {",
+          "case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter, .decimalNumber: return true",
+          "default: return false", "}", "}", "}"] and
+      _code_lines(_wr32_candidates) == [
+          "[Range<Int>] = [], afterColon: [Range<Int>] = [], withColon: [Range<Int>] = []",
+          "for sentence in sentences {",
+          "let inside = owned.filter { $0.range.location < sentence.upperBound && NSMaxRange($0.range) > sentence.lowerBound }",
+          "guard let name = inside.first else {",
+          "if content(sentence) {",
+          "singles.append(sentence); afterColon.append(sentence); withColon.append(sentence)",
+          "}", "continue", "}",
+          "let end = min(NSMaxRange(name.range), sentence.upperBound)",
+          "guard let colon = (end..<sentence.upperBound).first(where: { cutUnits[$0] == 0x3A }),",
+          "content(sentence.lowerBound..<colon), content((colon + 1)..<sentence.upperBound) else { continue }",
+          "singles.append((colon + 1)..<sentence.upperBound); singles.append(colon..<sentence.upperBound)",
+          "afterColon.append((colon + 1)..<sentence.upperBound); withColon.append(colon..<sentence.upperBound)",
+          "}", "guard !singles.isEmpty else { return false }"] and
+      not any(token in _wr32_n3 for token in ("RIPattern(", "NSRegularExpression")),
+      "8t L57(b) / L58(a,e): L/Nd scalars outside located spans, content on both sides of the colon, ordered SINGLE tails and both ALL forms")
+
+_wr35_wanted_start = "let wanted = Array((aligned ? replay.body : RoutingIntent.versionQualifiedModelIDs("
+_wr35_measure_gate = section(_wr32_n3, _wr35_wanted_start, "func verdict(")
+check(_code_lines(_wr35_wanted_start + _wr35_measure_gate) == [
+          _wr35_wanted_start,
+          "RoutingIntent.netBody(text, knownModelIDs: known), knownModelIDs: known, prefilter: true)).utf16)",
+          "let masked = inert(wanted[...])",
+          "func measured(_ question: String) -> Bool {",
+          "let read = Array(RoutingIntent.versionQualifiedModelIDs(RoutingIntent.netBody(question, knownModelIDs: known),",
+          "knownModelIDs: known, prefilter: true).utf16)",
+          "guard read.count == wanted.count else { return false }",
+          "for index in read.indices where read[index] != wanted[index] && read[index] != masked[index] { return false }",
+          "return true",
+          "}",
+          "var unsure = false"] and "let wanted = Array(replay.body.utf16)" not in _wr32_n3,
+      "8t L61(a), limit (10): measure against the body v2 writes for the text as received, or its same-width inert units, "
+      "even when the whole reading falls back to the scan's normal form; no text reaches that fallback on this "
+      "toolchain, so this pin is its only guard")
+
+# L61(d) removes the received-width question; keep the remaining L60 writer pins exact.
+_wr34_opaque = section(_wr32_n3, "func verdict(_ ranges: [Range<Int>]) -> Bool? {", "let part =")
+check(_code_lines(_wr34_opaque) == [
+          "var opaque = [Bool](repeating: false, count: body.count)",
+          "for range in ranges {",
+          "for index in range where !quoted[index] && Unicode.Scalar(UInt32(body[index]))?.properties.isWhitespace != true {",
+          "opaque[index] = true", "}", "}",
+          "func sized(_ units: [UInt16]) -> String? {",
+          "let question = String(decoding: units, as: UTF16.self)",
+          "return question.utf8.count <= 64_000 ? question : nil",
+          "}",
+          "func hiddenUnits() -> [Bool]? {",
+          "var hidden = [Bool](repeating: false, count: source.count)",
+          "var index = 0",
+          "while index < body.count {",
+          "var end = index + 1",
+          "while end < body.count, opaque[end] == opaque[index] { end += 1 }",
+          "if opaque[index] {",
+          "guard let from = offsets.offset(index), let to = offsets.offset(end), from <= to, to <= source.count else { return nil }",
+          "for unit in from..<to { hidden[unit] = true }",
+          "}",
+          "index = end",
+          "}",
+          "return hidden",
+          "}",
+          "func append(_ lower: Int, _ upper: Int, _ hidden: [Bool], to units: inout [UInt16]) {",
+          "var index = lower",
+          "while index < upper {",
+          "var end = index + 1",
+          "while end < upper, hidden[end] == hidden[index] { end += 1 }",
+          "units.append(contentsOf: hidden[index] ? inert(source[index..<end]) : Array(source[index..<end]))",
+          "index = end",
+          "}",
+          "}",
+          "func inBodyMeasure(_ hidden: [Bool]) -> String? {",
+          "var units: [UInt16] = [], pending: [UInt16] = []",
+          "units.reserveCapacity(source.count)",
+          "var before = [Int](repeating: 0, count: source.count + 1)",
+          "for index in source.indices { before[index + 1] = before[index] + (hidden[index] ? 1 : 0) }",
+          "var token = 0..<0, whole = false",
+          "func stood(_ range: Range<Int>) -> Range<Int>? {",
+          "if range != token {",
+          "token = range; whole = false",
+          "var first = range.lowerBound",
+          "while first < range.upperBound, !whole, before[range.upperBound] > before[first] {",
+          "var next = first + 1",
+          "if next < range.upperBound {",
+          "let begins = characterStarts()",
+          "while next < range.upperBound, !begins[next] { next += 1 }",
+          "}",
+          "whole = before[next] - before[first] == next - first",
+          "first = next",
+          "}",
+          "}",
+          "return whole ? range : nil",
+          "}",
+          "var position = 0, place = 0",
+          "for unit in replay.body.utf16 {",
+          "let from = stood(replay.map[place])",
+          "place += 1",
+          "guard let from else { continue }",
+          "if position < from.lowerBound {",
+          "units.append(contentsOf: inert(pending[...]))",
+          "pending.removeAll(keepingCapacity: true)",
+          "append(position, from.lowerBound, hidden, to: &units)",
+          "}",
+          "if Unicode.Scalar(UInt32(unit))?.properties.isWhitespace == true {",
+          "units.append(contentsOf: inert(pending[...]))",
+          "pending.removeAll(keepingCapacity: true)",
+          "units.append(unit)",
+          "} else {",
+          "pending.append(unit)",
+          "}",
+          "position = max(position, from.upperBound)",
+          "}",
+          "units.append(contentsOf: inert(pending[...]))",
+          "append(position, source.count, hidden, to: &units)",
+          "return sized(units)",
+          "}",
+          "func inNormalForm() -> String? {",
+          "var units = body",
+          "var index = 0",
+          "while index < body.count {",
+          "var end = index + 1",
+          "while end < body.count, opaque[end] == opaque[index] { end += 1 }",
+          "if opaque[index] { units.replaceSubrange(index..<end, with: inert(body[index..<end])) }",
+          "index = end",
+          "}",
+          "return sized(units)",
+          "}",
+          "func written() -> String? {",
+          "if aligned, let hidden = hiddenUnits(), let asked = inBodyMeasure(hidden) { return asked }",
+          "return inNormalForm()",
+          "}",
+          "func white(_ index: Int) -> Bool { Unicode.Scalar(UInt32(body[index]))?.properties.isWhitespace == true }",
+          "func lettered(_ index: Int) -> Bool {",
+          "guard let scalar = Unicode.Scalar(UInt32(body[index])) else { return true }",
+          "switch scalar.properties.generalCategory {",
+          "case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter, .decimalNumber,",
+          ".nonspacingMark, .spacingMark, .enclosingMark: return true",
+          "default: return false",
+          "}",
+          "}",
+          "func edgeToken(_ range: Range<Int>, _ marks: [Bool], trailing: Bool) -> Range<Int>? {",
+          "func word(_ index: Int) -> Bool { marks[index] && lettered(index) }",
+          "if trailing {",
+          "guard range.upperBound < body.count, body[range.upperBound] == 0x0A else { return nil }",
+          "var beyond = range.upperBound",
+          "while beyond < body.count, white(beyond) { beyond += 1 }",
+          "guard beyond < body.count, !marks[beyond] else { return nil }",
+          "var start = range.upperBound",
+          "while start > range.lowerBound, !word(start - 1) { start -= 1 }",
+          "guard start > range.lowerBound else { return nil }",
+          "while start > range.lowerBound, word(start - 1) { start -= 1 }",
+          "return start..<range.upperBound",
+          "}",
+          "guard range.lowerBound > 0, body[range.lowerBound - 1] == 0x0A else { return nil }",
+          "var beyond = range.lowerBound - 1",
+          "while beyond >= 0, white(beyond) { beyond -= 1 }",
+          "guard beyond >= 0, !marks[beyond] else { return nil }",
+          "var start = range.lowerBound",
+          "while start < range.upperBound, !word(start) { start += 1 }",
+          "guard start < range.upperBound else { return nil }",
+          "var end = start",
+          "while end < range.upperBound, word(end) { end += 1 }",
+          "return start..<end",
+          "}",
+          "var question: String?",
+          "var edged = false",
+          "if let first = written() {",
+          "if measured(first) {",
+          "question = first",
+          "} else {",
+          "let marks = opaque",
+          "for (last, lead) in [(true, false), (false, true), (true, true)] where question == nil {",
+          "opaque = marks",
+          "var kept = false",
+          "for range in ranges {",
+          "for trailing in [true, false] where trailing ? last : lead {",
+          "guard let token = edgeToken(range, marks, trailing: trailing) else { continue }",
+          "for index in token where opaque[index] { opaque[index] = false; kept = true }",
+          "}",
+          "}",
+          "if kept, let again = written(), measured(again) { question = again; edged = true }",
+          "}",
+          "}",
+          "}",
+          "guard let question else { return true }"] and
+      not any(token in _wr32_n3 for token in (
+          "func inReceivedWidths(",
+          "?? inReceivedWidths(hidden)",
+          "guard let question = asked ?? inNormalForm() else { return nil }",
+          "(first..<next).allSatisfy { hidden[$0] }",
+          "var starts = [Bool](repeating: false, count: source.count)",
+          "func edgeWord(",
+          "guard let word = edgeWord(",
+          "while start > range.lowerBound, !white(start - 1) { start -= 1 }",
+          "while end < range.upperBound, !white(end) { end += 1 }",
+          "if afterColon.count == 1 { return false }",
+          "verdict(withColon) ?? false")) and
+      "func written(received:" not in _wr32_n3 and
+      "range.lowerBound + part" not in _wr32_n3 and
+      "range.dropFirst().contains" not in _wr32_n3,
+      "8t L60(a–a2) / L61(a–d,j): body measure and normal form, no received-width form; sized questions, ordered token retries, and hold on no measurable question")
+
+_wr32_questions = _wr32_n3.partition("let part =")[2]
+check(_wr32_n3.count("RoutingIntent.parseV2Explained(") == 1 and
+      _wr32_n3.count("RoutingIntent.parse") == 1 and "substring" not in _wr32_n3 and
+      "let models = Set(owned.map(\.model))" in _wr32_n3 and
+      _code_lines("let part =" + _wr32_questions) == [
+          "let part = RoutingIntent.parseV2Explained(question, knownModelIDs: known)",
+          'if part.intent.valid, part.intent.state == "resolved" {',
+          "if let model = part.intent.exactModel.map({ (ModelTiers.suffixBase($0) ?? $0).lowercased() }), models.contains(model) { return true }",
+          "return false", "}",
+          "if heldCause(part.reason, B.HeldScan(body: scan.body, names: owned), known: known) != nil { return true }",
+          "if edged { unsure = true }",
+          "return nil", "}",
+          "if replay.body.utf16.count <= 4_000 {", "for range in singles.prefix(8) {",
+          "if let decided = verdict([range]) { return decided }", "}",
+          "if unsure || afterColon.count == 1 { return unsure }", "}",
+          "if let decided = verdict(afterColon) { return decided }",
+          "return afterColon == withColon ? unsure : verdict(withColon) ?? unsure", "}"],
+      "8t L57(d) / L58(a,d) / L61(c): whole-text v2 tri-state; up to eight SINGLE questions through 4,000 replay units, "
+      "then distinct ALL forms unless a refused token question holds the name; second ALL can still decide")
+
+_wr30_rows = _wr26_fixture.split('let wr30Witness = #"""\n', 1)[1].split('\n"""#', 1)[0]
+_wr30_ledger = json.loads(_wr30_rows)
+_wr30_cells = [cell for row in _wr30_ledger for cell in row["expect"].values()]
+check(hashlib.sha256(_wr30_rows.encode()).hexdigest() == "b89aee621c7a0754d0a1a1636202d907285dbd5471e3b20ed48b85619143e3c6" and
+      (len(_wr30_ledger), len(_wr30_cells), sum(map(len, _wr30_cells))) == (55, 171, 678) and
+      all(token in _wr26_fixture for token in (
+          "wr30Rows.count == 55", 'runRows(wr30Rows, round: "WR30")',
+          'check(wr30Cells == 171, "WR30 acceptance cell count")',
+          'check(wr30Predicates == 678, "WR30 acceptance predicate count")',
+          "let got = outcome(input)", "check(pass, label +")) and
+      "runWR26Checks(makeInput:" in FIXTURE,
+      "8t WR30 L57 correction: all 55 X/L/J/S/R rows, 171 path cells and 678 predicates reach the composed builder")
+
+# WR31 pins composed position outcomes; L57(b) pins the content predicate separately.
+_wr31_rows = _wr26_fixture.split('let wr31Witness = #"""\n', 1)[1].split('\n"""#', 1)[0]
+_wr31_ledger = json.loads(_wr31_rows)
+_wr31_cells = [cell for row in _wr31_ledger for cell in row["expect"].values()]
+check(hashlib.sha256(_wr31_rows.encode()).hexdigest() == "64fd92087b2b78b845f92e5564e4733fc4dd149335099abafb639079e71a6b72" and
+      (len(_wr31_ledger), len(_wr31_cells), sum(map(len, _wr31_cells))) == (4, 4, 5) and
+      all(token in _wr26_fixture for token in (
+          "wr31Rows.count == 4", 'runRows(wr31Rows, round: "WR31")',
+          'check(wr31Cells == 4, "WR31 acceptance cell count")')),
+      "8t WR31: composed outcomes of a later arrow line: a fraction, a letter number and a decimal digit are all the blank under 8T-L57; head arrow refused")
+
+_wr32_rows = _wr26_fixture.split('let wr32Witness = #"""\n', 1)[1].split('\n"""#', 1)[0]
+_wr32_ledger = json.loads(_wr32_rows)
+_wr32_cells = [cell for row in _wr32_ledger for cell in row["expect"].values()]
+check(hashlib.sha256(_wr32_rows.encode()).hexdigest() == "a754fccead89288c61ae0e45bc473632d17e6dc1feeb4a05f0513da132c77f01" and
+      (len(_wr32_ledger), len(_wr32_cells), sum(map(len, _wr32_cells))) == (105, 372, 1329) and
+      all(token in _wr26_fixture for token in (
+          "wr32Rows.count == 105", 'runRows(wr32Rows, round: "WR32")',
+          'check(wr32Cells == 372, "WR32 acceptance cell count")',
+          'check(wr32Predicates == 1_329, "WR32 acceptance predicate count")',
+          "let got = outcome(input)", "check(pass, label +", "predicates += 1")) and
+      "runWR26Checks(makeInput:" in FIXTURE,
+      "8t WR32 L57: all 105 whole-text witness rows, 372 path cells and 1,329 predicates reach the composed builder")
+
+# L57(c) / L59(a): the inert form preserves each input scalar's UTF-8 width.
+_wr34_inert = section(_wr32_n3, "func inert(_ units: ArraySlice<UInt16>) -> [UInt16] {", "let models =")
+check(_code_lines(_wr34_inert) == [
+          "var result: [UInt16] = []", "result.reserveCapacity(units.count)",
+          "var index = units.startIndex", "while index < units.endIndex {", "let unit = units[index]",
+          "if unit < 0x80 {", "result.append(0x7F)",
+          "} else if unit < 0x800 {", "result.append(0x80)",
+          "} else if (0xD800...0xDBFF).contains(unit), index + 1 < units.endIndex, (0xDC00...0xDFFF).contains(units[index + 1]) {",
+          "result.append(0xDB80); result.append(0xDC00); index += 1",
+          "} else {", "result.append(0xE000)", "}", "index += 1", "}", "return result", "}"],
+      "8t L57(c) / L59(a): inert unit widths U+007F, U+0080, U+E000 and U+F0000")
+
+_wr33_fixture = _wr26_fixture.split("// WR33 A2:", 1)[1].split("// WR33 C1:", 1)[0]
+_wr33_refusal = section(_wr26_fixture, 'case "whole_v2_refusal":', 'case "sentence_has":')
+check(all(token in _wr33_fixture for token in (
+          r'String(repeating: "\u{023A} ", count: 100) + "\u{0130}\n", count: 160',
+          "wr33Text.utf8.count == wr33Twin.utf8.count",
+          "wr33Text.utf8.count <= 64_000 && wr33ScanBody.utf8.count > 64_000",
+          "wr33Text.utf16.count > 4_000 && wr33Text.utf16.count != wr33ScanBody.utf16.count",
+          "wr33NetOff.intent.exactModel == nil && !wr33NetOff.namedExactID",
+          "RoutingIntent.parseV2Explained(wr33Text, knownModelIDs: known).reason == .superlative",
+          "let wr33TwinReason = RoutingIntent.parseV2Explained(wr33Twin, knownModelIDs: known).reason",
+          "if case .unconfirmedTarget(let name, let words)? = wr33TwinReason",
+          "wr33TwinNamesHeld = name == wr33Model || words.contains(wr33Model)",
+          'check(wr33TwinNamesHeld, "WR33 A2 / accepted twin holds the same model")',
+          '["codex": ["whole_v2_refusal": true]]', "let (wr33Cells, wr33Predicates) = runRows(",
+          '[["id": "A2", "text": wr33Text, "lang": "en", "expect": wr33Expect]], round: "WR33")',
+          "check(wr33Cells == 1 && wr33Predicates == 1")) and
+      all(token in _wr33_refusal for token in (
+          '(value as? Bool) == true && got.fields == ["class": "refused", "kind": "intent_unresolved"]',
+          "got.models.isEmpty &&",
+          "got.sentence == RoutingIntent.unresolvedMessage(speed.intentText, knownModelIDs: known, korean: korean)")) and
+      "runWR26Checks(makeInput:" in FIXTURE and "let got = outcome(input)" in _wr26_fixture,
+      "8t WR33 A2: byte-limit and UTF-16-shift witness requires legacy Codex to refuse with the whole v2 sentence and no catalog")
+
+# C1 is the inverse ingress boundary from A2: an invalid received text cannot ask N3.
+_wr33_c1 = _wr26_fixture.split("// WR33 C1:", 1)[1].split("// WR34 A1:", 1)[0]
+check(all(token in _wr33_c1 for token in (
+          r'let wr33C1Text = "Run gpt-6.2-sol on this and summarize these notes.\n" +',
+          r'String(repeating: String(repeating: "타일 ", count: 20).decomposedStringWithCanonicalMapping + "\n", count: 230) +',
+          '"Use the best model."',
+          "let wr33C1ScanBody = wr33C1Text.precomposedStringWithCanonicalMapping.lowercased()",
+          "check(wr33C1Text.utf8.count > 64_000 && wr33C1ScanBody.utf8.count < 64_000,",
+          "check(RoutingIntent.parseV2Explained(wr33C1Text, knownModelIDs: known).reason == .invalidText,",
+          'let wr33C1Expect: [String: [String: Any]] = ["codex": ["plain": true]]',
+          "let (wr33C1Cells, wr33C1Predicates) = runRows(",
+          '[["id": "C1", "text": wr33C1Text, "lang": "en", "expect": wr33C1Expect]], round: "WR33")',
+          'check(wr33C1Cells == 1 && wr33C1Predicates == 1, "WR33 C1 / composed acceptance cell and predicate count")')) and
+      _wr33_n3_call in _wr26_outcome and
+      "runWR26Checks(makeInput:" in FIXTURE and "let got = outcome(input)" in _wr26_fixture and
+      'case "plain": pass = got.plain == (value as? Bool)' in _wr26_fixture,
+      "8t WR33 C1: invalid received bytes despite a short enough scan body; legacy Codex stays plain")
+
+_wr33_rows = _wr26_fixture.split('let wr33Witness = #"""\n', 1)[1].split('\n"""#', 1)[0]
+_wr33_ledger = json.loads(_wr33_rows)
+_wr33_cells = [cell for row in _wr33_ledger for cell in row["expect"].values()]
+check(hashlib.sha256(_wr33_rows.encode()).hexdigest() == "05576815f08e38133afaa4657f2b226cfd6f3c84eb668859353c628cc4ab1fed" and
+      (len(_wr33_ledger), len(_wr33_cells), sum(map(len, _wr33_cells))) == (45, 149, 448) and
+      all(token in _wr26_fixture for token in (
+          "wr33Rows.count == 45", 'runRows(wr33Rows, round: "WR33")',
+          'check(wr33LedgerCells == 149, "WR33 acceptance cell count")',
+          'check(wr33LedgerPredicates == 448, "WR33 acceptance predicate count")',
+          "let got = outcome(input)", "check(pass, label +", "predicates += 1")) and
+      "runWR26Checks(makeInput:" in FIXTURE,
+      "8t WR33 L58: all 45 witness rows, 149 path cells and 448 predicates reach the composed builder")
+
+_wr34_a1 = _wr26_fixture.split("// WR34 A1:", 1)[1].split("// WR34 A2:", 1)[0]
+check(all(token in _wr34_a1 for token in (
+          r'let wr34A1Body = "gpt-6.2-sol:\nSummarize the mint tiles.\n" +',
+          r'String(repeating: "J\u{030C} ", count: 245) + "\n"',
+          'let wr34A1Text = wr34A1Body + "Use the best model."',
+          'let wr34A1Twin = wr34A1Body + "Keep the notes now."',
+          "let wr34A1ScanBody = wr34A1Text.precomposedStringWithCanonicalMapping.lowercased()",
+          "check(wr34A1ScanBody.utf8.count == 1_039,",
+          "check(wr34A1ScanBody.precomposedStringWithCanonicalMapping.lowercased().utf8.count == 794,",
+          "let wr34A1TwinRead = RoutingIntent.parseV2Explained(wr34A1Twin, knownModelIDs: known)",
+          'check(wr34A1TwinRead.intent.valid && wr34A1TwinRead.intent.state == "resolved" && wr34A1TwinRead.intent.exactModel == nil,',
+          'let wr34A1Expect: [String: [String: Any]] = ["codex": ["plain": true]]',
+          "let (wr34A1Cells, wr34A1Predicates) = runRows(",
+          '[["id": "A1", "text": wr34A1Text, "lang": "en", "expect": wr34A1Expect]], round: "WR34")',
+          "check(wr34A1Cells == 1 && wr34A1Predicates == 1,")) and
+      "runWR26Checks(makeInput:" in FIXTURE and "let got = outcome(input)" in _wr26_fixture and
+      'case "plain": pass = got.plain == (value as? Bool)' in _wr26_fixture,
+      "8t WR34 A1: non-idempotent normalization, resolved twin without a model, plain composed Codex cell")
+
+_wr34_a2 = _wr26_fixture.split("// WR34 A2:", 1)[1].split("// WR34 S1:", 1)[0]
+check(all(token in _wr34_a2 for token in (
+          r'let wr34A2Text = "Run gpt-6.2-sol on this and summarize the mint tiles.\n" +',
+          r'String(repeating: "tile \"sample gpt-6.2-sol\" ", count: 1_000) + "\nUse the best model."',
+          "let (wr34A2Cells, wr34A2Predicates) = runRows(",
+          '[["id": "A2", "text": wr34A2Text, "lang": "en", "expect": wr33Expect]], round: "WR34")',
+          "check(wr34A2Cells == 1 && wr34A2Predicates == 1,")) and
+      'let wr33Expect: [String: [String: Any]] = ["codex": ["whole_v2_refusal": true]]' in _wr33_fixture,
+      "8t WR34 A2: 1,000 collapsed quoted ids; Codex must refuse with the whole v2 sentence and no catalog")
+
+_wr34_s1 = _wr26_fixture.split("// WR34 S1:", 1)[1].split("let (wr34LedgerCells,", 1)[0]
+check(all(token in _wr34_s1 for token in (
+          r'let wr34S1Head = "gpt-6.2-sol이 해줘: " + String(repeating: "\u{023A}", count: 30) +',
+          r'" 리즈닝: turbo. 회의록을 정리해줘.\n"',
+          r'let wr34S1Open = wr34S1Head + "```\n"',
+          r'let wr34S1Close = "\n```\n"',
+          r'let wr34S1Tile = "tile 0123456789 abcdefghij\n"',
+          "let wr34S1FillerBytes = 63_990 - wr34S1Open.utf8.count - wr34S1Close.utf8.count",
+          "let wr34S1Filler = String(repeating: wr34S1Tile, count: wr34S1FillerBytes / wr34S1Tile.utf8.count + 1)",
+          "let wr34S1Text = wr34S1Open + String(decoding: wr34S1Filler.utf8.prefix(wr34S1FillerBytes), as: UTF8.self) + wr34S1Close",
+          "check(wr34S1Text.utf8.count == 63_990,",
+          "let wr34S1ScanBody = wr34S1Text.precomposedStringWithCanonicalMapping.lowercased()",
+          "check(wr34S1ScanBody.utf8.count == 64_020,",
+          "let (wr34S1Cells, wr34S1Predicates) = runRows(",
+          '[["id": "S1", "text": wr34S1Text, "lang": "ko", "expect": wr33Expect]], round: "WR34")',
+          "check(wr34S1Cells == 1 && wr34S1Predicates == 1,")) and
+      'let wr33Expect: [String: [String: Any]] = ["codex": ["whole_v2_refusal": true]]' in _wr33_fixture,
+      "8t WR34 S1: received byte count fits but the question in v2's own measure exceeds ingress; Codex must refuse with the whole v2 sentence")
+
+_wr34_rows = _wr26_fixture.split('let wr34Witness = #"""\n', 1)[1].split('\n"""#', 1)[0]
+_wr34_ledger = json.loads(_wr34_rows)
+_wr34_cells = [cell for row in _wr34_ledger for cell in row["expect"].values()]
+check(hashlib.sha256(_wr34_rows.encode()).hexdigest() == "90571cd2082d704a21edffa23bab9e3094988f357d0fd8bc6cb2528a4da2d209" and
+      (len(_wr34_ledger), len(_wr34_cells), sum(map(len, _wr34_cells))) == (29, 97, 290) and
+      all(token in _wr26_fixture for token in (
+          "wr34Rows.count == 29", 'runRows(wr34Rows, round: "WR34")',
+          'check(wr34LedgerCells == 97, "WR34 acceptance cell count")',
+          'check(wr34LedgerPredicates == 290, "WR34 acceptance predicate count")',
+          "let got = outcome(input)", "check(pass, label +", "predicates += 1")) and
+      "runWR26Checks(makeInput:" in FIXTURE,
+      "8t WR34 L59: all 29 witness rows, 97 path cells and 290 predicates reach the composed builder")
+
+_wr34_measure = _wr26_fixture.split("// WR34 L60 measure:", 1)[1].split("\n", 1)[1].split("let (wr34L60LedgerCells,", 1)[0]
+check(_code_lines(_wr34_measure) == [
+          "let wr34MeasureHead = \"gpt-6.2-sol:\\nSummarize the mint tiles.\\n\"",
+          "func wr34Filler(_ bytes: Int) -> String {",
+          "String(decoding: String(repeating: \"tile \", count: bytes / 5 + 1).utf8.prefix(bytes), as: UTF8.self)",
+          "}",
+          "let wr34Apostrophes = \"\\nUse the best model for the team’s notes, the desk’s notes and the lead’s notes.\"",
+          "let wr34Version = \"\\nUse the best model, opus 4.5 is slow.\"",
+          "let wr34SplitVersion = \"opus\\n4.5 is slow, use the best model.\"",
+          "let wr34M1 = wr34MeasureHead + wr34Filler(881) + wr34Apostrophes",
+          "let wr34M2 = wr34MeasureHead + wr34Filler(882) + wr34Apostrophes",
+          "let wr34M3 = wr34MeasureHead + wr34Filler(916) + wr34Version",
+          "let wr34M4 = wr34MeasureHead + wr34Filler(917) + wr34Version",
+          "let wr34M5 = wr34MeasureHead + \"tile tile tile\\nThe last report said \" + wr34SplitVersion",
+          "let wr34M6 = wr34MeasureHead + wr34Filler(917) + \" \" + wr34SplitVersion",
+          "let wr34QuoteMark = \"\\nUse the best model near \\\"mint\\\"\\u{0301}\"",
+          "let wr34M7 = wr34MeasureHead + wr34Filler(934) + wr34QuoteMark",
+          "let wr34M8 = wr34MeasureHead + wr34Filler(933) + wr34QuoteMark",
+          "let wr34OpusID = \"claude-opus-4-5\"",
+          "let wr34DatedOpus = known.map { $0.lowercased() }.filter {",
+          "$0.range(of: #\"^claude-opus-4-5-[0-9]{8}$\"#, options: .regularExpression) != nil",
+          "}",
+          "let wr34OpusReplacement = known.contains { $0.lowercased() == wr34OpusID } || wr34DatedOpus.count != 1",
+          "? wr34OpusID : wr34DatedOpus[0]",
+          "func wr34MeasureBody(_ text: String) -> String {",
+          "let normalized = text.precomposedStringWithCanonicalMapping.lowercased()",
+          "let body = normalized.replacingOccurrences(of: #\"(?<=[a-z0-9])’(?=[a-z])\"#, with: \"'\", options: .regularExpression)",
+          "let quoted = body.replacingOccurrences(of: #\"\\\"mint\\\"\"#, with: \" \", options: .regularExpression)",
+          "return quoted.replacingOccurrences(of: #\"opus\\s+4\\.5\"#, with: wr34OpusReplacement, options: .regularExpression)",
+          "}",
+          "let wr34MeasureRows: [(id: String, text: String, bytes: Int?, bodyBytes: Int?, lines: Int?, bodyLines: Int?,",
+          "expect: [String: [String: Any]])] = [",
+          "(\"M1\", wr34M1, 1_006, 1_000, nil, nil, wr33Expect),",
+          "(\"M2\", wr34M2, 1_007, 1_001, nil, nil, wr34A1Expect),",
+          "(\"M3\", wr34M3,   993, 1_000, nil, nil, wr33Expect),",
+          "(\"M4\", wr34M4,   994, 1_001, nil, nil, wr34A1Expect),",
+          "(\"M5\", wr34M5,   nil,   nil,   5,   4, wr33Expect),",
+          "(\"M6\", wr34M6,   994, 1_001, nil,   3, wr34A1Expect),",
+          "(\"M7\", wr34M7, 1_006, 1_001, nil, nil, wr34A1Expect),",
+          "(\"M8\", wr34M8, 1_005, 1_000, nil, nil, wr33Expect),",
+          "]",
+          "for row in wr34MeasureRows {",
+          "let body = wr34MeasureBody(row.text)",
+          "let label = \"WR34 \" + row.id",
+          "if let bytes = row.bytes { check(row.text.utf8.count == bytes, label + \" / received byte count\") }",
+          "if let bytes = row.bodyBytes { check(body.utf8.count == bytes, label + \" / v2 body byte count\") }",
+          "if let lines = row.lines { check(row.text.components(separatedBy: \"\\n\").count == lines, label + \" / received line count\") }",
+          "if let lines = row.bodyLines { check(body.components(separatedBy: \"\\n\").count == lines, label + \" / v2 body line count\") }",
+          "}",
+          "let (wr34MeasureCells, wr34MeasurePredicates) = runRows(wr34MeasureRows.map { row -> [String: Any] in",
+          "[\"id\": row.id, \"text\": row.text, \"lang\": \"en\", \"expect\": row.expect]",
+          "}, round: \"WR34\")",
+          "check(wr34MeasureCells == 8 && wr34MeasurePredicates == 8, \"WR34 L60 measure acceptance cell and predicate count\")"] and
+      'let wr33Expect: [String: [String: Any]] = ["codex": ["whole_v2_refusal": true]]' in _wr33_fixture and
+      'let wr34A1Expect: [String: [String: Any]] = ["codex": ["plain": true]]' in _wr34_a1 and
+      "runWR26Checks(makeInput:" in FIXTURE and "let got = outcome(input)" in _wr26_fixture and
+      'case "plain": pass = got.plain == (value as? Bool)' in _wr26_fixture and
+      'case "whole_v2_refusal":' in _wr26_fixture,
+      "8t WR34 L60 measure: all eight constructed Codex rows pin the ingress/replayed byte and line boundaries and reach the composed builder")
+
+_wr34_l60_rows = _wr26_fixture.split('let wr34L60Witness = #"""\n', 1)[1].split('\n"""#', 1)[0]
+_wr34_l60_ledger = json.loads(_wr34_l60_rows)
+_wr34_l60_cells = [cell for row in _wr34_l60_ledger for cell in row["expect"].values()]
+check(hashlib.sha256(_wr34_l60_rows.encode()).hexdigest() == "fa20bfd263c9f6204f62b88d2ebdc66faea8988865986b3507a5ebd4b3887e07" and
+      (len(_wr34_l60_ledger), len(_wr34_l60_cells), sum(map(len, _wr34_l60_cells))) == (24, 85, 290) and
+      all(token in _wr26_fixture for token in (
+          "wr34L60Rows.count == 24", 'runRows(wr34L60Rows, round: "WR34")',
+          'check(wr34L60LedgerCells == 85, "WR34 L60 acceptance cell count")',
+          'check(wr34L60LedgerPredicates == 290, "WR34 L60 acceptance predicate count")',
+          "let got = outcome(input)", "check(pass, label +", "predicates += 1")) and
+      "runWR26Checks(makeInput:" in FIXTURE,
+      "8t WR34 L60: all 24 witness rows, 85 path cells and 290 predicates reach the composed builder")
+
+_wr35_measure = _wr26_fixture.split("// WR35 L61 measure:", 1)[1].split("\n", 1)[1].split("let (wr35LedgerCells,", 1)[0]
+check(_code_lines(_wr35_measure) == [
+          "let wr35MeasureHead = \"gpt-6.2-sol:\\nSummarize the moss tags.\\n\"",
+          "func wr35Filler(_ bytes: Int) -> String {",
+          "String(decoding: String(repeating: \"tile \", count: bytes / 5 + 1).utf8.prefix(bytes), as: UTF8.self)",
+          "}",
+          "let wr35Pin = \" \\\"gpt-6.1-sol\\\"\\n로 Use the best model.\"",
+          "let wr35Gpt = \"Use the best model via gpt\\nopus 4.5 \"",
+          "let wr35Hyphen = \"Use the best model via gpt -\\nopus 4.5 \"",
+          "let wr35Terra = \"Use the best model via claude\\n500 terra \"",
+          "let wr35SplitOpus = \" opus -\\n- 4.5 is slow, Use the best model.\"",
+          "let wr35L1 = wr35MeasureHead + wr35Filler(926) + wr35Pin",
+          "let wr35L2 = wr35MeasureHead + wr35Filler(927) + wr35Pin",
+          "let wr35L3 = wr35MeasureHead + wr35Gpt + wr35Filler(926)",
+          "let wr35L4 = wr35MeasureHead + wr35Gpt + wr35Filler(927)",
+          "let wr35L5 = wr35MeasureHead + wr35Hyphen + wr35Filler(918)",
+          "let wr35L6 = wr35MeasureHead + wr35Terra + wr35Filler(923)",
+          "let wr35L7 = wr35MeasureHead + wr35Filler(917) + wr35SplitOpus",
+          "let wr35L8 = wr35MeasureHead + wr35Filler(918) + wr35SplitOpus",
+          'let wr35L9 = wr35MeasureHead + wr35Hyphen + wr35Filler(924) + "x"',
+          "func wr35MeasureBody(_ text: String) -> String {",
+          "let normalized = text.precomposedStringWithCanonicalMapping.lowercased()",
+          "let pin = known.contains(where: { $0.lowercased() == \"gpt-6.1-sol\" }) ? \"gpt-6.1-sol\" : \" \"",
+          "let quoted = normalized.replacingOccurrences(of: #\"\"gpt-6\\.1-sol\"(?=\\s*로)\"#, with: pin, options: .regularExpression)",
+          "return quoted.replacingOccurrences(of: \"opus -\\n- 4.5\", with: wr34OpusReplacement)",
+          "}",
+          "let wr35MeasureRows: [(id: String, text: String, bytes: Int, bodyBytes: Int, witness: String)] = [",
+          "(\"L1\", wr35L1, 1_002, 1_000, \"XPA_1000\"),",
+          "(\"L2\", wr35L2, 1_003, 1_001, \"XPA_1001\"),",
+          "(\"L3\", wr35L3, 1_000, 1_000, \"XVG_1000\"),",
+          "(\"L4\", wr35L4, 1_001, 1_001, \"XVG_1001\"),",
+          "(\"L5\", wr35L5,   994,   994, \"XVH_994\"),",
+          "(\"L6\", wr35L6, 1_001, 1_001, \"XVT_1001\"),",
+          "(\"L7\", wr35L7,   997, 1_000, \"XLH_1000\"),",
+          "(\"L8\", wr35L8,   998, 1_001, \"XLH_1001\"),",
+          '("L9", wr35L9, 1_001, 1_001, "XVH_1001"),',
+          "]",
+          "for row in wr35MeasureRows {",
+          "let body = wr35MeasureBody(row.text)",
+          "let label = \"WR35 \" + row.id",
+          "check(row.text.utf8.count == row.bytes, label + \" / received byte count\")",
+          "check(body.utf8.count == row.bodyBytes, label + \" / v2 body byte count\")",
+          "let witness = wr35Rows.first(where: { ($0[\"id\"] as? String) == row.witness })?[\"text\"] as? String",
+          "check(witness.map { row.text.utf8.elementsEqual($0.utf8) } == true, label + \" / \" + row.witness + \" witness bytes\")",
+          "}"],
+      "8t WR35 L61 measure: nine constructed inputs pin received and v2 body widths and match ledger bytes")
+
+_wr35_l61_rows = _wr26_fixture.split('let wr35L61Witness = #"""\n', 1)[1].split('\n"""#', 1)[0]
+_wr35_l61_ledger = json.loads(_wr35_l61_rows)
+_wr35_l61_cells = [cell for row in _wr35_l61_ledger for cell in row["expect"].values()]
+check(hashlib.sha256(_wr35_l61_rows.encode()).hexdigest() == "0f822b62e2f7f542c15b22f253cdd2887e17ee78c0c2f9e7ce2758023a4794a5" and
+      (len(_wr35_l61_ledger), len(_wr35_l61_cells), sum(map(len, _wr35_l61_cells))) == (32, 121, 467) and
+      all(token in _wr26_fixture for token in (
+          "wr35Rows.count == 32", 'runRows(wr35Rows, round: "WR35")',
+          'check(wr35LedgerCells == 121, "WR35 L61 acceptance cell count")',
+          'check(wr35LedgerPredicates == 467, "WR35 L61 acceptance predicate count")',
+          "let got = outcome(input)", "check(pass, label +", "predicates += 1")) and
+      "runWR26Checks(makeInput:" in FIXTURE,
+      "8t WR35 L61: all 32 witness rows, 121 path cells and 467 predicates reach the composed builder")
+
+_wr35_l61b_rows = _wr26_fixture.split('let wr35L61bWitness = #"""\n', 1)[1].split('\n"""#', 1)[0]
+_wr35_l61b_ledger = json.loads(_wr35_l61b_rows)
+_wr35_l61b_cells = [cell for row in _wr35_l61b_ledger for cell in row["expect"].values()]
+check(hashlib.sha256(_wr35_l61b_rows.encode()).hexdigest() == "843813193ed7b3e2116aaa3be454da08126ffffe37cb3944ea068c9979dcb45c" and
+      (len(_wr35_l61b_ledger), len(_wr35_l61b_cells), sum(map(len, _wr35_l61b_cells))) == (7, 25, 86) and
+      all(token in _wr26_fixture for token in (
+          "wr35L61bRows.count == 7", 'runRows(wr35L61bRows, round: "WR35")',
+          'check(wr35L61bCells == 25, "WR35 L61 second acceptance cell count")',
+          'check(wr35L61bPredicates == 86, "WR35 L61 second acceptance predicate count")',
+          "let got = outcome(input)", "check(pass, label +", "predicates += 1")) and
+      "runWR26Checks(makeInput:" in FIXTURE,
+      "8t WR35 L61: all seven small x46 witness rows, 25 path cells and 86 predicates reach the composed builder")
+
+_wr36_measure = _wr26_fixture.split("// WR36 token checks:", 1)[1].split("\n", 1)[1].split("let (wr36LedgerCells,", 1)[0]
+check(_code_lines(_wr36_measure) == [
+          'let wr36GluedUse = "Keep it brief,reasoning:turbo,use\\n\\"gpt-6.1-sol\\" tile"',
+          'let wr36VendorHead = "gpt-6.2-sol:\\nSummarize the vendor notes.\\n"',
+          'let wr36T1 = wr35MeasureHead + wr36GluedUse',
+          'let wr36T2 = wr35MeasureHead + wr36GluedUse + " " + wr35Filler(909)',
+          'let wr36T3 = wr35MeasureHead + wr36GluedUse + " " + wr35Filler(912)',
+          'let wr36T4 = wr36VendorHead + "Use the best model for the digest, the one we use `daily`\\n\\"gpt-6.1-sol\\" handled it, " + wr35Filler(884)',
+          'let wr36T5 = "gpt-6.2-sol:\\nSummarize, reasoning: turbo.\\n" + wr36GluedUse',
+          'let wr36T6 = "The gpt-6.2-sol notes came late.\\nPlease use\\n\\"gpt-6.1-sol\\" for this.\\nBe brief, reasoning: turbo."',
+          'func wr36MeasureBody(_ text: String) -> String {',
+          'let normalized = text.precomposedStringWithCanonicalMapping.lowercased()',
+          'let pin = known.contains(where: { $0.lowercased() == "gpt-6.1-sol" }) ? "gpt-6.1-sol" : " "',
+          'return normalized.replacingOccurrences(of: "`daily`", with: " ")',
+          '.replacingOccurrences(of: "\\"gpt-6.1-sol\\"", with: pin)',
+          '}',
+          'let wr36MeasureRows: [(id: String, text: String, bytes: Int, bodyBytes: Int, witness: String)] = [',
+          '("T1", wr36T1,    90,    88, "XTG1"),',
+          '("T2", wr36T2, 1_000,   998, "XTG14"),',
+          '("T3", wr36T3, 1_003, 1_001, "XTM9"),',
+          '("T4", wr36T4, 1_009, 1_001, "XTL1_1001"),',
+          '("T5", wr36T5,    94,    92, "XTU1"),',
+          '("T6", wr36T6,    95,    93, "XTU3"),',
+          ']',
+          'for row in wr36MeasureRows {',
+          'let body = wr36MeasureBody(row.text)',
+          'let label = "WR36 " + row.id',
+          'check(row.text.utf8.count == row.bytes, label + " / received byte count")',
+          'check(body.utf8.count == row.bodyBytes, label + " / v2 body byte count")',
+          'let witness = wr36Rows.first(where: { ($0["id"] as? String) == row.witness })?["text"] as? String',
+          'check(witness.map { row.text.utf8.elementsEqual($0.utf8) } == true, label + " / " + row.witness + " witness bytes")',
+          '}'],
+      "8t WR36 L61: six constructed token inputs pin received and v2 body widths and match ledger bytes")
+
+_wr36_l61c_rows = _wr26_fixture.split('let wr36L61cWitness = #"""\n', 1)[1].split('\n"""#', 1)[0]
+_wr36_l61c_ledger = json.loads(_wr36_l61c_rows)
+_wr36_l61c_cells = [cell for row in _wr36_l61c_ledger for cell in row["expect"].values()]
+check(hashlib.sha256(_wr36_l61c_rows.encode()).hexdigest() == "b35e07dda8d8fb1ecbdedcb0dd30440bb9eb730c9c542b5ed84b3d69aae79027" and
+      (len(_wr36_l61c_ledger), len(_wr36_l61c_cells), sum(map(len, _wr36_l61c_cells))) == (36, 123, 387) and
+      all(token in _wr26_fixture for token in (
+          "wr36Rows.count == 36", 'runRows(wr36Rows, round: "WR36")',
+          'check(wr36LedgerCells == 123, "WR36 L61 acceptance cell count")',
+          'check(wr36LedgerPredicates == 387, "WR36 L61 acceptance predicate count")',
+          "let got = outcome(input)", "check(pass, label +", "predicates += 1")) and
+      "runWR26Checks(makeInput:" in FIXTURE,
+      "8t WR36 L61: all 36 witness rows, 123 path cells and 387 predicates reach the composed builder")
+
+_wr35_size = _wr26_fixture.split("// WR35 L61 size fallback", 1)[1].split("\n", 1)[1].rsplit("}", 1)[0]
+check(_code_lines(_wr35_size) == [
+          "func wr35Big(_ head: String) -> String {",
+          r'let opening = head + "```\n" + String(repeating: "e\u{0301}", count: 30)',
+          r'let closing = "\n```\n"',
+          "let fillerBytes = 63_990 - opening.utf8.count - closing.utf8.count",
+          "return opening + wr35Filler(fillerBytes) + closing",
+          "}",
+          r'let wr35SizeTail = String(repeating: "\u{023A}", count: 30) + " 리즈닝: turbo. 회의록을 정리해줘.\n"',
+          'let wr35Z1 = wr35Big("gpt-6.2-sol이 해줘: " + wr35SizeTail)',
+          r'let wr35Z2 = wr35Big("어제 회의에서 gpt-6.2-sol 얘기가 나왔다.\n" + wr35SizeTail)',
+          'check(wr35Z1.utf8.count == 63_990, "WR35 Z1 / received byte count")',
+          'check(wr35Z2.utf8.count == 63_990, "WR35 Z2 / received byte count")',
+          'check(wr35Z1.precomposedStringWithCanonicalMapping.lowercased().utf8.count == 63_990, "WR35 Z1 / normal-form byte count")',
+          'check(wr35Z2.precomposedStringWithCanonicalMapping.lowercased().utf8.count == 63_990, "WR35 Z2 / normal-form byte count")',
+          'let wr35SizeRefused: [String: Any] = ["class": "refused", "kind": "intent_unresolved"]',
+          'let wr35SizePlain: [String: Any] = ["class": "catalog", "exact": NSNull(), "family": NSNull(), "effort": NSNull(), "tier": NSNull()]',
+          "let (wr35SizeCells, wr35SizePredicates) = runRows([",
+          '["id": "XSZn", "text": wr35Z1, "lang": "ko", "expect": [',
+          '"codex": wr35SizeRefused, "claude": wr35SizeRefused, "auto-unmarked": wr35SizeRefused]],',
+          '["id": "XSZm", "text": wr35Z2, "lang": "ko", "expect": [',
+          '"codex": wr35SizePlain, "claude": wr35SizePlain, "auto-unmarked": wr35SizePlain, "amendment-codex": wr35SizePlain]]',
+          '], round: "WR35")',
+          'check(wr35SizeCells == 7 && wr35SizePredicates == 26, "WR35 L61 size fallback acceptance cell and predicate count")'] and
+      "runWR26Checks(makeInput:" in FIXTURE and "let got = outcome(input)" in _wr26_fixture and
+      "check(pass, label +" in _wr26_fixture and "predicates += 1" in _wr26_fixture,
+      "8t WR35 L61 limit (8): 63,990 received and normalized bytes; XSZn refuses and XSZm is catalog across seven path cells")
+
 print(f"PASS: {checks} RCC Runtime source/resource advisory checks; no runtime/quality proof; model calls 0; network calls 0")

@@ -858,7 +858,7 @@ public enum RCCNativeCatalogBuilder {
 
     private static func v1Reading(_ originalSource: Input, outputLanguage: String, onBlankOriginal: ((String) -> Void)?,
                                   onOperation: ((ReaderOperation) -> Void)? = nil, continuation: ContinuationReading? = nil,
-                                  onOutOfScopeOriginalEffort: ((String?) -> Void)? = nil)
+                                  onOutOfScopeOriginalEffort: ((String?) -> Void)? = nil, onOutOfScopeCorrection: ((Int) -> Void)? = nil)
         -> (exact: V1ExactReading, intent: RoutingIntent) {
         guard originalSource.routingIntentPolicyVersion == nil, originalSource.explicitRouteSurfaces == nil else { return (.none, RoutingIntent()) }
         let source = originalSource.withHeldSpeedMemo
@@ -924,9 +924,9 @@ public enum RCCNativeCatalogBuilder {
                                                              input: source, remaining: rawRequest, korean: korean(), amendment: false)
                     case .hold(let sentence): return (.refused(sentence), RoutingIntent())
                     case .netOnly: return (.none, RoutingIntent(effort: heldLegacyEffort()))
-                    case .blank(let text):
-                        let tb = CorrectionReading.exactReading(text, mentions: false, input: input, known: known).exact
-                        var lb = RoutingIntent.parse(text)
+                    case .blank(let scan):
+                        let tb = CorrectionReading.exactReading(CorrectionReading.blanked(scan), mentions: false, input: input, known: known).exact
+                        var lb = RoutingIntent.parse(CorrectionReading.legacyBlanked(scan))
                         lb.effort = CorrectionReading.cappedEffort(lb.effort, unblanked: heldLegacyEffort())
                         if case .exact(let model) = tb { return (tb, RoutingIntent(effort: lb.effort, exactModel: model)) }
                         if case .unresolved = tb { return (.unresolved(input.request), lb) }
@@ -957,7 +957,7 @@ public enum RCCNativeCatalogBuilder {
         }, onBlankOriginal: onBlankOriginal, source: source, remaining: {
             originalParts()?.reversed().joined(separator: "\n\n")
         }, onOperation: onOperation, known: known, legacy: legacy, outputLanguage: outputLanguage,
-           onOutOfScopeOriginalEffort: onOutOfScopeOriginalEffort)
+           onOutOfScopeOriginalEffort: onOutOfScopeOriginalEffort, onOutOfScopeCorrection: onOutOfScopeCorrection)
     }
 
     // Counts builder-owned splits, including raw correction delimiter searches,
@@ -1220,6 +1220,7 @@ public enum RCCNativeCatalogBuilder {
         let request = input.routingWordsInput.request
         let thread = readContinuation(request)
         let effort: String?, exactEffort: String?
+        var projectedBody: String?
         if thread.originalDepth != 0 {
             // Use the same segment walk that returned outOfScope. A template
             // can read an effort the raw legacy text parser misses, or clear
@@ -1227,8 +1228,19 @@ public enum RCCNativeCatalogBuilder {
             var probe = input
             probe.heldExampleProbe = true
             var originalEditEffort: String?
+            var correctionIndex: Int?
             let reading = v1Reading(probe, outputLanguage: outputLanguage, onBlankOriginal: nil, continuation: thread,
-                                    onOutOfScopeOriginalEffort: { originalEditEffort = $0 })
+                                    onOutOfScopeOriginalEffort: { originalEditEffort = $0 },
+                                    onOutOfScopeCorrection: { correctionIndex = $0 })
+            // L54(c2): a correction-only spelling exposed by speed removal
+            // was decided by the installed reader, not by the held-name rule.
+            if reading.exact == .outOfScope(model), input.serviceTierReading != nil, let correctionIndex,
+               let rawParts = thread.project(onto: input.request), rawParts.indices.contains(correctionIndex),
+               rawParts[correctionIndex] != thread.segments[correctionIndex] {
+                let scan = heldNameScan(rawParts[correctionIndex], known: knownModelIDs(input))
+                if scan?.names.contains(where: { !$0.suffixForm && $0.model == model }) != true { return sentence }
+                projectedBody = rawParts.reversed().joined(separator: "\n\n")
+            }
             effort = reading.exact == .outOfScope(model) ? reading.intent.effort : nil
             // Deletion only, and only when the original is the segment that
             // decided the model. Never use this value as the amendment's carry.
@@ -1243,7 +1255,7 @@ public enum RCCNativeCatalogBuilder {
         let clauses = CorrectionReading.heldClauses(model: model, effort: effort, tier: input.serviceTierReading,
                                                     input: input, korean: serviceTierKorean(input, outputLanguage: outputLanguage),
                                                     sourceExactEffort: exactEffort,
-                                                    remaining: thread.freshBody(raw: input.request, speedFree: request),
+                                                    remaining: projectedBody ?? thread.freshBody(raw: input.request, speedFree: request),
                                                     amendment: thread.originalDepth != 0)
         return clauses.isEmpty ? sentence : sentence + " " + clauses
     }

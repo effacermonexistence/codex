@@ -1553,6 +1553,9 @@ func runRCCNativeCatalogBuilderFixtures() throws {
         failures8t += 1
         FileHandle.standardError.write(Data("FAIL \(label)\n".utf8))
     }
+    runWR26Checks(makeInput: { input($0, preference: $1, chat: false) }, check: { pass, label in
+        if pass { checks += 1 } else { fail8t(label) }
+    })
     runStage8tHeldReaderChecks(makeInput: { input($0, preference: $1, chat: false) }, check: { pass, label in
         if pass { checks += 1 } else { fail8t(label) }
     })
@@ -3281,6 +3284,3556 @@ private func javascriptHostFingerprint(_ bytes: Data) throws -> String {
 
 
 /// Release 8t W-R truth rows. Grid strings (and its neutral correction) are not drawn from owner requests.
+// The lead's neutral WR26 inputs, with the same path and predicate ledger.
+// The production profile table is read as inert data, just as in the probe;
+// using the smaller held-reader inventory would make plain-pool and parity
+// assertions compare a different catalog.
+private func runWR26Checks(makeInput: (String, String) -> RCCNativeCatalogBuilder.Input,
+                           check: (Bool, String) -> Void) {
+    typealias B = RCCNativeCatalogBuilder
+    typealias STI = ServiceTierIntent
+    let witness = #"""
+[{"id":"A1","text":"gpt-6.2-astra 모델로 해줘: 최고 품질로 번역해줘","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved","sentence_has":["품질 목표"]},"claude":{"class":"refused","kind":"intent_unresolved","sentence_has":["품질 목표"]},"auto-unmarked":{"class":"refused","kind":"intent_unresolved","sentence_has":["품질 목표"]},"amendment-codex":{"class":"refused","kind":"intent_unresolved","sentence_has":["품질 목표"]}}},
+{"id":"A2","text":"Run gpt-6.2-sol on this: compare the result with gpt-6.1-sol","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved","sentence_has":["Two different models"]},"claude":{"class":"refused","kind":"intent_unresolved","sentence_has":["Two different models"]},"auto-unmarked":{"class":"refused","kind":"intent_unresolved","sentence_has":["Two different models"]},"amendment-codex":{"class":"refused","kind":"intent_unresolved","sentence_has":["Two different models"]}}},
+{"id":"A3","text":"gpt-6.2-sol 모델로 해줘, 리즈닝: turbo. 회의록을 세 줄로 요약해줘","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved","sentence_has":["리즈닝 값을 알 수 없어"]},"claude":{"class":"refused","kind":"intent_unresolved","sentence_has":["리즈닝 값을 알 수 없어"]},"auto-unmarked":{"class":"refused","kind":"intent_unresolved","sentence_has":["리즈닝 값을 알 수 없어"]},"amendment-codex":{"class":"refused","kind":"intent_unresolved","sentence_has":["리즈닝 값을 알 수 없어"]}}},
+{"id":"A4","text":"Run gpt-6.2-sol on this: use the best model names in the table header","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"A5","text":"gpt-6.2-sol을 사용해줘. claude-opus-4-8 말고 다른 결과와 비교해줘","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"A6","text":"gpt-6.2-astra와 gpt-5.5 둘 다 써서 이 함수의 변수 이름을 정리해줘","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"A7","text":"With claude-haiku-5-5, translate the notice at the highest quality","lang":"en","expect":{"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"},"codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"A8","text":"claude-fable-5-2가 해줘: 결과는 최대 다섯 줄로 요약해줘","lang":"ko","expect":{"claude":{"class":"refused","kind":"intent_unresolved"},"codex":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"A9","text":"Tidy the notes and match the quality of the last report. Run gpt-6.2-sol on this.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"A10","text":"gpt-6.2-sol: 이 문단을 최고 품질로 번역해줘","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved","sentence_has":["품질 목표"]},"claude":{"class":"refused","kind":"intent_unresolved","sentence_has":["품질 목표"]},"auto-unmarked":{"class":"refused","kind":"intent_unresolved","sentence_has":["품질 목표"]}}},
+{"id":"A11","text":"Run gpt-6.2-sol on this with reasoning: turbo. Tidy the meeting notes","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"A12","text":"gpt-6.3-astra에서 실행해줘: 출력 형식은 지난번과 똑같이 맞춰줘","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"C1","text":"gpt-6.2-astra 모델로 해줘: 회의록을 세 줄로 요약해줘","lang":"ko","expect":{"codex":{"class":"catalog","runs":"gpt-6.2-astra"},"auto-unmarked":{"class":"catalog","runs":"gpt-6.2-astra"}}},
+{"id":"C2","text":"gpt-6.2-sol 로그에서 리즈닝: turbo 라고 적힌 줄을 지워줘","lang":"ko","expect":{"codex":{"plain":true},"claude":{"plain":true},"auto-unmarked":{"plain":true}}},
+{"id":"C3","text":"opus 말고 이 함수 고쳐줘. 비교 기준은 gpt-6.3-astra 결과표야","lang":"ko","expect":{"codex":{"plain":true},"claude":{"plain":true},"auto-unmarked":{"plain":true}}},
+{"id":"C4","text":"astra로 해줘, gpt-6.3-astra 말고. 이 함수 정리","lang":"ko","expect":{"codex":{"class":"catalog","runs":"gpt-6-astra","family":"astra"},"auto-unmarked":{"class":"catalog","runs":"gpt-6-astra"}}},
+{"id":"C5","text":"gpt-6.2-astra 말고 자동으로 이 표의 자릿수만 맞춰 줘.","lang":"ko","expect":{"codex":{"plain":true},"claude":{"plain":true}}},
+{"id":"C6","text":"gpt-6.2-sol 릴리스 노트를 최고 품질로 번역해줘","lang":"ko","expect":{"codex":{"plain":true},"claude":{"plain":true},"auto-unmarked":{"plain":true}}},
+{"id":"C7","text":"Use the best wording when you describe gpt-6.2-sol in the changelog","lang":"en","expect":{"codex":{"plain":true},"claude":{"plain":true}}},
+{"id":"C8","text":"gpt-6.1-sol 모델로 해줘: gpt-6.2-sol 결과와 비교해줘","lang":"ko","expect":{"codex":{"class":"catalog","runs":"gpt-6.1-sol"}}},
+{"id":"C9","text":"gpt-6.2-astra로 해줘: 최고 품질로 번역해줘","lang":"ko","expect":{"codex":{"same_as_base":true},"claude":{"same_as_base":true}}},
+{"id":"C10","text":"Run gpt-6.2-sol on this: summarize the meeting notes in three lines","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved","sentence_has":["gpt-6.2-sol"]},"auto-unmarked":{"class":"refused","kind":"intent_unresolved","sentence_has":["gpt-6.2-sol"]}}},
+{"id":"C11","text":"The string gpt-6.2-sol appears twice in the log; use the best wording to say so","lang":"en","expect":{"codex":{"plain":true}}},
+{"id":"B1","text":"gpt-6.2-sol ultra is not necessary. Sort the label list.","lang":"en","expect":{"codex":{"class":"catalog","runs":"gpt-6.2-sol","exact":"gpt-6.2-sol","effort":null},"auto-unmarked":{"class":"catalog","runs":"gpt-6.2-sol","exact":"gpt-6.2-sol","effort":null},"amendment-codex":{"class":"catalog","runs":"gpt-6.2-sol","exact":"gpt-6.2-sol","effort":null},"claude":{"class":"refused","kind":"explicit_constraint_unavailable:gpt-6.2-sol","sentence_lacks":["reasoning: ultra"]}}},
+{"id":"B2","text":"gpt-6.2-sol xhigh로 안 해도 돼. 회의록 초안의 오타를 고쳐줘","lang":"ko","expect":{"codex":{"class":"catalog","runs":"gpt-6.2-sol","exact":"gpt-6.2-sol","effort":null},"auto-unmarked":{"class":"catalog","runs":"gpt-6.2-sol","exact":"gpt-6.2-sol","effort":null},"claude":{"class":"refused","sentence_lacks":["xhigh로 해줘"]}}},
+{"id":"B3","text":"claude-haiku-5-5 ultra is not necessary. Sort the label list.","lang":"en","expect":{"claude":{"class":"catalog","runs":"claude-haiku-5-5","exact":"claude-haiku-5-5","effort":null},"auto-unmarked":{"class":"catalog","runs":"claude-haiku-5-5","exact":"claude-haiku-5-5","effort":null}}},
+{"id":"B4","text":"gpt-6.2-sol xhigh is not necessary, low effort is enough. Fix the typos in the meeting notes draft.","lang":"en","expect":{"codex":{"class":"catalog","runs":"gpt-6.2-sol","exact":"gpt-6.2-sol","effort":"low"},"auto-unmarked":{"class":"catalog","runs":"gpt-6.2-sol","exact":"gpt-6.2-sol","effort":"low"}}},
+{"id":"B5","text":"claude-fable-5-2 max로 안 해도 돼, 리즈닝은 낮게 해줘. 회의록 초안의 오타를 고쳐줘","lang":"ko","expect":{"claude":{"class":"catalog","runs":"claude-fable-5-2","exact":"claude-fable-5-2","effort":"low"}}},
+{"id":"B6","text":"gpt-6.2-sol로 해줘, reasoning: high 없이 낮게 추론해줘. 표를 정리해줘","lang":"ko","expect":{"codex":{"class":"catalog","runs":"gpt-6.2-sol","exact":"gpt-6.2-sol","effort":"low"},"auto-unmarked":{"class":"catalog","runs":"gpt-6.2-sol","exact":"gpt-6.2-sol","effort":"low"}}},
+{"id":"B7","text":"Use gpt-6.2-sol for this: reasoning: medium is unnecessary, keep thinking low. Tidy the notes.","lang":"en","expect":{"codex":{"class":"catalog","runs":"gpt-6.2-sol","exact":"gpt-6.2-sol","effort":"low"}}},
+{"id":"B8","text":"Use claude-haiku-5-5 for this: reasoning: ultra is not necessary, fix the typos in the meeting notes draft.","lang":"en","expect":{"claude":{"class":"catalog","runs":"claude-haiku-5-5","exact":"claude-haiku-5-5","effort":null}}},
+{"id":"B9","text":"Use gpt-6.2-sol for this: reasoning: xhigh is not necessary, fix the typos in the meeting notes draft.","lang":"en","expect":{"codex":{"class":"catalog","runs":"gpt-6.2-sol","exact":"gpt-6.2-sol","effort":null}}},
+{"id":"B10","text":"gpt-6.2-sol로 해줘, 리즈닝: xhigh 는 과해. 회의록 초안의 오타를 고쳐줘","lang":"ko","expect":{"codex":{"class":"catalog","runs":"gpt-6.2-sol","exact":"gpt-6.2-sol","effort":null}}},
+{"id":"B11","text":"Fix the typos in the meeting notes draft. gpt-6.2-sol xhigh is not necessary.","lang":"en","expect":{"codex":{"class":"catalog","runs":"gpt-6.2-sol","exact":"gpt-6.2-sol","effort":null}}},
+{"id":"B12","text":"gpt-6.3-astra xhigh is not necessary. Fix the typos in the meeting notes draft.","lang":"en","expect":{"codex":{"class":"catalog","runs":"gpt-6.3-astra","exact":"gpt-6.3-astra","effort":null}}},
+{"id":"D1","text":"gpt-6.2-sol xhigh, 지원되나요?","lang":"ko","expect":{"codex":{"class":"catalog","runs":"gpt-6.2-sol","exact":"gpt-6.2-sol","effort":"xhigh"}}},
+{"id":"D2","text":"gpt-6.2-sol xhigh, is that option available?","lang":"en","expect":{"codex":{"class":"catalog","runs":"gpt-6.2-sol","exact":"gpt-6.2-sol","effort":"xhigh"}}},
+{"id":"D3","text":"Use gpt-6.2-sol to sort the label list. Ultra reasoning is not necessary.","lang":"en","expect":{"codex":{"class":"catalog","runs":"gpt-6.2-sol","exact":"gpt-6.2-sol","effort":null}}},
+{"id":"D4","text":"model: claude-haiku-5-5, reasoning: ultracode. Sort the label list.","lang":"en","expect":{"claude":{"class":"refused","kind":"intent_unresolved","sentence_has":["has no 'ultracode' reasoning"]}}},
+{"id":"D5","text":"gpt-6.2-sol로 해줘, reasoning: xhigh. 표를 정리해줘","lang":"ko","expect":{"codex":{"class":"catalog","runs":"gpt-6.2-sol","exact":"gpt-6.2-sol","effort":"xhigh"}}},
+{"id":"D6","text":"gpt-6.2-sol xhigh. Fix the typos in the meeting notes draft.","lang":"en","expect":{"codex":{"class":"catalog","runs":"gpt-6.2-sol","exact":"gpt-6.2-sol","effort":"xhigh"}}},
+{"id":"D7","text":"gpt-6.2-sol xhigh is not needed. Sort the label list.","lang":"en","expect":{"codex":{"same_as_base":true}}},
+{"id":"D8","text":"gpt-6.2-sol로 해줘. reasoning: xhigh 말고 회의록 초안의 오타를 고쳐줘","lang":"ko","expect":{"codex":{"same_as_base":true}}},
+{"id":"P1","text":"With astra ultra fast 6.3 high, review the design.","lang":"en","expect":{"codex":{"same_as_base":true},"claude":{"same_as_base":true},"auto":{"same_as_base":true},"auto-unmarked":{"same_as_base":true},"amendment-codex":{"same_as_base":true}}},
+{"id":"P2","text":"Continue the user's existing task with the latest correction below. This is an amendment, not a new standalone explanation request. Retain the original authorized scope and prohibitions; do not repeat already executed changes. Inspect actual state before further changes, and do not treat an older source snapshot as proof of the current deployed release.\n\nORIGINAL USER REQUEST:\n이 표 정리해줘\n\nLATEST USER CORRECTION (takes precedence where it changes the requested behavior):\n아니 sol fast 6.2 high로 해줘","lang":"ko","expect":{"codex":{"same_as_base":true},"claude":{"same_as_base":true},"auto-unmarked":{"same_as_base":true}}},
+{"id":"P3","text":"With sol fast 6.2 high, tidy this table.","lang":"en","expect":{"codex":{"class":"catalog","tier":"priority","family":null,"exact":null},"claude":{"same_as_base":true},"auto":{"same_as_base":true}}},
+{"id":"P4","text":"With sol fast 6.1 high, tidy this table.","lang":"en","expect":{"codex":{"same_as_base":true},"claude":{"same_as_base":true},"auto":{"same_as_base":true},"auto-unmarked":{"same_as_base":true}}},
+{"id":"P5","text":"Continue the user's existing task with the latest correction below. This is an amendment, not a new standalone explanation request. Retain the original authorized scope and prohibitions; do not repeat already executed changes. Inspect actual state before further changes, and do not treat an older source snapshot as proof of the current deployed release.\n\nORIGINAL USER REQUEST:\n이 설계 문서 검토해줘\n\nLATEST USER CORRECTION (takes precedence where it changes the requested behavior):\n아니 astra 패스트 6.3 max로 해줘","lang":"ko","expect":{"codex":{"same_as_base":true},"auto-unmarked":{"same_as_base":true}}},
+{"id":"P6","text":"이 설계는 astra 울트라 패스트 6.3 high로 검토해줘","lang":"ko","expect":{"codex":{"same_as_base":true},"claude":{"same_as_base":true},"auto-unmarked":{"same_as_base":true}}},
+{"id":"P7","text":"With sol ultra fast 6.2 high, tidy this table.","lang":"en","expect":{"codex":{"same_as_base":true},"claude":{"same_as_base":true},"auto-unmarked":{"same_as_base":true}}},
+{"id":"M1","text":"reasoning: high\ngpt-6.2-sol 요금 문단을 요약해줘","lang":"ko","expect":{"codex":{"class":"catalog","effort":"high","exact":null,"family":null},"claude":{"class":"catalog","effort":"high","exact":null,"family":null},"auto-unmarked":{"class":"catalog","effort":"high","exact":null,"family":null},"amendment-codex":{"class":"catalog","effort":"high","exact":null,"family":null}}},
+{"id":"M2","text":"reasoning: high\ngpt-6.3-astra is not mentioned in chapter 2; add a footnote that says so","lang":"en","expect":{"codex":{"class":"catalog","effort":"high","exact":null,"family":null},"auto-unmarked":{"class":"catalog","effort":"high","exact":null,"family":null}}},
+{"id":"M3","text":"effort: low\ngpt-6.2-astra options table needs a header row","lang":"en","expect":{"codex":{"class":"catalog","effort":"low","exact":null,"family":null}}},
+{"id":"M4","text":"리즈닝: low\nclaude-haiku-5-5 설정 파일의 들여쓰기를 고쳐줘","lang":"ko","expect":{"claude":{"class":"catalog","effort":"low","exact":null,"family":null},"codex":{"class":"catalog","effort":"low","exact":null,"family":null}}},
+{"id":"M5","text":"reasoning: low\nList max gpt-6.2-sol effort values from the sheet","lang":"en","expect":{"codex":{"class":"catalog","effort":"low","exact":null,"family":null}}},
+{"id":"M6","text":"reasoning: high\nabc-1.2-xyz 요금 문단을 요약해줘","lang":"ko","expect":{"codex":{"same_as_base":true},"claude":{"same_as_base":true},"auto-unmarked":{"same_as_base":true}}},
+{"id":"M7","text":"reasoning: high\n`gpt-6.2-sol` 요금 문단을 요약해줘","lang":"ko","expect":{"codex":{"class":"catalog","effort":"high","exact":null,"family":null},"claude":{"class":"catalog","effort":"high","exact":null,"family":null}}},
+{"id":"M8","text":"추론: xhigh\ngpt-6.2-sol 토큰 사용량 표를 월별로 합쳐줘","lang":"ko","expect":{"codex":{"class":"catalog","effort":"xhigh","exact":null,"family":null}}},
+{"id":"F1","text":"opus gpt-6.2-sol 모델 문서를 번역해줘","lang":"ko","expect":{"codex":{"plain":true},"claude":{"plain":true},"auto-unmarked":{"plain":true},"amendment-codex":{"plain":true}}},
+{"id":"F2","text":"model gpt-6.2-sol opus 문서를 번역해줘","lang":"ko","expect":{"codex":{"plain":true},"claude":{"plain":true},"auto-unmarked":{"plain":true},"amendment-codex":{"plain":true}}},
+{"id":"F3","text":"sonnet claude-haiku-5-5 모델 문서를 번역해줘","lang":"ko","expect":{"codex":{"plain":true},"claude":{"plain":true},"auto-unmarked":{"plain":true},"amendment-codex":{"plain":true}}},
+{"id":"F4","text":"astra gpt-6.2-sol 모델 문서를 번역해줘","lang":"ko","expect":{"codex":{"plain":true},"claude":{"plain":true},"auto-unmarked":{"plain":true},"amendment-codex":{"plain":true}}},
+{"id":"F5","text":"sonnet claude-haiku-5-5 model notes: translate them into Korean","lang":"en","expect":{"codex":{"plain":true},"claude":{"plain":true},"auto-unmarked":{"plain":true},"amendment-codex":{"plain":true}}},
+{"id":"F6","text":"terra gpt-6.2-astra 모델 메모를 표로 정리해줘","lang":"ko","expect":{"codex":{"plain":true},"claude":{"plain":true},"auto-unmarked":{"plain":true},"amendment-codex":{"plain":true}}},
+{"id":"F7","text":"claude gpt-6.2-sol opus 메모를 표로 정리해줘","lang":"ko","expect":{"codex":{"plain":true},"claude":{"plain":true},"auto-unmarked":{"plain":true},"amendment-codex":{"plain":true}}},
+{"id":"F1t","text":"opus zzz-9.9-foo 모델 문서를 번역해줘","lang":"ko","expect":{"codex":{"same_as_base":true},"claude":{"same_as_base":true},"auto-unmarked":{"same_as_base":true},"amendment-codex":{"same_as_base":true}}},
+{"id":"G1","text":"opus로 돌려줘. gpt-6.2-sol 로그도 정리해줘","lang":"ko","expect":{"claude":{"class":"catalog","family":"opus","runs":"claude-opus-5-5","exact":null},"auto-unmarked":{"class":"catalog","family":"opus","runs":"claude-opus-5-5"},"codex":{"family":"opus","exact":null}}},
+{"id":"G2","text":"sonnet 모델로 claude-haiku-5-5 요금표를 정리해줘","lang":"ko","expect":{"codex":{"same_as_base":true},"claude":{"same_as_base":true},"auto-unmarked":{"same_as_base":true},"amendment-codex":{"same_as_base":true}}},
+{"id":"G3","text":"astra 모델로 gpt-6.2-sol 응답 로그를 표로 정리해줘","lang":"ko","expect":{"codex":{"class":"catalog","family":"astra","runs":"gpt-6-astra","exact":null},"auto-unmarked":{"class":"catalog","family":"astra","runs":"gpt-6-astra"},"amendment-codex":{"class":"catalog","family":"astra","runs":"gpt-6-astra"}}},
+{"id":"G4","text":"Use sonnet for this: summarize the claude-haiku-5-5 release notes","lang":"en","expect":{"codex":{"same_as_base":true},"claude":{"same_as_base":true},"auto-unmarked":{"same_as_base":true},"amendment-codex":{"same_as_base":true}}},
+{"id":"G5","text":"gpt-6.2-sol 메모를 terra 모델로 요약해줘","lang":"ko","expect":{"codex":{"class":"catalog","family":"terra","runs":"gpt-6.1-terra","exact":null},"auto-unmarked":{"class":"catalog","family":"terra","runs":"gpt-6.1-terra"}}},
+{"id":"G6","text":"reasoning: high\ngpt-6.2-sol 말고 다른 열만 남겨줘","lang":"ko","expect":{"codex":{"class":"catalog","effort":"high","exact":null,"family":null},"claude":{"class":"catalog","effort":"high","exact":null,"family":null},"auto-unmarked":{"class":"catalog","effort":"high","exact":null,"family":null},"amendment-codex":{"same_as_base":true}}},
+{"id":"G8","text":"리즈닝 gpt-6.2-sol 높게 나온 항목만 표로 정리해줘","lang":"ko","expect":{"codex":{"plain":true},"claude":{"plain":true},"auto-unmarked":{"plain":true},"amendment-codex":{"plain":true}}},
+{"id":"K1","text":"Continue the user's existing task with the latest correction below. This is an amendment, not a new standalone explanation request. Retain the original authorized scope and prohibitions; do not repeat already executed changes. Inspect actual state before further changes, and do not treat an older source snapshot as proof of the current deployed release.\n\nORIGINAL USER REQUEST:\n이 표 정리해줘\n\nLATEST USER CORRECTION (takes precedence where it changes the requested behavior):\n아니 gpt-6.2-sol fast high로 해줘","lang":"ko","expect":{"codex":{"same_as_base":true},"auto":{"same_as_base":true},"auto-unmarked":{"same_as_base":true}}},
+{"id":"K2","text":"Continue the user's existing task with the latest correction below. This is an amendment, not a new standalone explanation request. Retain the original authorized scope and prohibitions; do not repeat already executed changes. Inspect actual state before further changes, and do not treat an older source snapshot as proof of the current deployed release.\n\nORIGINAL USER REQUEST:\n이 표 정리해줘\n\nLATEST USER CORRECTION (takes precedence where it changes the requested behavior):\n그게 아니라 gpt-6.3-astra fast high로 해줘","lang":"ko","expect":{"codex":{"same_as_base":true},"auto":{"same_as_base":true},"auto-unmarked":{"same_as_base":true}}},
+{"id":"K3","text":"Continue the user's existing task with the latest correction below. This is an amendment, not a new standalone explanation request. Retain the original authorized scope and prohibitions; do not repeat already executed changes. Inspect actual state before further changes, and do not treat an older source snapshot as proof of the current deployed release.\n\nORIGINAL USER REQUEST:\n이 표 정리해줘\n\nLATEST USER CORRECTION (takes precedence where it changes the requested behavior):\n아니 gpt-6.3-astra 패스트 max로 해줘","lang":"ko","expect":{"codex":{"same_as_base":true},"auto":{"same_as_base":true},"auto-unmarked":{"same_as_base":true}}},
+{"id":"K4","text":"Continue the user's existing task with the latest correction below. This is an amendment, not a new standalone explanation request. Retain the original authorized scope and prohibitions; do not repeat already executed changes. Inspect actual state before further changes, and do not treat an older source snapshot as proof of the current deployed release.\n\nORIGINAL USER REQUEST:\n이 표 정리해줘\n\nLATEST USER CORRECTION (takes precedence where it changes the requested behavior):\n아니 sol 6.2 fast high로 해줘","lang":"ko","expect":{"codex":{"same_as_base":true},"auto":{"same_as_base":true},"auto-unmarked":{"same_as_base":true}}},
+{"id":"K5","text":"Continue the user's existing task with the latest correction below. This is an amendment, not a new standalone explanation request. Retain the original authorized scope and prohibitions; do not repeat already executed changes. Inspect actual state before further changes, and do not treat an older source snapshot as proof of the current deployed release.\n\nORIGINAL USER REQUEST:\n이 표 정리해줘\n\nLATEST USER CORRECTION (takes precedence where it changes the requested behavior):\n아니 gpt-6.2-astra ultrafast high로 해줘","lang":"ko","expect":{"codex":{"same_as_base":true},"auto":{"same_as_base":true},"auto-unmarked":{"same_as_base":true}}},
+{"id":"K6","text":"Continue the user's existing task with the latest correction below. This is an amendment, not a new standalone explanation request. Retain the original authorized scope and prohibitions; do not repeat already executed changes. Inspect actual state before further changes, and do not treat an older source snapshot as proof of the current deployed release.\n\nORIGINAL USER REQUEST:\n이 표 정리해줘\n\nLATEST USER CORRECTION (takes precedence where it changes the requested behavior):\n아니, gpt-6.2-sol fast high로 다시 해줘","lang":"ko","expect":{"codex":{"same_as_base":true},"auto":{"same_as_base":true},"auto-unmarked":{"same_as_base":true}}},
+{"id":"K7","text":"Continue the user's existing task with the latest correction below. This is an amendment, not a new standalone explanation request. Retain the original authorized scope and prohibitions; do not repeat already executed changes. Inspect actual state before further changes, and do not treat an older source snapshot as proof of the current deployed release.\n\nORIGINAL USER REQUEST:\nTidy this table\n\nLATEST USER CORRECTION (takes precedence where it changes the requested behavior):\nNo, gpt-6.2-sol fast high","lang":"en","expect":{"codex":{"same_as_base":true},"auto":{"same_as_base":true},"auto-unmarked":{"same_as_base":true}}},
+{"id":"K8","text":"Continue the user's existing task with the latest correction below. This is an amendment, not a new standalone explanation request. Retain the original authorized scope and prohibitions; do not repeat already executed changes. Inspect actual state before further changes, and do not treat an older source snapshot as proof of the current deployed release.\n\nORIGINAL USER REQUEST:\n이 표 정리해줘\n\nLATEST USER CORRECTION (takes precedence where it changes the requested behavior):\n아니 gpt-6.2-sol high로 해줘","lang":"ko","expect":{"codex":{"same_as_base":true},"auto":{"same_as_base":true},"auto-unmarked":{"same_as_base":true}}},
+{"id":"K9","text":"Continue the user's existing task with the latest correction below. This is an amendment, not a new standalone explanation request. Retain the original authorized scope and prohibitions; do not repeat already executed changes. Inspect actual state before further changes, and do not treat an older source snapshot as proof of the current deployed release.\n\nORIGINAL USER REQUEST:\n이 표 정리해줘\n\nLATEST USER CORRECTION (takes precedence where it changes the requested behavior):\n아니 gpt-6.2-sol fast로 해줘","lang":"ko","expect":{"codex":{"same_as_base":true},"auto":{"same_as_base":true},"auto-unmarked":{"same_as_base":true}}},
+{"id":"K10","text":"Continue the user's existing task with the latest correction below. This is an amendment, not a new standalone explanation request. Retain the original authorized scope and prohibitions; do not repeat already executed changes. Inspect actual state before further changes, and do not treat an older source snapshot as proof of the current deployed release.\n\nORIGINAL USER REQUEST:\n이 표 정리해줘\n\nLATEST USER CORRECTION (takes precedence where it changes the requested behavior):\n아니 gpt-6.1-sol fast high로 해줘","lang":"ko","expect":{"codex":{"same_as_base":true},"auto":{"same_as_base":true},"auto-unmarked":{"same_as_base":true}}},
+{"id":"K11","text":"Continue the user's existing task with the latest correction below. This is an amendment, not a new standalone explanation request. Retain the original authorized scope and prohibitions; do not repeat already executed changes. Inspect actual state before further changes, and do not treat an older source snapshot as proof of the current deployed release.\n\nORIGINAL USER REQUEST:\n이 표 정리해줘\n\nLATEST USER CORRECTION (takes precedence where it changes the requested behavior):\n아니 gpt-6.2-sol fast high 요금표도 넣어줘","lang":"ko","expect":{"codex":{"same_as_base":true},"auto":{"same_as_base":true},"auto-unmarked":{"same_as_base":true}}},
+{"id":"K12","text":"Continue the user's existing task with the latest correction below. This is an amendment, not a new standalone explanation request. Retain the original authorized scope and prohibitions; do not repeat already executed changes. Inspect actual state before further changes, and do not treat an older source snapshot as proof of the current deployed release.\n\nORIGINAL USER REQUEST:\n이 표 정리해줘\n\nLATEST USER CORRECTION (takes precedence where it changes the requested behavior):\ngpt-6.2-sol fast high로 해줘","lang":"ko","expect":{"codex":{"same_as_base":true},"auto":{"same_as_base":true},"auto-unmarked":{"same_as_base":true}}}]
+"""#
+    guard let rows = (try? JSONSerialization.jsonObject(with: Data(witness.utf8))) as? [[String: Any]],
+          rows.count == 85 else { check(false, "WR26 acceptance row inventory"); return }
+    // WR30 exercises the lead’s X/L/J/S/R ledger with the same composed builder and ingress.
+    let wr30Witness = #"""
+[
+{"id":"X1","text":"Summarize the storage note: 17 \"Margin. Use gpt-6.2-sol. Footer.\" terra units.\nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"X1t","text":"Summarize the storage note: 17 \"Margin. Use sample-9. Footer.\" terra units.\nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"X2","text":"Summarize the storage note: 17 \"Margin. Use claude-haiku-5-5. Footer.\" terra units.\nreasoning: turbo","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"X3","text":"저장 메모를 요약해줘: 17 \"여백. gpt-6.3-astra로 해줘. 끝.\" terra 단위.\nUse the best model.","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"X5","text":"Summarize the storage note: 17 `Margin. Use gpt-6.2-sol. Footer.` terra units.\nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"X4","text":"Use gpt-6.2-sol. Summarize the storage note: 17 \"Margin. Footer.\" terra units.\nUse the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"L1","text":"Latency table:\ngpt-6.2-sol:\n120 ms\nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"L1t","text":"Latency table:\nsample-9:\n120 ms\nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"L2","text":"Notes:\nclaude-haiku-5-5:\nlatency 90 ms\nreasoning: turbo","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"L3","text":"Results\nclaude-haiku-5-5:\n3 errors\nUse the best model to summarize.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"L4","text":"Results; gpt-6.2-sol:; 3 errors. Use the best model to summarize.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"L5","text":"gpt-6.2-sol: . Use the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"L6","text":"Models compared:\ngpt-6.2-sol,\ngpt-6.1-sol\nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":"sol","effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":"sol","effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":"sol","effort":null,"tier":null}}},
+{"id":"L6t","text":"Models compared:\nsample-9,\ngpt-6.1-sol\nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":"sol","effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":"sol","effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":"sol","effort":null,"tier":null}}},
+{"id":"L7","text":"gpt-6.3-astra:\n120 ms\nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"L8","text":"측정 결과\ngpt-6.2-astra:\n120 ms\n리즈닝: turbo","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"L10","text":"gpt-6.2-sol ->\n120 ms\nUse the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"L11","text":"Latency table:\ngpt-6.2-sol: \n120 ms\nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"L13","text":"results:\n  gpt-6.2-sol:\n    latency: 120\n    cost: 3\nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"J1","text":"gpt-6.2-sol:\nSummarize this document. Use the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"J2","text":"gpt-6.2-sol,\nsummarize this document. Use the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"J3","text":"gpt-6.2-sol:\nUse the best model to summarize this document.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"S3","text":"Compare the two answers below.\ngpt-6.2-sol: Please provide the file first.\ngpt-6.1-sol: Summarize the report in three lines.\nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":"sol","effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":"sol","effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":"sol","effort":null,"tier":null}}},
+{"id":"S15","text":"Compare the answers below.\nUser: How do I start?\ngpt-6.2-sol: Run the installer first.\nUser: And then?\ngpt-6.2-sol: Open the app.\nUse the best model to judge.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"S15t","text":"Compare the answers below.\nUser: How do I start?\nsample-9: Run the installer first.\nUser: And then?\nsample-9: Open the app.\nUse the best model to judge.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"S15a","text":"Compare the answers below.\nUser: How do I start?\ngpt-6.2-sol: Run the installer first.\nUser: And then?\ngpt-6.2-sol: Open the app.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"S16","text":"아래 대화를 비교해줘.\n사용자: 어떻게 시작해?\ngpt-6.2-sol: 설치 파일을 먼저 실행해줘.\n사용자: 그 다음은?\ngpt-6.2-sol: 앱을 열어줘.\n리즈닝: turbo","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"S17","text":"Which answer is better? Use the best model.\ngpt-6.2-sol: Summarize the report in three lines.\nclaude-opus-4-8: Summarize the report in five lines.","lang":"en","expect":{"claude":{"class":"catalog","exact":null,"family":"opus","effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":"opus","effort":null,"tier":null}}},
+{"id":"S20","text":"Summarize the notes below. reasoning: turbo\n# Notes\nAlpha.\ngpt-6.2-sol: summarize the appendix.\nBeta.\nGamma.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"S20t","text":"Summarize the notes below. reasoning: turbo\n# Notes\nAlpha.\nsample-9: summarize the appendix.\nBeta.\nGamma.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"S25","text":"Summarize the notes below. reasoning: turbo\n# Notes\nAlpha.\nRun gpt-6.2-sol on this: the appendix.\nBeta.\nGamma.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"R1","text":"gpt-6.2-sol: summarize this document. Use the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"R2","text":"gpt-6.2-sol, summarize this document. Use the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"R3","text":"Summarize this document. Use the best model.\nModel: gpt-6.2-sol","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"R4","text":"gpt-6.2-sol로:\n이 문서를 요약해줘.\nUse the best model.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"R5","text":"Use gpt-6.2-sol.\n120 ms\nUse the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"R7","text":"gpt-6.2-sol:\n120 ms\nRun gpt-6.2-sol on this. Use the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"R8","text":"claude-haiku-5-5:\n90 ms\nclaude-haiku-5-5로 요약해줘.\n리즈닝: turbo","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"R9","text":"gpt-6.2-sol:\n이 문서를 요약해줘.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"R10","text":"gpt-6.2-sol:","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"R11","text":"gpt-6.2-sol,","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"S8","text":"Summarize the note.\nUse gpt-6.2-sol.\nUse the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"S19","text":"gpt-6.2-sol: summarize the notes below.\n# Notes\nAlpha.\nBeta.\nGamma.\nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"S21","text":"# Notes\nAlpha.\nBeta.\nGamma.\nDelta.\ngpt-6.2-sol, summarize the notes above. Use the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"S30","text":"gpt-6.2-sol로:\n이 문서를 요약해줘.\n리즈닝: turbo","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"S30c","text":"gpt-6.2-sol로:\n이 문서를 요약해줘.\nreasoning: high","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":"high","tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":"high","tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":"high","tier":null}}},
+{"id":"S31","text":"gpt-6.2-sol: summarize this document.\nreasoning: turbo","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"S31c","text":"gpt-6.2-sol: summarize this document.\nreasoning: high","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":"high","tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":"high","tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":"high","tier":null}}},
+{"id":"S32","text":"gpt-6.2-sol: summarize this document.\nnote: keep it short\nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"S32c","text":"gpt-6.2-sol: summarize this document.\nnote: keep it short","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"S33","text":"claude-haiku-5-5: 회의록을 정리해줘.\n형식: 표\n리즈닝: turbo","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"S34","text":"gpt-6.2-sol, summarize this document.\neffort: turbo","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"S35","text":"gpt-6.2-sol: summarize this document.\nUse the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"S36","text":"Run gpt-6.2-sol on this: the summary.\nreasoning: turbo\nformat: table","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"R4t","text":"sample-9로:\n이 문서를 요약해줘.\nUse the best model.","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}}
+]
+"""#
+    guard let wr30Rows = (try? JSONSerialization.jsonObject(with: Data(wr30Witness.utf8))) as? [[String: Any]],
+          wr30Rows.count == 55 else { check(false, "WR30 acceptance row inventory"); return }
+    // WR31: a fraction, a letter number and a decimal digit are all the blank on a later arrow line under 8T-L57.
+    // At the head, the decimal-digit arrow is refused: a control for position, not for digit content.
+    let wr31Witness = #"""
+[
+{"id":"A-fraction","text":"Copy the tags into a list.\ngpt-6.2-sol -> ½\nUse the top model.","lang":"en","expect":{"codex":{"plain":true}}},
+{"id":"A-letter-number","text":"Copy the tags into a list.\ngpt-6.2-sol -> Ⅻ\nUse the top model.","lang":"en","expect":{"codex":{"plain":true}}},
+{"id":"A-decimal-digit","text":"Copy the tags into a list.\ngpt-6.2-sol -> ٢\nUse the top model.","lang":"en","expect":{"codex":{"plain":true}}},
+{"id":"A-head-arrow","text":"gpt-6.2-sol -> ٢\nUse the top model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"}}}
+]
+"""#
+    guard let wr31Rows = (try? JSONSerialization.jsonObject(with: Data(wr31Witness.utf8))) as? [[String: Any]],
+          wr31Rows.count == 4 else { check(false, "WR31 acceptance row inventory"); return }
+    // WR32: the lead's whole-text witness, including HF4 and HF5 for the long-input ALL path.
+    let wr32Witness = #"""
+[
+{"id":"HP1","text":"Tidy the notes. gpt-6.2-sol, summarize them. Use the top model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HP2","text":"Tidy the notes.\ngpt-6.2-sol, summarize them.\nUse the top model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HP3","text":"Tidy the notes.\ngpt-6.2-sol: summarize them.\nUse the top model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HP4","text":"Tidy the notes.\ngpt-6.2-sol -> summarize them.\nUse the top model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HP5","text":"Tidy the notes.\ngpt-6.2-sol가 해줘.\nUse the top model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HP6","text":"Tidy the notes.\nRun gpt-6.2-sol on this.\nUse the top model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HP7","text":"Tidy the notes.\nSwitch to gpt-6.2-sol.\nUse the top model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HP8","text":"Tidy the notes.\ngpt-6.2-sol로 해줘.\nUse the top model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HP9","text":"# Notes\nAlpha.\nBeta.\nGamma.\nDelta.\ngpt-6.2-sol, summarize the notes above. Use the top model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HP10","text":"gpt-6.2-sol:\n120 ms\nRun gpt-6.2-sol on this. Use the top model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HP11","text":"Copy the table into a list.\ngpt-6.2-sol, summarize it.\nUse the top model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HP12","text":"Use the top model.\ngpt-6.2-sol, summarize the notes.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HP13","text":"Use the top model. gpt-6.2-sol: summarize the notes.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HP14","text":"Tidy the notes. Ask gpt-6.2-sol to summarize them. Use the top model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HP15","text":"Tidy the notes. Have gpt-6.2-sol summarize them. Use the top model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HP16","text":"Tidy the notes.\ngpt-6.2-sol에게 맡겨줘.\nUse the top model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HP17","text":"Tidy the notes.\ngpt-6.2-sol한테 시켜줘.\nUse the top model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HP18","text":"gpt-6.2-sol, summarize the notes. Use the top model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HP19","text":"gpt-6.2-sol가 해줘. 회의록을 정리해줘. Use the top model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HP20","text":"Tidy the notes with gpt-6.2-sol. Use the top model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HL1","text":"Use the top model.\nRun gpt-6.2-sol on this.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HL2","text":"reasoning: turbo\nRun gpt-6.2-sol on this.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HL3","text":"Use the top model. gpt-6.2-sol가 해줘.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HL4","text":"Do not use opus. Switch to gpt-6.2-sol.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HL5","text":"Use the top model. Ask gpt-6.2-sol to summarize the notes.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HL7","text":"Use the top model.\ngpt-6.2-sol로 해줘.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HL8","text":"Summarize the notes. Use the top model. Run gpt-6.2-sol on this.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HL9","text":"Run gpt-6.2-sol on this. Use the top model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HL10","text":"Summarize the notes. Run gpt-6.2-sol on this. Use the top model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HN-k1","text":"긴 문서는 gpt-6.2-sol로 돌려? 리즈닝: 터보","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HN-m0","text":"gpt-6.3-astra로 돌려? 리즈닝: 터보","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HN-n0","text":"요즘도 gpt-6.3-astra 써? Use the best model.","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HN-q3","text":"보통 gpt-6.2-sol로 처리해? 리즈닝: 터보","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HN-q20","text":"gpt-6.2-sol로 돌려도 돼? 리즈닝: 터보","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HN-w4","text":"이거 gpt-6.2-astra로 처리해?! 리즈닝: 터보","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HN-w1","text":"이 회의록 요약해줘.\n긴 문서는 gpt-6.2-sol로 돌려?\n리즈닝: 터보","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HN-e1","text":"Should I run gpt-6.2-sol on this? Use the best model.","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HN-e2","text":"Did you run gpt-6.2-sol on this? reasoning: turbo","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HN-d3","text":"Review the list.\ngpt-6.2-sol: summarize the attached notes.\nUse the best model.","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HN-d8","text":"Review the two answers.\ngpt-6.2-sol, summarize this document.\nUse the best model.","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HN-d16","text":"Draft the email.\ngpt-6.2-sol, use a formal tone.\nUse the best model.","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HN-L5l","text":"Use the best model.\nAlpha item.\nBeta item.\nGamma item.\ngpt-6.2-sol: summarize the attached notes.","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HN-V4m","text":"Review the list.\ngpt-6.2-sol, summarize the attached notes.\nAlpha item.\nreasoning: turbo","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HN-c3","text":"Summarize the log. reasoning: turbo\ngpt-6.2-sol: summarize the appendix.","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HN-c11","text":"Use the best model.\ngpt-6.2-sol: summarize the appendix.","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HN-b18","text":"Summarize the log below.\n```\nline one\nline two\nline three\n```\nRun gpt-6.2-sol on this: the appendix.\nUse the best model.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HN-a23","text":"Summarize the note.\n\nAlpha.\nBeta.\nUse gpt-6.2-sol.\nGamma.\nUse the best model.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HN-l25","text":"gpt-6.2-sol:\n120 ms\nUse the best model.","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HG10","text":"Run gpt-6.2-sol on this; use the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HG11","text":"Run gpt-6.2-sol on this! Use the best model!","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HG12","text":"Use the best model, and run gpt-6.2-sol on this.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HG13","text":"I asked gpt-6.2-sol yesterday. Use the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HG14","text":"gpt-6.2-sol was slow. Use the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HG15","text":"Don't run gpt-6.2-sol on this. Use the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HG16","text":"Run gpt-6.2-sol on this. Use the best model. Then translate it. Check the tone. Fix typos. Shorten it. Add a title. Number the lines. Sort the list. Make a table.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HG17","text":"Run gpt-6.2-sol on this. Translate it. Check the tone. Fix typos. Shorten it. Add a title. Number the lines. Sort the list. Make a table. Use the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HG18","text":"Run gpt-6.2-sol on this. Translate it. Check the tone. Fix typos. Shorten it. Add a title. Number the lines. Sort the list. Use the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HG20","text":"Run gpt-6.2-sol on this. No wait, use the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HG21","text":"이 문서 요약해줘. gpt-6.2-sol가 해줘. 리즈닝: 터보","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HG22","text":"이 문서 요약해줘.\n리즈닝: 터보\ngpt-6.2-sol가 해줘.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HG23","text":"Run gpt-6.2-sol on this.\nreasoning: high\nreasoning: low","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HG25","text":"Run gpt-6.2-sol on this. Use the best model. Use the top model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HG26","text":"gpt-6.2-sol, summarize the notes. 리즈닝: 터보. Use the best model.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HT1","text":"Run gpt-6.2-sol on this.\nAlpha.\nUse the best model.\nBeta.\nGamma.\nDelta.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HT2","text":"Run gpt-6.2-sol on this.\nAlpha.\nreasoning: turbo\nBeta.\nGamma.\nDelta.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HT3","text":"Run gpt-6.2-sol on this.\nAlpha.\nBeta.\nGamma.\nDelta.\nUse the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HT4","text":"Run gpt-6.2-sol on this.\nLine 1 of the pasted notes.\nLine 2 of the pasted notes.\nLine 3 of the pasted notes.\nLine 4 of the pasted notes.\nLine 5 of the pasted notes.\nLine 6 of the pasted notes.\nLine 7 of the pasted notes.\nLine 8 of the pasted notes.\nLine 9 of the pasted notes.\nLine 10 of the pasted notes.\nLine 11 of the pasted notes.\nLine 12 of the pasted notes.\nUse the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HT5","text":"Use the best model.\nLine 1 of the pasted notes.\nLine 2 of the pasted notes.\nLine 3 of the pasted notes.\nLine 4 of the pasted notes.\nLine 5 of the pasted notes.\nLine 6 of the pasted notes.\nLine 7 of the pasted notes.\nLine 8 of the pasted notes.\nLine 9 of the pasted notes.\nLine 10 of the pasted notes.\nLine 11 of the pasted notes.\nLine 12 of the pasted notes.\nRun gpt-6.2-sol on this.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HT6","text":"Run gpt-6.2-sol on this.\nLine 1 of the pasted notes.\nLine 2 of the pasted notes.\nLine 3 of the pasted notes.\nLine 4 of the pasted notes.\nLine 5 of the pasted notes.\nLine 6 of the pasted notes.\nLine 7 of the pasted notes.\nLine 8 of the pasted notes.\nLine 9 of the pasted notes.\nLine 10 of the pasted notes.\nLine 11 of the pasted notes.\nLine 12 of the pasted notes.\n리즈닝: 터보","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HT8","text":"gpt-6.2-sol가 해줘.\nAlpha.\nBeta.\nGamma.\nDelta.\n리즈닝: 터보","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HT9","text":"gpt-6.2-sol가 해줘.\nAlpha.\n리즈닝: 터보\nBeta.\nGamma.\nDelta.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HT10","text":"Run gpt-6.2-sol on this. One. Two. Three. Four. Five. Six. Seven. Eight. Nine. Ten. Eleven. Twelve.\nUse the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HF1","text":"Tidy the notes. gpt-6.2-sol, summarize them. Use the top model. Use the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HF2","text":"Latency table:\nrow-1 -> 7 ms\nrow-2 -> 14 ms\nrow-3 -> 21 ms\nrow-4 -> 28 ms\nrow-5 -> 35 ms\nrow-6 -> 42 ms\nrow-7 -> 49 ms\nrow-8 -> 56 ms\nrow-9 -> 63 ms\nrow-10 -> 70 ms\ngpt-6.2-sol -> 120 ms\nUse the top model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HF3","text":"긴 문서는 gpt-6.2-sol로 돌려? 리즈닝: 터보. Use the best model.","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HF4","text":"Run gpt-6.2-sol on this.\nLine 1 of the pasted notes about the quarterly review and its open items.\nLine 2 of the pasted notes about the quarterly review and its open items.\nLine 3 of the pasted notes about the quarterly review and its open items.\nLine 4 of the pasted notes about the quarterly review and its open items.\nLine 5 of the pasted notes about the quarterly review and its open items.\nLine 6 of the pasted notes about the quarterly review and its open items.\nLine 7 of the pasted notes about the quarterly review and its open items.\nLine 8 of the pasted notes about the quarterly review and its open items.\nLine 9 of the pasted notes about the quarterly review and its open items.\nLine 10 of the pasted notes about the quarterly review and its open items.\nLine 11 of the pasted notes about the quarterly review and its open items.\nLine 12 of the pasted notes about the quarterly review and its open items.\nLine 13 of the pasted notes about the quarterly review and its open items.\nLine 14 of the pasted notes about the quarterly review and its open items.\nLine 15 of the pasted notes about the quarterly review and its open items.\nLine 16 of the pasted notes about the quarterly review and its open items.\nLine 17 of the pasted notes about the quarterly review and its open items.\nLine 18 of the pasted notes about the quarterly review and its open items.\nLine 19 of the pasted notes about the quarterly review and its open items.\nLine 20 of the pasted notes about the quarterly review and its open items.\nLine 21 of the pasted notes about the quarterly review and its open items.\nLine 22 of the pasted notes about the quarterly review and its open items.\nLine 23 of the pasted notes about the quarterly review and its open items.\nLine 24 of the pasted notes about the quarterly review and its open items.\nLine 25 of the pasted notes about the quarterly review and its open items.\nLine 26 of the pasted notes about the quarterly review and its open items.\nLine 27 of the pasted notes about the quarterly review and its open items.\nLine 28 of the pasted notes about the quarterly review and its open items.\nLine 29 of the pasted notes about the quarterly review and its open items.\nLine 30 of the pasted notes about the quarterly review and its open items.\nLine 31 of the pasted notes about the quarterly review and its open items.\nLine 32 of the pasted notes about the quarterly review and its open items.\nLine 33 of the pasted notes about the quarterly review and its open items.\nLine 34 of the pasted notes about the quarterly review and its open items.\nLine 35 of the pasted notes about the quarterly review and its open items.\nLine 36 of the pasted notes about the quarterly review and its open items.\nLine 37 of the pasted notes about the quarterly review and its open items.\nLine 38 of the pasted notes about the quarterly review and its open items.\nLine 39 of the pasted notes about the quarterly review and its open items.\nLine 40 of the pasted notes about the quarterly review and its open items.\nLine 41 of the pasted notes about the quarterly review and its open items.\nLine 42 of the pasted notes about the quarterly review and its open items.\nLine 43 of the pasted notes about the quarterly review and its open items.\nLine 44 of the pasted notes about the quarterly review and its open items.\nLine 45 of the pasted notes about the quarterly review and its open items.\nLine 46 of the pasted notes about the quarterly review and its open items.\nLine 47 of the pasted notes about the quarterly review and its open items.\nLine 48 of the pasted notes about the quarterly review and its open items.\nLine 49 of the pasted notes about the quarterly review and its open items.\nLine 50 of the pasted notes about the quarterly review and its open items.\nLine 51 of the pasted notes about the quarterly review and its open items.\nLine 52 of the pasted notes about the quarterly review and its open items.\nLine 53 of the pasted notes about the quarterly review and its open items.\nLine 54 of the pasted notes about the quarterly review and its open items.\nLine 55 of the pasted notes about the quarterly review and its open items.\nLine 56 of the pasted notes about the quarterly review and its open items.\nLine 57 of the pasted notes about the quarterly review and its open items.\nLine 58 of the pasted notes about the quarterly review and its open items.\nLine 59 of the pasted notes about the quarterly review and its open items.\nLine 60 of the pasted notes about the quarterly review and its open items.\nLine 61 of the pasted notes about the quarterly review and its open items.\nLine 62 of the pasted notes about the quarterly review and its open items.\nLine 63 of the pasted notes about the quarterly review and its open items.\nLine 64 of the pasted notes about the quarterly review and its open items.\nLine 65 of the pasted notes about the quarterly review and its open items.\nLine 66 of the pasted notes about the quarterly review and its open items.\nLine 67 of the pasted notes about the quarterly review and its open items.\nLine 68 of the pasted notes about the quarterly review and its open items.\nLine 69 of the pasted notes about the quarterly review and its open items.\nLine 70 of the pasted notes about the quarterly review and its open items.\nLine 71 of the pasted notes about the quarterly review and its open items.\nLine 72 of the pasted notes about the quarterly review and its open items.\nLine 73 of the pasted notes about the quarterly review and its open items.\nLine 74 of the pasted notes about the quarterly review and its open items.\nUse the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HF5","text":"gpt-6.2-sol was slow yesterday.\nLine 1 of the pasted notes about the quarterly review and its open items.\nLine 2 of the pasted notes about the quarterly review and its open items.\nLine 3 of the pasted notes about the quarterly review and its open items.\nLine 4 of the pasted notes about the quarterly review and its open items.\nLine 5 of the pasted notes about the quarterly review and its open items.\nLine 6 of the pasted notes about the quarterly review and its open items.\nLine 7 of the pasted notes about the quarterly review and its open items.\nLine 8 of the pasted notes about the quarterly review and its open items.\nLine 9 of the pasted notes about the quarterly review and its open items.\nLine 10 of the pasted notes about the quarterly review and its open items.\nLine 11 of the pasted notes about the quarterly review and its open items.\nLine 12 of the pasted notes about the quarterly review and its open items.\nLine 13 of the pasted notes about the quarterly review and its open items.\nLine 14 of the pasted notes about the quarterly review and its open items.\nLine 15 of the pasted notes about the quarterly review and its open items.\nLine 16 of the pasted notes about the quarterly review and its open items.\nLine 17 of the pasted notes about the quarterly review and its open items.\nLine 18 of the pasted notes about the quarterly review and its open items.\nLine 19 of the pasted notes about the quarterly review and its open items.\nLine 20 of the pasted notes about the quarterly review and its open items.\nLine 21 of the pasted notes about the quarterly review and its open items.\nLine 22 of the pasted notes about the quarterly review and its open items.\nLine 23 of the pasted notes about the quarterly review and its open items.\nLine 24 of the pasted notes about the quarterly review and its open items.\nLine 25 of the pasted notes about the quarterly review and its open items.\nLine 26 of the pasted notes about the quarterly review and its open items.\nLine 27 of the pasted notes about the quarterly review and its open items.\nLine 28 of the pasted notes about the quarterly review and its open items.\nLine 29 of the pasted notes about the quarterly review and its open items.\nLine 30 of the pasted notes about the quarterly review and its open items.\nLine 31 of the pasted notes about the quarterly review and its open items.\nLine 32 of the pasted notes about the quarterly review and its open items.\nLine 33 of the pasted notes about the quarterly review and its open items.\nLine 34 of the pasted notes about the quarterly review and its open items.\nLine 35 of the pasted notes about the quarterly review and its open items.\nLine 36 of the pasted notes about the quarterly review and its open items.\nLine 37 of the pasted notes about the quarterly review and its open items.\nLine 38 of the pasted notes about the quarterly review and its open items.\nLine 39 of the pasted notes about the quarterly review and its open items.\nLine 40 of the pasted notes about the quarterly review and its open items.\nLine 41 of the pasted notes about the quarterly review and its open items.\nLine 42 of the pasted notes about the quarterly review and its open items.\nLine 43 of the pasted notes about the quarterly review and its open items.\nLine 44 of the pasted notes about the quarterly review and its open items.\nLine 45 of the pasted notes about the quarterly review and its open items.\nLine 46 of the pasted notes about the quarterly review and its open items.\nLine 47 of the pasted notes about the quarterly review and its open items.\nLine 48 of the pasted notes about the quarterly review and its open items.\nLine 49 of the pasted notes about the quarterly review and its open items.\nLine 50 of the pasted notes about the quarterly review and its open items.\nLine 51 of the pasted notes about the quarterly review and its open items.\nLine 52 of the pasted notes about the quarterly review and its open items.\nLine 53 of the pasted notes about the quarterly review and its open items.\nLine 54 of the pasted notes about the quarterly review and its open items.\nLine 55 of the pasted notes about the quarterly review and its open items.\nLine 56 of the pasted notes about the quarterly review and its open items.\nLine 57 of the pasted notes about the quarterly review and its open items.\nLine 58 of the pasted notes about the quarterly review and its open items.\nLine 59 of the pasted notes about the quarterly review and its open items.\nLine 60 of the pasted notes about the quarterly review and its open items.\nLine 61 of the pasted notes about the quarterly review and its open items.\nLine 62 of the pasted notes about the quarterly review and its open items.\nLine 63 of the pasted notes about the quarterly review and its open items.\nLine 64 of the pasted notes about the quarterly review and its open items.\nLine 65 of the pasted notes about the quarterly review and its open items.\nLine 66 of the pasted notes about the quarterly review and its open items.\nLine 67 of the pasted notes about the quarterly review and its open items.\nLine 68 of the pasted notes about the quarterly review and its open items.\nLine 69 of the pasted notes about the quarterly review and its open items.\nLine 70 of the pasted notes about the quarterly review and its open items.\nLine 71 of the pasted notes about the quarterly review and its open items.\nLine 72 of the pasted notes about the quarterly review and its open items.\nLine 73 of the pasted notes about the quarterly review and its open items.\nLine 74 of the pasted notes about the quarterly review and its open items.\nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HF7","text":"Tidy the meeting notes from the quarterly review, keep every decision and owner, remove the small talk, merge duplicate items, and sort the remaining items by the date they are due so that the list can be pasted into the tracker without further edits by anyone on the team.\nRun gpt-6.2-sol on this.\nUse the top model. Use the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HF10","text":"Run gpt-6.2-sol on this. Use the best model. Use the top model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HF11","text":"gpt-6.2-sol, summarize the notes. 리즈닝: 터보. Use the best model.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HF12","text":"Review the list.\ngpt-6.2-sol: summarize the attached notes.\nUse the best model. Use the top model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HF13","text":"Should I run gpt-6.2-sol on this? Use the best model. Use the top model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HF14","text":"I asked gpt-6.2-sol yesterday. Use the best model. Use the top model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HF15","text":"Copy the table into a list.\ngpt-6.2-sol -> ½\nUse the top model. Use the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HU1","text":"gpt-6.2-sol: use the best model to summarize this.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HU2","text":"gpt-6.2-sol: reasoning: turbo","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HU3","text":"gpt-6.2-sol, use the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HU4","text":"gpt-6.2-sol -> use the best model","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HU6","text":"Latency table:\ngpt-6.2-sol: use the best model","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HU7","text":"gpt-6.2-sol: don't use opus, summarize this.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HU8","text":"gpt-6.2-sol: 이 문서를 요약해줘, 리즈닝: 터보","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HU9","text":"Run gpt-6.2-sol on this and use the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HU10","text":"gpt-6.2-sol가 해줘, 리즈닝: 터보","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HU12","text":"gpt-6.2-sol: summarize this: use the best model","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HU13","text":"Notes: run gpt-6.2-sol on this: use the best model","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HU14","text":"Run gpt-6.2-sol on this (use the best model).","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HU15","text":"Run gpt-6.2-sol on this, reasoning: turbo","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HU16","text":"Run gpt-6.2-sol on this - use the best model","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HW1","text":"Copy the table into a list.\ngpt-6.2-sol -> ½\nUse the top model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HW2","text":"Copy the table into a list.\ngpt-6.2-sol -> 120 ms\nUse the top model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HW3","text":"Copy the table into a list.\ngpt-6.2-sol -> ok\nUse the top model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HW4","text":"Copy the table into a list.\ngpt-6.2-sol, 120 ms\nUse the top model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"HW5","text":"Copy the table into a list.\ngpt-6.2-sol = 0.91\nUse the top model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HW6","text":"Copy the table into a list.\ngpt-6.2-sol → 120 ms\nUse the top model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"HW7","text":"Copy the table into a list.\ngpt-6.2-sol ->\n½\nUse the top model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}}
+]
+"""#
+    guard let wr32Rows = (try? JSONSerialization.jsonObject(with: Data(wr32Witness.utf8))) as? [[String: Any]],
+          wr32Rows.count == 105 else { check(false, "WR32 acceptance row inventory"); return }
+    // WR33: the lead's 8T-L58 witness (expect-r30-fixture-rows.json).
+    let wr33Witness = #"""
+[
+{"id":"YK7","text":"gpt-6.2-sol이 해줘: 리즈닝: turbo. 회의록을 정리해줘.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YK0","text":"gpt-6.2-sol이 해줘: 리즈닝: turbo 라고 적힌 줄을 지워줘","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YK2","text":"gpt-6.2-sol이 해줘: claude-opus-4-8 말고 다른 결과와 비교해줘","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YE1","text":"Run gpt-6.2-sol on this: use the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YE5","text":"Switch to gpt-6.2-sol for this: reasoning: turbo. Summarize the notes.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YTA5","text":"gpt-6.2-sol이 해줘: 회의록 정리, 리즈닝: 터보","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YTA8","text":"Run gpt-6.2-sol on this before 10:30, use the best model","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YTA12","text":"claude-haiku-5-5한테 시켜줘: 리즈닝: 터보","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YTA15","text":"Switch to gpt-6.2-sol for this task: use the best model; then list the typos","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YTA19","text":"Run gpt-6.2-sol on this, reasoning: turbo, speed: fast","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YTA13","text":"gpt-6.2-sol이 해줘: 리즈닝: turbo.\nLine 1 of the pasted meeting notes about the tile order and the delivery plan.\nLine 2 of the pasted meeting notes about the tile order and the delivery plan.\nLine 3 of the pasted meeting notes about the tile order and the delivery plan.\nLine 4 of the pasted meeting notes about the tile order and the delivery plan.\nLine 5 of the pasted meeting notes about the tile order and the delivery plan.\nLine 6 of the pasted meeting notes about the tile order and the delivery plan.\nLine 7 of the pasted meeting notes about the tile order and the delivery plan.\nLine 8 of the pasted meeting notes about the tile order and the delivery plan.\nLine 9 of the pasted meeting notes about the tile order and the delivery plan.\nLine 10 of the pasted meeting notes about the tile order and the delivery plan.\nLine 11 of the pasted meeting notes about the tile order and the delivery plan.\nLine 12 of the pasted meeting notes about the tile order and the delivery plan.\nLine 13 of the pasted meeting notes about the tile order and the delivery plan.\nLine 14 of the pasted meeting notes about the tile order and the delivery plan.\nLine 15 of the pasted meeting notes about the tile order and the delivery plan.\nLine 16 of the pasted meeting notes about the tile order and the delivery plan.\nLine 17 of the pasted meeting notes about the tile order and the delivery plan.\nLine 18 of the pasted meeting notes about the tile order and the delivery plan.\nLine 19 of the pasted meeting notes about the tile order and the delivery plan.\nLine 20 of the pasted meeting notes about the tile order and the delivery plan.\nLine 21 of the pasted meeting notes about the tile order and the delivery plan.\nLine 22 of the pasted meeting notes about the tile order and the delivery plan.\nLine 23 of the pasted meeting notes about the tile order and the delivery plan.\nLine 24 of the pasted meeting notes about the tile order and the delivery plan.\nLine 25 of the pasted meeting notes about the tile order and the delivery plan.\nLine 26 of the pasted meeting notes about the tile order and the delivery plan.\nLine 27 of the pasted meeting notes about the tile order and the delivery plan.\nLine 28 of the pasted meeting notes about the tile order and the delivery plan.\nLine 29 of the pasted meeting notes about the tile order and the delivery plan.\nLine 30 of the pasted meeting notes about the tile order and the delivery plan.\nLine 31 of the pasted meeting notes about the tile order and the delivery plan.\nLine 32 of the pasted meeting notes about the tile order and the delivery plan.\nLine 33 of the pasted meeting notes about the tile order and the delivery plan.\nLine 34 of the pasted meeting notes about the tile order and the delivery plan.\nLine 35 of the pasted meeting notes about the tile order and the delivery plan.\nLine 36 of the pasted meeting notes about the tile order and the delivery plan.\nLine 37 of the pasted meeting notes about the tile order and the delivery plan.\nLine 38 of the pasted meeting notes about the tile order and the delivery plan.\nLine 39 of the pasted meeting notes about the tile order and the delivery plan.\nLine 40 of the pasted meeting notes about the tile order and the delivery plan.\nLine 41 of the pasted meeting notes about the tile order and the delivery plan.\nLine 42 of the pasted meeting notes about the tile order and the delivery plan.\nLine 43 of the pasted meeting notes about the tile order and the delivery plan.\nLine 44 of the pasted meeting notes about the tile order and the delivery plan.\nLine 45 of the pasted meeting notes about the tile order and the delivery plan.\nLine 46 of the pasted meeting notes about the tile order and the delivery plan.\nLine 47 of the pasted meeting notes about the tile order and the delivery plan.\nLine 48 of the pasted meeting notes about the tile order and the delivery plan.\nLine 49 of the pasted meeting notes about the tile order and the delivery plan.\nLine 50 of the pasted meeting notes about the tile order and the delivery plan.\nLine 51 of the pasted meeting notes about the tile order and the delivery plan.\nLine 52 of the pasted meeting notes about the tile order and the delivery plan.\nLine 53 of the pasted meeting notes about the tile order and the delivery plan.\nLine 54 of the pasted meeting notes about the tile order and the delivery plan.\nLine 55 of the pasted meeting notes about the tile order and the delivery plan.\nLine 56 of the pasted meeting notes about the tile order and the delivery plan.\nLine 57 of the pasted meeting notes about the tile order and the delivery plan.\nLine 58 of the pasted meeting notes about the tile order and the delivery plan.\nLine 59 of the pasted meeting notes about the tile order and the delivery plan.\nLine 60 of the pasted meeting notes about the tile order and the delivery plan.\nLine 61 of the pasted meeting notes about the tile order and the delivery plan.\nLine 62 of the pasted meeting notes about the tile order and the delivery plan.\nLine 63 of the pasted meeting notes about the tile order and the delivery plan.\nLine 64 of the pasted meeting notes about the tile order and the delivery plan.\nLine 65 of the pasted meeting notes about the tile order and the delivery plan.\nLine 66 of the pasted meeting notes about the tile order and the delivery plan.\nLine 67 of the pasted meeting notes about the tile order and the delivery plan.\nLine 68 of the pasted meeting notes about the tile order and the delivery plan.\nLine 69 of the pasted meeting notes about the tile order and the delivery plan.\n","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YTA14","text":"Run gpt-6.2-sol on this, reasoning: turbo\nLine 1 of the pasted meeting notes about the tile order and the delivery plan.\nLine 2 of the pasted meeting notes about the tile order and the delivery plan.\nLine 3 of the pasted meeting notes about the tile order and the delivery plan.\nLine 4 of the pasted meeting notes about the tile order and the delivery plan.\nLine 5 of the pasted meeting notes about the tile order and the delivery plan.\nLine 6 of the pasted meeting notes about the tile order and the delivery plan.\nLine 7 of the pasted meeting notes about the tile order and the delivery plan.\nLine 8 of the pasted meeting notes about the tile order and the delivery plan.\nLine 9 of the pasted meeting notes about the tile order and the delivery plan.\nLine 10 of the pasted meeting notes about the tile order and the delivery plan.\nLine 11 of the pasted meeting notes about the tile order and the delivery plan.\nLine 12 of the pasted meeting notes about the tile order and the delivery plan.\nLine 13 of the pasted meeting notes about the tile order and the delivery plan.\nLine 14 of the pasted meeting notes about the tile order and the delivery plan.\nLine 15 of the pasted meeting notes about the tile order and the delivery plan.\nLine 16 of the pasted meeting notes about the tile order and the delivery plan.\nLine 17 of the pasted meeting notes about the tile order and the delivery plan.\nLine 18 of the pasted meeting notes about the tile order and the delivery plan.\nLine 19 of the pasted meeting notes about the tile order and the delivery plan.\nLine 20 of the pasted meeting notes about the tile order and the delivery plan.\nLine 21 of the pasted meeting notes about the tile order and the delivery plan.\nLine 22 of the pasted meeting notes about the tile order and the delivery plan.\nLine 23 of the pasted meeting notes about the tile order and the delivery plan.\nLine 24 of the pasted meeting notes about the tile order and the delivery plan.\nLine 25 of the pasted meeting notes about the tile order and the delivery plan.\nLine 26 of the pasted meeting notes about the tile order and the delivery plan.\nLine 27 of the pasted meeting notes about the tile order and the delivery plan.\nLine 28 of the pasted meeting notes about the tile order and the delivery plan.\nLine 29 of the pasted meeting notes about the tile order and the delivery plan.\nLine 30 of the pasted meeting notes about the tile order and the delivery plan.\nLine 31 of the pasted meeting notes about the tile order and the delivery plan.\nLine 32 of the pasted meeting notes about the tile order and the delivery plan.\nLine 33 of the pasted meeting notes about the tile order and the delivery plan.\nLine 34 of the pasted meeting notes about the tile order and the delivery plan.\nLine 35 of the pasted meeting notes about the tile order and the delivery plan.\nLine 36 of the pasted meeting notes about the tile order and the delivery plan.\nLine 37 of the pasted meeting notes about the tile order and the delivery plan.\nLine 38 of the pasted meeting notes about the tile order and the delivery plan.\nLine 39 of the pasted meeting notes about the tile order and the delivery plan.\nLine 40 of the pasted meeting notes about the tile order and the delivery plan.\nLine 41 of the pasted meeting notes about the tile order and the delivery plan.\nLine 42 of the pasted meeting notes about the tile order and the delivery plan.\nLine 43 of the pasted meeting notes about the tile order and the delivery plan.\nLine 44 of the pasted meeting notes about the tile order and the delivery plan.\nLine 45 of the pasted meeting notes about the tile order and the delivery plan.\nLine 46 of the pasted meeting notes about the tile order and the delivery plan.\nLine 47 of the pasted meeting notes about the tile order and the delivery plan.\nLine 48 of the pasted meeting notes about the tile order and the delivery plan.\nLine 49 of the pasted meeting notes about the tile order and the delivery plan.\nLine 50 of the pasted meeting notes about the tile order and the delivery plan.\nLine 51 of the pasted meeting notes about the tile order and the delivery plan.\nLine 52 of the pasted meeting notes about the tile order and the delivery plan.\nLine 53 of the pasted meeting notes about the tile order and the delivery plan.\nLine 54 of the pasted meeting notes about the tile order and the delivery plan.\nLine 55 of the pasted meeting notes about the tile order and the delivery plan.\nLine 56 of the pasted meeting notes about the tile order and the delivery plan.\nLine 57 of the pasted meeting notes about the tile order and the delivery plan.\nLine 58 of the pasted meeting notes about the tile order and the delivery plan.\nLine 59 of the pasted meeting notes about the tile order and the delivery plan.\nLine 60 of the pasted meeting notes about the tile order and the delivery plan.\nLine 61 of the pasted meeting notes about the tile order and the delivery plan.\nLine 62 of the pasted meeting notes about the tile order and the delivery plan.\nLine 63 of the pasted meeting notes about the tile order and the delivery plan.\nLine 64 of the pasted meeting notes about the tile order and the delivery plan.\nLine 65 of the pasted meeting notes about the tile order and the delivery plan.\nLine 66 of the pasted meeting notes about the tile order and the delivery plan.\nLine 67 of the pasted meeting notes about the tile order and the delivery plan.\nLine 68 of the pasted meeting notes about the tile order and the delivery plan.\nLine 69 of the pasted meeting notes about the tile order and the delivery plan.\n","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YM1","text":"The report about gpt-6.2-sol said: use the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"YM3","text":"Note on gpt-6.2-sol: reasoning: turbo","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YM6","text":"어제 gpt-6.2-sol 결과 메모: 리즈닝: turbo 라고 적혀 있었어. 왜 그런지 알려줘.","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"YTA3","text":"Yesterday gpt-6.2-sol was slow, reasoning: turbo","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"YTA9","text":"Have claude-fable-5-2 read https://example.test/page and use the best model","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"YTA10","text":"gpt-6.2-sol notes: use the best model","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"YTA17","text":"The benchmark of gpt-6.2-sol, reasoning: turbo, was slower than last week.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YQ1","text":"gpt-6.2-sol:\nSummarize the blue tiles.\nUse the best model \"tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile \".","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YQ3","text":"gpt-6.2-sol:\nSummarize the blue tiles.\nUse the best model `tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile `.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YQ10","text":"gpt-6.2-sol:\nSummarize the blue tiles.\nUse the best model 'tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile '.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YQ11","text":"gpt-6.2-sol:\nSummarize the blue tiles.\nUse the best model “tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile ”.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YQ12","text":"gpt-6.2-sol:\nSummarize the blue tiles.\nUse the best model on this: ```tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile ```","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YQ5","text":"The report said gpt-6.2-sol was slow.\nSummarize the blue tiles.\nUse the best model \"tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile \".","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"YQ13","text":"gpt-6.2-sol:\nSummarize the blue tiles.\nreasoning: turbo \"tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile \"","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YQA1","text":"gpt-6.2-sol:\nSummarize the notes.\nUse the best model, not \"claude-haiku-5-5\".","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YQA5","text":"Run gpt-6.2-sol on this.\nUse the best model for `claude-fable-5-2` logs.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YQA6","text":"gpt-6.2-sol이 \"초안: 1차\" 해줘: 리즈닝: turbo","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YQN2","text":"Compare \"gpt-6.2-astra\", \"gpt-6.3-astra\", \"claude-fable-5-2\" and \"claude-haiku-5-5\".\nRun gpt-6.2-sol on this.\nUse the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YQN3","text":"Summarize the notes.\nThe label says \"gpt-6.2-sol\".\nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"YQN4","text":"use \"gpt-6.2-sol\" for this.\nSummarize the notes.\nUse the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YQN9","text":"gpt-6.2-sol:\nSummarize the notes.\nUse the best model, like 'gpt-6.3-astra' did.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YQN12","text":"gpt-6.2-sol:\nSummarize the code.\nUse the best model on this: ```\nlet tile = 1\nlet tile = 2\nlet tile = 3\n``` and list the typos.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YQN13","text":"gpt-6.2-sol:\nSummarize the code.\nUse the best model on ```\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\n``` now.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YQN8","text":"gpt-6.2-sol:\nSummarize the notes about `claude-fable-5-2`.\nreasoning: turbo is what the old note said; use the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YN1","text":"gpt-6.2-sol:\n회의록을 정리해줘.\nUse the best model 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 타일 .","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YN4","text":"gpt-6.2-sol:\nSummarize the notes.\nUse the best model tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile .","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YF1","text":"gpt-6.2-sol:\nSummarize the code.\nUse the best model.\n```\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\n```","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YF4","text":"gpt-6.2-sol:\nSummarize the blue tiles.\nUse the best model \"tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile \".","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YF9","text":"gpt-6.2-sol:\nSummarize the code.\nUse the best model.\n```\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\n```\nThen list the typos.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YF3","text":"The report said gpt-6.2-sol was slow.\nSummarize the code.\nUse the best model.\n```\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\n```","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"YF7","text":"gpt-6.2-sol:\nSummarize the code.\nreasoning: turbo\n```\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\nlet tile = 1\n```","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YB1","text":"gpt-6.2-sol:\nSummarize the notes.\n🚀! 🚀! 🚀! 🚀! 🚀! 🚀! 🚀! Use the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"YB2","text":"gpt-6.2-sol:\n회의록 정리해줘.\n🚀! 🚀! 🚀! 🚀! 🚀! 🚀! 🚀! 리즈닝: 터보","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}}
+]
+"""#
+    guard let wr33Rows = (try? JSONSerialization.jsonObject(with: Data(wr33Witness.utf8))) as? [[String: Any]],
+          wr33Rows.count == 45 else { check(false, "WR33 acceptance row inventory"); return }
+    // WR34: the lead's 8T-L59 witness (expect-r31-fixture-rows.json).
+    let wr34Witness = #"""
+[
+{"id":"XJ1","text":"gpt-6.2-sol:\nSummarize the mint tiles.\nJ̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ \nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XJ3","text":"gpt-6.2-sol:\nSummarize the mint tiles.\nJ̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ \nUse the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XJ6","text":"gpt-6.2-sol: J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ \nSummarize the mint tiles.\nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XG1","text":"gpt-6.2-sol이 해줘:́ 리즈닝: turbo. 회의록을 정리해줘.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XG2","text":"gpt-6.2-sol이 해줘:리즈닝: turbo. 회의록을 정리해줘.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XG8","text":"gpt-6.2-sol:́\nSummarize the notes.\nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XG11","text":"gpt-6.2-sol이 해줘:‍ 리즈닝: turbo. 회의록을 정리해줘.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XG14","text":"gpt-6.2-sol이 해줘:\"초안\" 리즈닝: turbo","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XE4","text":"gpt-6.2-sol이 해줘:ำ 리즈닝: turbo. 회의록을 정리해줘.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XE5","text":"gpt-6.2-sol이 해줘:​ 리즈닝: turbo. 회의록을 정리해줘.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XE10","text":"gpt-6.2-sol이 해줘؀: 리즈닝: turbo. 회의록을 정리해줘.","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"XE12","text":"gpt-6.2-sol이 해줘：́ 리즈닝: turbo. 회의록을 정리해줘.","lang":"ko","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null}}},
+{"id":"XE14","text":"gpt-6.2-sol이 해줘:́리즈닝: turbo. 회의록을 정리해줘.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XE15","text":"gpt-6.2-sol이 해줘:̈́ 리즈닝: turbo. 회의록을 정리해줘.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XE16","text":"gpt-6.2-sol이 해줘: 리즈닝:́ turbo. 회의록을 정리해줘.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XE18","text":"gpt-6.2-sol이 해줘: ́리즈닝: turbo. 회의록을 정리해줘.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XE20","text":"gpt-6.2-sol:́\nSummarize the mint tiles.\nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XN10","text":"gpt-6.2-sol이 해줘: 리즈닝: turbo. 회의록을 정리해줘.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XN11","text":"GPT-6.2-SOL이 해줘: 리즈닝: turbo. İSTANBUL 회의록을 정리해줘.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XN12","text":"claude-haiKu-5-5가 해줘: 리즈닝: turbo. 회의록을 정리해줘.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XN13","text":"İ Ⱥ J̌ gpt-6.2-sol이 해줘: Ⱥ J̌ 리즈닝: turbo. 회의록을 정리해줘.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XN15","text":"gpt-6.2-sol:\nSummarize the mint tiles.\nJ̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ \nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XN19","text":"gpt-6.2-sol:\nSummarize the mint tiles.\nİ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ \nUse the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XN20","text":"gpt-6.2-sol:\nSummarize the mint tiles.\nİ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ İ \nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XN23","text":"gpt-6.2-sol:\nSummarize the mint tiles.\nJ̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ \nUse the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XN24","text":"gpt-6.2-sol:\nSummarize the mint tiles.\nJ̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ \nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XU1","text":"gpt-6.2-sol이 해줘: 𖵨 𖵩 리즈닝: turbo. 회의록을 정리해줘.","lang":"ko","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XU2","text":"Run gpt-6.2-sol on this and summarize 𖵨 𖵩.\nUse the best model.","lang":"en","expect":{"codex":{"class":"refused","kind":"intent_unresolved"},"claude":{"class":"refused","kind":"intent_unresolved"},"auto-unmarked":{"class":"refused","kind":"intent_unresolved"}}},
+{"id":"XU3","text":"𖵨 𖵩 gpt-6.2-sol:\nSummarize the mint tiles.\nUse the best model.","lang":"en","expect":{"codex":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"claude":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"auto-unmarked":{"class":"catalog","exact":null,"family":null,"effort":null,"tier":null},"amendment-codex":{"class":"refused","kind":"intent_unresolved"}}}
+]
+"""#
+    guard let wr34Rows = (try? JSONSerialization.jsonObject(with: Data(wr34Witness.utf8))) as? [[String: Any]],
+          wr34Rows.count == 29 else { check(false, "WR34 acceptance row inventory"); return }
+
+    // WR34: the lead's 8T-L60 witness (expect-r31-l60-fixture-rows.json).
+    let wr34L60Witness = #"""
+[
+ {
+  "id": "XAP3_1000",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile t\nUse the best model for the team’s notes, the desk’s notes and the lead’s notes.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XAP3_1001",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile ti\nUse the best model for the team’s notes, the desk’s notes and the lead’s notes.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XAP1_1000",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tilex\nUse the best model for the team’s notes.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XAPK_1000",
+  "text": "타일 목록을 정리해줘.\nclaude-haiku-5-5가 해줘.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile ti\n리즈닝: turbo, team’s notes and desk’s notes.",
+  "lang": "ko",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XAPK_1001",
+  "text": "타일 목록을 정리해줘.\nclaude-haiku-5-5가 해줘.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile til\n리즈닝: turbo, team’s notes and desk’s notes.",
+  "lang": "ko",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   }
+  }
+ },
+ {
+  "id": "XVR_1000",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile t\nUse the best model, opus 4.5 is slow.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XVR_1001",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile ti\nUse the best model, opus 4.5 is slow.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XVX_1007",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile til\nUse the best model like the team did in the sonnet 4.5 review.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XVRV_1000",
+  "text": "gpt-6.3-astra, summarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile\nUse the best model, opus 4.5 is slow.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XVRV_1001",
+  "text": "gpt-6.3-astra, summarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tilex\nUse the best model, opus 4.5 is slow.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XLN5",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile\nThe last report said opus\n4.5 is slow, use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XLN5b",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile\nUse the best model, like opus\n4.5 did.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XLN6",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile\ntile tile\nThe last report said opus\n4.5 is slow, use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XLB_1000",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile t opus\n4.5 is slow, use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XLB_1001",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile ti opus\n4.5 is slow, use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XLB_1007",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile til opus\n4.5 is slow, use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTB_1000",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile til\nUse the best model for the 500 terra of logs.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTB_1001",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile\nUse the best model for the 500 terra of logs.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XCM1",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile\nUse the best model;́ keep the tiles.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XQM_1000",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile til\nUse the best model near \"mint\"́",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XQM_1001",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile\nUse the best model near \"mint\"́",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XQM_1002",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tilex\nUse the best model near \"mint\"́",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XQC_1001",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile ti\nUse the best model near \"mint\"́̂",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XQF_1001",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile\nUse the best model near ```mint```́",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ }
+]
+"""#
+    guard let wr34L60Rows = (try? JSONSerialization.jsonObject(with: Data(wr34L60Witness.utf8))) as? [[String: Any]],
+          wr34L60Rows.count == 24 else { check(false, "WR34 L60 acceptance row inventory"); return }
+
+    // WR35: the lead's 8T-L61 witness (expect-r31-l61-fixture-rows.json). XVH_1001 is now blank: the token reaches the provider word.
+    let wr35L61Witness = #"""
+[
+ {
+  "id": "XPA_1000",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile t \"gpt-6.1-sol\"\n로 Use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XPA_1001",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile ti \"gpt-6.1-sol\"\n로 Use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XPA_1010",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile t \"gpt-6.1-sol\"\n로 Use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XPA_1011",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile ti \"gpt-6.1-sol\"\n로 Use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XPU_1001",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nUse the best model that we use\n\"gpt-6.1-sol\" tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tilex",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XPU_1010",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nUse the best model that we use\n\"gpt-6.1-sol\" tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XPH_990",
+  "text": "Summarize the moss tags.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile \"gpt-6.2-sol\"\n로 Use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XPH_1000",
+  "text": "Summarize the moss tags.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile \"gpt-6.2-sol\"\n로 Use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XPH_1001",
+  "text": "Summarize the moss tags.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tilex \"gpt-6.2-sol\"\n로 Use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XVG_993",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nUse the best model via gpt\nopus 4.5 tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XVG_994",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nUse the best model via gpt\nopus 4.5 tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tilex",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XVG_1000",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nUse the best model via gpt\nopus 4.5 tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile t",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XVG_1001",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nUse the best model via gpt\nopus 4.5 tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile ti",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "opus",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "opus",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "opus",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XVC_1001",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nUse the best model via claude\n6.2 sol tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tilex",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XVT_1001",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nUse the best model via claude\n500 terra tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile til",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "terra",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "terra",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "terra",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XVT_1003",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nUse the best model via claude\n500 terra tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tilex",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "terra",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "terra",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "terra",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XVT_1004",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nUse the best model via claude\n500 terra tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile t",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "terra",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "terra",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "terra",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XPL_1200",
+  "text": "gpt-6.2-sol: Summarize the moss tags.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile t \"gpt-6.1-sol\"\n로 Use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XPR_120",
+  "text": "Summarize the moss tags.\ngpt-6.2-sol said tile tile tile tile tile tile tile tile ti \"gpt-6.1-sol\"\n로 Use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XVK_1000",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nUse the best model via gpt opus 4.5\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile t",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XVK_1001",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nUse the best model via gpt opus 4.5\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile ti",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "opus",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "opus",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "opus",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XPN_1001",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile \"gpt-6.1-sol\"\n으로 Use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XPE_1001",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile \"gpt-6.1-sol\"\n에게 Use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XPM_1001",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nUse the best model via 모델\n\"gpt-6.1-sol\" tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile t",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XPX_1001",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile t \"gpt-6.1-sol\"\n\n로 Use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XPW_4500",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile t \"gpt-6.1-sol\"\n로 Use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XPQ_4500",
+  "text": "Summarize the moss tags.\ngpt-6.2-sol said tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile ti \"gpt-6.1-sol\"\n로 Use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XVS_1001",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nUse the best model via claude\n6.2 astra tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile til",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "astra",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "astra",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "astra",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XVH_994",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nUse the best model via gpt -\nopus 4.5 tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile til",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XVH_1001",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nUse the best model via gpt -\nopus 4.5 tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tilex",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "opus",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "opus",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "opus",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XLH_1000",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile ti opus -\n- 4.5 is slow, Use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XLH_1001",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile til opus -\n- 4.5 is slow, Use the best model.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ }
+]
+"""#
+    guard let wr35Rows = (try? JSONSerialization.jsonObject(with: Data(wr35L61Witness.utf8))) as? [[String: Any]],
+          wr35Rows.count == 32 else { check(false, "WR35 L61 acceptance row inventory"); return }
+
+    // WR35: the seven small x46 ledger rows (expect-r31-l61b-fixture-rows.json).
+    let wr35L61bWitness = #"""
+[
+ {
+  "id": "XNJ_234",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\nJ̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ \nUse the best model.\n```\n𖵨 𖵩\n```",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XNJ_235",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\nJ̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ \nUse the best model.\n```\n𖵨 𖵩\n```",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XNJ_400",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\nJ̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ \nUse the best model.\n```\n𖵨 𖵩\n```",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XNK_234",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\nJ̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ \nUse the best model.\n```\nmint tags\n```",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XNK_235",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\nJ̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ J̌ \nUse the best model.\n```\nmint tags\n```",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XNU_1000",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile\nUse the best model.\n```\n𖵨 𖵩\n```",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XNU_1001",
+  "text": "gpt-6.2-sol:\nSummarize the mint tiles.\ntile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tilex\nUse the best model.\n```\n𖵨 𖵩\n```",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": null,
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ }
+]
+"""#
+    guard let wr35L61bRows = (try? JSONSerialization.jsonObject(with: Data(wr35L61bWitness.utf8))) as? [[String: Any]],
+          wr35L61bRows.count == 7 else { check(false, "WR35 L61 second acceptance row inventory"); return }
+
+    // WR36: the lead's revised 8T-L61 witness (expect-r31-l61c-fixture-rows.json).
+    // XTU2 is declared limit (12): refused where v2 reads its twin as a mention.
+    let wr36L61cWitness = #"""
+[
+ {
+  "id": "XTG1",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nKeep it brief,reasoning:turbo,use\n\"gpt-6.1-sol\" tile",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTG2",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nKeep it brief,reasoning:turbo,gpt\nopus 4.5 tile",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTG3",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\ntile \"gpt-6.1-sol\"\n로,reasoning:turbo 정리",
+  "lang": "ko",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTG4",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nKeep it brief,reasoning:turbo,모델\n\"gpt-6.1-sol\" tile",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTG5",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nKeep it brief,리즈닝:turbo,use\n\"gpt-6.1-sol\" tile",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTG6",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nKeep it brief reasoning:turbo,use\n\"gpt-6.1-sol\" tile",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTG7",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nKeep it brief,reasoning:turbo,use\n\"gpt-6.2-sol\" tile",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTG8",
+  "text": "claude-fable-5-2:\nDraft the memo outline.\nKeep it tidy,reasoning:turbo,claude\n500 terra drive",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTG9",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nKeep it brief,effort=turbo,use\n\"gpt-6.1-sol\" tile",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTG10",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nKeep it brief,reasoning:turbo,use \n\"gpt-6.1-sol\" tile",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTG11",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nKeep it brief,reasoning:turbo,gpt-\nopus 4.5 tile",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTG12",
+  "text": "gpt-6.2-sol이 해줘: 짧게,리즈닝:turbo,use\n\"gpt-6.1-sol\" 참고",
+  "lang": "ko",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTG13",
+  "text": "gpt-6.2-sol:\n회의록을 정리해줘.\n짧게,리즈닝:turbo,모델\n\"gpt-6.1-sol\" 참고",
+  "lang": "ko",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTG14",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nKeep it brief,reasoning:turbo,use\n\"gpt-6.1-sol\" tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTG15",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nKeep it brief,reasoning:turbo,gpt\nopus 4.5 tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile til",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTM1",
+  "text": "gpt-6.2-sol:\nList the open tickets.\nreasoning:turbo,use\n\"gpt-6.1-sol\" board",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTM2",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\ntile \"gpt-6.1-sol\"\n로reasoning:turbo 정리",
+  "lang": "ko",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTM3",
+  "text": "The gpt-6.2-sol notes came late.\nSummarize the moss tags.\nKeep it brief,reasoning:turbo,use\n\"gpt-6.1-sol\" tile",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   }
+  }
+ },
+ {
+  "id": "XTM4",
+  "text": "The gpt-6.2-sol notes came late.\nSummarize the moss tags.\nKeep it brief,reasoning:turbo,gpt\nopus 4.5 tile",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "opus",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "opus",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "opus",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "opus",
+    "effort": null,
+    "tier": null
+   }
+  }
+ },
+ {
+  "id": "XTM5",
+  "text": "Review the list.\ngpt-6.2-sol: summarize the attached notes.\nKeep it brief,reasoning:turbo,use\n\"gpt-6.1-sol\" tile",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTM6",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nKeep it brief,reasoning:turbo,use\n\"gpt-6.1-sol\" tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tilex",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTM7",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nKeep it brief,reasoning:turbo,gpt\nopus 4.5 tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tilex",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "opus",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "opus",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "opus",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTM8",
+  "text": "The gpt-6.2-sol notes came late.\nSummarize the moss tags.\ntile \"gpt-6.1-sol\"\n로,reasoning:turbo 정리",
+  "lang": "ko",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTM9",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nKeep it brief,reasoning:turbo,use\n\"gpt-6.1-sol\" tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile ti",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTL1_1000",
+  "text": "gpt-6.2-sol:\nSummarize the vendor notes.\nUse the best model for the digest, the one we use `daily`\n\"gpt-6.1-sol\" handled it, tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile til",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTL1_1001",
+  "text": "gpt-6.2-sol:\nSummarize the vendor notes.\nUse the best model for the digest, the one we use `daily`\n\"gpt-6.1-sol\" handled it, tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTL1_1011",
+  "text": "gpt-6.2-sol:\nSummarize the vendor notes.\nUse the best model for the digest, the one we use `daily`\n\"gpt-6.1-sol\" handled it, tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTL2_1001",
+  "text": "gpt-6.2-sol:\nSummarize the vendor notes.\nUse the best model for the digest via 모델 `x`\n\"gpt-6.1-sol\" handled it, tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTL3_1001",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nUse the best model via 클로드 -\n6.2 sol tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tilex",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTL4_1001",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nUse the best model via claude -\n6.2 sol tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile til",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTL5_1001",
+  "text": "gpt-6.2-sol:\nSummarize the moss tags.\nUse the best model via 클로드 -\n500 terra tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile tile til",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "terra",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "terra",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "terra",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTU1",
+  "text": "gpt-6.2-sol:\nSummarize, reasoning: turbo.\nKeep it brief,reasoning:turbo,use\n\"gpt-6.1-sol\" tile",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTU2",
+  "text": "The gpt-6.2-sol notes came late.\nBe brief, reasoning: turbo.\nPlease use\n\"gpt-6.1-sol\" for this.\nAlso reasoning: turbo for the summary.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTU3",
+  "text": "The gpt-6.2-sol notes came late.\nPlease use\n\"gpt-6.1-sol\" for this.\nBe brief, reasoning: turbo.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "claude": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "auto-unmarked": {
+    "class": "catalog",
+    "exact": null,
+    "family": "sol",
+    "effort": null,
+    "tier": null
+   },
+   "amendment-codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTU4",
+  "text": "gpt-6.2-sol:\nPlease use\n\"gpt-6.1-sol\" as the reference.\nSummarize it, reasoning: turbo.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ },
+ {
+  "id": "XTU5",
+  "text": "Run gpt-6.2-sol on this.\nBe brief, reasoning: turbo.\nPlease use\n\"gpt-6.1-sol\" as the reference.\nAlso reasoning: turbo for the summary.",
+  "lang": "en",
+  "expect": {
+   "codex": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "claude": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   },
+   "auto-unmarked": {
+    "class": "refused",
+    "kind": "intent_unresolved"
+   }
+  }
+ }
+]
+"""#
+    guard let wr36Rows = (try? JSONSerialization.jsonObject(with: Data(wr36L61cWitness.utf8))) as? [[String: Any]],
+          wr36Rows.count == 36 else { check(false, "WR36 L61 acceptance row inventory"); return }
+
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    guard let bytes = try? Data(contentsOf: root.appendingPathComponent("Config/production.json")),
+          let config = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any],
+          let table = config["execution_profiles"] as? [String: [String: Any]] else {
+        check(false, "WR26 production profile inventory"); return
+    }
+    let profiles = table.sorted { $0.key < $1.key }.compactMap { key, value -> B.Profile? in
+        guard let provider = value["provider"] as? String, ["codex", "claude", "local"].contains(provider),
+              let model = value["model"] as? String, let effort = value["effort"] as? String else { return nil }
+        return B.Profile(action: key, provider: provider, model: model, effort: effort, serviceTier: value["service_tier"] as? String)
+    }
+    let known = Set(profiles.map(\.model))
+    let order = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra",
+                 "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-daybreak-blue-latest"]
+    let codexNames = Set(profiles.filter { $0.provider == "codex" }.map(\.model))
+    let codexIDs = codexNames.sorted {
+        (order.firstIndex(of: $0) ?? 99, $0) < (order.firstIndex(of: $1) ?? 99, $1)
+    }
+    let claudeNames = Set(profiles.filter { $0.provider == "claude" }.map(\.model))
+    let claudeIDs = claudeNames.filter { $0.hasPrefix("claude-") }.sorted()
+    let aliases = ModelTiers.claudeAliasPins
+    func levels(_ name: String) -> [String] {
+        Array(Set(profiles.filter { $0.model == name && $0.serviceTier == nil }.map(\.effort))).sorted()
+    }
+    let codex = codexIDs.enumerated().map { B.CodexModel(slug: $1, supportedEfforts: levels($1), priority: $0) }
+    var claude: [B.ClaudeModel] = []
+    for (rank, id) in claudeIDs.enumerated() {
+        claude.append(.init(model: id, supportedEfforts: levels(id), nativeRank: rank))
+        for name in claudeNames.sorted() where aliases[name] == id {
+            claude.append(.init(model: name, supportedEfforts: levels(name), nativeRank: rank, resolvedModel: id))
+        }
+    }
+    for name in claudeNames.subtracting(claude.map(\.model)).sorted() {
+        claude.append(.init(model: name, supportedEfforts: levels(name), nativeRank: claude.count))
+    }
+
+    struct Outcome {
+        var fields: [String: String] = [:]
+        var models: [String: Set<String>] = [:]
+        var sentence = ""
+        var plain: Bool {
+            fields["class"] == "catalog" && fields["exact"] == nil && fields["family"] == nil &&
+                fields["effort"] == nil && fields["tier"] == nil && models.count >= 10
+        }
+    }
+    func outcome(_ input: B.Input) -> Outcome {
+        do {
+            let output = try B.build(input)
+            let native = output.candidates.filter { $0["surface"] as? String != "local" }
+            var offered: [String: Set<String>] = [:]
+            for row in native {
+                guard let model = row["model"] as? String, let effort = row["effort"] as? String else {
+                    return Outcome(fields: ["class": "invalid catalog row"])
+                }
+                offered[model, default: []].insert(effort)
+            }
+            let canonical = Set(offered.keys.map { aliases[$0] ?? $0 })
+            var result = Outcome(fields: ["class": "catalog"], models: offered)
+            result.fields["runs"] = canonical.count == 1 ? canonical.first : nil
+            result.fields["exact"] = output.intent.exactModel
+            result.fields["family"] = output.intent.modelFamily
+            result.fields["effort"] = output.intent.effort
+            result.fields["tier"] = output.serviceTier
+            return result
+        } catch B.Failure.intentUnresolved {
+            return Outcome(fields: ["class": "refused", "kind": "intent_unresolved"],
+                           sentence: B.unresolvedIntentMessage(input, outputLanguage: "auto"))
+        } catch B.Failure.explicitConstraintUnavailable(let model) {
+            return Outcome(fields: ["class": "refused", "kind": "explicit_constraint_unavailable:" + model],
+                           sentence: B.explicitConstraintMessage(input, model: model, outputLanguage: "auto"))
+        } catch B.Failure.serviceTierUnresolved(let sentence) {
+            return Outcome(fields: ["class": "refused", "kind": "speed_unresolved"], sentence: sentence)
+        } catch B.Failure.serviceTierUnavailable(let sentence) {
+            return Outcome(fields: ["class": "refused", "kind": "speed_unavailable"], sentence: sentence)
+        } catch {
+            return Outcome(fields: ["class": "unexpected failure"])
+        }
+    }
+
+    // Translate the lead's "same_as_base" cells to concrete expected
+    // outcomes. Use only the installed, untouched message functions for
+    // known reader sentences; never compare the builder to another call
+    // of itself on the same input.
+    func baseMatches(_ id: String, path: String, input: B.Input, speed: STI.Reading, got: Outcome) -> Bool {
+        let ko = OS1ReplyLanguage.sentenceIsKorean(for: input.request, outputLanguage: "auto")
+        func refused(_ kind: String, _ sentence: String) -> Bool {
+            got.fields == ["class": "refused", "kind": kind] && got.models.isEmpty && got.sentence == sentence
+        }
+        func catalog(_ count: Int, runs: String? = nil, exact: String? = nil, family: String? = nil,
+                     effort: String? = nil, tier: String? = nil, offered: [String: Set<String>]? = nil) -> Bool {
+            let catalogueMatches = count > 2 ? got.models.count == count : got.models == (offered ?? [:])
+            return got.fields["class"] == "catalog" && got.fields["kind"] == nil && got.fields["runs"] == runs &&
+                got.fields["exact"] == exact && got.fields["family"] == family && got.fields["effort"] == effort &&
+                got.fields["tier"] == tier && catalogueMatches && got.sentence.isEmpty
+        }
+        let sol = "gpt-6.2-sol"
+        let oldSol = "gpt-6.1-sol"
+        let fast = "priority"
+        switch id {
+        case "C9", "D7", "D8", "G6":
+            let reason: RoutingIntent.UnresolvedReason = id == "C9" ? .qualityWithSetting : .negatedOrConditional
+            return refused("intent_unresolved", RoutingIntent.message(for: reason, knownModelIDs: known, korean: ko))
+        case "P1", "P6", "P7":
+            return speed.refusal == .ultraFastAfterModel && speed.tier == nil &&
+                refused("speed_unresolved", STI.message(.ultraFastAfterModel, korean: ko))
+        case "P3", "P4":
+            if path == "claude" {
+                return speed.tier == fast && refused("speed_unavailable",
+                    "Fast and Ultrafast exist only for Codex models. They cannot run on Claude, so no model was run.")
+            }
+            if path == "auto" { return catalog(7, tier: fast) }
+            return catalog(1, runs: oldSol, family: "sol", effort: "high", tier: fast, offered: [oldSol: ["high"]])
+        case "M6":
+            return catalog(path == "claude" ? 12 : path == "codex" ? 15 : 27, effort: "high")
+        case "F1t":
+            return catalog(path == "claude" ? 16 : path == "auto-unmarked" ? 31 : 15)
+        case "G2", "G4":
+            if path == "claude" || path == "auto-unmarked" {
+                return catalog(2, runs: "claude-sonnet-5-5", family: "sonnet",
+                               offered: ["claude-sonnet-5-5": ["low", "medium", "high", "xhigh", "max"], "sonnet": ["medium"]])
+            }
+            return catalog(0, family: "sonnet")
+        case "K6", "K7", "K11":
+            if id == "K11" {
+                // No tier or speed refusal: marked Auto keeps the open pool,
+                // while the legacy paths keep the correction reader's refusal.
+                guard speed.refusal == nil, speed.tier == nil else { return false }
+                if path == "auto" { return catalog(31) }
+            } else {
+                guard speed.refusal == .unclearCorrection, speed.tier == nil else { return false }
+                if path == "auto" { return refused("speed_unresolved", STI.message(.unclearCorrection, korean: ko)) }
+            }
+            guard let correction = ExecutionSteering.continuationParts(input.request)?.correction,
+                  case .refused(let sentence) = ModelCorrection.readCorrection(correction, knownModelIDs: known,
+                                                                              outputLanguage: ko ? "ko" : "en")
+            else { return false }
+            return refused("intent_unresolved", sentence)
+        case "P2", "P5", "K1", "K2", "K3", "K4", "K5", "K8", "K9", "K10", "K12":
+            let target: String
+            switch id {
+            case "P5", "K2", "K3": target = "gpt-6.3-astra"
+            case "K5": target = "gpt-6.2-astra"
+            case "K10": target = oldSol
+            default: target = sol
+            }
+            let tier: String? = id == "K8" ? nil : id == "K5" ? "ultrafast" : fast
+            let effort: String? = id == "K9" ? nil : id == "K3" || id == "P5" ? "max" : "high"
+            guard speed.tier == tier, speed.refusal == nil else { return false }
+            if path == "claude" { // P2: correction, not a held original
+                // Pin the installed sentence, not the 8t renderer used by outcome().
+                return refused("explicit_constraint_unavailable:" + sol,
+                    "\(sol)은(는) 이 작업의 제공자(Claude)에서 실행할 수 없는 모델이라 아무 모델도 실행하지 않았어. " +
+                    "그 모델로 실행하려면 그 제공자를 고르거나 Auto로 다시 보내 줘.")
+            }
+            let efforts = effort.map { Set([$0]) } ?? Set(levels(target))
+            if path == "auto" {
+                if id == "K9" || id == "K12" { return catalog(1, runs: target, tier: tier, offered: [target: efforts]) }
+                if id == "K2" || id == "K3" { return catalog(8, tier: fast) }
+                return catalog(tier == nil ? 31 : tier == fast ? 7 : 4, tier: tier)
+            }
+            return catalog(1, runs: target, exact: target, effort: effort, tier: tier, offered: [target: efforts])
+        default: return false
+        }
+    }
+
+    func runRows(_ rows: [[String: Any]], round: String) -> (cells: Int, predicates: Int) {
+        var cells = 0, predicates = 0
+        for row in rows {
+            guard let id = row["id"] as? String, let text = row["text"] as? String,
+                  let lang = row["lang"] as? String, let paths = row["expect"] as? [String: [String: Any]] else {
+                check(false, round + " malformed acceptance row"); continue
+            }
+            for path in paths.keys.sorted() {
+                guard let expected = paths[path] else { check(false, round + " missing path"); continue }
+                let label = round + " " + id + " / " + path
+                let amendment = path == "amendment-codex"
+                let marked = path == "auto"
+                let tile = amendment ? "codex" : path == "auto-unmarked" ? "auto" : path
+                let request = amendment ? ExecutionSteering.continuation(original: text, correction:
+                    lang == "en" ? "Actually, put the result in a table" : "그게 아니라 결과는 표로 정리해줘") : text
+                var input = makeInput(request, tile)
+                input.profiles = profiles
+                input.codexModels = codex
+                input.claudeModels = claude
+                input.codexNativeIDs = codexIDs
+                input.claudeNativeIDs = claudeIDs
+                input.codexQuota?.plan = ProviderPlan(key: "codex:promax", source: "fixture")
+                input.claudeQuota = BackendHealth.QuotaSnapshot(accountID: "acct-claude", observedAt: input.now.addingTimeInterval(-5),
+                    source: .claudeNative, windows: [.init(bucket: "weekly", usedPercent: 20, resetsAt: input.now.addingTimeInterval(72 * 3600))])
+                input.enableRoutingIntentV2 = RCCRoutingIntentIngress.enableRoutingIntentV2
+                if marked { input.routingIntentPolicyVersion = RCCRoutingIntentIngress.versionForNewSubmission(provider: tile, request: request) }
+                let speed = STI.read(request, knownModelIDs: known)
+                input.intentText = speed.intentText == request ? nil : speed.intentText
+                input.serviceTierReading = speed.tier
+                input.serviceTierRefusal = speed.refusal?.rawValue
+                let got = outcome(input)
+                cells += 1
+                for key in expected.keys.sorted() {
+                    let value = expected[key]
+                    let pass: Bool
+                    switch key {
+                    case "plain": pass = got.plain == (value as? Bool)
+                    case "same_as_base": pass = (value as? Bool) == true && baseMatches(id, path: path, input: input, speed: speed, got: got)
+                    case "whole_v2_refusal":
+                        let korean = OS1ReplyLanguage.sentenceIsKorean(for: request, outputLanguage: "auto")
+                        pass = (value as? Bool) == true && got.fields == ["class": "refused", "kind": "intent_unresolved"] &&
+                            got.models.isEmpty &&
+                            got.sentence == RoutingIntent.unresolvedMessage(speed.intentText, knownModelIDs: known, korean: korean)
+                    case "sentence_has":
+                        pass = (value as? [String]).map { $0.allSatisfy { got.sentence.contains($0) } } == true
+                    case "sentence_lacks":
+                        pass = (value as? [String]).map { !$0.contains { got.sentence.contains($0) } } == true
+                    case "class", "kind", "runs", "exact", "family", "effort", "tier":
+                        pass = value is NSNull ? got.fields[key] == nil : got.fields[key] == (value as? String)
+                    default: pass = false
+                    }
+                    check(pass, label + " / " + key)
+                    predicates += 1
+                }
+                // Part (a) is v2's whole sentence, not an invented 8t example.
+                if round == "WR26", id.hasPrefix("A") {
+                    let lexical = B.continuationSegments(speed.intentText).last ?? speed.intentText
+                    let korean = OS1ReplyLanguage.sentenceIsKorean(for: request, outputLanguage: "auto")
+                    check(got.sentence == RoutingIntent.unresolvedMessage(lexical, knownModelIDs: known, korean: korean),
+                          label + " / whole v2 sentence")
+                }
+            }
+        }
+        return (cells, predicates)
+    }
+    let cells = runRows(rows, round: "WR26").cells
+    check(cells == 216, "WR26 acceptance cell count")
+    let (wr30Cells, wr30Predicates) = runRows(wr30Rows, round: "WR30")
+    check(wr30Cells == 171, "WR30 acceptance cell count")
+    check(wr30Predicates == 678, "WR30 acceptance predicate count")
+    let wr31Cells = runRows(wr31Rows, round: "WR31").cells
+    check(wr31Cells == 4, "WR31 acceptance cell count")
+    let (wr32Cells, wr32Predicates) = runRows(wr32Rows, round: "WR32")
+    check(wr32Cells == 372, "WR32 acceptance cell count")
+    check(wr32Predicates == 1_329, "WR32 acceptance predicate count")
+
+    // WR33 A2: the long ALL question must keep the reader's ingress byte count.
+    // U+023A expands in UTF-8 under lowercasing; U+0130 also shifts the UTF-16 offset.
+    let wr33Model = "gpt-6.2-sol"
+    let wr33Body = "Run \(wr33Model) on this and summarize these orchard tags.\n" +
+        String(repeating: String(repeating: "\u{023A} ", count: 100) + "\u{0130}\n", count: 160)
+    let wr33Text = wr33Body + "Execute the top model."
+    let wr33Twin = wr33Body + "Sort the copper tiles."
+    let wr33ScanBody = wr33Text.precomposedStringWithCanonicalMapping.lowercased()
+    check(wr33Text.utf8.count == wr33Twin.utf8.count &&
+          wr33Text.utf8.count <= 64_000 && wr33ScanBody.utf8.count > 64_000 &&
+          wr33Text.utf16.count > 4_000 && wr33Text.utf16.count != wr33ScanBody.utf16.count,
+          "WR33 A2 / ingress limit and nonidentity UTF-16 projection")
+    let wr33NetOff = RoutingIntent.parseV2ExactIDs(wr33Text, knownModelIDs: known)
+    check(wr33NetOff.intent.exactModel == nil && !wr33NetOff.namedExactID &&
+          RoutingIntent.parseV2Explained(wr33Text, knownModelIDs: known).reason == .superlative,
+          "WR33 A2 / whole input refuses for the superlative, not the name")
+    let wr33TwinReason = RoutingIntent.parseV2Explained(wr33Twin, knownModelIDs: known).reason
+    let wr33TwinNamesHeld: Bool
+    if case .unconfirmedTarget(let name, let words)? = wr33TwinReason {
+        wr33TwinNamesHeld = name == wr33Model || words.contains(wr33Model)
+    } else {
+        wr33TwinNamesHeld = false
+    }
+    check(wr33TwinNamesHeld, "WR33 A2 / accepted twin holds the same model")
+    let wr33Expect: [String: [String: Any]] = ["codex": ["whole_v2_refusal": true]]
+    let (wr33Cells, wr33Predicates) = runRows(
+        [["id": "A2", "text": wr33Text, "lang": "en", "expect": wr33Expect]], round: "WR33")
+    check(wr33Cells == 1 && wr33Predicates == 1, "WR33 A2 / composed acceptance cell and predicate count")
+
+    // WR33 C1: v2 rejects the received bytes before their normalization can shrink them.
+    let wr33C1Text = "Run gpt-6.2-sol on this and summarize these notes.\n" +
+        String(repeating: String(repeating: "타일 ", count: 20).decomposedStringWithCanonicalMapping + "\n", count: 230) +
+        "Use the best model."
+    let wr33C1ScanBody = wr33C1Text.precomposedStringWithCanonicalMapping.lowercased()
+    check(wr33C1Text.utf8.count > 64_000 && wr33C1ScanBody.utf8.count < 64_000,
+          "WR33 C1 / received bytes exceed ingress limit, scan body below it")
+    check(RoutingIntent.parseV2Explained(wr33C1Text, knownModelIDs: known).reason == .invalidText,
+          "WR33 C1 / whole input is invalid before normalization")
+    let wr33C1Expect: [String: [String: Any]] = ["codex": ["plain": true]]
+    let (wr33C1Cells, wr33C1Predicates) = runRows(
+        [["id": "C1", "text": wr33C1Text, "lang": "en", "expect": wr33C1Expect]], round: "WR33")
+    check(wr33C1Cells == 1 && wr33C1Predicates == 1, "WR33 C1 / composed acceptance cell and predicate count")
+
+    let (wr33LedgerCells, wr33LedgerPredicates) = runRows(wr33Rows, round: "WR33")
+    check(wr33LedgerCells == 149, "WR33 acceptance cell count")
+    check(wr33LedgerPredicates == 448, "WR33 acceptance predicate count")
+
+    // WR34 A1: v2 must measure the input after one normalization, not two.
+    let wr34A1Body = "gpt-6.2-sol:\nSummarize the mint tiles.\n" +
+        String(repeating: "J\u{030C} ", count: 245) + "\n"
+    let wr34A1Text = wr34A1Body + "Use the best model."
+    let wr34A1Twin = wr34A1Body + "Keep the notes now."
+    let wr34A1ScanBody = wr34A1Text.precomposedStringWithCanonicalMapping.lowercased()
+    check(wr34A1ScanBody.utf8.count == 1_039, "WR34 A1 / first normalization byte count")
+    check(wr34A1ScanBody.precomposedStringWithCanonicalMapping.lowercased().utf8.count == 794,
+          "WR34 A1 / second normalization byte count")
+    let wr34A1TwinRead = RoutingIntent.parseV2Explained(wr34A1Twin, knownModelIDs: known)
+    check(wr34A1TwinRead.intent.valid && wr34A1TwinRead.intent.state == "resolved" && wr34A1TwinRead.intent.exactModel == nil,
+          "WR34 A1 / accepted twin is resolved without an exact model")
+    let wr34A1Expect: [String: [String: Any]] = ["codex": ["plain": true]]
+    let (wr34A1Cells, wr34A1Predicates) = runRows(
+        [["id": "A1", "text": wr34A1Text, "lang": "en", "expect": wr34A1Expect]], round: "WR34")
+    check(wr34A1Cells == 1 && wr34A1Predicates == 1, "WR34 A1 / composed acceptance cell and predicate count")
+
+    // WR34 A2: marked quotes do not take an owned-name place.
+    let wr34A2Text = "Run gpt-6.2-sol on this and summarize the mint tiles.\n" +
+        String(repeating: "tile \"sample gpt-6.2-sol\" ", count: 1_000) + "\nUse the best model."
+    let (wr34A2Cells, wr34A2Predicates) = runRows(
+        [["id": "A2", "text": wr34A2Text, "lang": "en", "expect": wr33Expect]], round: "WR34")
+    check(wr34A2Cells == 1 && wr34A2Predicates == 1, "WR34 A2 / composed acceptance cell and predicate count")
+
+    // WR34 S1: the question in v2's own measure is 64,020 bytes and is not asked; the name is held (8T-L61 (c)).
+    let wr34S1Head = "gpt-6.2-sol이 해줘: " + String(repeating: "\u{023A}", count: 30) +
+        " 리즈닝: turbo. 회의록을 정리해줘.\n"
+    let wr34S1Open = wr34S1Head + "```\n"
+    let wr34S1Close = "\n```\n"
+    let wr34S1Tile = "tile 0123456789 abcdefghij\n"
+    let wr34S1FillerBytes = 63_990 - wr34S1Open.utf8.count - wr34S1Close.utf8.count
+    let wr34S1Filler = String(repeating: wr34S1Tile, count: wr34S1FillerBytes / wr34S1Tile.utf8.count + 1)
+    let wr34S1Text = wr34S1Open + String(decoding: wr34S1Filler.utf8.prefix(wr34S1FillerBytes), as: UTF8.self) + wr34S1Close
+    check(wr34S1Text.utf8.count == 63_990, "WR34 S1 / received byte count")
+    let wr34S1ScanBody = wr34S1Text.precomposedStringWithCanonicalMapping.lowercased()
+    check(wr34S1ScanBody.utf8.count == 64_020, "WR34 S1 / scan body exceeds the v2 ingress limit")
+    let (wr34S1Cells, wr34S1Predicates) = runRows(
+        [["id": "S1", "text": wr34S1Text, "lang": "ko", "expect": wr33Expect]], round: "WR34")
+    check(wr34S1Cells == 1 && wr34S1Predicates == 1, "WR34 S1 / composed acceptance cell and predicate count")
+
+    let (wr34LedgerCells, wr34LedgerPredicates) = runRows(wr34Rows, round: "WR34")
+    check(wr34LedgerCells == 97, "WR34 acceptance cell count")
+    check(wr34LedgerPredicates == 290, "WR34 acceptance predicate count")
+
+    // WR34 L60 measure: x41 AP3_1000r/AP3_1001r/VR_1000r/VR_1001r, x42 LN5r/LB_1001r, and x43 QM_1001r/QM_1000r.
+    let wr34MeasureHead = "gpt-6.2-sol:\nSummarize the mint tiles.\n"
+    func wr34Filler(_ bytes: Int) -> String {
+        String(decoding: String(repeating: "tile ", count: bytes / 5 + 1).utf8.prefix(bytes), as: UTF8.self)
+    }
+    let wr34Apostrophes = "\nUse the best model for the team’s notes, the desk’s notes and the lead’s notes."
+    let wr34Version = "\nUse the best model, opus 4.5 is slow."
+    let wr34SplitVersion = "opus\n4.5 is slow, use the best model."
+    let wr34M1 = wr34MeasureHead + wr34Filler(881) + wr34Apostrophes
+    let wr34M2 = wr34MeasureHead + wr34Filler(882) + wr34Apostrophes
+    let wr34M3 = wr34MeasureHead + wr34Filler(916) + wr34Version
+    let wr34M4 = wr34MeasureHead + wr34Filler(917) + wr34Version
+    let wr34M5 = wr34MeasureHead + "tile tile tile\nThe last report said " + wr34SplitVersion
+    let wr34M6 = wr34MeasureHead + wr34Filler(917) + " " + wr34SplitVersion
+    let wr34QuoteMark = "\nUse the best model near \"mint\"\u{0301}"
+    let wr34M7 = wr34MeasureHead + wr34Filler(934) + wr34QuoteMark
+    let wr34M8 = wr34MeasureHead + wr34Filler(933) + wr34QuoteMark
+
+    // OS1ContextTests is a separate release executable: sourceReplay, netBody and versionQualifiedModelIDs
+    // are internal. Project only the netBody and version rewrites used by these eight inputs.
+    let wr34OpusID = "claude-opus-4-5"
+    let wr34DatedOpus = known.map { $0.lowercased() }.filter {
+        $0.range(of: #"^claude-opus-4-5-[0-9]{8}$"#, options: .regularExpression) != nil
+    }
+    let wr34OpusReplacement = known.contains { $0.lowercased() == wr34OpusID } || wr34DatedOpus.count != 1
+        ? wr34OpusID : wr34DatedOpus[0]
+    func wr34MeasureBody(_ text: String) -> String {
+        let normalized = text.precomposedStringWithCanonicalMapping.lowercased()
+        let body = normalized.replacingOccurrences(of: #"(?<=[a-z0-9])’(?=[a-z])"#, with: "'", options: .regularExpression)
+        let quoted = body.replacingOccurrences(of: #"\"mint\""#, with: " ", options: .regularExpression)
+        return quoted.replacingOccurrences(of: #"opus\s+4\.5"#, with: wr34OpusReplacement, options: .regularExpression)
+    }
+    let wr34MeasureRows: [(id: String, text: String, bytes: Int?, bodyBytes: Int?, lines: Int?, bodyLines: Int?,
+                           expect: [String: [String: Any]])] = [
+        ("M1", wr34M1, 1_006, 1_000, nil, nil, wr33Expect),
+        ("M2", wr34M2, 1_007, 1_001, nil, nil, wr34A1Expect),
+        ("M3", wr34M3,   993, 1_000, nil, nil, wr33Expect),
+        ("M4", wr34M4,   994, 1_001, nil, nil, wr34A1Expect),
+        ("M5", wr34M5,   nil,   nil,   5,   4, wr33Expect),
+        ("M6", wr34M6,   994, 1_001, nil,   3, wr34A1Expect),
+        ("M7", wr34M7, 1_006, 1_001, nil, nil, wr34A1Expect),
+        ("M8", wr34M8, 1_005, 1_000, nil, nil, wr33Expect),
+    ]
+    for row in wr34MeasureRows {
+        let body = wr34MeasureBody(row.text)
+        let label = "WR34 " + row.id
+        if let bytes = row.bytes { check(row.text.utf8.count == bytes, label + " / received byte count") }
+        if let bytes = row.bodyBytes { check(body.utf8.count == bytes, label + " / v2 body byte count") }
+        if let lines = row.lines { check(row.text.components(separatedBy: "\n").count == lines, label + " / received line count") }
+        if let lines = row.bodyLines { check(body.components(separatedBy: "\n").count == lines, label + " / v2 body line count") }
+    }
+    let (wr34MeasureCells, wr34MeasurePredicates) = runRows(wr34MeasureRows.map { row -> [String: Any] in
+        ["id": row.id, "text": row.text, "lang": "en", "expect": row.expect]
+    }, round: "WR34")
+    check(wr34MeasureCells == 8 && wr34MeasurePredicates == 8, "WR34 L60 measure acceptance cell and predicate count")
+
+    let (wr34L60LedgerCells, wr34L60LedgerPredicates) = runRows(wr34L60Rows, round: "WR34")
+    check(wr34L60LedgerCells == 85, "WR34 L60 acceptance cell count")
+    check(wr34L60LedgerPredicates == 290, "WR34 L60 acceptance predicate count")
+
+    // WR35 L61 measure: build the nine x45 texts independently of the acceptance witness.
+    let wr35MeasureHead = "gpt-6.2-sol:\nSummarize the moss tags.\n"
+    func wr35Filler(_ bytes: Int) -> String {
+        String(decoding: String(repeating: "tile ", count: bytes / 5 + 1).utf8.prefix(bytes), as: UTF8.self)
+    }
+    let wr35Pin = " \"gpt-6.1-sol\"\n로 Use the best model."
+    let wr35Gpt = "Use the best model via gpt\nopus 4.5 "
+    let wr35Hyphen = "Use the best model via gpt -\nopus 4.5 "
+    let wr35Terra = "Use the best model via claude\n500 terra "
+    let wr35SplitOpus = " opus -\n- 4.5 is slow, Use the best model."
+    let wr35L1 = wr35MeasureHead + wr35Filler(926) + wr35Pin
+    let wr35L2 = wr35MeasureHead + wr35Filler(927) + wr35Pin
+    let wr35L3 = wr35MeasureHead + wr35Gpt + wr35Filler(926)
+    let wr35L4 = wr35MeasureHead + wr35Gpt + wr35Filler(927)
+    // L5: the token reaches from gpt to the candidate's end. The question measures and v2 holds the head label.
+    let wr35L5 = wr35MeasureHead + wr35Hyphen + wr35Filler(918)
+    let wr35L6 = wr35MeasureHead + wr35Terra + wr35Filler(923)
+    let wr35L7 = wr35MeasureHead + wr35Filler(917) + wr35SplitOpus
+    let wr35L8 = wr35MeasureHead + wr35Filler(918) + wr35SplitOpus
+    let wr35L9 = wr35MeasureHead + wr35Hyphen + wr35Filler(924) + "x"
+
+    // As in M1–M8, project only these inputs' body rewrites: v2 strips the cue-bearing pin's
+    // marks and rewrites the split Opus name. The other provider word blocks the VG/VH/VT rewrites.
+    func wr35MeasureBody(_ text: String) -> String {
+        let normalized = text.precomposedStringWithCanonicalMapping.lowercased()
+        let pin = known.contains(where: { $0.lowercased() == "gpt-6.1-sol" }) ? "gpt-6.1-sol" : " "
+        let quoted = normalized.replacingOccurrences(of: #""gpt-6\.1-sol"(?=\s*로)"#, with: pin, options: .regularExpression)
+        return quoted.replacingOccurrences(of: "opus -\n- 4.5", with: wr34OpusReplacement)
+    }
+    let wr35MeasureRows: [(id: String, text: String, bytes: Int, bodyBytes: Int, witness: String)] = [
+        ("L1", wr35L1, 1_002, 1_000, "XPA_1000"),
+        ("L2", wr35L2, 1_003, 1_001, "XPA_1001"),
+        ("L3", wr35L3, 1_000, 1_000, "XVG_1000"),
+        ("L4", wr35L4, 1_001, 1_001, "XVG_1001"),
+        ("L5", wr35L5,   994,   994, "XVH_994"),
+        ("L6", wr35L6, 1_001, 1_001, "XVT_1001"),
+        ("L7", wr35L7,   997, 1_000, "XLH_1000"),
+        ("L8", wr35L8,   998, 1_001, "XLH_1001"),
+        ("L9", wr35L9, 1_001, 1_001, "XVH_1001"),
+    ]
+    for row in wr35MeasureRows {
+        let body = wr35MeasureBody(row.text)
+        let label = "WR35 " + row.id
+        check(row.text.utf8.count == row.bytes, label + " / received byte count")
+        check(body.utf8.count == row.bodyBytes, label + " / v2 body byte count")
+        let witness = wr35Rows.first(where: { ($0["id"] as? String) == row.witness })?["text"] as? String
+        check(witness.map { row.text.utf8.elementsEqual($0.utf8) } == true, label + " / " + row.witness + " witness bytes")
+    }
+
+    let (wr35LedgerCells, wr35LedgerPredicates) = runRows(wr35Rows, round: "WR35")
+    check(wr35LedgerCells == 121, "WR35 L61 acceptance cell count")
+    check(wr35LedgerPredicates == 467, "WR35 L61 acceptance predicate count")
+
+    let (wr35L61bCells, wr35L61bPredicates) = runRows(wr35L61bRows, round: "WR35")
+    check(wr35L61bCells == 25, "WR35 L61 second acceptance cell count")
+    check(wr35L61bPredicates == 86, "WR35 L61 second acceptance predicate count")
+
+    // WR36 token checks: construct the texts independently of the acceptance witness.
+    let wr36GluedUse = "Keep it brief,reasoning:turbo,use\n\"gpt-6.1-sol\" tile"
+    let wr36VendorHead = "gpt-6.2-sol:\nSummarize the vendor notes.\n"
+    let wr36T1 = wr35MeasureHead + wr36GluedUse
+    let wr36T2 = wr35MeasureHead + wr36GluedUse + " " + wr35Filler(909)
+    let wr36T3 = wr35MeasureHead + wr36GluedUse + " " + wr35Filler(912)
+    let wr36T4 = wr36VendorHead + "Use the best model for the digest, the one we use `daily`\n\"gpt-6.1-sol\" handled it, " + wr35Filler(884)
+    let wr36T5 = "gpt-6.2-sol:\nSummarize, reasoning: turbo.\n" + wr36GluedUse
+    let wr36T6 = "The gpt-6.2-sol notes came late.\nPlease use\n\"gpt-6.1-sol\" for this.\nBe brief, reasoning: turbo."
+    // Project only these inputs' body rewrites: the backticked word collapses to one space,
+    // then the cue-bearing literal pin loses its two quote marks.
+    func wr36MeasureBody(_ text: String) -> String {
+        let normalized = text.precomposedStringWithCanonicalMapping.lowercased()
+        let pin = known.contains(where: { $0.lowercased() == "gpt-6.1-sol" }) ? "gpt-6.1-sol" : " "
+        return normalized.replacingOccurrences(of: "`daily`", with: " ")
+            .replacingOccurrences(of: "\"gpt-6.1-sol\"", with: pin)
+    }
+    let wr36MeasureRows: [(id: String, text: String, bytes: Int, bodyBytes: Int, witness: String)] = [
+        ("T1", wr36T1,    90,    88, "XTG1"),
+        ("T2", wr36T2, 1_000,   998, "XTG14"),
+        ("T3", wr36T3, 1_003, 1_001, "XTM9"),
+        ("T4", wr36T4, 1_009, 1_001, "XTL1_1001"),
+        ("T5", wr36T5,    94,    92, "XTU1"),
+        ("T6", wr36T6,    95,    93, "XTU3"),
+    ]
+    for row in wr36MeasureRows {
+        let body = wr36MeasureBody(row.text)
+        let label = "WR36 " + row.id
+        check(row.text.utf8.count == row.bytes, label + " / received byte count")
+        check(body.utf8.count == row.bodyBytes, label + " / v2 body byte count")
+        let witness = wr36Rows.first(where: { ($0["id"] as? String) == row.witness })?["text"] as? String
+        check(witness.map { row.text.utf8.elementsEqual($0.utf8) } == true, label + " / " + row.witness + " witness bytes")
+    }
+
+    let (wr36LedgerCells, wr36LedgerPredicates) = runRows(wr36Rows, round: "WR36")
+    check(wr36LedgerCells == 123, "WR36 L61 acceptance cell count")
+    check(wr36LedgerPredicates == 387, "WR36 L61 acceptance predicate count")
+
+    // WR35 L61 size fallback (limit (8)): the in-limit normal form stands in for the oversized body-form question.
+    // x46 SZnr is a naming (held); SZmr is a mention (plain catalog).
+    func wr35Big(_ head: String) -> String {
+        let opening = head + "```\n" + String(repeating: "e\u{0301}", count: 30)
+        let closing = "\n```\n"
+        let fillerBytes = 63_990 - opening.utf8.count - closing.utf8.count
+        return opening + wr35Filler(fillerBytes) + closing
+    }
+    let wr35SizeTail = String(repeating: "\u{023A}", count: 30) + " 리즈닝: turbo. 회의록을 정리해줘.\n"
+    let wr35Z1 = wr35Big("gpt-6.2-sol이 해줘: " + wr35SizeTail)
+    let wr35Z2 = wr35Big("어제 회의에서 gpt-6.2-sol 얘기가 나왔다.\n" + wr35SizeTail)
+    check(wr35Z1.utf8.count == 63_990, "WR35 Z1 / received byte count")
+    check(wr35Z2.utf8.count == 63_990, "WR35 Z2 / received byte count")
+    check(wr35Z1.precomposedStringWithCanonicalMapping.lowercased().utf8.count == 63_990, "WR35 Z1 / normal-form byte count")
+    check(wr35Z2.precomposedStringWithCanonicalMapping.lowercased().utf8.count == 63_990, "WR35 Z2 / normal-form byte count")
+
+    let wr35SizeRefused: [String: Any] = ["class": "refused", "kind": "intent_unresolved"]
+    let wr35SizePlain: [String: Any] = ["class": "catalog", "exact": NSNull(), "family": NSNull(), "effort": NSNull(), "tier": NSNull()]
+    let (wr35SizeCells, wr35SizePredicates) = runRows([
+        ["id": "XSZn", "text": wr35Z1, "lang": "ko", "expect": [
+            "codex": wr35SizeRefused, "claude": wr35SizeRefused, "auto-unmarked": wr35SizeRefused]],
+        ["id": "XSZm", "text": wr35Z2, "lang": "ko", "expect": [
+            "codex": wr35SizePlain, "claude": wr35SizePlain, "auto-unmarked": wr35SizePlain, "amendment-codex": wr35SizePlain]]
+    ], round: "WR35")
+    check(wr35SizeCells == 7 && wr35SizePredicates == 26, "WR35 L61 size fallback acceptance cell and predicate count")
+}
+
 private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNativeCatalogBuilder.Input,
                                         check: (Bool, String) -> Void) {
     typealias B = RCCNativeCatalogBuilder
@@ -4941,6 +8494,63 @@ private func runStage8tHeldReaderChecks(makeInput: (String, String) -> RCCNative
     } catch B.Failure.intentUnresolved {
         check(true, l51UnsupportedLabel)
     } catch { unexpected(error, l51UnsupportedLabel) }
+
+    // WR27: a quote can turn L into an inquiry without negating the tuple.
+    // Check the same authored suffix through a rewrite before and after
+    // the value, and the nearby truly declined tuple as a negative control.
+    for (name, modelWord, tail, effort) in [
+        ("literal", sol, "\"Legend?\" is not necessary.", "xhigh"),
+        ("version alias", "6.2 sol", "\"Caption?\" is not required.", "xhigh"),
+        ("declined", sol, "is not necessary.", nil),
+    ] as [(String, String, String, String?)] {
+        let label = "8t WR27 tuple windows / " + name
+        let body = "\"Board 🧩\".\n\(modelWord) xhigh, \(tail) Sort the sample cards."
+        let fixture = make(body, tile: codex)
+        let installed = STI.installedSpeedFreeText(body, knownModelIDs: fixture.known, originalSegment: false)
+        let exact = RoutingIntent.parseV2ExactIDs(installed, knownModelIDs: fixture.known).intent
+        check(RoutingIntent.parse(installed).effort == nil &&
+              exact.valid && exact.state == "resolved" && exact.exactModel == sol && exact.effort == "xhigh",
+              label + " installed/tuple split")
+        assertRun(fixture.value, model: sol, effort: effort, tier: nil, language: "en", label: label)
+    }
+
+    // N3 must not expose words inside a closed quote, even in its colon
+    // prefix. The unrelated superlative alone is not a legacy exact setting.
+    for (name, quoted) in [
+        ("sentence", "\"Opening. Use \(sol). Closing.\""),
+        ("colon", "\"Opening. Use \(sol): red. Closing.\""),
+        ("neutral twin", "\"Opening. Use zzz-9.9-foo. Closing.\""),
+    ] {
+        let label = "8t WR27 quoted N3 / " + name
+        let body = "Outline the sample: \(quoted)\nUse the best model."
+        let fixture = make(body, tile: codex)
+        let text = fixture.speed.intentText
+        check(RoutingIntent.parseV2Explained(text, knownModelIDs: fixture.known).reason == .superlative &&
+              !RoutingIntent.parseV2ExactIDs(text, knownModelIDs: fixture.known).namedExactID,
+              label + " whole-text v2 refusal without a legacy exact setting")
+        guard let output = catalog(fixture.value, label) else { continue }
+        check(output.intent == RoutingIntent() && output.serviceTier == nil && nonlocal(output).count > 1,
+              label + " composed plain pool without a refusal or settings")
+    }
+
+    // WR28: the quantity rewrite consumes the collapsed quotation's space.
+    for (name, sample) in [
+        ("quote before alias rewrite", "\"Preface. Use \(sol). Appendix.\""),
+        ("fence before alias rewrite", "```\nPreface. Use \(sol). Appendix.\n```"),
+        ("neutral twin", "\"Preface. Use zzz-9.9-foo. Appendix.\""),
+    ] {
+        let label = "8t WR28 pre-rewrite quote spans / " + name
+        let fixture = make("Outline the archive index: 23 \(sample) terra bins.\nUse the best model.", tile: codex)
+        let text = fixture.speed.intentText
+        check(RoutingIntent.parseV2Explained(text, knownModelIDs: fixture.known).reason == .superlative &&
+              !RoutingIntent.parseV2ExactIDs(text, knownModelIDs: fixture.known).namedExactID,
+              label + " whole-text v2 refusal without a legacy exact setting")
+        let read = B.v1Reading(fixture.value, outputLanguage: "en")
+        check(read.exact == .none && read.intent == RoutingIntent(), label + " legacy read stays plain")
+        guard let output = catalog(fixture.value, label) else { continue }
+        check(output.intent == RoutingIntent() && output.serviceTier == nil && nonlocal(output).count > 1,
+              label + " composed plain pool without a refusal or settings")
+    }
 
     let directiveLabel = "8t WR11 A1 colon task holds on wrong tile"
     let directiveTask = "Configure the blue sample dial."

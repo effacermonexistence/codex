@@ -54,6 +54,17 @@ public enum CorrectionReading {
         return (l, cappedEffort(v, unblanked: l))
     }
 
+    // 8T-L54(b): check the installed reader's exclusions on the occurrence,
+    // not on an isolated assignment/tuple with its context removed.
+    private static func declinedEffort(_ range: NSRange, in ns: NSString) -> Bool {
+        let end = NSMaxRange(range)
+        let before = max(0, range.location - 24)
+        let prefix = ns.substring(with: NSRange(location: before, length: range.location - before))
+        let suffix = ns.substring(with: NSRange(location: end, length: min(48, ns.length - end)))
+        return suffix.range(of: RoutingIntent.negationAfter, options: .regularExpression) != nil ||
+            prefix.range(of: RoutingIntent.negationBefore, options: .regularExpression) != nil
+    }
+
     // The exact reader does not expose net-off source spans. Ask the SAME
     // reader whether invalidating candidate assignment values trips its
     // assignment-only error. A lexical hit in quotes or task data isn't proof.
@@ -71,6 +82,7 @@ public enum CorrectionReading {
                 let value = match.range(at: 1)
                 guard clauseNS.substring(with: value) == effort else { continue }
                 let start = clauseStart + value.location
+                guard !declinedEffort(NSRange(location: start, length: value.length), in: ns) else { continue }
                 probe += ns.substring(with: NSRange(location: cursor, length: start - cursor))
                 probe += "~"  // same width, no clause/quote delimiter; not a valid assignment value
                 cursor = start + 1
@@ -91,7 +103,11 @@ public enum CorrectionReading {
     // it retains the same model and only the effort became non-singleton.
     private static func readsExactEffortTuple(_ effort: String, model: String, in text: String, known: Set<String>,
                                               original: RCCRuntimeContract.RoutingIntentV2) -> Bool {
-        let body = RoutingIntent.versionQualifiedModelIDs(RoutingIntent.netBody(text, knownModelIDs: known), knownModelIDs: known)
+        let installed = text.precomposedStringWithCanonicalMapping.lowercased() as NSString
+        // Locate in the rewritten body, but project each value back to the
+        // installed normal form before applying its negation windows.
+        guard let replay = RoutingIntent.sourceReplay(installed as String, knownModelIDs: known) else { return false }
+        let body = replay.body
         let clauses = RoutingIntent.rSentenceDot.replace(body, "\n")
             .components(separatedBy: CharacterSet(charactersIn: "\n;!?。"))
         let ns = body as NSString
@@ -115,9 +131,12 @@ public enum CorrectionReading {
                     guard contributes else { continue }
                     let word = parts.range(at: 2)
                     let start = clauseStart + tuple.location + word.location
+                    let end = start + word.length
                     guard start >= cursor else { continue }
+                    let lower = replay.map[start].lowerBound, upper = replay.map[end - 1].upperBound
+                    guard !declinedEffort(NSRange(location: lower, length: upper - lower), in: installed) else { continue }
                     probe += ns.substring(with: NSRange(location: cursor, length: start - cursor)) + alternate
-                    cursor = start + word.length
+                    cursor = end
                 }
             }
             clauseStart += clauseNS.length + 1
@@ -144,13 +163,18 @@ public enum CorrectionReading {
         return installedEffortPatterns.contains { $0.test(value) }
     }
 
-    static func blanked(_ scan: B.HeldScan) -> String {
+    static func blanked(_ scan: B.HeldScan, unit: UInt16 = 0x20) -> String {
         // Replace in place in UTF-16 coordinates; overlapping spans are harmless.
         var body = Array(scan.body.utf16)
         for name in scan.names where name.range.location != NSNotFound {
-            for index in name.range.location..<NSMaxRange(name.range) { body[index] = 0x20 }
+            for index in name.range.location..<NSMaxRange(name.range) { body[index] = unit }
         }
         return String(decoding: body, as: UTF16.self)
+    }
+
+    /// 8T-L54(d): a blank is one inert unit per source UTF-16 unit for legacy.
+    static func legacyBlanked(_ scan: B.HeldScan) -> String {
+        blanked(scan, unit: 0xE000)
     }
 
     static func heldCause(_ reason: RoutingIntent.UnresolvedReason?, _ scan: B.HeldScan, known: Set<String>) -> String? {
@@ -260,7 +284,395 @@ public enum CorrectionReading {
         return nil
     }
 
-    enum HeldOutcome { case bind(model: String), hold(String), blank(String), netOnly }
+    // 8T-L55(b): record the quote pass's exact source ranges before a
+    // later version rewrite can consume their replacement spaces.
+    private static func collapsedQuoteRanges(_ body: String, known: Set<String>) -> [Range<Int>] {
+        let units = Array(body.utf16) // already in the scan's normalized coordinates
+        var mapped = RoutingIntent.MappedBody(units: units, map: units.indices.map { $0..<($0 + 1) })
+        var collapsed: [Range<Int>] = []
+        func recordCollapse(_ range: NSRange) {
+            let start = mapped.map[range.location].lowerBound
+            let end = mapped.map[NSMaxRange(range) - 1].upperBound
+            collapsed.append(start..<end)
+        }
+        // Replay only the quote stage, in netBody's order and with its
+        // literal-pin predicate. Neither literal pins nor alias ranges shield cuts.
+        mapped.replace(RoutingIntent.rApostrophe.matches(mapped.string).map { ($0.range, "'") })
+        let fences = RoutingIntent.rFence.matches(mapped.string).map { match -> (NSRange, String) in
+            recordCollapse(match.range)
+            return (match.range, " ")
+        }
+        mapped.replace(fences)
+        for pattern in RoutingIntent.rQuotes {
+            let text = mapped.string
+            let ns = text as NSString
+            let edits = pattern.matches(text).map { match -> (NSRange, String) in
+                let content = ns.substring(with: match.range(at: 1))
+                let literalPin = known.contains(where: { $0.lowercased() == content }) &&
+                    (RoutingIntent.rLiteralPinBefore.test(ns, NSRange(location: 0, length: match.range.location)) ||
+                     RoutingIntent.rLiteralPinAfter.test(ns, NSRange(location: NSMaxRange(match.range), length: ns.length - NSMaxRange(match.range))))
+                if !literalPin { recordCollapse(match.range) }
+                return (match.range, literalPin ? content : " ")
+            }
+            mapped.replace(edits)
+        }
+        return collapsed
+    }
+
+    // 8T-L57 N3: keep the first four distinct located occurrences in source order.
+    // Ask v2 about the whole text with candidate ranges made opaque in place.
+    private static func heldInUnresolvedSentence(_ scan: B.HeldScan, text: String, known: Set<String>) -> Bool {
+        // 8T-L58 (b): v2 does not read collapsed quoted material. It is never cut, never opaque, and a name inside
+        // it is no name for N3. 8T-L59 (b): one mark for every unit of that material, so each test is one look-up.
+        let body = Array(scan.body.utf16)
+        var quoted = [Bool](repeating: false, count: body.count)
+        for range in collapsedQuoteRanges(scan.body, known: known) {
+            for offset in range { quoted[offset] = true }
+        }
+        var first: [B.HeldName] = []
+        for name in scan.names where !name.suffixForm && name.range.location != NSNotFound {
+            if (name.range.location..<NSMaxRange(name.range)).allSatisfy({ quoted[$0] }) { continue }
+            if first.contains(where: { $0.range == name.range && $0.model == name.model }) { continue }
+            let index = first.firstIndex(where: { $0.range.location > name.range.location }) ?? first.endIndex
+            if index < 4 {
+                first.insert(name, at: index)
+                if first.count > 4 { first.removeLast() }
+            }
+        }
+        guard !first.isEmpty else { return false }
+        // 8T-L59 (a): v2 normalizes what it is given, so the parts of the question it reads, its body, its scope and
+        // its lines come from the text as received; the scan's offsets are placed in that text. `aligned` is false
+        // when they have no place there: the scan's normal form then stands in for the received text (8T-L58 (c)).
+        let source = Array(text.utf16)
+        let offsets = RawOffsets(text)
+        let received = offsets.offset(body.count) == source.count ? RoutingIntent.sourceReplay(text, knownModelIDs: known) : nil
+        guard let replay = received ?? RoutingIntent.sourceReplay(scan.body, knownModelIDs: known) else { return false }
+        let aligned = received != nil
+        // 8T-L60: the first unit of every character of the received text. v2 writes its body character by character;
+        // a unit of the body that comes from several characters is a rewrite of v2. 8T-L61 (j): written at the first
+        // look at a piece of several units that hides something; a text whose candidates hold none never needs it.
+        var starts: [Bool] = []
+        func characterStarts() -> [Bool] {
+            if starts.isEmpty {
+                starts = [Bool](repeating: false, count: source.count)
+                var cursor = 0
+                for character in text {
+                    starts[cursor] = true
+                    cursor += String(character).utf16.count
+                }
+            }
+            return starts
+        }
+        let scope = RoutingIntent.NetScope(body: replay.body)
+        var cutUnits = Array(RoutingIntent.rSentenceDot.replace(scan.body, "\n").utf16)
+        // Collapsed quoted material is never cut in this view (8T-L55 (b)).
+        for offset in cutUnits.indices where quoted[offset] { cutUnits[offset] = 0x20 }
+        // Blank every located name in a separate cut-view copy for the content test.
+        var contentUnits = cutUnits
+        for name in scan.names where name.range.location != NSNotFound {
+            for offset in name.range.location..<NSMaxRange(name.range) { contentUnits[offset] = 0x20 }
+        }
+        // 8T-L57 (b)–(d): v2 reads the WHOLE text with one candidate (another sentence, or the
+        // colon tail of an owned name's sentence) made opaque; when no single candidate decides, with ALL candidates
+        // opaque. Over 4,000 units only the ALL question is asked.
+        func content(_ range: Range<Int>) -> Bool {
+            // Scalars, not units: a letter or a decimal digit beyond the BMP counts, a symbol there does not.
+            String(decoding: contentUnits[range], as: UTF16.self).unicodeScalars.contains { scalar in
+                switch scalar.properties.generalCategory {
+                case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter, .decimalNumber: return true
+                default: return false
+                }
+            }
+        }
+        // (a) only names on lines the whole text's scope owns. Names are in source order.
+        var replayUnits = replay.body.utf16.makeIterator()
+        var replayOffset = 0, line = 0
+        var owned: [B.HeldName] = []
+        for name in first {
+            guard let start = aligned ? offsets.offset(name.range.location) : name.range.location else { continue }
+            while replayOffset < replay.map.count && replay.map[replayOffset].upperBound <= start {
+                if replayUnits.next() == 0x0A { line += 1 }
+                replayOffset += 1
+            }
+            if replayOffset < replay.map.count, scope.owns(line) { owned.append(name) }
+        }
+        guard !owned.isEmpty else { return false }
+        func isCut(_ unit: UInt16) -> Bool { unit == 0x0A || unit == 0x3B || unit == 0x21 || unit == 0x3F || unit == 0x3002 }
+        var sentences: [Range<Int>] = []
+        var open = 0
+        for index in 0...cutUnits.count where index == cutUnits.count || isCut(cutUnits[index]) {
+            if index > open { sentences.append(open..<index) }
+            open = index + 1
+        }
+        // (b) Candidates in source order. A sentence without an owned name is one candidate. The colon tail of an
+        // owned name's sentence is asked twice: from after its colon (the label colon of `X이 해줘: …` is a cue v2
+        // reads and stays), then together with its colon (the colon of a setting such as `…, reasoning: turbo`
+        // belongs to the refused words). `singles` is the order of the SINGLE questions (8T-L58 (a)).
+        var singles: [Range<Int>] = [], afterColon: [Range<Int>] = [], withColon: [Range<Int>] = []
+        for sentence in sentences {
+            let inside = owned.filter { $0.range.location < sentence.upperBound && NSMaxRange($0.range) > sentence.lowerBound }
+            guard let name = inside.first else {
+                if content(sentence) {
+                    singles.append(sentence); afterColon.append(sentence); withColon.append(sentence)
+                }
+                continue
+            }
+            // Both sides of the colon must have content outside held names.
+            let end = min(NSMaxRange(name.range), sentence.upperBound)
+            guard let colon = (end..<sentence.upperBound).first(where: { cutUnits[$0] == 0x3A }),
+                  content(sentence.lowerBound..<colon), content((colon + 1)..<sentence.upperBound) else { continue }
+            singles.append((colon + 1)..<sentence.upperBound); singles.append(colon..<sentence.upperBound)
+            afterColon.append((colon + 1)..<sentence.upperBound); withColon.append(colon..<sentence.upperBound)
+        }
+        guard !singles.isEmpty else { return false }
+        // An inert unit of the same UTF-8 width for every unit (U+007F, U+0080, U+E000, U+F0000).
+        func inert(_ units: ArraySlice<UInt16>) -> [UInt16] {
+            var result: [UInt16] = []
+            result.reserveCapacity(units.count)
+            var index = units.startIndex
+            while index < units.endIndex {
+                let unit = units[index]
+                if unit < 0x80 {
+                    result.append(0x7F)
+                } else if unit < 0x800 {
+                    result.append(0x80)
+                } else if (0xD800...0xDBFF).contains(unit), index + 1 < units.endIndex, (0xDC00...0xDFFF).contains(units[index + 1]) {
+                    result.append(0xDB80); result.append(0xDC00); index += 1
+                } else {
+                    result.append(0xE000)
+                }
+                index += 1
+            }
+            return result
+        }
+        let models = Set(owned.map(\.model))
+        // 8T-L61 (a): every question is measured before it is asked. `wanted` is the body v2 writes for the text AS
+        // RECEIVED, `masked` the same body with every unit inert. The body v2 writes for a question (its own two steps:
+        // the net body, then the version rewrite) must be `wanted` unit for unit, each unit itself or its inert unit;
+        // then v2 reads the question in the measure, the lines and the words outside the candidates that it reads in
+        // the text. Where the scan's normal form stands in, the replay is that of the normal form, which v2 normalizes
+        // a second time: the measure is still taken against the text's own body, so a question v2 would read in the
+        // measure of the second normalization is not asked (limit (10)).
+        let wanted = Array((aligned ? replay.body : RoutingIntent.versionQualifiedModelIDs(
+            RoutingIntent.netBody(text, knownModelIDs: known), knownModelIDs: known, prefilter: true)).utf16)
+        let masked = inert(wanted[...])
+        func measured(_ question: String) -> Bool {
+            let read = Array(RoutingIntent.versionQualifiedModelIDs(RoutingIntent.netBody(question, knownModelIDs: known),
+                                                                    knownModelIDs: known, prefilter: true).utf16)
+            guard read.count == wanted.count else { return false }
+            for index in read.indices where read[index] != wanted[index] && read[index] != masked[index] { return false }
+            return true
+        }
+        // v2 reads the whole text with the given candidates opaque: every unit of a candidate that is no white space
+        // and no collapsed quoted material becomes an inert unit, so lines, words, the byte count and v2's own collapse
+        // of quoted material stay. nil: v2 still refuses for another reason. true also when the question cannot be
+        // asked (8T-L61 (c)): the name is held.
+        // 8T-L61 (c), second part: `unsure` is set when v2 refuses, for another reason, a question that leaves a
+        // token of a candidate as received. The token may belong to the refused words, so that question says nothing
+        // about its candidate, and the ALL question would hide the line beside the token, the line v2 reads with it.
+        // When no SINGLE question decides, the name is held and the ALL question is not asked.
+        var unsure = false
+        func verdict(_ ranges: [Range<Int>]) -> Bool? {
+            var opaque = [Bool](repeating: false, count: body.count)
+            for range in ranges {
+                for index in range where !quoted[index] && Unicode.Scalar(UInt32(body[index]))?.properties.isWhitespace != true {
+                    opaque[index] = true
+                }
+            }
+            // The question, in one of two forms. (1) In v2's own measure (8T-L60): the units v2 reads are the units
+            // of the text as received (v2 normalizes and rewrites them itself), and what the candidates hide is written
+            // as v2's body has it: one inert unit for each unit of the source replay's body that comes from a hidden
+            // received unit (an apostrophe, a version-qualified family name and a literal pin have the body's widths
+            // and lines); the white space of the body stays. (2) When the scan has no place in the received text, or
+            // an edge of an opaque stretch has none: the scan's normal form (8T-L58 (c)). Either form is asked only
+            // when v2 writes for it the body it writes for the text (`measured`, 8T-L61).
+            func sized(_ units: [UInt16]) -> String? {
+                let question = String(decoding: units, as: UTF16.self)
+                return question.utf8.count <= 64_000 ? question : nil
+            }
+            // The received units the candidates hide; nil when an edge of an opaque stretch has no place in the text.
+            func hiddenUnits() -> [Bool]? {
+                var hidden = [Bool](repeating: false, count: source.count)
+                var index = 0
+                while index < body.count {
+                    var end = index + 1
+                    while end < body.count, opaque[end] == opaque[index] { end += 1 }
+                    if opaque[index] {
+                        guard let from = offsets.offset(index), let to = offsets.offset(end), from <= to, to <= source.count else { return nil }
+                        for unit in from..<to { hidden[unit] = true }
+                    }
+                    index = end
+                }
+                return hidden
+            }
+            // The received units of a stretch; a hidden unit among them becomes an inert unit of its own width.
+            func append(_ lower: Int, _ upper: Int, _ hidden: [Bool], to units: inout [UInt16]) {
+                var index = lower
+                while index < upper {
+                    var end = index + 1
+                    while end < upper, hidden[end] == hidden[index] { end += 1 }
+                    units.append(contentsOf: hidden[index] ? inert(source[index..<end]) : Array(source[index..<end]))
+                    index = end
+                }
+            }
+            func inBodyMeasure(_ hidden: [Bool]) -> String? {
+                var units: [UInt16] = [], pending: [UInt16] = []
+                units.reserveCapacity(source.count)
+                // The received units a unit of the body stands for when the candidates hide it: all it comes from,
+                // when one of the characters it comes from is hidden entirely. So what v2 writes from several characters
+                // (a version-qualified family name, also one written across a line break, a literal pin) is hidden as a
+                // whole. A character with an edge of a candidate inside it (a mark joined to a colon, to a cut or to the
+                // closing mark of a quotation) hides nothing here: `append` writes it from the received text, its hidden
+                // units inert in their own width, and collapsed quoted material beside it stays as received.
+                // `before`: how many hidden units stand before each received unit, so a piece that hides nothing (a
+                // collapsed paste of any length) is passed with one look-up.
+                var before = [Int](repeating: 0, count: source.count + 1)
+                for index in source.indices { before[index + 1] = before[index] + (hidden[index] ? 1 : 0) }
+                var token = 0..<0, whole = false
+                func stood(_ range: Range<Int>) -> Range<Int>? {
+                    if range != token {
+                        token = range; whole = false
+                        var first = range.lowerBound
+                        while first < range.upperBound, !whole, before[range.upperBound] > before[first] {
+                            var next = first + 1
+                            if next < range.upperBound {
+                                let begins = characterStarts()
+                                while next < range.upperBound, !begins[next] { next += 1 }
+                            }
+                            whole = before[next] - before[first] == next - first
+                            first = next
+                        }
+                    }
+                    return whole ? range : nil
+                }
+                var position = 0, place = 0
+                for unit in replay.body.utf16 {
+                    let from = stood(replay.map[place])
+                    place += 1
+                    guard let from else { continue }
+                    if position < from.lowerBound {
+                        units.append(contentsOf: inert(pending[...]))
+                        pending.removeAll(keepingCapacity: true)
+                        append(position, from.lowerBound, hidden, to: &units)
+                    }
+                    if Unicode.Scalar(UInt32(unit))?.properties.isWhitespace == true {
+                        units.append(contentsOf: inert(pending[...]))
+                        pending.removeAll(keepingCapacity: true)
+                        units.append(unit)
+                    } else {
+                        pending.append(unit)
+                    }
+                    position = max(position, from.upperBound)
+                }
+                units.append(contentsOf: inert(pending[...]))
+                append(position, source.count, hidden, to: &units)
+                return sized(units)
+            }
+            func inNormalForm() -> String? {
+                var units = body
+                var index = 0
+                while index < body.count {
+                    var end = index + 1
+                    while end < body.count, opaque[end] == opaque[index] { end += 1 }
+                    if opaque[index] { units.replaceSubrange(index..<end, with: inert(body[index..<end])) }
+                    index = end
+                }
+                return sized(units)
+            }
+            // The question for the marks as they stand.
+            func written() -> String? {
+                if aligned, let hidden = hiddenUnits(), let asked = inBodyMeasure(hidden) { return asked }
+                return inNormalForm()
+            }
+            func white(_ index: Int) -> Bool { Unicode.Scalar(UInt32(body[index]))?.properties.isWhitespace == true }
+            // A unit of a letter, a mark or a decimal digit; half of a character beyond the BMP counts as one.
+            func lettered(_ index: Int) -> Bool {
+                guard let scalar = Unicode.Scalar(UInt32(body[index])) else { return true }
+                switch scalar.properties.generalCategory {
+                case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter, .decimalNumber,
+                     .nonspacingMark, .spacingMark, .enclosingMark: return true
+                default: return false
+                }
+            }
+            // 8T-L61 (b): the token of a candidate that v2 can read together with the line after it or the line before
+            // it, at a line break beside text that stays. `trailing`: the candidate ends at a line break and the text
+            // after the break is not hidden: from the start of its last run of hidden letters, marks and digits to its
+            // end (the colon of `model:`, the hyphen after a provider word, collapsed quoted material after the cue).
+            // Otherwise: the candidate starts a line and the text before the break is not hidden: its first such run.
+            // Never a run between white space: `brief,reasoning:turbo,use` holds the refused setting itself.
+            func edgeToken(_ range: Range<Int>, _ marks: [Bool], trailing: Bool) -> Range<Int>? {
+                func word(_ index: Int) -> Bool { marks[index] && lettered(index) }
+                if trailing {
+                    guard range.upperBound < body.count, body[range.upperBound] == 0x0A else { return nil }
+                    var beyond = range.upperBound
+                    while beyond < body.count, white(beyond) { beyond += 1 }
+                    guard beyond < body.count, !marks[beyond] else { return nil }
+                    var start = range.upperBound
+                    while start > range.lowerBound, !word(start - 1) { start -= 1 }
+                    guard start > range.lowerBound else { return nil }
+                    while start > range.lowerBound, word(start - 1) { start -= 1 }
+                    return start..<range.upperBound
+                }
+                guard range.lowerBound > 0, body[range.lowerBound - 1] == 0x0A else { return nil }
+                var beyond = range.lowerBound - 1
+                while beyond >= 0, white(beyond) { beyond -= 1 }
+                guard beyond >= 0, !marks[beyond] else { return nil }
+                var start = range.lowerBound
+                while start < range.upperBound, !word(start) { start += 1 }
+                guard start < range.upperBound else { return nil }
+                var end = start
+                while end < range.upperBound, word(end) { end += 1 }
+                return start..<end
+            }
+            // 8T-L61 (a): a question that cannot be written (it would be larger than v2's size limit) or that v2 would
+            // read in another measure than the text is not asked. (b): v2 reads the cue of a literal pin and the
+            // provider word before a family name across a line break; a question that does not measure is written
+            // again with the edge tokens left as received (the last ones, then the first ones, then both), and the
+            // first of these that measures is asked. (c): when none does, the name is held.
+            var question: String?
+            var edged = false
+            if let first = written() {
+                if measured(first) {
+                    question = first
+                } else {
+                    let marks = opaque
+                    for (last, lead) in [(true, false), (false, true), (true, true)] where question == nil {
+                        opaque = marks
+                        var kept = false
+                        for range in ranges {
+                            for trailing in [true, false] where trailing ? last : lead {
+                                guard let token = edgeToken(range, marks, trailing: trailing) else { continue }
+                                for index in token where opaque[index] { opaque[index] = false; kept = true }
+                            }
+                        }
+                        if kept, let again = written(), measured(again) { question = again; edged = true }
+                    }
+                }
+            }
+            guard let question else { return true }
+            let part = RoutingIntent.parseV2Explained(question, knownModelIDs: known)
+            if part.intent.valid, part.intent.state == "resolved" {
+                if let model = part.intent.exactModel.map({ (ModelTiers.suffixBase($0) ?? $0).lowercased() }), models.contains(model) { return true }
+                return false
+            }
+            if heldCause(part.reason, B.HeldScan(body: scan.body, names: owned), known: known) != nil { return true }
+            if edged { unsure = true }
+            return nil
+        }
+        // (d) SINGLE: the first eight questions one at a time, when the body v2 reads has at most 4,000 units
+        // (collapsed quoted material is no part of that body). ALL: every candidate at once, the tails first from
+        // after their colons, then with them.
+        if replay.body.utf16.count <= 4_000 {
+            for range in singles.prefix(8) {
+                if let decided = verdict([range]) { return decided }
+            }
+            if unsure || afterColon.count == 1 { return unsure }
+        }
+        if let decided = verdict(afterColon) { return decided }
+        return afterColon == withColon ? unsure : verdict(withColon) ?? unsure
+    }
+
+    enum HeldOutcome { case bind(model: String), hold(String), blank(B.HeldScan), netOnly }
 
     static func heldOutcome(text: String, raw: @autoclosure () -> String, scan supplied: B.HeldScan?, holdEffort: @autoclosure () -> String?,
                             input: B.Input, remaining: @autoclosure () -> String?, known: Set<String>, amendment: Bool,
@@ -300,8 +712,20 @@ public enum CorrectionReading {
                                       effort: holdEffort(), tier: input.serviceTierReading,
                                       input: input, remaining: remaining(), known: known, amendment: amendment, korean: korean()))
         }
+        if r.intent.state != "resolved", scan.names.contains(where: { !$0.suffixForm }) {
+            let n1 = r.intent.exactModel.map { model in
+                scan.names.contains { !$0.suffixForm && $0.model == (ModelTiers.suffixBase(model) ?? model).lowercased() }
+            } ?? false
+            let n2 = !n1 && (r.reason == .qualityWithSetting || r.reason == .conflicting) &&
+                RoutingIntent.parseV2Explained(blanked(scan), knownModelIDs: known).intent.state == "resolved"
+            // v2 did not read a text it refuses as invalid (over its size limit as received, or a NUL): no N3 question.
+            if n1 || n2 || (r.reason != .invalidText && heldInUnresolvedSentence(scan, text: text, known: known)) {
+                guard !input.heldExampleProbe else { return .hold("") }
+                return .hold(RoutingIntent.unresolvedMessage(text, knownModelIDs: known, korean: korean()))
+            }
+        }
         if !scan.names.isEmpty, scan.names.allSatisfy({ $0.range.location == NSNotFound }) { return .netOnly }
-        return .blank(blanked(scan))
+        return .blank(scan)
     }
 
     struct HeldRefusal: Error { let sentence: String }
@@ -967,7 +1391,7 @@ public enum CorrectionReading {
     static func read(_ input: B.Input, segments: [String], rawOriginal: () -> String, onBlankOriginal: ((String) -> Void)?,
                      source: B.Input, remaining: () -> String?, onOperation: ((B.ReaderOperation) -> Void)?,
                      known: Set<String>, legacy: RoutingIntent, outputLanguage: String,
-                     onOutOfScopeOriginalEffort: ((String?) -> Void)? = nil) -> Reading {
+                     onOutOfScopeOriginalEffort: ((String?) -> Void)? = nil, onOutOfScopeCorrection: ((Int) -> Void)? = nil) -> Reading {
         // Fix design T5-D1 (with S6D-L14, FIXES-8A A-2/A-n3, cross-release-2 and D6): one language per correction thread,
         // the one request-language rule's on the whole request (`OS1ReplyLanguage.sentenceIsKorean`); every sentence this
         // reading writes takes it, so it is the language of the receipt note, the CLI reply and explicitConstraintMessage.
@@ -985,7 +1409,7 @@ public enum CorrectionReading {
         }
         let reading = readSegments(segments[...], rawOriginal: rawOriginal, originalScan: originalScan, onBlankOriginal: onBlankOriginal,
                                    input: input, source: source, remaining: remaining, onOperation: onOperation, known: known, korean: korean,
-                                   onOutOfScopeOriginalEffort: onOutOfScopeOriginalEffort)
+                                   onOutOfScopeOriginalEffort: onOutOfScopeOriginalEffort, onOutOfScopeCorrection: onOutOfScopeCorrection)
         // Lead decisions S6-L78 and S6-L79 (release 6c) and S6D-L7 (release 6d, item 3), as S6D-L16 amends them: the local
         // reader's answer counts for the newest segment of the whole continuation only, when 6b reads nothing from it
         // (`CorrectionCheck.readsNothing`) or only an effort (`CorrectionCheck.effortReading`; the host asked it the effort
@@ -1085,7 +1509,7 @@ public enum CorrectionReading {
         }
         return older.indices.contains { index in
             let segment = older[index]
-            var words = RoutingIntent.parse(index == older.endIndex - 1 ? blanked(scan) : segment)
+            var words = RoutingIntent.parse(index == older.endIndex - 1 ? legacyBlanked(scan) : segment)
             if index == older.endIndex - 1 {
                 words.effort = cappedEffort(words.effort, unblanked: RoutingIntent.parse(segment).effort)
             }
@@ -1138,7 +1562,7 @@ public enum CorrectionReading {
     static func readSegments(_ segments: ArraySlice<String>, rawOriginal: () -> String, originalScan: () -> B.HeldScan?,
                              onBlankOriginal: ((String) -> Void)?, input: B.Input, source: B.Input, remaining: () -> String?,
                              onOperation: ((B.ReaderOperation) -> Void)?, known: Set<String>, korean: Bool,
-                             onOutOfScopeOriginalEffort: ((String?) -> Void)? = nil) -> Reading? {
+                             onOutOfScopeOriginalEffort: ((String?) -> Void)? = nil, onOutOfScopeCorrection: ((Int) -> Void)? = nil) -> Reading? {
         let task = B.normalizedPreference(input.providerPreference)
         // Lead decision S6D-L5 (release 6d, item 4) as fix design T7-D1 amends it: the owner's tile ("codex", "claude"; nil
         // on Auto). A provider the App derives from the words on the Auto tile is never a tile: the builder recognises the
@@ -1247,11 +1671,12 @@ public enum CorrectionReading {
                     case .netOnly:
                         let newest = newestEffort(segments.dropLast())
                         return (.none, RoutingIntent(effort: newest.named ? newest.effort : originalHeldEfforts().legacy))
-                    case .blank(let text):
+                    case .blank(let scan):
                         // The law gate still checks v2 on the original, but must not resurrect its removed legacy effort.
-                        onBlankOriginal?(text)
-                        let ownB = exactReading(text, mentions: true, input: input, known: known)
-                        let wordsB = RoutingIntent.parse(text)
+                        let filler = legacyBlanked(scan)
+                        onBlankOriginal?(filler)
+                        let ownB = exactReading(blanked(scan), mentions: true, input: input, known: known)
+                        let wordsB = RoutingIntent.parse(filler)
                         let capped = cappedEffort(wordsB.effort, unblanked: originalHeldEfforts().legacy)
                         let effortB = newerEffort() ?? capped
                         guard ownB.words.any || wordsB.modelFamily != nil else {
@@ -1325,8 +1750,11 @@ public enum CorrectionReading {
                 switch target {
                 case .id(let model):
                     let scoped = B.modelProvider(model, input).map { B.providerSurfaces($0).contains(where: { B.admits(preference: input.providerPreference, surface: $0) }) }
-                    return scoped == true ? (.exact(model), RoutingIntent(effort: effort, exactModel: model))
-                        : (.outOfScope(model), RoutingIntent(effort: effort))
+                    if scoped == true {
+                        return (.exact(model), RoutingIntent(effort: effort, exactModel: model))
+                    }
+                    onOutOfScopeCorrection?(index)
+                    return (.outOfScope(model), RoutingIntent(effort: effort))
                 case .family(let family):
                     // S6D-L5: on a tile, a family of the other provider is refused, naming the provider (before 6d the
                     // catalog was filtered empty and held without naming it).

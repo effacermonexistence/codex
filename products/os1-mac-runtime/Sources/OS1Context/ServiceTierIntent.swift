@@ -196,7 +196,7 @@ public enum ServiceTierIntent {
     }
 
     public static func read(_ request: String, knownModelIDs: Set<String>) -> Reading {
-        read(request, knownModelIDs: knownModelIDs, bindsModel: modelBinds)
+        read(request, knownModelIDs: knownModelIDs, heldCoupling: true)
     }
 
     // 8T-L50(d): one memo for a held read and its composed examples.
@@ -225,7 +225,7 @@ public enum ServiceTierIntent {
             lock.lock(); defer { lock.unlock() }
             let key = Key(raw: Data(request.utf8), known: known)
             if let hit = live[key] { return hit }
-            let value = ServiceTierIntent.read(request, knownModelIDs: known, bindsModel: ServiceTierIntent.modelBinds,
+            let value = ServiceTierIntent.read(request, knownModelIDs: known, heldCoupling: true,
                                                freshAnalysis: { self.liveSegment($0, known: known) })
             live[key] = value
             return value
@@ -244,12 +244,12 @@ public enum ServiceTierIntent {
     // 8T-L43(a): reference text for the effort ceiling only. Do not feed
     // this rewrite back into the 8t speed reader or its 8T-L23 coupling.
     package static func installedSpeedFreeText(_ request: String, knownModelIDs: Set<String>, originalSegment: Bool) -> String {
-        read(request, knownModelIDs: knownModelIDs, bindsModel: installedModelBinds,
+        read(request, knownModelIDs: knownModelIDs, heldCoupling: false,
              splitContinuation: !originalSegment).intentText
     }
 
     private static func read(_ request: String, knownModelIDs: Set<String>,
-                             bindsModel: (String, Set<String>) -> Bool, splitContinuation: Bool = true,
+                             heldCoupling: Bool, splitContinuation: Bool = true,
                              freshAnalysis: ((String) -> Segment)? = nil) -> Reading {
         let nfc = request.precomposedStringWithCanonicalMapping
         // Identity: no tier lexeme and no assignment anywhere (headers included) is the request byte for byte.
@@ -259,13 +259,13 @@ public enum ServiceTierIntent {
         var results: [(Segment, Bool)] = []   // latest first; Bool: a correction segment
         func walk(_ text: String, depth: Int) -> String {
             if splitContinuation, depth < 8, let parts = ExecutionSteering.continuationParts(text) {
-                let correction = analyze(parts.correction, correction: true, knownModelIDs: knownModelIDs, bindsModel: bindsModel)
+                let correction = analyze(parts.correction, correction: true, knownModelIDs: knownModelIDs, heldCoupling: heldCoupling)
                 results.append((correction, true))
                 let original = walk(parts.original, depth: depth + 1)
                 return correction.text == parts.correction && original == parts.original
                     ? text : ExecutionSteering.continuation(original: original, correction: correction.text)
             }
-            let segment = freshAnalysis?(text) ?? analyze(text, correction: false, knownModelIDs: knownModelIDs, bindsModel: bindsModel)
+            let segment = freshAnalysis?(text) ?? analyze(text, correction: false, knownModelIDs: knownModelIDs, heldCoupling: heldCoupling)
             results.append((segment, false))
             return segment.text
         }
@@ -511,12 +511,25 @@ public enum ServiceTierIntent {
 
     /// One segment: what it decides and its text with every consumed phrase removed.
     static func analyze(_ text: String, correction: Bool, knownModelIDs: Set<String>) -> Segment {
-        analyze(text, correction: correction, knownModelIDs: knownModelIDs, bindsModel: modelBinds)
+        analyze(text, correction: correction, knownModelIDs: knownModelIDs, heldCoupling: true)
     }
 
     private static func analyze(_ text: String, correction: Bool, knownModelIDs: Set<String>,
-                                bindsModel: (String, Set<String>) -> Bool) -> Segment {
+                                heldCoupling: Bool) -> Segment {
         let ns = text as NSString
+        // 8T-L54(c): eligibility belongs to the segment before the tier
+        // word is removed. Corrections always use installed S1/T3.
+        var holdsName: Bool?
+        func bindsModel(_ without: String) -> Bool {
+            if heldCoupling && !correction {
+                if holdsName == nil {
+                    let scan = RCCNativeCatalogBuilder.heldNameScan(text, known: knownModelIDs)
+                    holdsName = scan?.names.contains(where: { !$0.suffixForm }) ?? false
+                }
+                if holdsName == true { return modelBinds(without, knownModelIDs: knownModelIDs) }
+            }
+            return installedModelBinds(without, knownModelIDs: knownModelIDs)
+        }
         // S7-L42 (release 7b): an assignment selects only at the head of the request (only setting words before it, a
         // clause end after it) and never among other `key: value` pairs; any other assignment is masked (its value
         // is no lexeme either).
@@ -584,7 +597,7 @@ public enum ServiceTierIntent {
             if occurrence.lexeme == .ultrafastSpaced && afterModel {
                 // N-2 (release 7b): T3 only where the model binds without the phrase; else the words are left alone.
                 let without = ns.replacingCharacters(in: s1Range(occurrence.range, in: ns), with: "")
-                if bindsModel(without, knownModelIDs) { return Segment(decision: .refuse(.ultraFastAfterModel), text: text) }
+                if bindsModel(without) { return Segment(decision: .refuse(.ultraFastAfterModel), text: text) }
                 unread += 1; continue
             }
             if speedQuestion(occurrence.range, in: ns) { unread += 1; continue }
@@ -593,7 +606,7 @@ public enum ServiceTierIntent {
             if afterModel && occurrence.lexeme != .ultrafastSpaced {
                 let removal = s1Range(occurrence.range, in: ns)
                 let without = ns.replacingCharacters(in: removal, with: "")
-                if bindsModel(without, knownModelIDs) {
+                if bindsModel(without) {
                     sets.append(tier); removals.append(removal)
                     if matches(ownSentence, conditionalWords) { conditional = true }
                 } else { unread += 1 }
@@ -836,7 +849,7 @@ public enum ServiceTierIntent {
         return result as String
     }
 
-    /// Installed S1/T3 predicate (dd7fde84), for the effort cap only.
+    /// Installed S1/T3 predicate (dd7fde84).
     private static func installedModelBinds(_ text: String, knownModelIDs: Set<String>) -> Bool {
         let v2 = RoutingIntent.parseV2(text, knownModelIDs: knownModelIDs)
         if v2.exactModel != nil || v2.modelFamily != nil { return true }
@@ -855,7 +868,7 @@ public enum ServiceTierIntent {
         guard let scan = RCCNativeCatalogBuilder.heldNameScan(text, known: knownModelIDs) else { return true }
         let explained = RoutingIntent.parseV2Explained(text, knownModelIDs: knownModelIDs)
         if CorrectionReading.heldCause(explained.reason, scan, known: knownModelIDs) != nil { return true }
-        let legacy = RoutingIntent.parse(CorrectionReading.blanked(scan))
+        let legacy = RoutingIntent.parse(CorrectionReading.legacyBlanked(scan))
         return legacy.exactModel != nil || legacy.modelFamily != nil
     }
 
