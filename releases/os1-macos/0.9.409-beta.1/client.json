@@ -1,0 +1,17 @@
+{
+  "product": "OS-1 CLODEX",
+  "version": "0.9.409",
+  "build": 475,
+  "channel": "terminal-beta",
+  "notarized": false,
+  "full_source_release": false,
+  "minimum_system": "macOS 13",
+  "arch": [
+    "arm64",
+    "x86_64"
+  ],
+  "artifact": "OS-1-0.9.409-macOS-beta.zip",
+  "sha256": "b1c08fc2eccae67d92b44d10ddaac601cd9efe8d69eace29f6528ce3b6b3c70f",
+  "bytes": 91615994,
+  "inner_sha256": "2fb2cb78d35dd927fc65caa7ca3a2e181bd777cb8a88340350636aef530a69ab"
+}
