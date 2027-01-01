@@ -1,9 +1,9 @@
 zip_members=75
-zip_sha256=0ff960aa2c0e89302e9f6ff44794fbf91ae8dbc8b4323486f12f7d0c934f85fb
+zip_sha256=74bc714ee1ae529402afdf6e99b746ce0234a52aec7eff5c6cc8c8682d9d14d5
 zip_crc=pass
 rebuild_byte_equal=true (app and example)
-LuaLab.html 326360 tpnkIYXurqWn7IX5te0aj0QX5xFY9E8auw8XDX7rAc0=
-LuaLab.html 326360 tpnkIYXurqWn7IX5te0aj0QX5xFY9E8auw8XDX7rAc0=
+LuaLab.html 386546 WJXos/EXSRDzn30CYH5EqI/9k6m4O1ERKyhTmaPbH7c=
+LuaLab.html 386546 WJXos/EXSRDzn30CYH5EqI/9k6m4O1ERKyhTmaPbH7c=
 ℹ tests 100
 ℹ suites 0
 ℹ pass 100
@@ -11,4 +11,4 @@ LuaLab.html 326360 tpnkIYXurqWn7IX5te0aj0QX5xFY9E8auw8XDX7rAc0=
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 133.967458
+ℹ duration_ms 136.62475

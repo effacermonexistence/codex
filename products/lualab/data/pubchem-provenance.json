@@ -1,7 +1,7 @@
 [
   {
     "cid": 6013,
-    "retrieved_utc": "2027-01-01T07:40:29.479876+00:00",
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
     "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/6013/record/JSON?record_type=3d",
     "record_sha256": "8a65f211bd210720f87b7b995edef628d826b0764a4f10e10489d32c03be080f",
     "record_bytes": 19913,
@@ -11,7 +11,7 @@
   },
   {
     "cid": 9416,
-    "retrieved_utc": "2027-01-01T07:40:29.479876+00:00",
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
     "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/9416/record/JSON?record_type=3d",
     "record_sha256": "ff4a65b9b35c92e04b3b2227822350b1f50c2440da7f90feffa8f0fec3e5ac3d",
     "record_bytes": 21777,
@@ -20,8 +20,38 @@
     "property_bytes": 321
   },
   {
+    "cid": 5995,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/5995/record/JSON?record_type=3d",
+    "record_sha256": "2e7b9bba969930a33c58f06a51c0e0edf4b199687b256a7963b5c0ec0d963b3a",
+    "record_bytes": 20702,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/5995/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "150c0448d56981cef170c77818bc47dcb6635132cb8fea11c7214e8f72e6491b",
+    "property_bytes": 321
+  },
+  {
+    "cid": 441404,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/441404/record/JSON?record_type=3d",
+    "record_sha256": "51f887cfa2a92be7340bc07c5a9fa9f75e36b1b9d452f45b814b30cc16c7523d",
+    "record_bytes": 23431,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/441404/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "013c52ebc7508c7b209cd0c93f0d9e5f5246880a9794484c08abeab068da8e52",
+    "property_bytes": 336
+  },
+  {
+    "cid": 65157,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/65157/record/JSON?record_type=3d",
+    "record_sha256": "8df6ab42340e24d3936387d8ff8697f6f69751935d9b20ea39efe82856b3adc8",
+    "record_bytes": 24567,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/65157/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "0033387ff5ded309011ae6d16b8a15830ac933fa7ac2dac7d9bae492df401c2e",
+    "property_bytes": 323
+  },
+  {
     "cid": 9904,
-    "retrieved_utc": "2027-01-01T07:40:29.479876+00:00",
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
     "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/9904/record/JSON?record_type=3d",
     "record_sha256": "06c33d32e17dceaf1470c7e76eaedf7d8e80ce3791724ad229c0e2fd0d6b1733",
     "record_bytes": 19223,
@@ -31,7 +61,7 @@
   },
   {
     "cid": 229455,
-    "retrieved_utc": "2027-01-01T07:40:29.479876+00:00",
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
     "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/229455/record/JSON?record_type=3d",
     "record_sha256": "fe3f2639c7cfef9651ed0a88cd62f2141fd63a2f6ec2365af28cd266189f49df",
     "record_bytes": 23681,
@@ -41,7 +71,7 @@
   },
   {
     "cid": 9677,
-    "retrieved_utc": "2027-01-01T07:40:29.479876+00:00",
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
     "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/9677/record/JSON?record_type=3d",
     "record_sha256": "6379b966c3e7979ed019b55f4e0679bb3cc2578519ccf810e0084aeeedf73ca6",
     "record_bytes": 25577,
@@ -51,7 +81,7 @@
   },
   {
     "cid": 13308,
-    "retrieved_utc": "2027-01-01T07:40:29.479876+00:00",
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
     "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/13308/record/JSON?record_type=3d",
     "record_sha256": "751d7768d8feffcb30b42d1223624196b48fad7b47fca4c54b9f93590060e603",
     "record_bytes": 19407,
@@ -61,12 +91,222 @@
   },
   {
     "cid": 11954310,
-    "retrieved_utc": "2027-01-01T07:40:29.479876+00:00",
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
     "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/11954310/record/JSON?record_type=3d",
     "record_sha256": "d5382b050bd7738756387082055af475268820549b3639047c66a3aa3695d2d0",
     "record_bytes": 24444,
     "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/11954310/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
     "property_sha256": "2693841554dfcce67d5e94186457fb9c03f80c860e7615674086f0a90925e312",
     "property_bytes": 324
+  },
+  {
+    "cid": 6011,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/6011/record/JSON?record_type=3d",
+    "record_sha256": "625a5faba067a3273a957762e09e6c176a480b85356f830702ae70693d5ef5c3",
+    "record_bytes": 20781,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/6011/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "0237f42b781315ac839fc3a9f99332a9d92e47979b21d0dd3c3bcc58d21a8eab",
+    "property_bytes": 329
+  },
+  {
+    "cid": 224004,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/224004/record/JSON?record_type=3d",
+    "record_sha256": "c35310504b9663c0bb57a557b187e2b78d53a4c94777a098823be72894dc77a1",
+    "record_bytes": 21681,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/224004/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "df1eeb8460c9ad29f18e673c8a387f8da750bde5bdcd332b7c10c41645a7ea36",
+    "property_bytes": 339
+  },
+  {
+    "cid": 13014314,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/13014314/record/JSON?record_type=3d",
+    "record_sha256": "7ed424823550b9ce0014e2c3013168428919e844374ecfec0e1729d9fc40236d",
+    "record_bytes": 23795,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/13014314/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "3a9022c8072dd54788ef8f7380e01cd30382d8a0d13403bbf837c26aa61822e5",
+    "property_bytes": 341
+  },
+  {
+    "cid": 25015,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/25015/record/JSON?record_type=3d",
+    "record_sha256": "5297facc91d10682cfbdee7962dddde1dfef45fa94880b837575895e0f8867f4",
+    "record_bytes": 18227,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/25015/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "190378c649e3c2dc5ce4998986ecae2b64f0fced77b48001e9ecd1d5b58a2ec8",
+    "property_bytes": 294
+  },
+  {
+    "cid": 66359,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/66359/record/JSON?record_type=3d",
+    "record_sha256": "e0656b1561197c20f0cc9375b47f0dfcc9360ffe0bf61c30ec04c60f89b12a4f",
+    "record_bytes": 19153,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/66359/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "8777db300ae3fde96c3a331b7e6b750f14f1a1f95ca1112b89f11637cc8b7761",
+    "property_bytes": 299
+  },
+  {
+    "cid": 20112041,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/20112041/record/JSON?record_type=3d",
+    "record_sha256": "66bb5638ef4db62dccbf25a5f374edfc3010c9768c475ff4177d9ceff9f4445c",
+    "record_bytes": 20615,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/20112041/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "255ad6cae87f8ffa369abbffe57ddd0463de325323726379eb77cc04f04b0970",
+    "property_bytes": 305
+  },
+  {
+    "cid": 3037705,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/3037705/record/JSON?record_type=3d",
+    "record_sha256": "7924911f422d3b4a795f36f5c6387041d633fe18c080120456cb437f7954de4e",
+    "record_bytes": 20340,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/3037705/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "f8bf62e1ca44012da860f6ee4d10c1816cb31b0b5856af2212209e4472b7645f",
+    "property_bytes": 322
+  },
+  {
+    "cid": 248271,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/248271/record/JSON?record_type=3d",
+    "record_sha256": "b1a5089ae9e90331bb07df7f872b1839b44321844b6ab8f42fe882e72e5e8bc7",
+    "record_bytes": 22843,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/248271/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "492cc3a0e8ce009199a81dbc0b89c77063e5ffcdbc6282f5888dbf0379d3ecd9",
+    "property_bytes": 329
+  },
+  {
+    "cid": 5878,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/5878/record/JSON?record_type=3d",
+    "record_sha256": "bcccbc6052c998e0a51f9dd007e662c1d747f194d6ea5d9b5d8ddd367b53d8ae",
+    "record_bytes": 19968,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/5878/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "2cd758a5fd6886a87703a943a4fb082def57b501aec2d5c7dd2bb2a9a5192c71",
+    "property_bytes": 321
+  },
+  {
+    "cid": 25249,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/25249/record/JSON?record_type=3d",
+    "record_sha256": "0728c64d83d386aa38c10c333783a482d7316e9cdb4e17693dfb5715f7df37d7",
+    "record_bytes": 21531,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/25249/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "4ac9dfb5474ff0f6be59cd6c10c1d4d116ea7d531e609c525f275855ff1e3353",
+    "property_bytes": 308
+  },
+  {
+    "cid": 6300,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/6300/record/JSON?record_type=3d",
+    "record_sha256": "97e3d7f8d51a798d41bc0049276c2669fd1fa4b850da2aba766a946c9a1a2786",
+    "record_bytes": 19598,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/6300/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "da018959f8129edce3e18836d8c3cda0555b08eb98243dda9f8275646f92735b",
+    "property_bytes": 310
+  },
+  {
+    "cid": 5281034,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/5281034/record/JSON?record_type=3d",
+    "record_sha256": "a041fd9086c0bcf44c9b90db03b69d6ad4ac2171ff4bbf830e6a4bf80d79d2fc",
+    "record_bytes": 21056,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/5281034/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "16f6b4f710b0de3f493b0cca6761d02dd4fe716c2f6499b895671b26078df8b2",
+    "property_bytes": 348
+  },
+  {
+    "cid": 6446,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/6446/record/JSON?record_type=3d",
+    "record_sha256": "b0fc0a0fa324ed69397993f4d22183016923bb8d404486b3179ad9a7211a6190",
+    "record_bytes": 20921,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/6446/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "a04762e6a994052dd9e1e81ddd3edb3ee3b7868e873d67f6482856927fff8a91",
+    "property_bytes": 329
+  },
+  {
+    "cid": 15020,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/15020/record/JSON?record_type=3d",
+    "record_sha256": "0a42ec3d54a99cb82985bd7ae0852c012383f3a8e4f450e4bf2e8c36faf8e4da",
+    "record_bytes": 20726,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/15020/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "062b02a4489680c7e3868a69a50936a21909df5be560e1727e85ac05a42631ef",
+    "property_bytes": 330
+  },
+  {
+    "cid": 98521,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/98521/record/JSON?record_type=3d",
+    "record_sha256": "f33d3f139b07b4213b4a09ac92722c916bd58bd181e2ec3f59bb2010d8b208ff",
+    "record_bytes": 19591,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/98521/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "c98e8c0954372fb8e5239444848a6769946f639dcad33a68ddd804777b10f5e5",
+    "property_bytes": 322
+  },
+  {
+    "cid": 2187,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/2187/record/JSON?record_type=3d",
+    "record_sha256": "1e601e86abea0d7af0c0c79f5768debdfaadcd3b774236a65eda2ba684c363bb",
+    "record_bytes": 23130,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/2187/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "101d1e3e57d79c18f784511595c2f17f659280e22338e74f0e680e92c31559a4",
+    "property_bytes": 276
+  },
+  {
+    "cid": 3902,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/3902/record/JSON?record_type=3d",
+    "record_sha256": "54ecbfa41804028866401500de759da2d70464b42279b512f62310834e96cd18",
+    "record_bytes": 16014,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/3902/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "6c89a4c7bba530524da0db772b594710ea9b60aa29ec24c0991bc2961a7cbbf6",
+    "property_bytes": 251
+  },
+  {
+    "cid": 60198,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/60198/record/JSON?record_type=3d",
+    "record_sha256": "49708ede9182219f74f3a00849aa0eaa8c70546df9fcad91c0ca6e8ae0074ecf",
+    "record_bytes": 18942,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/60198/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "3395d38371765c0266c98de1753d984acf78b607e31a21c969303f231677064e",
+    "property_bytes": 308
+  },
+  {
+    "cid": 2733526,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/2733526/record/JSON?record_type=3d",
+    "record_sha256": "00e7c2fb2cd6dc00379d9f88ca5a979580f4b9f9c70234296de206f38297575d",
+    "record_bytes": 19429,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/2733526/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "f00feab69774d9c2816605cba2b2bdd5a06a4559786f875e0adec0acadf7e9b4",
+    "property_bytes": 259
+  },
+  {
+    "cid": 2800,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/2800/record/JSON?record_type=3d",
+    "record_sha256": "316216c69da9fbe0d15a9ff9cabd194d15d7ee4b3042cd0be4353d4fd635664c",
+    "record_bytes": 18855,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/2800/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "c0debc2a51792cb606ac401c6b091d2be9ce9e2f49c10b25fe6ae9a5bde74058",
+    "property_bytes": 259
+  },
+  {
+    "cid": 5035,
+    "retrieved_utc": "2027-01-01T21:37:03.657042+00:00",
+    "record_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/5035/record/JSON?record_type=3d",
+    "record_sha256": "538c9ac48dc9d583bbb6a0cc078f2217953c148cc110c50a6262506f81292cd4",
+    "record_bytes": 21917,
+    "property_url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/5035/property/MolecularFormula,MolecularWeight,IUPACName/JSON",
+    "property_sha256": "37d3eeb2e3f084d66d8a72349723e36b95bd351eadd265b3625bc8f549c737f8",
+    "property_bytes": 290
   }
 ]

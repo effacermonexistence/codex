@@ -1,13 +1,13 @@
-<div class="intro molIntro"><div><div class="eyebrow">MOLECULE ATLAS · 화학 구조 사전</div><h1>분자를 돌려 보고 비교해</h1></div><p>같은 네 고리 뼈대에서 어떤 원자가 달라지는지 살펴봐. 점을 누르면 그 원자의 전자껍질 모형이 열려.</p></div>
+<div class="intro molIntro"><div><div class="eyebrow">MOLECULE ATLAS · 화학 구조 사전</div><h1>분자를 돌려 보고 비교해</h1></div><p>AAS와 관련 약물군의 구조를 살펴봐. AI는 아로마타제 억제제, SERM은 에스트로겐 수용체 조절제야. 점을 누르면 원자의 전자껍질 모형이 열려.</p></div>
 <div class="molLayout">
- <aside class="pane molShelf"><h2>분자 목록</h2><div class="molFamilyFilters" role="group" aria-label="분자 계열"><button type="button" data-mol-family="all" aria-pressed="true">전체</button><button type="button" data-mol-family="testosterone" aria-pressed="false">테스토스테론</button><button type="button" data-mol-family="nandrolone" aria-pressed="false">난드롤론</button><button type="button" data-mol-family="boldenone" aria-pressed="false">볼데논·EQ</button></div><label for="molSearch">이름·분자식 검색<input id="molSearch" type="search" placeholder="예: 난드롤론, EQ, C19"></label><div id="molList"></div></aside>
+ <aside class="pane molShelf"><h2>분자 목록</h2><div id="molFamilyFilters" class="molFamilyFilters" role="group" aria-label="분자 계열"></div><label for="molSearch">성분·별칭·분자식 검색<input id="molSearch" type="search" placeholder="예: 마스테론, EQ, 아리미덱스"></label><div id="molList"></div></aside>
  <div class="molMain">
   <section class="pane molViewer" aria-labelledby="molName">
    <div class="molHeading"><div><small id="molFamily"></small><h2 id="molName"></h2><p id="molFormula"></p></div><a id="molSource" target="_blank" rel="noopener noreferrer">PubChem 원본 ↗</a></div>
    <div class="molCanvasWrap"><canvas id="molCanvas" role="img" aria-label="마우스나 손가락으로 회전하는 3D 분자 모형"></canvas><div class="molCanvasHint">드래그해서 회전 · 원자를 눌러 보기</div></div>
    <div class="molControls"><button id="molReset" type="button" class="outline">정면으로</button><button id="molHydrogens" type="button" class="outline" aria-pressed="false">수소 보이기</button><button id="molZoomIn" type="button" class="outline" aria-label="분자 확대">＋</button><button id="molZoomOut" type="button" class="outline" aria-label="분자 축소">−</button></div>
-   <p class="molLegend"><span><i class="molCarbon"></i> 탄소 C</span><span><i class="molOxygen"></i> 산소 O</span><span><i class="molHydrogen"></i> 수소 H</span></p>
-   <p class="molNote">PubChem의 계산된 3D 자세 중 하나야. 실제 몸속에서 고정된 모양이나 전자구름의 사진은 아니야. <a href="https://pubchem.ncbi.nlm.nih.gov/release3d.html" target="_blank" rel="noopener noreferrer">PubChem3D 설명</a></p>
+   <p id="molLegend" class="molLegend"></p>
+   <p class="molNote">PubChem의 계산된 3D 자세 중 하나야. 브랜드명은 성분 검색용 별칭이며 완제품의 염·제형 구조와 다를 수 있어. 실제 몸속의 고정된 모양이나 전자구름 사진은 아니야. <a href="https://pubchem.ncbi.nlm.nih.gov/release3d.html" target="_blank" rel="noopener noreferrer">PubChem3D 설명</a></p>
   </section>
   <section class="pane molDetail"><div><h2>원자 안쪽 들여다보기</h2><p>원자를 누르거나 목록에서 고르면 중성 원자의 전자를 볼 수 있어.</p><label for="molAtomList">원자 선택<select id="molAtomList"></select></label></div><div id="molAtomInfo" class="molAtomInfo" aria-live="polite"></div></section>
   <section class="pane molCompare"><h2>닮은 점과 다른 점</h2><p id="molLesson" class="molLesson"></p><p id="molSummary"></p><div class="molComparePick"><label for="molCompareWith">비교할 분자<select id="molCompareWith"></select></label></div><div id="molComparison"></div><p class="molNote">분자식 차이는 원자의 개수 차이야. 모양이 비슷해도 인체 효과·부작용·적정량을 이 차이만으로 정할 수는 없어.</p></section>
