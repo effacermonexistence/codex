@@ -1,0 +1,34 @@
+{
+  "label": "exploratory_study_arm_transport_diagnostic_not_individual_validation",
+  "dataUnit": "published_study_arm_mean_not_participant_record",
+  "sourceStudies": [
+    "bhasin_2001",
+    "bhasin_2005",
+    "bhasin_2012"
+  ],
+  "trainingArmCount": 10,
+  "externalArmCount": 4,
+  "externalStudy": "bhasin_2012",
+  "model": "intercept + slope * log2(weekly testosterone enanthate mg / 100)",
+  "coefficients": {
+    "intercept": 3.2171,
+    "slope": 1.719
+  },
+  "training": {
+    "maeKg": 0.4983,
+    "rmseKg": 0.5925
+  },
+  "external": {
+    "maeKg": 0.4124,
+    "rmseKg": 0.4505,
+    "meanErrorKg": 0.1927,
+    "constantTrainingMeanMaeKg": 2.375
+  },
+  "limitations": [
+    "External outcome values were visible before this diagnostic was specified; this is not gold-blind evaluation.",
+    "All 14 observations are study-arm means; participant variability, individual prediction error and uncertainty are unavailable.",
+    "All three trials suppressed endogenous testosterone for 20 weeks and studied testosterone alone without resistance training.",
+    "The model has no nandrolone/other stack, adverse-event, post-cessation recovery or PCT outcome.",
+    "An external arm-level error cannot establish clinical utility, a safe dose, or a personalized optimum."
+  ]
+}
