@@ -1,0 +1,21 @@
+{
+  "source_url": "https://osf.io/download/hgkbm/",
+  "source_sha256": "6d605966fab2f1727ad98b2f88c5849e14efc0cb4693bc59e4e45d49642c89c2",
+  "measurement": "bioelectrical impedance FFM, kg",
+  "rows": 61,
+  "unique_participants": 56,
+  "group_rows": {
+    "C": 7,
+    "PREV": 7,
+    "RT": 23,
+    "RT-AS": 24
+  },
+  "missing_ffm_rows": 2,
+  "paired_participants": 5,
+  "complete_ffm_pairs": 5,
+  "mean_second_minus_first_ffm_kg": -3.58,
+  "min_second_minus_first_ffm_kg": -4.7,
+  "max_second_minus_first_ffm_kg": -0.9,
+  "admission_for_personalized_cycle_pct_optimizer": false,
+  "reason": "No pre-exposure FFM, verified compound exposure, adverse-event and endocrine recovery outcomes, or independent validation cohort in this file."
+}
