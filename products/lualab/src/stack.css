@@ -1,0 +1,70 @@
+.stackLead{margin:-12px 0 20px;font-size:14px}
+.stackGrid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.stackCard{margin:0;padding:18px 22px 20px;min-width:0}
+.stackCard legend{padding:0 8px;font-size:17px;font-weight:700;color:var(--deep)}
+.stackColor{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:8px}
+.stackColor.enan{background:var(--teal)}
+.stackColor.deca{background:var(--violet)}
+.stackFields{display:grid;grid-template-columns:1fr 1fr;gap:15px 12px}
+.stackFields label,.stackActions label{font-size:13px;color:var(--ink);font-weight:650}
+.stackFields label small,.stackActions label small{font-weight:400;margin-left:3px}
+.stackFields input,.stackActions input{display:block;margin-top:6px;font-size:15px}
+.stackActions{display:flex;align-items:end;gap:12px;margin:16px 0 20px;flex-wrap:wrap}
+.stackActions label{width:136px}
+.stackActions button{height:42px}
+.stackOutput,.stackNotes{padding:22px 26px;margin-top:17px}
+.stackOutput .row{align-items:start;flex-wrap:wrap}
+.stackOutput .row p{font-size:13px;margin-top:5px}
+.stackNotes h2{margin-bottom:9px}
+.stackNotes p{font-size:13px;margin-top:9px}
+.stackNotes a{color:var(--teal)}
+#stackChart{margin:16px 0 8px;overflow:auto}
+#stackChart svg{min-width:500px;width:100%;height:auto}
+#stackSummary{display:grid;grid-template-columns:1fr 1fr;gap:15px}
+#stackOutput details{margin-top:18px}
+#stackOutput summary{cursor:pointer;font-weight:650}
+#stackTable{overflow-x:auto;font-size:13px}
+#stackTable p{margin:10px 0}
+#stackTable table{width:100%;border-collapse:collapse;min-width:530px}
+#stackTable th,#stackTable td{padding:7px 8px;border-bottom:1px solid var(--edge);text-align:right}
+#stackTable th:first-child{text-align:left}
+.stackMetric{border-top:1px solid var(--edge);padding-top:14px}
+.stackMetric b{display:block;font-size:15px}
+.stackMetric p{font-size:13px;margin-top:5px}
+.stackContext{margin:18px 0 0;padding:14px 22px;min-width:0}
+.stackContext legend{padding:0 8px;font-weight:700;color:var(--deep)}
+.stackContext legend small{font-weight:400}
+.stackContext .stackFields{max-width:440px}
+.stackContext p{font-size:13px;margin-top:10px}
+.stackEvidence{padding:20px 25px;margin-top:17px}
+.stackEvidence h2{font-size:17px;margin:0 0 8px}
+.stackEvidence p{font-size:13px;margin:9px 0}
+.stackEvidenceLink{display:flex;align-items:flex-start;gap:8px;margin:15px 0 6px;font-size:13px;font-weight:400}
+.stackEvidenceLink input{width:auto;margin:2px 0 0;flex:none}
+.stackEvidenceSources a{color:var(--teal)}
+.stackEvidenceList{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin:12px 0}
+.stackEvidenceCard{border:1px solid var(--edge);border-radius:10px;padding:11px 13px;font-size:13px}
+.stackEvidenceCard b{display:block;margin-bottom:5px}
+.stackEvidenceCard small{display:block;color:var(--muted);margin-top:4px}
+.stackEvidenceFlag{color:#a33d2e;font-weight:650}
+.stackReview{margin-top:22px;padding-top:14px;border-top:1px solid var(--edge)}
+.stackCompare{margin-top:20px;padding-top:17px;border-top:1px solid var(--edge)}
+.stackCompare h3{margin-bottom:7px}
+.stackCompare p{font-size:13px;margin:7px 0 12px}
+.stackCompare .outline{height:36px}
+.stackCompareChart{border:1px solid var(--edge);border-radius:12px;padding:13px;margin:12px 0}
+.stackCompareChart svg{width:100%;height:auto;max-height:190px}
+.stackCompareChart h4{font-size:14px;margin:0 0 7px}
+.stackReview h3{font-size:16px;margin:0 0 10px}
+.stackReview h4{font-size:14px;margin:13px 0 6px}
+.stackReview p{font-size:13px;margin:8px 0}
+.stackReview ul{margin:7px 0 12px;padding-left:20px;font-size:13px}
+.stackReview li{margin:5px 0}
+.stackReview a{color:var(--teal)}
+.stackKey{display:inline-block;width:16px;border-top:3px solid;margin-right:7px;vertical-align:middle}
+.stackKey.enan{border-color:var(--teal)}
+.stackKey.deca{border-color:var(--violet)}
+#stackError{margin-bottom:16px}
+@media(max-width:750px){.stackGrid{grid-template-columns:1fr}.stackCard{padding:13px 17px}.stackFields{gap:12px}.stackOutput,.stackNotes{padding:17px}.stackActions{gap:8px}.stackActions label{width:100px}.stackActions button{font-size:12px;padding:0 9px}#stackSummary{grid-template-columns:1fr}.top nav{gap:15px}.top nav button{font-size:13px}}
+@media(max-width:400px){.top nav{gap:10px}.top nav button{font-size:12px}}
+@media print{#stackForm,#stackClear,#stackExport{display:none!important}}

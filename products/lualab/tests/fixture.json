@@ -1,0 +1,1 @@
+{"version":9,"activeProfileId":"Sample-A","profiles":[{"id":"Sample-A"},{"id":"Sample-B"}],"labs":[{"profileId":"Sample-A","at":1735718400000,"markerId":"alt","value":19,"refLow":7,"refHigh":42},{"profileId":"Sample-B","at":1735818400000,"markerId":"alt","value":999},{"profileId":"Sample-A","at":1736818400000,"markerId":"alt","value":25,"refLow":8,"refHigh":39}]}

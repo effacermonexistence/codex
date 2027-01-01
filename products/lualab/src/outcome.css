@@ -1,0 +1,50 @@
+.outcomePlanner{margin-top:20px;padding:24px 26px}
+.outcomeHeading{display:flex;align-items:start;justify-content:space-between;gap:22px}
+.outcomeHeading h2{font-size:21px;margin:5px 0 0}
+.outcomeHeading p{max-width:520px;font-size:13px;margin:0}
+.outcomeBoundary{font-size:13px;margin:16px 0;padding:11px 14px;border-left:3px solid var(--violet);background:#f5f2fa;border-radius:0 9px 9px 0}
+.outcomeFields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px 16px;margin:17px 0}
+.outcomeFields label{font-size:13px;font-weight:600;min-width:0}
+.outcomeFields input,.outcomeFields select{display:block;margin-top:5px;width:100%;font-weight:400}
+.outcomeAdjuncts{border:1px solid var(--edge);border-radius:11px;padding:11px 15px;display:flex;flex-wrap:wrap;gap:8px 18px;margin:12px 0}
+.outcomeAdjuncts[hidden]{display:none}
+.outcomeAdjuncts legend{font-size:13px;font-weight:600}
+.outcomeAdjuncts label,.outcomeIdentity{font-size:13px;display:flex;align-items:start;gap:8px;color:var(--ink)}
+.outcomeAdjuncts input,.outcomeIdentity input{width:auto;min-height:0;margin:1px 0 0;accent-color:var(--teal)}
+.outcomeActions{display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin:15px 0 8px}
+.outcomeActions button,.outcomeImport{min-height:38px}
+.outcomeStatus,.outcomeResult p,.outcomeRecord p,.outcomeSources{font-size:13px;margin:8px 0}
+.outcomeResult{border-top:1px solid var(--edge);margin-top:17px;padding-top:14px}
+.outcomeResult h3{font-size:17px;margin:0 0 6px}
+.outcomeTableWrap{overflow-x:auto;margin:12px 0}
+.outcomeTableWrap table{width:100%;min-width:420px;border-collapse:collapse;font-size:13px}
+.outcomeTableWrap th,.outcomeTableWrap td{text-align:left;padding:9px;border-bottom:1px solid var(--edge);white-space:normal}
+.outcomeResult ul{font-size:13px;padding-left:21px;margin:10px 0}
+.outcomeResult li{margin:5px 0}
+.outcomeRecord{border-top:1px solid var(--edge);margin-top:18px;padding-top:16px}
+.outcomeRecord summary{cursor:pointer;font-weight:650}
+.outcomeRecord>p{margin:10px 0}
+.outcomeImport{padding:0 15px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;font-size:14px;font-weight:600}
+.outcomeRecordList{font-size:13px;padding-left:21px;max-height:240px;overflow:auto}
+.outcomeRecordList li{padding:4px 0}
+.outcomeSources{margin-top:18px}
+@media(max-width:850px){.outcomeHeading{display:block}.outcomeHeading p{max-width:none;margin-top:10px}.outcomeFields{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:550px){.outcomePlanner{padding:18px 15px}.outcomeFields{grid-template-columns:1fr}.outcomeActions button,.outcomeImport{font-size:12px;padding:0 8px}}
+@media print{.outcomeActions,#outcomeError,#outcomeRecordError{display:none!important}.outcomePlanner{border:none;box-shadow:none;padding:0}}
+.outcomeHeading h2{font-size:26px;letter-spacing:-.03em}.outcomeHeading p{margin-top:7px}
+.goalDemo{display:flex;gap:8px;flex-wrap:wrap;padding:8px 0}
+.goalDemo button{white-space:nowrap;font-size:13px;padding:0 14px;min-height:40px}
+.goalMore{border-top:1px solid var(--edge);padding:13px 0;font-size:14px}
+.goalMore summary{font-weight:650;cursor:pointer;color:var(--deep)}
+.goalMore p{font-size:13px;margin:12px 0}
+.goalColumns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+.goalColumns fieldset{border:1px solid var(--edge);padding:14px;min-width:0;border-radius:12px;background:#f8faf9}
+.goalColumns legend{padding:0 7px;font-weight:700;color:var(--teal)}
+.goalColumns label{display:block;margin-bottom:12px;font-size:13px;font-weight:600}
+.goalColumns select,.goalColumns input{margin-top:4px;width:100%;display:block;font-weight:400}
+.goalTrend{padding:13px;background:#eaf7f0;color:var(--deep);border-radius:10px}
+#goalOutput{scroll-margin:14px;outline-offset:4px}#goalOutput:focus{outline:none}
+#goalBody{margin-top:14px}
+#goalStatus{color:var(--dim)}
+#goalPhaseJump,#goalEvidenceCheck{margin:5px 4px 6px 0;font-size:13px}
+@media(max-width:640px){.goalColumns{grid-template-columns:1fr}.outcomeHeading h2{font-size:22px}.goalDemo button{padding:0 9px;font-size:12px}}

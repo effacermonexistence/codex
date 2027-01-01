@@ -1,0 +1,41 @@
+__OUTCOME_CONTENT__
+<div class="intro" id="stackCurves"><div><div class="eyebrow">입력형 모델</div><h1>두 성분의 반복 투여 곡선</h1></div></div>
+<p class="stackLead">제품의 농도와 주당 부피, 횟수를 직접 입력해 변화와 누적을 살펴봐.</p>
+<form id="stackForm" autocomplete="off">
+<div class="stackGrid">
+<fieldset class="pane stackCard"><legend><span class="stackColor enan"></span>테스토스테론 에난테이트</legend><div class="stackFields">
+<label>제품 농도 <small>mg/mL</small><input name="enanConcentration" type="number" inputmode="decimal" min="0.0001" step="any" placeholder="제품 표시값" required></label>
+<label>주당 부피 <small>mL = cc</small><input name="enanVolume" type="number" inputmode="decimal" min="0.0001" step="any" placeholder="직접 입력" required></label>
+<label>주당 횟수 <small>균등 간격</small><input name="enanFrequency" type="number" inputmode="numeric" min="1" max="7" step="1" placeholder="직접 입력" required></label>
+<label>모델 감소 반감기 <small>일</small><input name="enanHalfLife" type="number" inputmode="decimal" min="0.2" max="90" step="any" value="4.5" required></label>
+<label>최고점까지 <small>일</small><input name="enanTmax" type="number" inputmode="decimal" min="0.2" max="30" step="any" value="2" required></label>
+</div></fieldset>
+<fieldset class="pane stackCard"><legend><span class="stackColor deca"></span>난드롤론 데카노에이트</legend><div class="stackFields">
+<label>제품 농도 <small>mg/mL</small><input name="decaConcentration" type="number" inputmode="decimal" min="0.0001" step="any" placeholder="제품 표시값" required></label>
+<label>주당 부피 <small>mL = cc</small><input name="decaVolume" type="number" inputmode="decimal" min="0.0001" step="any" placeholder="직접 입력" required></label>
+<label>주당 횟수 <small>균등 간격</small><input name="decaFrequency" type="number" inputmode="numeric" min="1" max="7" step="1" placeholder="직접 입력" required></label>
+<label>모델 감소 반감기 <small>일</small><input name="decaHalfLife" type="number" inputmode="decimal" min="0.2" max="90" step="any" value="6" required></label>
+<label>최고점까지 <small>일</small><input name="decaTmax" type="number" inputmode="decimal" min="0.2" max="30" step="any" value="3" required></label>
+</div></fieldset>
+</div>
+<fieldset class="pane stackContext"><legend>몸무게와 목표 <small>선택 입력</small></legend><div class="stackFields">
+<label>현재 체중 <small>kg</small><input name="currentKg" type="number" inputmode="decimal" min="20" max="400" step="any" placeholder="선택"></label>
+<label>목표 체중 <small>kg</small><input name="targetKg" type="number" inputmode="decimal" min="20" max="400" step="any" placeholder="선택"></label>
+</div><p>체중 정보는 이 화면에서만 계산하고 CSV에는 넣지 않아. 목표 체중은 약물 투여량이나 효과를 결정하는 기준으로 사용하지 않아.</p></fieldset>
+<div class="stackActions"><label>반복 입력 기간 <small>주</small><input name="weeks" type="number" inputmode="numeric" min="4" max="24" step="1" value="8" required></label><button class="solid" type="submit">입력한 조건 그리기</button><button id="stackClear" class="outline" type="button">기본값으로 초기화</button></div>
+</form>
+<p id="stackError" class="notice" role="alert" hidden></p>
+<section class="pane stackEvidence" aria-labelledby="stackEvidenceTitle">
+ <h2 id="stackEvidenceTitle">이 계획에서 확인할 수 있는 것</h2>
+ <p>곡선은 입력한 양·횟수·기간과 모델 가정을 계산해. 실제 제품, 개인 혈중농도, 안전성, 목표 달성 또는 PCT를 검증하지 않아.</p>
+ <div id="stackEvidenceModel">계획을 그리면 입력과 모델 가정을 확인할 수 있어.</div>
+ <label class="stackEvidenceLink"><input id="stackLinkLabs" type="checkbox"> 이 브라우저의 <b>내 기록 전체</b>가 이 계획 당사자 한 사람의 검사임을 내가 확인했어</label>
+ <p id="stackEvidenceLinkStatus" role="status">검사 기록 연결되지 않음. 다른 사람의 검사값을 이 계획에 섞지 않아.</p>
+ <div id="stackEvidenceLabs"></div>
+ <p>참고범위 안팎과 날짜별 변화는 저장된 입력값으로 계산해. 앱은 원본 검사표나 각 기록의 당사자를 확인하지 못해. 범위 안의 값도 사이클의 안전성이나 최적성을 뜻하지 않아.</p>
+ <p class="stackEvidenceSources">근거: <a href="https://www.bayer.com/sites/default/files/testoviron-depot-smpc-sep-2020-1.pdf" target="_blank" rel="noopener noreferrer">에난테이트 제품 자료</a> · <a href="https://pubmed.ncbi.nlm.nih.gov/3865478/" target="_blank" rel="noopener noreferrer">데카노에이트 약동학 연구</a> · <a href="https://www.health.nsw.gov.au/aod/Pages/pied-harm-min-quick-guide.aspx" target="_blank" rel="noopener noreferrer">NSW Health 검사 안내</a> · <a href="https://pubmed.ncbi.nlm.nih.gov/42696286/" target="_blank" rel="noopener noreferrer">회복 근거 평가</a></p>
+</section>
+<div class="pane stackOutput" id="stackOutput" hidden><div class="row"><div><h2>상대 노출 지수</h2><p>각 선은 해당 성분의 단회 입력 곡선을 100 mg 기준으로 정규화한 값이야. 반복 입력이 끝난 뒤 감소 구간도 표시해.</p></div><button id="stackExport" class="outline" type="button">CSV 저장</button></div><div id="stackChart"></div><div id="stackSummary"></div><details><summary>주별 지수 표 보기</summary><div id="stackTable"></div></details><section class="stackCompare"><h3>같은 성분·가정의 A/B 비교</h3><p>현재 결과를 A로 고정하고 입력 조건을 바꿔 다시 그리면 B와 성분별 상대 지수를 비교해. 모델 반감기와 최고점 가정이 다르면 비교하지 않아.</p><button id="stackPinA" class="outline" type="button">현재 결과를 A로 고정</button><div id="stackCompare"></div></section><section class="stackReview" aria-live="polite"><h3>입력 계획 검토</h3><div id="stackReview"></div><h4>PCT 시점을 이 모델로 정할 수 없는 이유</h4><p>위 D값은 첫 입력을 0일로 둔 모델 날짜야. 마지막 투여일이나 남은 상대 지수로 PCT 시작일을 정할 수 없어. 실제 사용 이력과 증상, 생식 계획, 테스토스테론·LH·FSH 등 검사 결과를 함께 봐야 해. PCT 약물의 장기 회복 효과를 뒷받침하는 근거는 부족해. <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC13641141/" target="_blank" rel="noopener noreferrer">Society for Endocrinology 입장문</a></p><p>계획을 검토할 때 혈압, 혈구·헤마토크릿, 지질, 간·신장 상태도 별도로 확인해야 해. <a href="https://www.health.nsw.gov.au/aod/Pages/pied-harm-min-quick-guide.aspx" target="_blank" rel="noopener noreferrer">NSW Health 임상 안내</a></p></section></div>
+<div class="pane stackNotes"><h2>그래프 해석</h2><p>0일의 지수는 0으로 시작하므로 기존 투여 이력은 반영되지 않아. 두 선의 높이를 서로 비교하거나 더해 약효 또는 혈중 농도를 구할 수는 없어. 검사값(ng/dL)과도 직접 대응하지 않아. 개인별 실제 흡수, 분포, 자체 호르몬 분비 변화는 모델에 들어 있지 않아.</p><p>초기 감소 반감기 4.5일과 6일, 최고점까지 2일과 3일은 모두 시각화용 가정값이야. <a href="https://www.bayer.com/sites/default/files/testoviron-depot-smpc-sep-2020-1.pdf" target="_blank" rel="noopener noreferrer">에난테이트 제조사 자료</a>와 <a href="https://pubmed.ncbi.nlm.nih.gov/3865478/" target="_blank" rel="noopener noreferrer">데카노에이트 연구</a>에 보고된 저장소 방출 반감기를 이 모델의 감소 반감기와 같은 약동학 값으로 취급하지 않아. 가정값은 직접 수정할 수 있어.</p></div>
+__PHASE_CONTENT__
+__OBJECTIVE_CONTENT__

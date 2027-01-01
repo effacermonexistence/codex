@@ -1,0 +1,47 @@
+.phasePlanner{margin-top:20px;padding:24px 26px}
+.phaseHeading{display:flex;align-items:start;justify-content:space-between;gap:22px}
+.phaseHeading h2{font-size:21px;margin:5px 0 0}
+.phaseHeading p{max-width:530px;font-size:13px;margin:0}
+.phaseBoundary{font-size:13px;margin:16px 0;padding:11px 14px;border-left:3px solid var(--teal);background:#f2f8f4;border-radius:0 9px 9px 0}
+.phaseTop{display:grid;grid-template-columns:minmax(180px,245px) 190px 1fr;align-items:end;gap:12px;margin:16px 0}
+.phaseTop label,.phaseFields label{font-size:13px;font-weight:650}
+.phaseTop label small,.phaseFields label small{font-weight:400;margin-left:4px}
+.phaseTop input{margin:0}
+.phaseTop p{font-size:12px;margin:0 0 6px}
+.phaseForms{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.phaseEditor{border:1px solid var(--edge);border-radius:13px;padding:17px;min-width:0}
+.phaseEditor h3{font-size:16px;margin:0 0 4px}
+.phaseEditor p{font-size:12px;margin:0 0 13px}
+.phaseFields{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.phaseFields label:first-child{grid-column:1/-1}
+.phaseFields input,.phaseFields select{display:block;margin-top:5px;width:100%}
+.phaseEditor>button{margin-top:14px}
+.phaseItems{margin-top:14px;font-size:13px}
+.phaseItem{display:flex;justify-content:space-between;align-items:start;gap:10px;border-top:1px solid var(--edge);padding:10px 0}
+.phaseItem b{display:block;overflow-wrap:anywhere}
+.phaseItem small{display:block;color:var(--muted);margin-top:3px;overflow-wrap:anywhere}
+.phaseItem button{flex:none}
+.phaseEmpty{color:var(--muted);margin:0}
+.phaseActions{display:flex;gap:9px;flex-wrap:wrap;align-items:center;margin:18px 0 10px}
+.phaseActions button,.phaseActions label{height:38px;display:inline-flex;align-items:center;justify-content:center}
+.phaseImport{cursor:pointer}
+.phaseMessage{font-size:12px;color:var(--muted);margin:7px 0}
+.phaseOutput{border-top:1px solid var(--edge);margin-top:18px;padding-top:16px}
+.phaseOutputHeading h3{font-size:17px;margin:0 0 5px}
+.phaseOutputHeading p{font-size:13px;margin:0 0 13px}
+.phaseChart{border:1px solid var(--edge);border-radius:12px;padding:15px;margin:13px 0}
+.phaseChart h4{font-size:15px;margin:0 0 3px;overflow-wrap:anywhere}
+.phaseChart p{font-size:12px;margin:0 0 10px}
+.phaseChart svg{display:block;width:100%;height:auto;min-width:480px}
+.phaseChartScroll{overflow-x:auto}
+.phaseOutput details{margin-top:17px}
+.phaseOutput summary{cursor:pointer;font-weight:650}
+.phaseOutput details>p{font-size:12px;margin:8px 0}
+.phaseTableWrap{overflow-x:auto;margin-top:9px}
+.phaseTableWrap table{width:100%;min-width:600px;border-collapse:collapse;font-size:12px}
+.phaseTableWrap th,.phaseTableWrap td{text-align:left;padding:8px 9px;border-bottom:1px solid var(--edge);vertical-align:top;white-space:nowrap}
+.phasePager{display:flex;align-items:center;gap:10px;margin-top:11px;font-size:12px}
+.phasePager button{height:32px}
+@media(max-width:850px){.phaseHeading{display:block}.phaseHeading p{max-width:none;margin-top:10px}.phaseTop{grid-template-columns:1fr 1fr}.phaseTop p{grid-column:1/-1}.phaseForms{grid-template-columns:1fr}}
+@media(max-width:550px){.phasePlanner{padding:18px 15px}.phaseTop{display:block}.phaseTop input{margin:7px 0}.phaseFields{grid-template-columns:1fr}.phaseFields label:first-child{grid-column:auto}.phaseActions button,.phaseActions label{font-size:12px;padding:0 8px}}
+@media print{.phaseForms,.phaseActions,#phaseError,.phasePager{display:none!important}.phasePlanner{border:none;box-shadow:none;padding:0}.phaseChart svg{min-width:0}}

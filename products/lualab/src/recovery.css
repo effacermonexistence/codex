@@ -1,0 +1,43 @@
+.recoveryLead{font-size:14px;margin:-10px 0 20px}
+.recoveryGrid{display:grid;grid-template-columns:1fr 1fr;gap:17px}
+.recoveryContext,.recoveryRecords{padding:23px 26px}
+.recoveryContext h2{margin-bottom:13px}
+.recoveryContext label{display:block;font-size:14px;font-weight:650;margin:16px 0 7px}
+.recoveryContext input{max-width:240px}
+.recoveryContext p{font-size:13px;margin-top:12px}
+.recoveryContext a{color:var(--teal)}
+.recoveryElapsed{background:var(--pale);border-radius:12px;color:var(--deep);padding:13px 15px;font-weight:700;margin-top:14px}
+.recoveryRecords{margin-top:18px}
+.recoveryRecords .row{align-items:start;flex-wrap:wrap}
+.recoveryRecords .row p{font-size:13px;margin-top:5px}
+.recoveryBaseline{font-size:13px;font-weight:600;min-width:210px}
+.recoveryBaseline small{font-weight:400}
+.recoveryBaseline input{display:block;margin-top:6px}
+#recoveryLabContext{margin:15px 0}
+#recoveryLabContext .scroll{max-height:420px;overflow:auto}
+#recoveryLabContext th,#recoveryLabContext td{font-size:12px;padding:9px 8px}
+#recoveryLabContext th{font-size:11px}
+#recoveryLabContext p{font-size:13px}
+.recoveryActions{display:flex;gap:7px;flex-wrap:wrap}
+.recoveryActions button{font-size:12px;padding:0 11px;height:34px}
+.recoveryError{background:#fff1de;color:#744628;padding:12px 15px;border-radius:10px;margin:15px 0}
+.recoveryEmpty{padding:30px 0;color:var(--dim);font-size:14px}
+.recoveryMarker{border-top:1px solid var(--edge);padding:20px 0 10px;margin-top:18px}
+.recoveryMarker h3{font-size:17px}
+.recoveryMarker>p{font-size:12px;margin-top:5px}
+.recoveryUnit{margin:15px 0 18px;border:1px solid var(--edge);border-radius:14px;padding:15px}
+.recoveryUnit .row{align-items:center}
+.recoveryUnit .row b{font-size:14px}
+.recoveryUnit .row span{font-size:12px;color:var(--dim)}
+.recoveryUnit .recoveryBasis{font-size:12px;margin-top:7px}
+.recoveryUnit table{margin-top:10px}
+.recoveryUnit th,.recoveryUnit td{padding:9px 8px;font-size:12px}
+.recoveryUnit th{font-size:11px}
+.recoveryUnit .scroll{max-height:280px;overflow:auto}
+.recoveryUnit .recoverySpark{height:72px;margin:14px 0 2px}
+.recoveryUnit .recoverySpark svg{width:100%;height:100%}
+.recoveryUnit .recoverySummary{font-size:13px;color:var(--dim);margin-top:8px}
+.recoveryUnit .recoverySummary strong{color:var(--ink)}
+@media(max-width:750px){.recoveryGrid{grid-template-columns:1fr}.recoveryContext,.recoveryRecords{padding:17px}.recoveryUnit{padding:11px}.recoveryActions{margin-top:10px}}
+@media(max-width:750px){.top nav{overflow-x:auto;scrollbar-width:thin}.top nav button{flex:none}}
+@media print{.recoveryActions,#lastUseDate{display:none!important}}

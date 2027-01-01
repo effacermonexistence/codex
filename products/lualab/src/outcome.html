@@ -1,0 +1,84 @@
+<section class="pane outcomePlanner" id="outcomePlanner" aria-labelledby="outcomeTitle">
+ <div class="outcomeHeading"><div><div class="eyebrow">LuaLab &nbsp; / &nbsp; 11</div><h2 id="outcomeTitle">목표와 회복 평가서</h2>
+ <p>목표와 현재 상태를 입력하면 지금 계산할 수 있는 변화량과 다음에 확인할 항목을 정리해.</p></div>
+ <div class="goalDemo"><button class="solid" type="button" id="goalExample">63 → 72 kg 사례 보기</button><button id="goalCurves" class="outline" type="button">그래프로 이동 ↓</button></div></div>
+ <form id="outcomeAssessForm" autocomplete="off">
+  <div class="outcomeFields">
+   <label for="outcomeGoal">주목표<select id="outcomeGoal"><option value="body_mass">체중 변화</option><option value="lean_mass">제지방량 변화</option><option value="strength">운동 수행 변화</option></select></label>
+   <label for="outcomePace">속도 선호 <small>점검 방식에 반영</small><select id="outcomePace"><option value="unspecified">선택 안 함</option><option value="fast">빠르게</option><option value="balanced">균형</option><option value="conservative">보수적으로</option></select></label>
+   <label for="goalUse">실제 약물 사용 상태<select id="goalUse"><option value="unknown">모름 / 미확인</option><option value="no">사용 전</option><option value="current">사용 중</option><option value="past">과거 사용</option></select></label>
+   <label for="outcomeAge">나이 <small>세</small><input id="outcomeAge" type="number" inputmode="numeric" min="0" max="130" step="1" placeholder="선택"></label>
+   <label for="outcomeSex">기록된 성별<select id="outcomeSex"><option value="unknown">모름 / 입력 안 함</option><option value="male">남성</option><option value="female">여성</option><option value="other">기타</option></select></label>
+   <label for="outcomeTraining">현재 훈련 상태<select id="outcomeTraining"><option value="unknown">모름 / 입력 안 함</option><option value="trained">근력 운동 중</option><option value="untrained">최근 근력 운동 안 함</option></select></label>
+   <label for="outcomeHeight">키 <small>cm</small><input id="outcomeHeight" type="number" inputmode="decimal" min="1" max="300" step="any" placeholder="선택"></label>
+   <label for="outcomeWeight">현재 체중 <small>kg</small><input id="outcomeWeight" type="number" inputmode="decimal" min="1" max="1000" step="any" placeholder="선택"></label>
+   <label for="outcomeTarget">목표 체중 <small>kg</small><input id="outcomeTarget" type="number" inputmode="decimal" min="1" max="1000" step="any" placeholder="선택"></label>
+   <label for="goalIllness">최근 장염과 체중 감소<select id="goalIllness"><option value="unknown">모름 / 미확인</option><option value="none">해당 없음</option><option value="recent">최근 장염·체중 감소</option><option value="active">증상 지속</option></select></label>
+  </div>
+  <details class="goalMore" id="goalMore"><summary>체지방률과 운동 기록으로 구체화</summary>
+   <div class="outcomeFields">
+    <label for="goalFatKind">현재 체지방률의 출처<select id="goalFatKind"><option value="assumed">가정 또는 추정 범위</option><option value="measured">측정값 하나</option></select></label>
+    <label for="goalFat">현재 체지방률 <small>% · 범위라면 하한</small><input id="goalFat" type="number" min="0" max="99.99" step="any" placeholder="모르면 비워 둬"></label>
+    <label for="goalFatHigh">가정 범위 상한 <small>% · 선택</small><input id="goalFatHigh" type="number" min="0" max="99.99" step="any"></label>
+    <label for="goalTargetFat">목표 체지방률 <small>% · 가정</small><input id="goalTargetFat" type="number" min="0" max="99.99" step="any"></label>
+    <label for="goalExercise">같은 조건에서 비교할 운동<select id="goalExercise"><option value="other">동일 조건 운동</option><option value="pullup">맨몸 턱걸이</option><option value="dip">맨몸 딥스</option><option value="pushup">팔굽혀펴기</option></select></label>
+    <label for="goalReps">현재 횟수 <small>회</small><input id="goalReps" type="number" min="0" max="1000" step="1"></label>
+    <label for="goalPrior">과거 횟수 <small>회</small><input id="goalPrior" type="number" min="1" max="1000" step="1"></label>
+   </div>
+  </details>
+  <details class="goalMore" id="goalPlans"><summary>원안과 수정안 비교 · 선택</summary>
+   <p>이미 작성된 문서에 있는 항목만 옮겨 적어. 실제 사용 이력이나 아래 그래프와 자동으로 합치지 않아.</p>
+   <div id="goalColumns" class="goalColumns"></div>
+  </details>
+  <details class="goalMore" id="goalEvidence"><summary>별도 단계 그래프의 예측 근거 확인</summary>
+   <p>아래 ‘여러 단계의 입력 일정’에서 그린 계획에만 적용해. 위 원안·수정안과는 별도야.</p><div class="outcomeFields">
+   <label for="outcomeAdjunctStatus">함께 쓰는 약물 종류<select id="outcomeAdjunctStatus"><option value="unknown">모름 / 확인 안 함</option><option value="none">없음을 확인</option><option value="listed">아래 종류를 직접 확인</option></select></label>
+  </div>
+  <fieldset id="outcomeAdjunctCodes" class="outcomeAdjuncts" hidden><legend>직접 확인한 종류 <small>모두 선택</small></legend><label><input type="checkbox" value="hcg"> hCG</label><label><input type="checkbox" value="aromatase_inhibitor"> 아로마타제 억제제</label><label><input type="checkbox" value="serm"> SERM</label><label><input type="checkbox" value="other"> 그 외 종류</label></fieldset>
+  <label class="outcomeIdentity"><input id="outcomeSamePerson" type="checkbox"> 단계 그래프와 이 상태값이 같은 당사자의 것임을 직접 확인했어</label>
+  <p id="outcomeStatus" class="outcomeStatus" role="status">현재 단계 그래프가 없어. 목표 평가서는 바로 작성할 수 있어.</p>
+   <button type="button" id="goalPhaseJump" class="outline">단계 입력으로 이동 ↓</button>
+   <button type="button" class="outline" id="goalEvidenceCheck" disabled>그래프 근거 확인</button>
+   <div id="outcomeResult" class="outcomeResult" hidden>
+  <h3 id="outcomeVerdict">개인 결과 예측 판정</h3>
+  <p id="outcomeScope"></p>
+  <div class="outcomeTableWrap"><table><thead><tr><th scope="col">결과</th><th scope="col">이 계획·당사자에 대한 판정</th></tr></thead><tbody id="outcomeRows"></tbody></table></div>
+  <ul id="outcomeReasons"></ul>
+  <p id="outcomeTargetGap" hidden></p>
+   </div>
+  </details>
+  <div class="outcomeActions"><button id="outcomeAssess" class="solid" type="submit">내 입력으로 평가서 만들기</button><button type="button" class="quiet" id="goalClear">평가서 입력 지우기</button></div>
+ </form>
+ <p id="outcomeError" class="notice" role="alert" hidden></p>
+ <div id="goalOutput" hidden tabindex="-1">
+  <div class="outcomeActions"><button id="goalSave" class="outline" type="button">평가서 저장 · HTML</button><button id="goalEdit" type="button" class="outline">입력 수정</button><button id="goalLog" class="quiet" type="button">관측값 기록 ↓</button></div>
+  <p class="outcomeStatus" id="goalStatus" role="status"></p>
+  <div id="goalBody"></div>
+ </div>
+ <details class="outcomeRecord" id="outcomeRecord"><summary>주간 체중 비교와 관측값 기록 · JSON 보관</summary>
+  <p>내가 직접 입력하거나 가져온 자료만 이 화면 메모리에 보관해. 기존 검사 기록·사진·계획과 자동 결합하지 않아. 페이지를 닫기 전에 JSON으로 저장해 줘. 내려받는 JSON은 암호화되지 않은 평문이야.</p>
+  <form id="outcomeRecordForm" autocomplete="off">
+   <div class="outcomeFields">
+    <label for="outcomeRecordId">당사자 로컬 ID <small>영문·숫자·밑줄·하이픈</small><input id="outcomeRecordId" required pattern="[A-Za-z0-9_-]{1,64}" maxlength="64" placeholder="직접 지정"></label>
+    <label for="outcomeRecordDate">관측 날짜<input id="outcomeRecordDate" type="date" required></label>
+    <label for="outcomeRecordWeight">측정 체중 <small>kg</small><input id="outcomeRecordWeight" type="number" inputmode="decimal" min="0" max="1000" step="any" placeholder="없으면 비워 둠"></label>
+    <label for="outcomeRecordFat">체지방률 <small>%</small><input id="outcomeRecordFat" type="number" inputmode="decimal" min="0" max="100" step="any" placeholder="없으면 비워 둠"></label>
+    <label for="outcomeRecordSys">수축기 혈압 <small>mmHg</small><input id="outcomeRecordSys" type="number" inputmode="decimal" min="0" max="400" step="any" placeholder="선택"></label>
+    <label for="outcomeRecordDia">이완기 혈압 <small>mmHg</small><input id="outcomeRecordDia" type="number" inputmode="decimal" min="0" max="300" step="any" placeholder="선택"></label>
+    <label for="outcomeRecordExercise">근력 운동명<input id="outcomeRecordExercise" maxlength="80" placeholder="선택"></label>
+    <label for="outcomeRecordLoad">사용 중량 <small>kg</small><input id="outcomeRecordLoad" type="number" inputmode="decimal" min="0" max="2000" step="any" placeholder="선택"></label>
+    <label for="outcomeRecordReps">반복 횟수<input id="outcomeRecordReps" type="number" inputmode="numeric" min="0" max="1000" step="1" placeholder="선택"></label>
+    <label for="outcomeRecordSymptom">증상명<input id="outcomeRecordSymptom" maxlength="80" placeholder="선택"></label>
+    <label for="outcomeRecordSeverity">증상 강도 <small>0–10</small><input id="outcomeRecordSeverity" type="number" inputmode="numeric" min="0" max="10" step="1" placeholder="선택"></label>
+    <label for="outcomeRecordLab">검사 항목<input id="outcomeRecordLab" maxlength="80" placeholder="선택"></label>
+    <label for="outcomeRecordUnit">검사 단위<input id="outcomeRecordUnit" maxlength="40" placeholder="선택"></label>
+    <label for="outcomeRecordValue">검사 수치<input id="outcomeRecordValue" type="number" inputmode="decimal" step="any" placeholder="선택"></label>
+   </div>
+   <label class="outcomeIdentity"><input id="outcomeRecordSamePerson" type="checkbox"> 이 파일의 모든 관측값이 위 로컬 ID의 같은 사람 자료임을 직접 확인했어</label>
+   <div class="outcomeActions"><button class="outline" type="submit">관측값 추가</button><button id="outcomeRecordExport" class="outline" type="button" disabled>JSON 저장</button><label class="outline outcomeImport">JSON 가져오기<input id="outcomeRecordImport" type="file" accept=".json,application/json" hidden></label><button id="outcomeRecordClear" class="quiet" type="button" disabled>이 화면 기록 지우기</button></div>
+  </form>
+  <p id="outcomeRecordStatus" class="outcomeStatus" role="status">관측값 없음.</p><p id="outcomeRecordError" class="notice" role="alert" hidden></p>
+  <p id="goalTrend" class="goalTrend" hidden></p>\n  <ul id="outcomeRecordList" class="outcomeRecordList"></ul>
+ </details>
+ <p class="outcomeSources">연구 범위: <a href="https://journals.physiology.org/doi/abs/10.1152/ajpendo.00536.2002" target="_blank" rel="noopener noreferrer">테스토스테론 단독 반응 모델</a> · <a href="https://pure.amsterdamumc.nl/ws/portalfiles/portal/137560211/Baseline-characteristics-of-the-haarlem-study.pdf" target="_blank" rel="noopener noreferrer">HAARLEM 실제 사용 코호트</a> · <a href="https://academic.oup.com/humrep/article/36/4/880/6129954" target="_blank" rel="noopener noreferrer">회복 추적 연구</a></p>
+</section>

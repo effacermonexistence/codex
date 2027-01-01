@@ -1,0 +1,33 @@
+.historyLead{font-size:14px;margin:-10px 0 20px}
+.historyGrid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.historyForm,.historyPanel{padding:22px 26px}
+.historyForm h2,.historyPanel h2{margin-bottom:8px}
+.historyForm p,.historyPanel p{font-size:13px}
+.historyFields{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:17px 0}
+.historyFields label{font-size:13px;font-weight:600}
+.historyFields small{font-size:12px;font-weight:400}
+.historyFields input,.historyFields select,.historyFields textarea{display:block;margin-top:6px}
+.historyWide{grid-column:1/-1}
+.historyForm>.solid{height:40px}
+.historyPanel{margin-top:17px}
+.historyPanel .row{align-items:start;flex-wrap:wrap}
+.historyPanel .row p{margin-top:5px}
+.historyActions{display:flex;gap:8px;flex-wrap:wrap}
+.historyImport{cursor:pointer;font-size:14px;display:inline-flex;align-items:center;justify-content:center}
+.historyError{margin-top:13px;background:#fff1de;color:#744628;padding:12px 15px;border-radius:10px}
+#historyCompounds{margin-top:17px}
+.historyCompound{display:flex;align-items:center;justify-content:space-between;padding:9px 0;border-top:1px solid var(--edge);gap:8px}
+.historyCompound b{font-size:13px}
+.historyCompound small{display:block;margin-top:3px}
+.historyEmpty{padding:19px 0;color:var(--dim);font-size:13px}
+.historyPanel table{margin-top:12px}
+.historyPanel td,.historyPanel th{padding:9px 8px;font-size:12px}
+.historyPanel th{font-size:11px}
+.historyPanel .scroll{max-height:290px;overflow:auto}
+.historyChart{border:1px solid var(--edge);border-radius:13px;padding:14px;margin-top:14px}
+.historyChart h3{font-size:14px;margin-bottom:6px}
+.historyChart svg{width:100%;height:auto;max-height:210px}
+.historyChart p{font-size:12px}
+@media(max-width:750px){.historyGrid{grid-template-columns:1fr}.historyForm,.historyPanel{padding:17px}.historyFields{gap:9px}.historyActions{margin-top:8px}.top nav{overflow-x:auto;scrollbar-width:thin}.top nav button{flex:none}}
+@media(max-width:390px){.historyFields{grid-template-columns:1fr}.historyWide{grid-column:auto}}
+@media print{.historyForm,.historyActions,.historyPanel button{display:none!important}}

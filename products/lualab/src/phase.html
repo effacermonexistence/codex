@@ -1,0 +1,29 @@
+<section class="pane phasePlanner" id="phasePlanner" aria-labelledby="phaseTitle">
+ <div class="phaseHeading"><div><div class="eyebrow">별도 입력 · 기간별 계획</div><h2 id="phaseTitle">여러 단계의 입력 일정</h2></div><p>이미 정해진 계획을 성분과 주차별 단계로 옮겨 적어. 이 화면의 내용은 저장되지 않으며, 위 두 성분 고정 시뮬레이터나 내 검사 기록과 연결되지 않아.</p></div>
+ <p class="phaseBoundary">모델은 각 성분을 따로 정규화한 상대 지수만 그려. 성분 간 선의 높이를 비교하거나 더할 수 없고, 혈중농도·안전성·최적 용량·효과·PCT 시점을 판정하지 않아. 모델 반감기와 최고점 시간은 입력자가 확인해야 할 가정이야.</p>
+ <div class="phaseTop"><label for="phaseStartDate">가상 계획 시작일 <small>선택 · 비우면 D0부터 표시</small></label><input id="phaseStartDate" type="date"><p>입력한 날짜는 모델 시점의 달력 표시용이야. 주 안의 사건은 횟수만큼 가상으로 균등 배치하며 실제 투여 날짜나 시각을 정하지 않아.</p></div>
+ <div class="phaseForms">
+  <form id="phaseCompoundForm" class="phaseEditor" autocomplete="off"><h3>1. 성분과 모델 가정</h3><p>성분별 반감기와 최고점 시간은 시각화에만 사용해.</p>
+   <div class="phaseFields">
+    <label for="phaseCompoundName">성분명<input id="phaseCompoundName" name="name" required maxlength="80" placeholder="기존 계획의 성분명"></label>
+    <label for="phaseHalfLife">모델 감소 반감기 <small>일</small><input id="phaseHalfLife" name="halfLifeDays" type="number" inputmode="decimal" min="0.2" max="120" step="any" required placeholder="확인한 가정값"></label>
+    <label for="phaseTmax">모델 최고점까지 <small>일</small><input id="phaseTmax" name="tmaxDays" type="number" inputmode="decimal" min="0.2" max="30" step="any" required placeholder="확인한 가정값"></label>
+   </div><button class="outline" type="submit">성분 추가</button><div id="phaseCompounds" class="phaseItems"></div>
+  </form>
+  <form id="phaseWindowForm" class="phaseEditor" autocomplete="off"><h3>2. 주차별 단계</h3><p>시작·종료 주는 모두 포함해. 같은 성분의 단계는 주차가 겹치면 추가할 수 없어.</p>
+   <div class="phaseFields">
+    <label for="phaseCompoundId">성분<select id="phaseCompoundId" name="compoundId" required></select></label>
+    <label for="phaseStartWeek">시작 주 <small>1–24</small><input id="phaseStartWeek" name="startWeek" type="number" inputmode="numeric" min="1" max="24" step="1" required placeholder="직접 입력"></label>
+    <label for="phaseEndWeek">종료 주 <small>1–24</small><input id="phaseEndWeek" name="endWeek" type="number" inputmode="numeric" min="1" max="24" step="1" required placeholder="직접 입력"></label>
+    <label for="phaseWeeklyMg">기존 계획의 주당 양 <small>mg</small><input id="phaseWeeklyMg" name="weeklyMg" type="number" inputmode="decimal" min="0.000001" max="100000" step="any" required placeholder="기존 계획에서 입력"></label>
+    <label for="phaseEventsPerWeek">주당 사건 수 <small>균등 간격 모델</small><input id="phaseEventsPerWeek" name="eventsPerWeek" type="number" inputmode="numeric" min="1" max="28" step="1" required placeholder="기존 계획에서 입력"></label>
+   </div><button id="phaseAddWindow" class="outline" type="submit">단계 추가</button><div id="phaseWindows" class="phaseItems"></div>
+  </form>
+ </div>
+ <div class="phaseActions"><button id="phaseBuild" class="solid" type="button">입력한 단계 그리기</button><button id="phaseExport" class="outline" type="button">입력·가정 JSON 저장</button><label class="outline phaseImport">입력·가정 JSON 가져오기<input id="phaseImport" type="file" accept=".json" hidden></label><button id="phaseClear" class="quiet" type="button">입력 지우기</button></div>
+ <p id="phaseError" class="notice" role="alert" hidden></p><p id="phaseMessage" class="phaseMessage" role="status"></p>
+ <div id="phaseOutput" class="phaseOutput" hidden><div class="phaseOutputHeading"><h3>입력 일정의 모델 결과</h3><p id="phaseSummary"></p></div><div id="phaseCharts"></div>
+  <details><summary>입력한 단계 범위 표</summary><div class="phaseTableWrap"><table><thead><tr><th scope="col">성분</th><th scope="col">주차</th><th scope="col">주당 입력량</th><th scope="col">주당 사건</th><th scope="col">모델 구간</th><th scope="col">가상 달력 표시</th></tr></thead><tbody id="phaseWindowRows"></tbody></table></div></details>
+  <details><summary>모델이 균등 배치한 사건 표</summary><p>소수 D값은 입력한 횟수를 주 안에 균등 배치한 가상 모델 시점이야. 달력 날짜는 소수 D의 정수 일을 내림한 대략적 일 단위 라벨이며, 실제 투여 날짜·시각이나 권장 일정이 아니야. 사건당 양은 입력한 주당 양을 횟수로 나눈 산술값이야. JSON에는 입력한 성분·단계·가정만 보존하고 이 가상 사건은 포함하지 않아.</p><div class="phaseTableWrap"><table><thead><tr><th scope="col">가상 모델 시점</th><th scope="col">가상 달력 표시</th><th scope="col">주차</th><th scope="col">성분</th><th scope="col">단계</th><th scope="col">계산상 사건당 양</th></tr></thead><tbody id="phaseEventRows"></tbody></table></div><div class="phasePager"><button id="phasePrev" class="outline" type="button">이전</button><span id="phasePageStatus"></span><button id="phaseNext" class="outline" type="button">다음</button></div></details>
+ </div>
+</section>

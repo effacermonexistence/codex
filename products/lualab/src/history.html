@@ -1,0 +1,16 @@
+<div class="intro"><div><div class="eyebrow">실제 기록 / 가정 기반 재생</div><h1>사용 이력과 검사 시간선</h1></div></div>
+<p class="historyLead">이미 사용한 날짜와 양을 직접 기록해 성분별 상대 지수 곡선으로 다시 볼 수 있어. 이 곡선은 혈중농도·약효·안전성·회복일이 아니고, 입력하지 않은 사용 이력은 반영되지 않아.</p>
+<div class="historyGrid">
+ <form class="pane historyForm" id="historyCompoundForm" autocomplete="off"><h2>1. 성분과 모델 가정</h2><p>반감기와 최고점까지 걸리는 시간은 직접 확인한 출처의 값을 입력해. 입력값은 실제 개인 약동학으로 보정되지 않아.</p>
+  <div class="historyFields"><label>성분명<input name="name" maxlength="80" required placeholder="성분명"></label><label>모델 반감기 <small>일</small><input name="halfLifeDays" type="number" step="any" min="0.2" max="120" required placeholder="직접 입력"></label><label>모델 최고점 시간 <small>일</small><input name="tmaxDays" type="number" step="any" min="0.2" max="30" required placeholder="직접 입력"></label></div>
+  <button type="submit" class="solid">성분 등록</button><div id="historyCompounds"></div>
+ </form>
+ <form class="pane historyForm" id="historyEventForm" autocomplete="off"><h2>2. 실제 사용 기록</h2><p>기억이나 기록으로 확인한 과거 사용만 넣어. 미래 계획은 스택 시뮬레이터에서 따로 다뤄.</p>
+  <div class="historyFields"><label>날짜<input name="date" type="date" required></label><label>시간 <small>선택</small><input name="time" type="time"></label><label>성분<select name="compoundId" required id="historyCompoundSelect"></select></label><label>사용량 <small>mg</small><input name="amountMg" type="number" step="any" min="0.000001" max="100000" required placeholder="기록된 양"></label><label class="historyWide">메모 <small>선택</small><textarea name="note" rows="2" maxlength="500" placeholder="원자료와 확인할 맥락"></textarea></label></div>
+  <button type="submit" class="solid">사용 기록 추가</button>
+ </form>
+</div>
+<section class="pane historyPanel"><div class="row"><div><h2>기록 백업</h2><p>이력은 검사 기록과 별도의 브라우저 저장소에 있어. JSON 백업도 각각 받아야 해.</p></div><div class="historyActions"><button id="historyExport" class="outline" type="button">이력 JSON 백업</button><label class="outline historyImport">이력 JSON 가져오기<input id="historyImport" type="file" accept=".json" hidden></label></div></div><p id="historyError" class="historyError" role="alert" hidden></p></section>
+<section class="pane historyPanel"><h2>입력된 사건</h2><div id="historyEvents"></div></section>
+<section class="pane historyPanel"><h2>성분별 상대 지수</h2><p>성분마다 단회 100 mg의 모델 최고점을 1로 정규화해. 다른 성분의 선 높이를 서로 더하거나 약효로 비교할 수 없어.</p><div id="historyCurves"></div></section>
+<section class="pane historyPanel"><h2>같은 시간선의 혈액검사</h2><p>기존 <b>내 기록</b>의 검사일만 사용 이력과 나란히 표시해. 날짜가 가까워도 원인·반응 또는 회복을 판정하지 않아.</p><div id="historyLabs"></div></section>

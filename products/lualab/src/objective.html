@@ -1,0 +1,13 @@
+<section class="pane objectivePlanner" id="objectivePlanner" aria-labelledby="objectiveTitle">
+ <div class="objectiveHeading"><div><div class="eyebrow">기술적 목적함수 · 별도 비교</div><h2 id="objectiveTitle">같은 입력량의 일정 A/B 비교</h2></div><p>위에서 단계 계획을 그린 뒤 A로 고정해. 횟수나 단계 구성을 바꾸고 다시 그린 결과를 B로 비교할 수 있어.</p></div>
+ <p class="objectiveBoundary">성분, 주별 입력량, 기간, 모델 반감기와 최고점 가정이 같을 때만 비교해. 계산할 수 있는 것은 같은 성분의 상대 곡선 변동과 가상 사건 수야. 이 비교는 근육 증가 속도, 안전성, 최적 스택, PCT를 판정하지 않아.</p>
+ <div class="objectiveActions"><button id="objectivePinA" class="outline" type="button" disabled>현재 결과를 A로 고정</button><button id="objectiveCompare" class="solid" type="button" disabled>새 결과 B와 비교</button><button id="objectiveClear" class="quiet" type="button" disabled>A 고정 해제</button></div>
+ <p id="objectiveStatus" class="objectiveStatus" role="status">위에서 성분과 단계를 입력해 그래프를 먼저 그려줘.</p>
+ <p id="objectiveError" class="notice" role="alert" hidden></p>
+ <div id="objectiveResult" class="objectiveResult" hidden>
+  <h3>모델 지표 비교</h3>
+  <p id="objectiveEligibility"></p><ul id="objectiveReasons" hidden></ul>
+  <div id="objectiveMetrics" hidden><div class="objectiveTableWrap"><table><thead><tr><th scope="col">성분</th><th scope="col">A 마지막 주 상대 변동</th><th scope="col">B 마지막 주 상대 변동</th><th scope="col">A 가상 사건 수</th><th scope="col">B 가상 사건 수</th><th scope="col">두 지표의 관계</th></tr></thead><tbody id="objectiveRows"></tbody></table></div><p id="objectiveDominance"></p></div>
+  <p class="objectiveFootnote">마지막 주 상대 변동은 그 주의 모델 최댓값 대비 최고·최저 차이야. 같은 성분의 가정된 곡선에서만 비교할 수 있어. 사건 수는 입력 횟수를 펼친 산술값이야. 수치의 우열은 개인에게 약물·용량·일정을 권하는 근거가 아니야.</p>
+ </div>
+</section>

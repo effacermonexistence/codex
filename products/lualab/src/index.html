@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-__HASH__'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>LuaLab · 검사 기록</title>
+<style>__CSS__</style>
+<style id="goalReportStyle">__REPORT_CSS__</style>
+</head>
+<body>
+<header><div class="wrap top">
+<div class="logo"><svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true"><rect width="40" height="40" rx="13" fill="currentColor"/><path d="M9 27q11-1 14-18M15 30q11-1 14-16M9 20q5-1 7-10" fill="none" stroke="#baffc9" stroke-width="3.7" stroke-linecap="round"/></svg>LuaLab</div>
+<nav aria-label="화면"><button id="tabData" aria-pressed="true">검사 추이</button><button id="tabStack" aria-pressed="false">스택 시뮬레이터</button><button id="tabHistory" aria-pressed="false">사용 이력</button><button id="tabRecovery" aria-pressed="false">회복 추적</button><button id="tabLab" aria-pressed="false">곡선 실험실</button></nav>
+<div class="actions"><button id="io" class="outline"><i data-ico="folder"></i>파일 관리</button><button class="solid" id="add"><i data-ico="plus"></i>기록 추가</button></div>
+</div></header>
+<main class="wrap">
+<div id="warn" role="alert" hidden></div>
+<section id="data">
+<div class="intro"><div><div class="eyebrow" id="tag"></div><h1>혈액검사 추이</h1></div>
+<div class="mode"><button id="mine">내 기록</button><button id="sample">예시 데이터</button></div></div>
+<div class="layout">
+<aside class="pane">
+<div class="asidehead"><h2>검사 항목 <small id="count"></small></h2><button id="searchBtn" aria-label="항목 검색" class="icon"><i data-ico="search"></i></button></div>
+<input id="search" type="search" placeholder="검사명으로 검색" aria-label="검사명" hidden>
+<div id="series"></div>
+</aside>
+<div class="pane plot" id="plotPane">
+<div id="graph"></div>
+</div>
+</div>
+<section class="pane records"><div class="row"><h2 id="recTitle">검사 기록</h2><div class="actions"><button id="compare" class="outline">날짜 비교</button><button id="all" class="outline">전체 보기</button><button id="print" class="icon" aria-label="현재 표 인쇄" title="현재 표 인쇄"><i data-ico="print"></i></button></div></div>
+<div id="list"></div><button hidden class="outline" id="more">더 보기</button></section>
+</section>
+<section id="lab" hidden>
+<div class="intro"><div><div class="eyebrow">SYNTHETIC DATA &nbsp; / &nbsp; 가상 실험</div><h1 id="labTitle">반복과 누적</h1></div>
+<div class="mode" aria-label="실험 선택"><button id="modeRepeat" aria-pressed="true">반복 곡선</button><button id="modeFit" aria-pressed="false">단일 곡선 보정</button></div></div>
+<section class="pane repeat" id="repeatView">
+<div class="row"><p>두 신호를 한 번에 보거나, 하나씩 골라 변화를 비교해 봐.</p>
+<div class="segment" id="pick"><button aria-pressed="true" data-layer="both">둘 다</button><button aria-pressed="false" data-layer="fast">빠른 감소</button><button aria-pressed="false" data-layer="slow">느린 감소</button></div>
+</div>
+<div id="concept" tabindex="0" aria-label="반복 곡선 개념도">__CONCEPT__</div>
+<div id="takeaway" aria-live="polite"></div>
+</section>
+<section id="fitView" hidden>
+<div class="row return"><h2>가상 신호 보정</h2><button id="reset" class="outline">처음으로</button></div>
+<div class="layout">
+<aside class="pane controls"><h2>가상 신호</h2><p>처음 세기를 100으로 둔 신호가 시간에 따라 줄어드는 예시야. 가상 관측점과 곡선을 맞춰 봐.</p>
+<label>초기 반감기 <output id="halfText"></output><input id="half" type="range" min="0.5" max="5" step="0.1" value="3.5"></label>
+<label>관측값 흔들림 <output id="noiseText"></output><input id="noise" type="range" min="0" max="8" step="1" value="4"></label>
+<button id="fit" class="solid">관측점으로 보정</button>
+<p>단위 없는 가상 신호만 사용해. 내 검사 기록과 연결되지 않아.</p>
+</aside>
+<div class="pane plot"><div id="labGraph"></div></div>
+</div>
+<div class="pane explain" id="fitSummary" aria-live="polite"></div>
+</section>
+</section>
+<section id="stack" hidden>__STACK_CONTENT__</section>
+<section id="history" hidden>__HISTORY_CONTENT__</section>
+<section id="recovery" hidden>__RECOVERY_CONTENT__</section>
+<footer><span id="status"></span><span>LuaLab &nbsp; / &nbsp; 11</span></footer>
+</main>
+<dialog id="panel"><div id="box"></div></dialog>
+<div id="toast" role="status" hidden></div>
+<script>__JS__</script>
+</body></html>

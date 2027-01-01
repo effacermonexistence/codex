@@ -1,0 +1,22 @@
+<div class="intro"><div><div class="eyebrow">실제 검사 기록 / 집단 근거</div><h1>중단 후 회복 추적</h1></div></div>
+<p class="recoveryLead">약물의 상대 감소 곡선은 자체 호르몬 기능의 회복 곡선이 아니야. 이 화면은 마지막 사용일부터 지난 시간과 실제 검사 결과만 나란히 보여줘.</p>
+<div class="recoveryGrid">
+  <section class="pane recoveryContext"><h2>시간과 연구 맥락</h2>
+    <label for="lastUseDate">마지막 사용일 <small>선택 · 이 화면에서만 사용</small></label>
+    <input id="lastUseDate" type="date" aria-describedby="lastUseHelp">
+    <p id="lastUseHelp">이 화면의 마지막 사용일은 저장하지 않아. 사용 이력 탭의 실제 날짜별 기록은 별도 저장소와 JSON 백업을 사용해. 날짜를 모르면 비워 둬.</p>
+    <div class="recoveryElapsed" id="recoveryElapsed" aria-live="polite">마지막 사용일을 입력하면 경과일을 표시해.</div>
+    <p id="recoveryHistoryWarning" class="notice" role="status" hidden></p>
+    <p>연구에서는 중단 후 <b>대다수의 생화학적 회복이 대략 12개월 안</b>에 관찰되지만, 개인차가 크고 더 오래 걸리거나 불완전할 수 있어. 이 범위는 개인의 회복 예정일이 아니야. <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC13641141/" target="_blank" rel="noopener noreferrer">Society for Endocrinology 입장문</a></p>
+  </section>
+  <section class="pane recoveryContext"><h2>회복을 읽는 기준</h2>
+    <p>총 테스토스테론(TT), LH, FSH의 <b>실제 검사값과 측정일</b>을 추적해. 같은 항목이라도 단위가 다르면 별개로 보여줘. 참고범위는 입력한 검사표의 값만 표시해.</p>
+    <p>한 번의 정상 수치나 약물·hCG·SERM 등의 사용 중 수치 상승만으로 자체 호르몬 기능 회복을 판정하지 않아. 증상과 사용 이력, 반복 검사, 생식 목표를 함께 해석해야 해. <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC10962511/" target="_blank" rel="noopener noreferrer">일차진료 안내</a></p>
+    <p>약물 반감기에서 개인별 회복일 또는 PCT 시작일을 계산하지 않아.</p>
+  </section>
+</div>
+<section class="pane recoveryRecords"><div class="row"><div><h2>내 TT · LH · FSH 기록</h2><p>예시 데이터는 여기에 섞이지 않아. 새 기록은 기존 검사 기록에 저장돼.</p></div><div class="recoveryActions"><button class="outline" type="button" data-recovery-add="tt">TT 추가</button><button class="outline" type="button" data-recovery-add="lh">LH 추가</button><button class="outline" type="button" data-recovery-add="fsh">FSH 추가</button></div></div>
+  <p class="recoveryError" id="recoveryError" role="alert" hidden></p>
+  <div id="recoveryResults" aria-live="polite"></div>
+</section>
+<section class="pane recoveryRecords"><div class="row"><div><h2>검사 기준선 비교</h2><p>기록된 모든 검사 항목을 같은 이름·단위끼리 비교해. 기준일이 비어 있으면 각 항목의 <b>첫 관측값</b>을 사용하며, 이것이 사용 전 기준선이라는 뜻은 아니야.</p></div><label class="recoveryBaseline">비교 기준 검사일 <small>선택</small><input id="recoveryBaselineDate" type="date"></label></div><div id="recoveryLabContext"></div><p>참고범위는 검사표에 입력한 행별 값이야. 범위 밖이라는 표시가 약물 원인이나 임상적 위험 등급을 확정하지 않아.</p></section>
