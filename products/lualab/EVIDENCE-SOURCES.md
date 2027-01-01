@@ -33,3 +33,14 @@ LuaLab은 사용자가 입력한 기록의 산술 비교와 **가정에 따른 �
 - [HAARLEM](https://academic.oup.com/humrep/article/36/4/880/6129954)과 [Society for Endocrinology 입장문](https://pubmed.ncbi.nlm.nih.gov/42696286/)을 바탕으로 호르몬과 정자 생성의 회복을 구분하고 장기 회복 예측의 한계를 설명했다. [NHS](https://www.nhs.uk/conditions/anabolic-steroid-misuse/)는 사이클링이나 약물 병용으로 위해를 줄일 수 있다는 근거가 부족하다고 설명한다.
 - 유방 증상은 [EAA 지침](https://pubmed.ncbi.nlm.nih.gov/31099174/), 카버골린은 [FDA 자료](https://www.accessdata.fda.gov/drugsatfda_docs/label/2025/020664s016lbl.pdf), 혈압과 검사는 [NSW Health](https://www.health.nsw.gov.au/aod/Pages/pied-harm-min-quick-guide.aspx)와 [Endocrine Society](https://www.endocrine.org/patient-engagement/endocrine-library/hypogonadism)를 참조했다.
 - [NIDDK의 장염·탈수 안내](https://www.niddk.nih.gov/health-information/digestive-diseases/viral-gastroenteritis/symptoms-causes)와 [미국심장협회의 응급 증상 안내](https://www.heart.org/en/health-topics/heart-attack/warning-signs-of-a-heart-attack)는 증상별 진료 안내에 적용했다. 사례에 적힌 장염의 원인은 특정하지 않았다.
+
+## 스택 자동 추천에 대한 자료 적합성 확인
+
+| 자료와 유형 | 실제 다룬 대상·결과 | LuaLab에 넣을 수 있는 부분 | 자동 스택·PCT 산출에 부족한 부분 |
+| --- | --- | --- | --- |
+| [Hany Rambod의 FST-7 설명](https://www.hanyrambod.com/fst7/) · 코치의 제품 설명 | 근력운동과 영양 프로그램. 이름의 7은 목표 부위 마지막 운동의 일곱 세트를 가리킨다. | 훈련 방식의 용어와 출처를 분류한다. | 약물 성분·용량·위해·중단 후 회복 자료가 아니다. 코치의 성과 주장은 독립적인 약물 임상시험이 아니다. |
+| [Bhasin 등의 테스토스테론 용량 반응 시험](https://pubmed.ncbi.nlm.nih.gov/11701431/) · 통제 시험 | GnRH 작용제로 내인성 생산을 억제한 건강한 젊은 남성에게 한 가지 테스토스테론 제제를 투여하고 집단의 제지방량·근력 및 일부 지표를 관찰했다. | 연구 조건과 집단 결과를 설명한다. | 이 연구만으로 자연 상태의 한 개인, 난드롤론 병용, 다른 훈련법, 장기 위해나 PCT 결과를 예측할 수 없다. |
+| [HAARLEM 생식 기능 추적](https://pubmed.ncbi.nlm.nih.gov/33550376/) · 전향적 관찰 | 100명의 비의료적 사용자를 사용 전·후와 추적 시점에 검사해 호르몬과 정자 수를 관찰했다. | 호르몬 수치와 생식 기능의 회복이 같은 결과 변수가 아님을 설명한다. | 무작위 배정된 약물·훈련 조합이 아니며 개인별 반사실적 성과, 최적 용량이나 회복일을 산출하지 않는다. |
+| [Society for Endocrinology 입장문](https://pubmed.ncbi.nlm.nih.gov/42696286/) · 근거 검토 | 비의료적 안드로겐 사용의 위해·중단 후 회복·약물 개입 근거를 검토한다. | 회복과 임상적 추적의 불확실성을 안내한다. | hCG·SERM·아로마타제 억제제 등의 장기 회복·증상 이득을 확정한 개인별 PCT 일정 모델을 제공하지 않는다. |
+
+이 네 자료는 연구 대상, 개입, 결과와 검증 수준이 다르다. 이름이나 집단 평균을 같은 사람의 `성과(p,x)`·`위해(p,x)`·`회복(p,x)` 데이터 행으로 합치지 않는다. 현재 `src/outcome-evidence.js`에 앱이 실제 등록해 쓰는 외부 검증 모델은 0개다. 따라서 `OBJECTIVE-CONTRACT.md`의 목적함수는 목표를 정의하지만, 마일드·균형·적극 약물 계획을 최적화했다고 출력하는 근거는 아니다.
