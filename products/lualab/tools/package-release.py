@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = [
     "Bench-LICENSE.txt", "EVIDENCE-SOURCES.md", "MODEL-FEASIBILITY.md",
-    "MOLECULE-SOURCES.md", "OBJECTIVE-CONTRACT.md", "REA-검토.md",
+    "MOLECULE-SOURCES.md", "OBJECTIVE-CONTRACT.md", "TRAINING-NUTRITION-SOURCES.md", "REA-검토.md",
     "README.md", "SOURCE-LEDGER.md", "review.md",
 ]
 PRODUCTS = ["LuaLab.html", "LuaLab-example.html"]

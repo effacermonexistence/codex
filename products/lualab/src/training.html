@@ -1,0 +1,21 @@
+<section class="pane tnPlanner" id="tnPlanner" aria-labelledby="tnTitle">
+ <div class="tnHeading"><div class="eyebrow">같은 주차 · 별도 근거</div><h2 id="tnTitle">운동·식단 계획</h2><p>목표와 체중, 가능한 운동일을 입력하면 반복 가능한 시작 루틴을 만든다. 위에서 만든 약물 단계 계획이 있으면 같은 주차 표에 표시한다.</p></div>
+ <form id="tnForm" class="tnFields" autocomplete="off">
+  <label>목표<select name="goal"><option value="gain">체중 증가</option><option value="maintain">유지</option><option value="cut">체지방 감량</option></select></label>
+  <label>현재 체중 <small>kg</small><input name="weightKg" type="number" min="20" max="400" step="any" required placeholder="직접 입력"></label>
+  <label>운동 경험<select name="level"><option value="returning">처음 또는 다시 시작</option><option value="regular">꾸준히 운동 중</option></select></label>
+  <label>주당 운동일<select name="sessionsPerWeek"><option value="2">2일</option><option value="3" selected>3일</option><option value="4">4일</option></select></label>
+  <label>계획 기간 <small>4–24주</small><input name="weeks" type="number" min="4" max="24" step="1" value="8" required></label>
+  <label>관측한 유지 섭취량 <small>kcal/일 · 선택</small><input name="maintenanceKcal" type="number" min="1200" max="6000" step="1" placeholder="모르면 비워둬"></label>
+  <button class="solid" type="submit">운동·식단 계획 만들기</button>
+ </form>
+ <p id="tnLinkStatus" class="tnHint" role="status">연결된 약물 단계 계획 없음. 운동·식단 계획은 따로 만들 수 있어.</p>
+ <p id="tnError" class="notice" role="alert" hidden></p>
+ <div id="tnOutput" hidden>
+  <div class="tnResult"><div><h3>주간 운동 루틴</h3><p id="tnTrainingSummary"></p><div id="tnWorkouts" class="tnWorkouts"></div></div>
+   <div><h3>하루 식사 기준</h3><div id="tnNutrition"></div><p class="tnHint">식사 예시: 매 끼니 단백질 식품과 채소, 운동량에 맞는 곡물·과일을 배치해. 알레르기·질환·식성에 맞춰 식품을 바꿔.</p></div></div>
+  <details><summary>운동·식단·입력 약물 단계 주차별 보기</summary><div class="tnTableWrap"><table><thead><tr><th>주</th><th>운동</th><th>식사 기준</th><th>입력된 약물 단계</th></tr></thead><tbody id="tnWeekRows"></tbody></table></div></details>
+  <p class="tnHint">약물 칸은 사용자가 만든 단계의 이름만 옮긴다. 상대 반감기 곡선으로 근성장, 회복, 개인별 약물량이나 PCT를 계산하지 않는다. 식사 열량의 ±300 kcal는 입력한 유지 섭취량에서 출발하는 시험값이며, 실제 유지량과 체중 변화는 관측해야 한다.</p>
+ </div>
+ <p class="tnSources">근거: <a href="https://acsm.org/resistance-training-guidelines-update-2026/" target="_blank" rel="noopener noreferrer">ACSM 저항 운동 지침</a> · <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC5477153/" target="_blank" rel="noopener noreferrer">ISSN 단백질 기준</a> · <a href="https://pubmed.ncbi.nlm.nih.gov/35233712/" target="_blank" rel="noopener noreferrer">체중 증가 열량 검토</a> · <a href="https://pubmed.ncbi.nlm.nih.gov/42696286/" target="_blank" rel="noopener noreferrer">안드로겐 회복 근거</a></p>
+</section>

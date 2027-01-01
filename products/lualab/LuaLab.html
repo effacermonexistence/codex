@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-WJXos/EXSRDzn30CYH5EqI/9k6m4O1ERKyhTmaPbH7c='; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-JJCk1Y/MzjmK3MRsBRJwePM0vKMaLBKf1IB+nLKbSGQ='; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <title>LuaLab · 검사 기록</title>
 <style>*{box-sizing:border-box} :root{--bg:#f3f5f4;--ink:#162d2c;--dim:#586f6e;--quiet:#708481;--edge:#e2e8e6;--teal:#007963;--deep:#103f37;--green:#c2f59c;--pale:#eaf7f0;--orange:#a44a16;--violet:#7562bd;font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;color:var(--ink);background:var(--bg);font-size:15px;letter-spacing:-.015em;font-variant-numeric:tabular-nums}
 body,h1,h2,h3,p{margin:0}body{min-height:100vh}[hidden]{display:none!important}button,input,textarea,select{font:inherit;color:inherit;min-width:0}button{border:0;cursor:pointer;background:none;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;font-weight:600;font-size:14px;transition:background .14s,color .14s}button:disabled{opacity:.45;cursor:default}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:3px solid #56cfae;outline-offset:2px}i{display:inline-flex}svg{display:block}p{color:var(--dim);line-height:1.65;word-break:keep-all;overflow-wrap:anywhere}h1{font-size:clamp(27px,3vw,35px);line-height:1.17;letter-spacing:-.055em}h2{font-size:18px;letter-spacing:-.035em}h3{font-size:16px}small{font-size:13px;color:var(--dim);font-weight:500}
@@ -137,6 +137,26 @@ body,h1,h2,h3,p{margin:0}body{min-height:100vh}[hidden]{display:none!important}b
 @media(max-width:850px){.phaseHeading{display:block}.phaseHeading p{max-width:none;margin-top:10px}.phaseTop{grid-template-columns:1fr 1fr}.phaseTop p{grid-column:1/-1}.phaseForms{grid-template-columns:1fr}}
 @media(max-width:550px){.phasePlanner{padding:18px 15px}.phaseTop{display:block}.phaseTop input{margin:7px 0}.phaseFields{grid-template-columns:1fr}.phaseFields label:first-child{grid-column:auto}.phaseActions button,.phaseActions label{font-size:12px;padding:0 8px}}
 @media print{.phaseForms,.phaseActions,#phaseError,.phasePager{display:none!important}.phasePlanner{border:none;box-shadow:none;padding:0}.phaseChart svg{min-width:0}}
+
+.tnPlanner{margin-top:20px;padding:24px 26px}
+.tnHeading h2{font-size:21px;margin:5px 0 8px}.tnHeading p{font-size:13px;max-width:760px;margin:0 0 18px}
+.tnFields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:end}
+.tnFields label{font-size:13px;font-weight:650}.tnFields small{font-weight:400}
+.tnFields input,.tnFields select{display:block;width:100%;margin-top:5px}.tnFields button{height:39px}
+.tnHint,.tnSources{font-size:12px;line-height:1.55;color:var(--muted);margin:13px 0}
+.tnResult{display:grid;grid-template-columns:1.35fr 1fr;gap:20px;margin-top:20px;padding-top:18px;border-top:1px solid var(--edge)}
+.tnResult h3{font-size:17px;margin:0 0 7px}.tnResult p{font-size:13px;margin:6px 0 10px}
+.tnWorkouts{display:grid;gap:9px}.tnWorkout{border:1px solid var(--edge);border-radius:10px;padding:11px 13px}
+.tnWorkout b{display:block;font-size:14px}.tnWorkout p{margin:4px 0!important;font-size:12px!important}
+.tnNutrition{border-radius:10px;background:#edf7f1;padding:12px 14px;font-size:13px;line-height:1.55}
+.tnNutrition strong{font-size:17px;color:var(--deep)}.tnNutrition p{margin:5px 0!important}
+.tnPlanner details{margin-top:18px}.tnPlanner summary{font-size:13px;font-weight:650;cursor:pointer}
+.tnTableWrap{overflow:auto;max-height:440px;margin-top:9px}.tnTableWrap table{width:100%;min-width:650px;border-collapse:collapse;font-size:12px}
+.tnTableWrap th,.tnTableWrap td{padding:8px 9px;text-align:left;vertical-align:top;border-bottom:1px solid var(--edge)}
+.tnTableWrap th:first-child{white-space:nowrap}
+@media(max-width:760px){.tnFields{grid-template-columns:repeat(2,minmax(0,1fr))}.tnResult{grid-template-columns:1fr}}
+@media(max-width:500px){.tnPlanner{padding:18px 15px}.tnFields{grid-template-columns:1fr}}
+@media print{.tnFields,.tnSources{display:none!important}.tnResult{display:block}.tnWorkout{break-inside:avoid}}
 
 .objectivePlanner{margin-top:20px;padding:24px 26px}
 .objectiveHeading{display:flex;align-items:start;justify-content:space-between;gap:22px}
@@ -585,7 +605,7 @@ body,h1,h2,h3,p{margin:0}body{min-height:100vh}[hidden]{display:none!important}b
 <div class="pane stackNotes"><h2>그래프 해석</h2><p>0일의 지수는 0으로 시작하므로 기존 투여 이력은 반영되지 않아. 두 선의 높이를 서로 비교하거나 더해 약효 또는 혈중 농도를 구할 수는 없어. 검사값(ng/dL)과도 직접 대응하지 않아. 개인별 실제 흡수, 분포, 자체 호르몬 분비 변화는 모델에 들어 있지 않아.</p><p>초기 감소 반감기 4.5일과 6일, 최고점까지 2일과 3일은 모두 시각화용 가정값이야. <a href="https://www.bayer.com/sites/default/files/testoviron-depot-smpc-sep-2020-1.pdf" target="_blank" rel="noopener noreferrer">에난테이트 제조사 자료</a>와 <a href="https://pubmed.ncbi.nlm.nih.gov/3865478/" target="_blank" rel="noopener noreferrer">데카노에이트 연구</a>에 보고된 저장소 방출 반감기를 이 모델의 감소 반감기와 같은 약동학 값으로 취급하지 않아. 가정값은 직접 수정할 수 있어.</p></div>
 <section class="pane phasePlanner" id="phasePlanner" aria-labelledby="phaseTitle">
  <div class="phaseHeading"><div><div class="eyebrow">별도 입력 · 기간별 계획</div><h2 id="phaseTitle">여러 단계의 입력 일정</h2></div><p>이미 정해진 계획을 성분과 주차별 단계로 옮겨 적어. 이 화면의 내용은 저장되지 않으며, 위 두 성분 고정 시뮬레이터나 내 검사 기록과 연결되지 않아.</p></div>
- <p class="phaseBoundary">모델은 각 성분을 따로 정규화한 상대 지수만 그려. 성분 간 선의 높이를 비교하거나 더할 수 없고, 혈중농도·안전성·최적 용량·효과·PCT 시점을 판정하지 않아. 모델 반감기와 최고점 시간은 입력자가 확인해야 할 가정이야.</p>
+ <p class="phaseBoundary">분자 사전에는 화학 구조가 있지만 성분별로 검증된 개인 체내 반감기 표는 없어. 여기서 입력한 반감기와 최고점 시간은 가정이야. 모델은 각 성분을 따로 정규화한 상대 지수만 그려. 성분 간 선의 높이를 비교하거나 더할 수 없고, 혈중농도·안전성·최적 용량·효과·PCT 시점을 판정하지 않아.</p>
  <div class="phaseTop"><label for="phaseStartDate">가상 계획 시작일 <small>선택 · 비우면 D0부터 표시</small></label><input id="phaseStartDate" type="date"><p>입력한 날짜는 모델 시점의 달력 표시용이야. 주 안의 사건은 횟수만큼 가상으로 균등 배치하며 실제 투여 날짜나 시각을 정하지 않아.</p></div>
  <div class="phaseForms">
   <form id="phaseCompoundForm" class="phaseEditor" autocomplete="off"><h3>1. 성분과 모델 가정</h3><p>성분별 반감기와 최고점 시간은 시각화에만 사용해.</p>
@@ -611,6 +631,28 @@ body,h1,h2,h3,p{margin:0}body{min-height:100vh}[hidden]{display:none!important}b
   <details><summary>입력한 단계 범위 표</summary><div class="phaseTableWrap"><table><thead><tr><th scope="col">성분</th><th scope="col">주차</th><th scope="col">주당 입력량</th><th scope="col">주당 사건</th><th scope="col">모델 구간</th><th scope="col">가상 달력 표시</th></tr></thead><tbody id="phaseWindowRows"></tbody></table></div></details>
   <details><summary>모델이 균등 배치한 사건 표</summary><p>소수 D값은 입력한 횟수를 주 안에 균등 배치한 가상 모델 시점이야. 달력 날짜는 소수 D의 정수 일을 내림한 대략적 일 단위 라벨이며, 실제 투여 날짜·시각이나 권장 일정이 아니야. 사건당 양은 입력한 주당 양을 횟수로 나눈 산술값이야. JSON에는 입력한 성분·단계·가정만 보존하고 이 가상 사건은 포함하지 않아.</p><div class="phaseTableWrap"><table><thead><tr><th scope="col">가상 모델 시점</th><th scope="col">가상 달력 표시</th><th scope="col">주차</th><th scope="col">성분</th><th scope="col">단계</th><th scope="col">계산상 사건당 양</th></tr></thead><tbody id="phaseEventRows"></tbody></table></div><div class="phasePager"><button id="phasePrev" class="outline" type="button">이전</button><span id="phasePageStatus"></span><button id="phaseNext" class="outline" type="button">다음</button></div></details>
  </div>
+</section>
+
+<section class="pane tnPlanner" id="tnPlanner" aria-labelledby="tnTitle">
+ <div class="tnHeading"><div class="eyebrow">같은 주차 · 별도 근거</div><h2 id="tnTitle">운동·식단 계획</h2><p>목표와 체중, 가능한 운동일을 입력하면 반복 가능한 시작 루틴을 만든다. 위에서 만든 약물 단계 계획이 있으면 같은 주차 표에 표시한다.</p></div>
+ <form id="tnForm" class="tnFields" autocomplete="off">
+  <label>목표<select name="goal"><option value="gain">체중 증가</option><option value="maintain">유지</option><option value="cut">체지방 감량</option></select></label>
+  <label>현재 체중 <small>kg</small><input name="weightKg" type="number" min="20" max="400" step="any" required placeholder="직접 입력"></label>
+  <label>운동 경험<select name="level"><option value="returning">처음 또는 다시 시작</option><option value="regular">꾸준히 운동 중</option></select></label>
+  <label>주당 운동일<select name="sessionsPerWeek"><option value="2">2일</option><option value="3" selected>3일</option><option value="4">4일</option></select></label>
+  <label>계획 기간 <small>4–24주</small><input name="weeks" type="number" min="4" max="24" step="1" value="8" required></label>
+  <label>관측한 유지 섭취량 <small>kcal/일 · 선택</small><input name="maintenanceKcal" type="number" min="1200" max="6000" step="1" placeholder="모르면 비워둬"></label>
+  <button class="solid" type="submit">운동·식단 계획 만들기</button>
+ </form>
+ <p id="tnLinkStatus" class="tnHint" role="status">연결된 약물 단계 계획 없음. 운동·식단 계획은 따로 만들 수 있어.</p>
+ <p id="tnError" class="notice" role="alert" hidden></p>
+ <div id="tnOutput" hidden>
+  <div class="tnResult"><div><h3>주간 운동 루틴</h3><p id="tnTrainingSummary"></p><div id="tnWorkouts" class="tnWorkouts"></div></div>
+   <div><h3>하루 식사 기준</h3><div id="tnNutrition"></div><p class="tnHint">식사 예시: 매 끼니 단백질 식품과 채소, 운동량에 맞는 곡물·과일을 배치해. 알레르기·질환·식성에 맞춰 식품을 바꿔.</p></div></div>
+  <details><summary>운동·식단·입력 약물 단계 주차별 보기</summary><div class="tnTableWrap"><table><thead><tr><th>주</th><th>운동</th><th>식사 기준</th><th>입력된 약물 단계</th></tr></thead><tbody id="tnWeekRows"></tbody></table></div></details>
+  <p class="tnHint">약물 칸은 사용자가 만든 단계의 이름만 옮긴다. 상대 반감기 곡선으로 근성장, 회복, 개인별 약물량이나 PCT를 계산하지 않는다. 식사 열량의 ±300 kcal는 입력한 유지 섭취량에서 출발하는 시험값이며, 실제 유지량과 체중 변화는 관측해야 한다.</p>
+ </div>
+ <p class="tnSources">근거: <a href="https://acsm.org/resistance-training-guidelines-update-2026/" target="_blank" rel="noopener noreferrer">ACSM 저항 운동 지침</a> · <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC5477153/" target="_blank" rel="noopener noreferrer">ISSN 단백질 기준</a> · <a href="https://pubmed.ncbi.nlm.nih.gov/35233712/" target="_blank" rel="noopener noreferrer">체중 증가 열량 검토</a> · <a href="https://pubmed.ncbi.nlm.nih.gov/42696286/" target="_blank" rel="noopener noreferrer">안드로겐 회복 근거</a></p>
 </section>
 
 <section class="pane objectivePlanner" id="objectivePlanner" aria-labelledby="objectiveTitle">
@@ -686,7 +728,7 @@ body,h1,h2,h3,p{margin:0}body{min-height:100vh}[hidden]{display:none!important}b
 </section>
 <section class="pane recoveryRecords"><div class="row"><div><h2>검사 기준선 비교</h2><p>기록된 모든 검사 항목을 같은 이름·단위끼리 비교해. 기준일이 비어 있으면 각 항목의 <b>첫 관측값</b>을 사용하며, 이것이 사용 전 기준선이라는 뜻은 아니야.</p></div><label class="recoveryBaseline">비교 기준 검사일 <small>선택</small><input id="recoveryBaselineDate" type="date"></label></div><div id="recoveryLabContext"></div><p>참고범위는 검사표에 입력한 행별 값이야. 범위 밖이라는 표시가 약물 원인이나 임상적 위험 등급을 확정하지 않아.</p></section>
 </section>
-<footer><span id="status"></span><span>LuaLab &nbsp; / &nbsp; 12</span></footer>
+<footer><span id="status"></span><span>LuaLab &nbsp; / &nbsp; 14</span></footer>
 </main>
 <dialog id="panel"><div id="box"></div></dialog>
 <div id="toast" role="status" hidden></div>
@@ -1513,6 +1555,56 @@ function build(input){
 }
 
 globalThis.LuaPlanTimeline=Object.freeze({clean,parse,json,build,version:MODEL_VERSION});
+})();
+
+(()=>{
+'use strict';
+const goalNames={gain:'체중 증가',maintain:'유지',cut:'체지방 감량'};
+const templates={
+ A:['스쿼트 또는 레그프레스','수평 밀기: 벤치프레스 또는 푸시업','수평 당기기: 로우','힙 힌지: 루마니안 데드리프트','코어: 플랭크'],
+ B:['런지 또는 스텝업','수직 밀기: 숄더프레스','수직 당기기: 풀다운 또는 턱걸이','힙 익스텐션: 힙브리지','코어: 데드버그'],
+ '상체 A':['벤치프레스 또는 푸시업','로우','숄더프레스','풀다운'],
+ '하체 A':['스쿼트 또는 레그프레스','루마니안 데드리프트','카프레이즈','플랭크'],
+ '상체 B':['인클라인 프레스','턱걸이 또는 풀다운','덤벨 숄더프레스','시티드 로우'],
+ '하체 B':['런지 또는 스텝업','힙브리지','레그컬','데드버그']
+};
+function number(value,label,min,max,integer=false){
+ if(typeof value!=='number'||!Number.isFinite(value)||value<min||value>max||(integer&&!Number.isInteger(value)))
+  throw new RangeError(`${label}: ${min}–${max} 범위의 ${integer?'정수':'수'}를 입력해 줘.`);
+ return value;
+}
+function clean(raw){
+ if(!raw||typeof raw!=='object'||Array.isArray(raw))throw new TypeError('운동·식단 입력을 확인해 줘.');
+ if(!Object.hasOwn(goalNames,raw.goal))throw new TypeError('목표를 선택해 줘.');
+ if(!['returning','regular'].includes(raw.level))throw new TypeError('운동 경험을 선택해 줘.');
+ const weightKg=number(raw.weightKg,'체중',20,400);
+ const sessionsPerWeek=number(raw.sessionsPerWeek,'주당 운동일',2,4,true);
+ const weeks=number(raw.weeks,'기간',4,24,true);
+ const maintenanceKcal=raw.maintenanceKcal===null?null:number(raw.maintenanceKcal,'관측한 유지 섭취량',1200,6000,true);
+ return {goal:raw.goal,level:raw.level,weightKg,sessionsPerWeek,weeks,maintenanceKcal};
+}
+function schedule(days,week){
+ if(days===2)return [{day:'월',name:'전신 A',key:'A'},{day:'목',name:'전신 B',key:'B'}];
+ if(days===3){
+  const keys=week%2?['A','B','A']:['B','A','B'];
+  return keys.map((key,index)=>({day:['월','수','금'][index],name:'전신 '+key,key}));
+ }
+ return [{day:'월',name:'상체 A',key:'상체 A'},{day:'화',name:'하체 A',key:'하체 A'},
+  {day:'목',name:'상체 B',key:'상체 B'},{day:'금',name:'하체 B',key:'하체 B'}];
+}
+function build(raw){
+ const input=clean(raw);
+ const proteinMin=Math.round(input.weightKg*1.4),proteinMax=Math.round(input.weightKg*2);
+ // The offset is a transparent starting heuristic, not a physiological forecast.
+ const offsetKcal={gain:300,maintain:0,cut:-300}[input.goal];
+ const targetKcal=input.maintenanceKcal===null?null:input.maintenanceKcal+offsetKcal;
+ if(targetKcal!==null&&targetKcal<1200)throw new RangeError('계산된 섭취량이 1200 kcal 미만이야. 입력을 다시 확인해 줘.');
+ const sets=input.level==='returning'?2:3;
+ const weeks=Array.from({length:input.weeks},(_,index)=>({week:index+1,sessions:schedule(input.sessionsPerWeek,index+1)}));
+ return {input,goalName:goalNames[input.goal],proteinMin,proteinMax,offsetKcal,targetKcal,sets,
+  weeks,templates};
+}
+globalThis.LuaTrainingNutrition=Object.freeze({build,clean,templates});
 })();
 
 (()=>{
@@ -3279,6 +3371,62 @@ $('phaseClear').addEventListener('click',()=>{
 });
 renderDefinitions();
 $('phaseMessage').textContent='성분과 단계를 직접 추가해 줘. 입력 중인 행은 추가 버튼을 누르기 전까지 계산에 들어가지 않아.';
+})();
+
+(()=>{
+'use strict';
+const $=id=>document.getElementById(id),T=globalThis.LuaTrainingNutrition;
+const form=$('tnForm');let linked=null,last=null;
+const esc=value=>String(value).replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+const field=name=>form.elements.namedItem(name);
+function input(){
+ const maintenance=field('maintenanceKcal').value.trim();
+ return {goal:field('goal').value,level:field('level').value,weightKg:Number(field('weightKg').value),
+  sessionsPerWeek:Number(field('sessionsPerWeek').value),weeks:Number(field('weeks').value),
+  maintenanceKcal:maintenance===''?null:Number(maintenance)};
+}
+function stageNames(week){
+ if(!linked)return '—';
+ const names=new Map(linked.compounds.map(item=>[item.id,item.name]));
+ const active=linked.phases.filter(item=>item.startWeek<=week&&week<=item.endWeek)
+  .map(item=>names.get(item.compoundId)||item.compoundId);
+ return active.length?active.join(' · '):'입력 단계 없음';
+}
+function weekDate(week){
+ if(!linked?.startDate)return '';
+ const date=new Date(Date.parse(linked.startDate+'T00:00:00Z')+(week-1)*7*86400000);
+ return date.toISOString().slice(0,10);
+}
+function render(result){
+ last=result;$('tnOutput').hidden=false;$('tnError').hidden=true;
+ $('tnTrainingSummary').textContent=`매주 ${result.input.sessionsPerWeek}일 · 운동별 ${result.sets}세트부터 시작 · 같은 동작의 무게와 반복 수를 기록해 점진적으로 조정해.`;
+ const first=result.weeks[0].sessions;
+ $('tnWorkouts').innerHTML=first.map(item=>`<div class="tnWorkout"><b>${esc(item.day)} · ${esc(item.name)}</b><p>${result.templates[item.key].map(esc).join(' · ')}</p></div>`).join('');
+ const kcal=result.targetKcal===null?'유지 섭취량 미입력 · 열량 목표 보류':`${result.targetKcal.toLocaleString('ko-KR')} kcal/일 (입력한 유지량 ${result.input.maintenanceKcal.toLocaleString('ko-KR')} ${result.offsetKcal>=0?'+':''}${result.offsetKcal})`;
+ $('tnNutrition').innerHTML=`<strong>${esc(result.goalName)}</strong><p>단백질 시작 범위 ${result.proteinMin}–${result.proteinMax} g/일 (체중 × 1.4–2.0 g)</p><p>${esc(kcal)}</p><p>운동일과 쉬는 날 모두 같은 기준에서 시작하고, 2주 이상의 체중·훈련 기록으로 실제 반응을 확인해.</p>`;
+ $('tnWeekRows').innerHTML=result.weeks.map(item=>{
+  const workouts=item.sessions.map(session=>session.day+' '+session.name).join(' · ');
+  const date=weekDate(item.week),dateText=date?'<br><small>'+esc(date)+' 시작</small>':'';
+  return `<tr><th scope="row">${item.week}${dateText}</th><td>${esc(workouts)}</td><td>${esc(kcal)}<br>단백질 ${result.proteinMin}–${result.proteinMax} g/일</td><td>${esc(stageNames(item.week))}</td></tr>`;
+ }).join('');
+}
+form.addEventListener('submit',event=>{
+ event.preventDefault();if(!form.reportValidity())return;
+ try{render(T.build(input()))}catch(error){$('tnError').textContent=error.message;$('tnError').hidden=false;$('tnOutput').hidden=true}
+});
+form.addEventListener('input',()=>{$('tnOutput').hidden=true;last=null});
+document.addEventListener('lualab:phase-built',event=>{
+ linked=event.detail?.plan||null;
+ if(linked?.phases.length){
+  field('weeks').value=String(Math.max(4,...linked.phases.map(item=>item.endWeek)));
+  $('tnLinkStatus').textContent=`입력 약물 단계 ${linked.phases.length}개 연결됨 · ${field('weeks').value}주. 운동·식단 계산에는 약물량을 사용하지 않아.`;
+ }else $('tnLinkStatus').textContent='입력된 약물 단계가 없어. 운동·식단 계획은 따로 만들 수 있어.';
+ if(last){$('tnOutput').hidden=true;last=null}
+});
+document.addEventListener('lualab:phase-invalidated',()=>{
+ linked=null;$('tnLinkStatus').textContent='약물 단계 입력이 바뀌어 연결을 해제했어. 다시 단계 그래프를 만들면 주차가 연결돼.';
+ if(last)render(last);
+});
 })();
 
 (()=>{
