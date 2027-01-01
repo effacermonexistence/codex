@@ -37,6 +37,8 @@ test('one measured body fat value stays measured and no sensitivity rows are inv
 test('changing preferences affects tracking only, plans and body math stay stable',()=>{
  const x=G.build({...G.sample(),pace:'fast'}),y=G.build({...G.sample(),pace:'conservative'});
  a.notDeepEqual(x.actions,y.actions);a.deepEqual(x.rows,y.rows);a.deepEqual(x.s,y.s);
+ a.match(G.render(x),/목표 추적 방식 적극/);a.match(G.render(y),/목표 추적 방식 마일드/);
+ a.match(G.render(x),/약물 종류·투여량·기간·PCT를 산출하지 않아/);
 });
 test('exercise comparison accepts zero current reps and requires a valid denominator',()=>{
  const m={goal:'strength',prior:15,reps:0,exercise:'dip'};

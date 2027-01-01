@@ -29,7 +29,7 @@ const sample=()=>({
  b:{base:'te',weeks:12,hcg:'continuous',ai:'conditional',pct:'fixed',cab:'backup'}
 });
 const goalNames={body_mass:'체중 변화',lean_mass:'제지방량 변화',strength:'운동 수행 변화'};
-const paces={fast:'빠르게',balanced:'균형',conservative:'보수적으로',unspecified:'미지정'};
+const paces={fast:'적극 · 더 자주 측정',balanced:'균형 · 주간 비교',conservative:'마일드 · 여러 주 추세',unspecified:'미지정'};
 const sexLabels={male:'남성',female:'여성',other:'기타',unknown:'성별 미기재'};
 const trainingLabels={trained:'근력 운동 중',untrained:'최근 근력 운동 중단',unknown:'훈련 상태 미기재'};
 const useLabels={unknown:'실제 사용 여부 미확인',no:'사용 전',current:'사용 중이라고 기록',past:'과거 사용이라고 기록'};
@@ -163,7 +163,7 @@ function render(r,example=false){
   return ' <a class="gr-ref" target="_blank" rel="noreferrer noopener" href="'+esc(url)+'" aria-label="'+esc(name)+'">['+([...used].indexOf(key)+1)+']</a>';
  }
  const title=(num,t)=>'<h3><span>'+num+'</span> '+t+'</h3>';
- let html='<article class="gr"><div class="gr-top"><div class="gr-kicker">LUALAB &nbsp; / &nbsp; '+(example?'사례 분석 · 가정값 포함':'목표 평가서')+'</div><h2>'+esc(r.headline)+'</h2><p>'+esc(r.summary)+'</p><p>'+esc(r.d.goal)+' · 속도 선호 '+esc(r.d.pace)+'</p></div>';
+ let html='<article class="gr"><div class="gr-top"><div class="gr-kicker">LUALAB &nbsp; / &nbsp; '+(example?'사례 분석 · 가정값 포함':'목표 평가서')+'</div><h2>'+esc(r.headline)+'</h2><p>'+esc(r.summary)+'</p><p>'+esc(r.d.goal)+' · 목표 추적 방식 '+esc(r.d.pace)+'</p><p>선택한 방식은 기록 점검 문구에만 반영돼. 약물 종류·투여량·기간·PCT를 산출하지 않아.</p></div>';
  if(example)html+='<p class="gr-alert"><b>두 안 모두 지금 시작하는 건 권하지 않아.</b> 수정안은 주성분을 하나 줄이고 기간을 4주 단축했어. 그래도 장기 회복과 근육 유지에 유리하다는 근거는 부족해.</p><p>사례의 목표는 복근이 보이는 70kg 초중반이야. 계산용으로 72kg과 체지방률 11%를 선택했어. 현재 체지방률 15~20%도 가정이며 장염 이후의 체중은 다시 확인해야 해.</p>';
  html+='<div class="gr-cards">'+r.tiles.map(([name,value,sub])=>'<div><small>'+esc(name)+'</small><strong>'+esc(value)+'</strong><span>'+esc(sub)+'</span></div>').join('')+'</div>';
  html+=title('01','목표를 숫자로 풀어보면');

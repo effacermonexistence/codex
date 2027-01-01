@@ -1,11 +1,11 @@
 <section class="pane outcomePlanner" id="outcomePlanner" aria-labelledby="outcomeTitle">
- <div class="outcomeHeading"><div><div class="eyebrow">LuaLab &nbsp; / &nbsp; 11</div><h2 id="outcomeTitle">목표와 회복 평가서</h2>
+ <div class="outcomeHeading"><div><div class="eyebrow">LuaLab &nbsp; / &nbsp; 12</div><h2 id="outcomeTitle">목표와 회복 평가서</h2>
  <p>목표와 현재 상태를 입력하면 지금 계산할 수 있는 변화량과 다음에 확인할 항목을 정리해.</p></div>
  <div class="goalDemo"><button class="solid" type="button" id="goalExample">63 → 72 kg 사례 보기</button><button id="goalCurves" class="outline" type="button">그래프로 이동 ↓</button></div></div>
  <form id="outcomeAssessForm" autocomplete="off">
   <div class="outcomeFields">
    <label for="outcomeGoal">주목표<select id="outcomeGoal"><option value="body_mass">체중 변화</option><option value="lean_mass">제지방량 변화</option><option value="strength">운동 수행 변화</option></select></label>
-   <label for="outcomePace">속도 선호 <small>점검 방식에 반영</small><select id="outcomePace"><option value="unspecified">선택 안 함</option><option value="fast">빠르게</option><option value="balanced">균형</option><option value="conservative">보수적으로</option></select></label>
+   <label for="outcomePace">목표 추적 방식 <small>약물 계획과 별개</small><select id="outcomePace"><option value="unspecified">선택 안 함</option><option value="conservative">마일드 · 여러 주 추세</option><option value="balanced">균형 · 주간 비교</option><option value="fast">적극 · 더 자주 측정</option></select></label>
    <label for="goalUse">실제 약물 사용 상태<select id="goalUse"><option value="unknown">모름 / 미확인</option><option value="no">사용 전</option><option value="current">사용 중</option><option value="past">과거 사용</option></select></label>
    <label for="outcomeAge">나이 <small>세</small><input id="outcomeAge" type="number" inputmode="numeric" min="0" max="130" step="1" placeholder="선택"></label>
    <label for="outcomeSex">기록된 성별<select id="outcomeSex"><option value="unknown">모름 / 입력 안 함</option><option value="male">남성</option><option value="female">여성</option><option value="other">기타</option></select></label>
@@ -15,6 +15,7 @@
    <label for="outcomeTarget">목표 체중 <small>kg</small><input id="outcomeTarget" type="number" inputmode="decimal" min="1" max="1000" step="any" placeholder="선택"></label>
    <label for="goalIllness">최근 장염과 체중 감소<select id="goalIllness"><option value="unknown">모름 / 미확인</option><option value="none">해당 없음</option><option value="recent">최근 장염·체중 감소</option><option value="active">증상 지속</option></select></label>
   </div>
+  <p id="outcomePaceRule" class="outcomePaceRule" role="status"></p>
   <details class="goalMore" id="goalMore"><summary>체지방률과 운동 기록으로 구체화</summary>
    <div class="outcomeFields">
     <label for="goalFatKind">현재 체지방률의 출처<select id="goalFatKind"><option value="assumed">가정 또는 추정 범위</option><option value="measured">측정값 하나</option></select></label>

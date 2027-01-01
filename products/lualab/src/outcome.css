@@ -6,6 +6,7 @@
 .outcomeFields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px 16px;margin:17px 0}
 .outcomeFields label{font-size:13px;font-weight:600;min-width:0}
 .outcomeFields input,.outcomeFields select{display:block;margin-top:5px;width:100%;font-weight:400}
+.outcomePaceRule{padding:11px 14px;border-radius:9px;background:#edf7f1;color:var(--deep);font-size:13px;line-height:1.5;margin:0 0 15px}
 .outcomeAdjuncts{border:1px solid var(--edge);border-radius:11px;padding:11px 15px;display:flex;flex-wrap:wrap;gap:8px 18px;margin:12px 0}
 .outcomeAdjuncts[hidden]{display:none}
 .outcomeAdjuncts legend{font-size:13px;font-weight:600}

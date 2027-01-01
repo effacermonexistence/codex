@@ -103,6 +103,15 @@ function syncInput(){
  if(measured)$('goalFatHigh').value='';
  if($('outcomeGoal').value!=='body_mass')$('goalMore').open=true;
 }
+const paceRules={
+ unspecified:'선택 안 함 · 체중과 운동 기록을 같은 주 단위로 비교해.',
+ conservative:'마일드 · 하루 수치에 맞춰 목표를 바꾸지 않고 여러 주의 추세를 확인해.',
+ balanced:'균형 · 체중과 운동 기록을 같은 주 단위로 비교해.',
+ fast:'적극 · 측정일을 늘려 변화를 일찍 확인하고 주간 평균으로 비교해.'
+};
+function showPaceRule(){
+ $('outcomePaceRule').textContent=paceRules[$('outcomePace').value]+' 이 선택은 평가서의 추적 방식만 바꿔. 약물 종류·투여량·기간·PCT는 생성하거나 조정하지 않아.';
+}
 function formGoal(){
  const value=id=>$(id).type==='number'?optionalNumber(id):$(id).value;
  const data=Object.fromEntries(Object.entries(links).map(([k,id])=>[k,value(id)]));
@@ -155,6 +164,7 @@ $('goalSave').addEventListener('click',()=>{
 });
 $('goalFatKind').addEventListener('change',syncInput);
 $('outcomeGoal').addEventListener('change',syncInput);
+$('outcomePace').addEventListener('change',showPaceRule);
 $('outcomeAdjunctStatus').addEventListener('change',()=>{
  $('outcomeAdjunctCodes').hidden=$('outcomeAdjunctStatus').value!=='listed';
  if($('outcomeAdjunctCodes').hidden)for(const input of $('outcomeAdjunctCodes').querySelectorAll('input'))input.checked=false;
@@ -175,6 +185,7 @@ $('goalEvidenceCheck').addEventListener('click',()=>{
  try{render(E.assess(input()))}catch(error){$('outcomeResult').hidden=true;showError('outcomeError',error);setStatus('입력과 보조약 정보를 확인해 줘.')}
 });
 syncInput();
+showPaceRule();
 function trend(){
  const node=$('goalTrend'),result=G.weeks(recordDoc);
  node.hidden=!result;node.textContent='';
