@@ -95,9 +95,9 @@ function render(){
 }
 function show(){
  history.replaceState(null,'','#history');
- for(const id of ['data','lab','stack','recovery'])$(id).hidden=true;
+ for(const id of ['data','lab','stack','recovery','molecules'])$(id).hidden=true;
  $('history').hidden=false;
- for(const id of ['tabData','tabLab','tabStack','tabRecovery','tabHistory'])$(id).setAttribute('aria-pressed',String(id==='tabHistory'));
+ for(const id of ['tabData','tabLab','tabStack','tabRecovery','tabHistory','tabMolecules'])$(id).setAttribute('aria-pressed',String(id==='tabHistory'));
  $('status').textContent='실제 입력 이력은 로컬에 저장 · 곡선은 가정 기반 상대 지수';
  const date=$('historyEventForm').elements.namedItem('date');date.max=localDay();if(!date.value)date.value=localDay();
  if(locked)fail(new Error('기존 사용 이력 저장소를 읽지 못했어. 데이터를 덮어쓰지 않도록 저장을 막았어.'));

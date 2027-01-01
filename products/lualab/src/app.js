@@ -45,6 +45,7 @@ function showData(isDemo,sel=''){
 }
 function render(){
  $('stack').hidden=true;pressed($('tabStack'),false);
+ $('molecules').hidden=true;pressed($('tabMolecules'),false);
  $('history').hidden=true;pressed($('tabHistory'),false);
  $('recovery').hidden=true;pressed($('tabRecovery'),false);
  $('data').hidden=lab;$('lab').hidden=!lab;pressed($('tabData'),!lab);pressed($('tabLab'),lab);

@@ -25,8 +25,8 @@ const compound=(id,name)=>({
 const pressed=(id,value)=>$(id).setAttribute('aria-pressed',String(value));
 function show(){
   history.replaceState(null,'','#stack');
-  $('data').hidden=true;$('lab').hidden=true;$('stack').hidden=false;$('recovery').hidden=true;$('history').hidden=true;
-  pressed('tabData',false);pressed('tabLab',false);pressed('tabStack',true);pressed('tabRecovery',false);pressed('tabHistory',false);
+  $('data').hidden=true;$('lab').hidden=true;$('stack').hidden=false;$('recovery').hidden=true;$('history').hidden=true;$('molecules').hidden=true;
+  pressed('tabData',false);pressed('tabLab',false);pressed('tabStack',true);pressed('tabRecovery',false);pressed('tabHistory',false);pressed('tabMolecules',false);
   $('status').textContent='입력값은 이 화면에서만 계산 · 별도 저장 없음';
   renderEvidence();
 }

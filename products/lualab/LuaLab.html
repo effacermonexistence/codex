@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-FXQbin38zSWPbXjAAywn0nz2zwVzeaBj5rFeIlSygTo='; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-vg2E/4P/skSAHgFSz9semYVd8kayqCX16FwI+IMNT0Q='; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <title>LuaLab · 검사 기록</title>
 <style>*{box-sizing:border-box} :root{--bg:#f3f5f4;--ink:#162d2c;--dim:#586f6e;--quiet:#708481;--edge:#e2e8e6;--teal:#007963;--deep:#103f37;--green:#c2f59c;--pale:#eaf7f0;--orange:#a44a16;--violet:#7562bd;font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;color:var(--ink);background:var(--bg);font-size:15px;letter-spacing:-.015em;font-variant-numeric:tabular-nums}
 body,h1,h2,h3,p{margin:0}body{min-height:100vh}[hidden]{display:none!important}button,input,textarea,select{font:inherit;color:inherit;min-width:0}button{border:0;cursor:pointer;background:none;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;font-weight:600;font-size:14px;transition:background .14s,color .14s}button:disabled{opacity:.45;cursor:default}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:3px solid #56cfae;outline-offset:2px}i{display:inline-flex}svg{display:block}p{color:var(--dim);line-height:1.65;word-break:keep-all;overflow-wrap:anywhere}h1{font-size:clamp(27px,3vw,35px);line-height:1.17;letter-spacing:-.055em}h2{font-size:18px;letter-spacing:-.035em}h3{font-size:16px}small{font-size:13px;color:var(--dim);font-weight:500}
@@ -286,6 +286,35 @@ body,h1,h2,h3,p{margin:0}body{min-height:100vh}[hidden]{display:none!important}b
 @media(max-width:750px){.recoveryGrid{grid-template-columns:1fr}.recoveryContext,.recoveryRecords{padding:17px}.recoveryUnit{padding:11px}.recoveryActions{margin-top:10px}}
 @media(max-width:750px){.top nav{overflow-x:auto;scrollbar-width:thin}.top nav button{flex:none}}
 @media print{.recoveryActions,#lastUseDate{display:none!important}}
+
+.molIntro{align-items:flex-start}.molIntro p{max-width:410px;font-size:14px;color:var(--dim)}
+.molLayout{display:grid;grid-template-columns:minmax(220px,255px) minmax(0,1fr);gap:16px;align-items:start}
+.molMain{display:grid;gap:15px}.molLayout .pane{padding:19px 21px}.molShelf{position:sticky;top:14px;max-height:calc(100vh - 30px);overflow:auto}
+.molShelf h2,.molMain h2{font-size:19px;line-height:1.3;margin-bottom:7px}.molShelf label,.molComparePick label,.molDetail label{font-size:13px;font-weight:650;display:block}
+.molFamilyFilters{display:flex;flex-wrap:wrap;gap:5px;margin:10px 0 14px}.molFamilyFilters button{font-size:11px;padding:5px 7px;border-radius:7px;border:1px solid var(--edge);background:#fff}.molFamilyFilters button[aria-pressed=true]{background:var(--deep);color:white;border-color:var(--deep)}
+.molShelf input,.molComparePick select,.molDetail select{display:block;width:100%;margin:6px 0 13px}
+#molList{display:grid;gap:7px}.molItem{border:1px solid var(--edge);border-radius:11px;padding:10px 12px;text-align:left;display:block;width:100%;background:#fff}
+.molItem:hover,.molItem:focus-visible{border-color:var(--teal)}.molItem[aria-pressed=true]{background:#e8f5ef;border-color:#1f997e}
+.molItem b,.molItem small{display:block}.molItem b{font-size:14px}.molItem small{font-size:12px;color:var(--dim);margin-top:3px}
+.molHeading{display:flex;justify-content:space-between;align-items:start;gap:12px}.molHeading small{color:var(--teal);font-size:12px;font-weight:750}.molHeading h2{font-size:23px;margin:4px 0}.molHeading p{font-size:15px;color:var(--dim)}
+.molHeading a{font-size:12px;white-space:nowrap}.molCanvasWrap{position:relative;border-radius:15px;background:radial-gradient(circle at 50% 38%,#183d4b,#0c1c27 72%);margin-top:16px;overflow:hidden}
+#molCanvas{width:100%;height:430px;display:block;touch-action:none;cursor:grab}#molCanvas:active{cursor:grabbing}
+.molCanvasHint{position:absolute;left:14px;bottom:11px;color:#d5e9e7;font-size:11px;pointer-events:none}
+.molControls{display:flex;gap:7px;flex-wrap:wrap;margin-top:11px}.molControls button{font-size:12px;height:34px;padding:0 10px}.molControls button[aria-pressed=true]{background:var(--deep);color:#fff}
+.molLegend{display:flex;gap:16px;font-size:12px;color:var(--dim);margin:12px 0 0}.molLegend span{display:inline-flex;align-items:center;gap:5px}.molLegend i{width:10px;height:10px;border-radius:50%;border:1px solid #627573}.molCarbon{background:#9cbac3}.molOxygen{background:#ff736f}.molHydrogen{background:#f5f6ed}
+.molNote{font-size:12px;color:var(--dim);line-height:1.55;margin-top:12px}.molDetail{display:grid;grid-template-columns:minmax(210px,.8fr) minmax(0,1.2fr);gap:14px}
+.molDetail p,.molCompare>p,.molMath p,.molBoundary p{font-size:13px;color:var(--dim);margin:7px 0;line-height:1.55}
+.molAtomInfo{display:flex;gap:16px;align-items:center;background:#f1f7f4;border:1px solid var(--edge);border-radius:12px;padding:10px 14px;min-height:150px}
+.molAtomInfo svg{width:140px;max-width:45%;height:140px;flex:none}.molAtomInfo b{font-size:18px;display:block}.molAtomInfo small{font-size:12px;line-height:1.5;display:block;margin-top:4px;color:var(--dim)}
+.molComparePick{max-width:280px;margin:13px 0}.molFacts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.molFacts>div{background:#edf7f1;border-radius:10px;padding:12px;font-size:13px}
+.molFacts strong,.molFacts small{display:block}.molFacts strong{font-size:18px;color:var(--deep)}.molFacts small{color:var(--dim)}.molCompareText{margin-top:10px!important;padding:11px 13px;background:#f5f4fa;border-left:3px solid var(--violet);border-radius:0 8px 8px 0}
+.molLesson{background:#edf7f1;border-radius:10px;padding:12px 14px;color:var(--deep)!important;font-size:14px!important}
+.molMathHead{display:flex;justify-content:space-between;align-items:start;gap:12px}.molMathOutput{border-radius:10px;background:var(--deep);color:#fff;padding:8px 13px;text-align:center;font-weight:750;font-size:20px;white-space:nowrap}
+.molMathOutput small{display:block;font-size:11px;font-weight:500;color:#d3e4da}.molSliders{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin:15px 0}.molSliders label{font-size:13px;font-weight:650}.molSliders input{width:100%;accent-color:var(--teal);display:block;margin-top:12px}.molSliders output{color:var(--teal);font-weight:700}
+#molDecayGraph{overflow-x:auto}#molDecayGraph svg{width:100%;min-width:390px;max-height:200px}.molInline{font-size:inherit;color:var(--teal);text-decoration:underline;text-underline-offset:3px}.molBoundary{border-left:4px solid #dfab69!important}
+@media(max-width:820px){.molLayout{grid-template-columns:1fr}.molShelf{position:static;max-height:none}.molShelf #molList{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(180px,1fr);overflow-x:auto}.molIntro{display:block}.molIntro p{margin-top:8px;max-width:none}}
+@media(max-width:570px){.molLayout .pane{padding:15px}.molDetail{grid-template-columns:1fr}.molSliders{grid-template-columns:1fr;gap:10px}.molHeading{display:block}.molHeading a{display:inline-block;margin-top:5px}#molCanvas{height:340px}.molAtomInfo svg{width:120px;height:120px}.molFacts{grid-template-columns:1fr}}
+@media print{.molShelf,.molControls,.molCanvasHint{display:none!important}.molLayout{display:block}.molMain{display:block}.molMain .pane{margin-bottom:15px;break-inside:avoid}#molCanvas{height:280px}}
 </style>
 <style id="goalReportStyle">.gr-page{margin:0;padding:32px 4vw;background:#f2f5f3}
 .gr-page main{margin:auto;max-width:1040px;padding:28px;background:#fff;border:1px solid #dfe8e2;border-radius:20px}
@@ -340,7 +369,7 @@ body,h1,h2,h3,p{margin:0}body{min-height:100vh}[hidden]{display:none!important}b
 <body>
 <header><div class="wrap top">
 <div class="logo"><svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true"><rect width="40" height="40" rx="13" fill="currentColor"/><path d="M9 27q11-1 14-18M15 30q11-1 14-16M9 20q5-1 7-10" fill="none" stroke="#baffc9" stroke-width="3.7" stroke-linecap="round"/></svg>LuaLab</div>
-<nav aria-label="화면"><button id="tabData" aria-pressed="true">검사 추이</button><button id="tabStack" aria-pressed="false">스택 시뮬레이터</button><button id="tabHistory" aria-pressed="false">사용 이력</button><button id="tabRecovery" aria-pressed="false">회복 추적</button><button id="tabLab" aria-pressed="false">곡선 실험실</button></nav>
+<nav aria-label="화면"><button id="tabData" aria-pressed="true">검사 추이</button><button id="tabStack" aria-pressed="false">스택 시뮬레이터</button><button id="tabMolecules" aria-pressed="false">분자 사전</button><button id="tabHistory" aria-pressed="false">사용 이력</button><button id="tabRecovery" aria-pressed="false">회복 추적</button><button id="tabLab" aria-pressed="false">곡선 실험실</button></nav>
 <div class="actions"><button id="io" class="outline"><i data-ico="folder"></i>파일 관리</button><button class="solid" id="add"><i data-ico="plus"></i>기록 추가</button></div>
 </div></header>
 <main class="wrap">
@@ -587,6 +616,24 @@ body,h1,h2,h3,p{margin:0}body{min-height:100vh}[hidden]{display:none!important}b
 </section>
 
 </section>
+<section id="molecules" hidden><div class="intro molIntro"><div><div class="eyebrow">MOLECULE ATLAS · 화학 구조 사전</div><h1>분자를 돌려 보고 비교해</h1></div><p>같은 네 고리 뼈대에서 어떤 원자가 달라지는지 살펴봐. 점을 누르면 그 원자의 전자껍질 모형이 열려.</p></div>
+<div class="molLayout">
+ <aside class="pane molShelf"><h2>분자 목록</h2><div class="molFamilyFilters" role="group" aria-label="분자 계열"><button type="button" data-mol-family="all" aria-pressed="true">전체</button><button type="button" data-mol-family="testosterone" aria-pressed="false">테스토스테론</button><button type="button" data-mol-family="nandrolone" aria-pressed="false">난드롤론</button><button type="button" data-mol-family="boldenone" aria-pressed="false">볼데논·EQ</button></div><label for="molSearch">이름·분자식 검색<input id="molSearch" type="search" placeholder="예: 난드롤론, EQ, C19"></label><div id="molList"></div></aside>
+ <div class="molMain">
+  <section class="pane molViewer" aria-labelledby="molName">
+   <div class="molHeading"><div><small id="molFamily"></small><h2 id="molName"></h2><p id="molFormula"></p></div><a id="molSource" target="_blank" rel="noopener noreferrer">PubChem 원본 ↗</a></div>
+   <div class="molCanvasWrap"><canvas id="molCanvas" role="img" aria-label="마우스나 손가락으로 회전하는 3D 분자 모형"></canvas><div class="molCanvasHint">드래그해서 회전 · 원자를 눌러 보기</div></div>
+   <div class="molControls"><button id="molReset" type="button" class="outline">정면으로</button><button id="molHydrogens" type="button" class="outline" aria-pressed="false">수소 보이기</button><button id="molZoomIn" type="button" class="outline" aria-label="분자 확대">＋</button><button id="molZoomOut" type="button" class="outline" aria-label="분자 축소">−</button></div>
+   <p class="molLegend"><span><i class="molCarbon"></i> 탄소 C</span><span><i class="molOxygen"></i> 산소 O</span><span><i class="molHydrogen"></i> 수소 H</span></p>
+   <p class="molNote">PubChem의 계산된 3D 자세 중 하나야. 실제 몸속에서 고정된 모양이나 전자구름의 사진은 아니야. <a href="https://pubchem.ncbi.nlm.nih.gov/release3d.html" target="_blank" rel="noopener noreferrer">PubChem3D 설명</a></p>
+  </section>
+  <section class="pane molDetail"><div><h2>원자 안쪽 들여다보기</h2><p>원자를 누르거나 목록에서 고르면 중성 원자의 전자를 볼 수 있어.</p><label for="molAtomList">원자 선택<select id="molAtomList"></select></label></div><div id="molAtomInfo" class="molAtomInfo" aria-live="polite"></div></section>
+  <section class="pane molCompare"><h2>닮은 점과 다른 점</h2><p id="molLesson" class="molLesson"></p><p id="molSummary"></p><div class="molComparePick"><label for="molCompareWith">비교할 분자<select id="molCompareWith"></select></label></div><div id="molComparison"></div><p class="molNote">분자식 차이는 원자의 개수 차이야. 모양이 비슷해도 인체 효과·부작용·적정량을 이 차이만으로 정할 수는 없어.</p></section>
+  <section class="pane molMath"><div class="molMathHead"><div><h2>반감기를 계산해 보면</h2><p>입력한 가상 신호 하나가 일정한 속도로 줄어든다고 가정해.</p></div><div class="molMathOutput" id="molRemaining"></div></div><div class="molSliders"><label for="molHalfLife">가정한 반감기 <output id="molHalfLifeText"></output><input id="molHalfLife" type="range" min="1" max="30" step="1" value="5"></label><label for="molElapsed">경과일 <output id="molElapsedText"></output><input id="molElapsed" type="range" min="0" max="90" step="1" value="20"></label></div><div id="molDecayGraph" role="img" aria-label="가정한 신호의 반감기 감소 곡선"></div><p class="molNote">이 그래프는 입력한 반감기에서 남는 비율만 계산해. 성분별 실제 혈중농도, 개인 반감기, 투여량, 효과와 위험의 경계는 계산하지 않아. 이미 입력한 일정의 상대 곡선은 <button id="molGoStack" type="button" class="molInline">스택 시뮬레이터</button>에서 볼 수 있어.</p></section>
+  <section class="pane molBoundary"><h2>‘골든 박스’는 어떻게 판단할까?</h2><p>체중이나 제지방량만 넣어 개인의 최소 효과량과 최대 안전량을 그릴 검증된 공식은 없어. 연구의 용량 반응은 특정 집단과 조건에서 관찰된 결과야. 실제 판단에는 사용 이력, 증상, 혈압과 검사 결과, 생식 계획이 필요해. 이 사전은 화학 구조와 가정한 감소 비율을 계산하고, 임상적 용량 구간은 표시하지 않아.</p><p><a href="https://pubmed.ncbi.nlm.nih.gov/11701431/" target="_blank" rel="noopener noreferrer">테스토스테론 용량 반응 연구</a> · <a href="https://pubmed.ncbi.nlm.nih.gov/42696286/" target="_blank" rel="noopener noreferrer">비의료적 사용과 회복 근거</a> · <a href="https://www.nhs.uk/conditions/anabolic-steroid-misuse/" target="_blank" rel="noopener noreferrer">NHS 위해 안내</a></p></section>
+ </div>
+</div>
+</section>
 <section id="history" hidden><div class="intro"><div><div class="eyebrow">실제 기록 / 가정 기반 재생</div><h1>사용 이력과 검사 시간선</h1></div></div>
 <p class="historyLead">이미 사용한 날짜와 양을 직접 기록해 성분별 상대 지수 곡선으로 다시 볼 수 있어. 이 곡선은 혈중농도·약효·안전성·회복일이 아니고, 입력하지 않은 사용 이력은 반영되지 않아.</p>
 <div class="historyGrid">
@@ -627,7 +674,7 @@ body,h1,h2,h3,p{margin:0}body{min-height:100vh}[hidden]{display:none!important}b
 </section>
 <section class="pane recoveryRecords"><div class="row"><div><h2>검사 기준선 비교</h2><p>기록된 모든 검사 항목을 같은 이름·단위끼리 비교해. 기준일이 비어 있으면 각 항목의 <b>첫 관측값</b>을 사용하며, 이것이 사용 전 기준선이라는 뜻은 아니야.</p></div><label class="recoveryBaseline">비교 기준 검사일 <small>선택</small><input id="recoveryBaselineDate" type="date"></label></div><div id="recoveryLabContext"></div><p>참고범위는 검사표에 입력한 행별 값이야. 범위 밖이라는 표시가 약물 원인이나 임상적 위험 등급을 확정하지 않아.</p></section>
 </section>
-<footer><span id="status"></span><span>LuaLab &nbsp; / &nbsp; 11</span></footer>
+<footer><span id="status"></span><span>LuaLab &nbsp; / &nbsp; 12</span></footer>
 </main>
 <dialog id="panel"><div id="box"></div></dialog>
 <div id="toast" role="status" hidden></div>
@@ -2452,6 +2499,58 @@ function simulate(doc,options){
 globalThis.LuaHistory=Object.freeze({clean,parse,json,simulate,version:MODEL_VERSION});
 })();
 
+globalThis.LuaMoleculeData=[{"id":"testosterone","cid":6013,"name":"테스토스테론","kind":"기본 분자","parent":"testosterone","formula":"C19H28O2","mass":"288.4","iupac":"(8R,9S,10R,13S,14S,17S)-17-hydroxy-10,13-dimethyl-1,2,6,7,8,9,11,12,14,15,16,17-dodecahydrocyclopenta[a]phenanthren-3-one","atoms":[["O",-5.169,1.064,0.361],["O",5.593,-0.143,0.967],["C",-1.999,-0.736,0.356],["C",-2.781,0.55,0.027],["C",-0.621,-0.777,-0.313],["C",0.214,0.446,0.182],["C",1.673,0.472,-0.417],["C",-1.99,1.742,0.581],["C",-0.56,1.783,0.014],["C",-4.093,0.244,0.774],["C",-3.002,-1.848,0.063],["C",0.117,-2.083,0.007],["C",-4.359,-1.244,0.468],["C",2.327,-0.904,-0.237],["C",1.499,-2.105,-0.632],["C",-3.059,0.769,-1.482],["C",2.494,1.554,0.343],["C",1.673,0.812,-1.925],["C",3.996,1.437,0.137],["C",3.576,-1.089,0.221],["C",4.47,0.057,0.507],["H",-1.823,-0.766,1.445],["H",-0.747,-0.725,-1.399],["H",0.329,0.309,1.27],["H",-1.929,1.677,1.675],["H",-2.503,2.685,0.356],["H",-0.604,2.066,-1.042],["H",-0.025,2.591,0.526],["H",-3.966,0.378,1.855],["H",-2.786,-2.757,0.633],["H",-3.006,-2.115,-1],["H",-0.456,-2.941,-0.365],["H",0.21,-2.21,1.093],["H",-5.099,-1.385,-0.327],["H",-4.754,-1.742,1.36],["H",1.398,-2.123,-1.725],["H",1.998,-3.042,-0.356],["H",-3.668,-0.029,-1.917],["H",-3.595,1.711,-1.644],["H",-2.143,0.824,-2.076],["H",2.293,1.475,1.421],["H",2.181,2.561,0.043],["H",0.998,0.167,-2.496],["H",1.368,1.848,-2.105],["H",2.671,0.693,-2.365],["H",4.505,2.163,0.781],["H",4.283,1.642,-0.899],["H",4.0,-2.079,0.347],["H",-5.448,0.793,-0.529]],"bonds":[[0,9,1],[0,48,1],[1,20,2],[2,3,1],[2,4,1],[2,10,1],[2,21,1],[3,7,1],[3,9,1],[3,15,1],[4,5,1],[4,11,1],[4,22,1],[5,6,1],[5,8,1],[5,23,1],[6,13,1],[6,16,1],[6,17,1],[7,8,1],[7,24,1],[7,25,1],[8,26,1],[8,27,1],[9,12,1],[9,28,1],[10,12,1],[10,29,1],[10,30,1],[11,14,1],[11,31,1],[11,32,1],[12,33,1],[12,34,1],[13,14,1],[13,19,2],[14,35,1],[14,36,1],[15,37,1],[15,38,1],[15,39,1],[16,18,1],[16,40,1],[16,41,1],[17,42,1],[17,43,1],[17,44,1],[18,20,1],[18,45,1],[18,46,1],[19,20,1],[19,47,1]]},{"id":"testosterone-enanthate","cid":9416,"name":"테스토스테론 에난테이트","kind":"에스터","parent":"testosterone","formula":"C26H40O3","mass":"400.6","iupac":"[(8R,9S,10R,13S,14S,17S)-10,13-dimethyl-3-oxo-1,2,6,7,8,9,11,12,14,15,16,17-dodecahydrocyclopenta[a]phenanthren-17-yl] heptanoate","atoms":[["O",-2.601,0.068,-0.095],["O",8.137,0.753,1.268],["O",-3.908,-1.294,1.23],["C",0.826,-1.153,0.142],["C",-0.142,-0.023,-0.257],["C",2.233,-0.955,-0.429],["C",2.807,0.395,0.106],["C",4.278,0.675,-0.392],["C",0.389,1.288,0.335],["C",1.827,1.578,-0.132],["C",-1.431,-0.552,0.402],["C",0.054,-2.423,-0.205],["C",3.163,-2.112,-0.043],["C",-1.412,-2.063,0.098],["C",5.146,-0.567,-0.149],["C",-0.347,0.144,-1.784],["C",4.569,-1.893,-0.585],["C",4.843,1.884,0.41],["C",4.325,1.009,-1.9],["C",6.354,2.03,0.31],["C",6.373,-0.531,0.397],["C",7.032,0.753,0.729],["C",-3.792,-0.399,0.405],["C",-4.936,0.385,-0.198],["C",-6.3,-0.007,0.371],["C",-7.447,0.791,-0.257],["C",-8.8,0.358,0.31],["C",-9.948,1.133,-0.336],["C",-11.292,0.728,0.249],["H",0.927,-1.152,1.241],["H",2.177,-0.925,-1.523],["H",2.867,0.281,1.201],["H",0.383,1.236,1.432],["H",-0.263,2.127,0.063],["H",2.176,2.466,0.405],["H",1.808,1.848,-1.192],["H",-1.382,-0.395,1.488],["H",0.172,-2.687,-1.262],["H",0.385,-3.28,0.39],["H",3.199,-2.22,1.049],["H",2.775,-3.057,-0.442],["H",-2.054,-2.332,-0.749],["H",-1.761,-2.635,0.964],["H",0.583,0.362,-2.315],["H",-1.034,0.973,-1.992],["H",-0.775,-0.75,-2.248],["H",5.203,-2.728,-0.262],["H",4.55,-1.929,-1.681],["H",4.584,1.772,1.472],["H",4.382,2.821,0.076],["H",3.814,0.256,-2.507],["H",3.858,1.976,-2.114],["H",5.356,1.065,-2.268],["H",6.672,2.281,-0.707],["H",6.682,2.834,0.978],["H",6.952,-1.432,0.565],["H",-4.756,1.449,-0.005],["H",-4.926,0.216,-1.28],["H",-6.3,0.144,1.458],["H",-6.467,-1.079,0.205],["H",-7.441,0.646,-1.344],["H",-7.294,1.861,-0.072],["H",-8.811,0.519,1.395],["H",-8.944,-0.717,0.142],["H",-9.802,2.209,-0.186],["H",-9.957,0.954,-1.417],["H",-11.328,0.927,1.325],["H",-12.099,1.294,-0.228],["H",-11.484,-0.338,0.089]],"bonds":[[0,10,1],[0,22,1],[1,21,2],[2,22,2],[3,4,1],[3,5,1],[3,11,1],[3,29,1],[4,8,1],[4,10,1],[4,15,1],[5,6,1],[5,12,1],[5,30,1],[6,7,1],[6,9,1],[6,31,1],[7,14,1],[7,17,1],[7,18,1],[8,9,1],[8,32,1],[8,33,1],[9,34,1],[9,35,1],[10,13,1],[10,36,1],[11,13,1],[11,37,1],[11,38,1],[12,16,1],[12,39,1],[12,40,1],[13,41,1],[13,42,1],[14,16,1],[14,20,2],[15,43,1],[15,44,1],[15,45,1],[16,46,1],[16,47,1],[17,19,1],[17,48,1],[17,49,1],[18,50,1],[18,51,1],[18,52,1],[19,21,1],[19,53,1],[19,54,1],[20,21,1],[20,55,1],[22,23,1],[23,24,1],[23,56,1],[23,57,1],[24,25,1],[24,58,1],[24,59,1],[25,26,1],[25,60,1],[25,61,1],[26,27,1],[26,62,1],[26,63,1],[27,28,1],[27,64,1],[27,65,1],[28,66,1],[28,67,1],[28,68,1]]},{"id":"nandrolone","cid":9904,"name":"난드롤론","kind":"기본 분자","parent":"nandrolone","formula":"C18H26O2","mass":"274.4","iupac":"(8R,9S,10R,13S,14S,17S)-17-hydroxy-13-methyl-2,6,7,8,9,10,11,12,14,15,16,17-dodecahydro-1H-cyclopenta[a]phenanthren-3-one","atoms":[["O",-4.941,-1.15,-0.429],["O",5.315,-0.239,-1.215],["C",-1.791,0.683,-0.369],["C",-2.592,-0.568,0.044],["C",-0.478,0.816,0.404],["C",0.403,-0.448,0.113],["C",-1.754,-1.808,-0.293],["C",-3.837,-0.369,-0.842],["C",-2.82,1.807,-0.292],["C",-0.369,-1.761,0.38],["C",1.728,-0.335,0.913],["C",0.274,2.115,0.054],["C",-4.133,1.14,-0.738],["C",-2.998,-0.614,1.539],["C",1.633,2.195,0.756],["C",2.418,0.944,0.469],["C",2.678,-1.539,0.828],["C",3.464,-1.571,-0.471],["C",3.578,0.981,-0.204],["C",4.225,-0.278,-0.649],["H",-1.522,0.589,-1.434],["H",-0.691,0.856,1.48],["H",0.646,-0.443,-0.96],["H",-1.609,-1.877,-1.379],["H",-2.277,-2.724,0.006],["H",-3.619,-0.62,-1.889],["H",-2.558,2.647,-0.943],["H",-2.916,2.195,0.728],["H",-0.474,-1.916,1.46],["H",0.207,-2.613,0.0],["H",1.469,-0.231,1.977],["H",-0.325,2.986,0.342],["H",0.42,2.175,-1.033],["H",-4.94,1.353,-0.028],["H",-4.456,1.527,-1.711],["H",-3.559,-1.53,1.759],["H",-2.137,-0.604,2.212],["H",-3.635,0.229,1.826],["H",1.493,2.298,1.839],["H",2.163,3.093,0.418],["H",2.151,-2.486,0.977],["H",3.393,-1.467,1.66],["H",-4.675,-2.084,-0.481],["H",2.81,-1.718,-1.336],["H",4.184,-2.396,-0.438],["H",4.037,1.913,-0.512]],"bonds":[[0,7,1],[0,42,1],[1,19,2],[2,3,1],[2,4,1],[2,8,1],[2,20,1],[3,6,1],[3,7,1],[3,13,1],[4,5,1],[4,11,1],[4,21,1],[5,9,1],[5,10,1],[5,22,1],[6,9,1],[6,23,1],[6,24,1],[7,12,1],[7,25,1],[8,12,1],[8,26,1],[8,27,1],[9,28,1],[9,29,1],[10,15,1],[10,16,1],[10,30,1],[11,14,1],[11,31,1],[11,32,1],[12,33,1],[12,34,1],[13,35,1],[13,36,1],[13,37,1],[14,15,1],[14,38,1],[14,39,1],[15,18,2],[16,17,1],[16,40,1],[16,41,1],[17,19,1],[17,43,1],[17,44,1],[18,19,1],[18,45,1]]},{"id":"nandrolone-phenylpropionate","cid":229455,"name":"난드롤론 페닐프로피오네이트","kind":"에스터","parent":"nandrolone","formula":"C27H34O3","mass":"406.6","iupac":"[(8R,9S,10R,13S,14S,17S)-13-methyl-3-oxo-2,6,7,8,9,10,11,12,14,15,16,17-dodecahydro-1H-cyclopenta[a]phenanthren-17-yl] 3-phenylpropanoate","atoms":[["O",1.998,-0.196,-0.172],["O",-8.753,1.18,-0.68],["O",3.165,-1.69,-1.487],["C",-1.496,-1.238,-0.189],["C",-0.452,-0.145,0.11],["C",-2.857,-0.933,0.438],["C",-3.387,0.411,-0.144],["C",-0.941,1.166,-0.518],["C",0.773,-0.774,-0.582],["C",-0.776,-2.531,0.185],["C",-2.343,1.55,-0.012],["C",-4.765,0.789,0.481],["C",0.691,-2.266,-0.202],["C",-3.874,-2.051,0.176],["C",-0.163,0.082,1.615],["C",-5.214,-1.724,0.824],["C",-5.743,-0.376,0.399],["C",-5.33,2.059,-0.189],["C",-6.794,2.291,0.14],["C",-7.024,-0.252,0.018],["C",-7.609,1.083,-0.243],["C",3.136,-0.751,-0.703],["C",4.349,-0.025,-0.167],["C",5.649,-0.58,-0.747],["C",6.855,0.15,-0.214],["C",7.328,1.268,-0.887],["C",7.473,-0.305,0.942],["C",8.443,1.944,-0.393],["C",8.588,0.372,1.435],["C",9.073,1.496,0.768],["H",-1.652,-1.283,-1.28],["H",-2.748,-0.836,1.525],["H",-3.544,0.258,-1.223],["H",-0.983,1.065,-1.611],["H",-0.237,1.981,-0.311],["H",0.679,-0.666,-1.671],["H",-1.179,-3.396,-0.352],["H",-0.856,-2.74,1.257],["H",-2.284,1.875,1.033],["H",-2.67,2.424,-0.586],["H",-4.614,1.005,1.548],["H",1.358,-2.529,0.627],["H",0.968,-2.897,-1.055],["H",-3.509,-3.001,0.584],["H",-4.008,-2.198,-0.904],["H",0.229,-0.815,2.106],["H",0.583,0.873,1.75],["H",-1.051,0.387,2.175],["H",-5.097,-1.72,1.915],["H",-5.926,-2.525,0.59],["H",-5.221,1.982,-1.279],["H",-4.758,2.938,0.128],["H",-7.161,3.156,-0.422],["H",-6.937,2.486,1.208],["H",-7.694,-1.104,-0.044],["H",4.35,-0.126,0.924],["H",4.248,1.037,-0.42],["H",5.738,-1.651,-0.522],["H",5.634,-0.515,-1.843],["H",6.843,1.626,-1.79],["H",7.101,-1.179,1.47],["H",8.821,2.82,-0.912],["H",9.078,0.023,2.34],["H",9.942,2.023,1.153]],"bonds":[[0,8,1],[0,21,1],[1,20,2],[2,21,2],[3,4,1],[3,5,1],[3,9,1],[3,30,1],[4,7,1],[4,8,1],[4,14,1],[5,6,1],[5,13,1],[5,31,1],[6,10,1],[6,11,1],[6,32,1],[7,10,1],[7,33,1],[7,34,1],[8,12,1],[8,35,1],[9,12,1],[9,36,1],[9,37,1],[10,38,1],[10,39,1],[11,16,1],[11,17,1],[11,40,1],[12,41,1],[12,42,1],[13,15,1],[13,43,1],[13,44,1],[14,45,1],[14,46,1],[14,47,1],[15,16,1],[15,48,1],[15,49,1],[16,19,2],[17,18,1],[17,50,1],[17,51,1],[18,20,1],[18,52,1],[18,53,1],[19,20,1],[19,54,1],[21,22,1],[22,23,1],[22,55,1],[22,56,1],[23,24,1],[23,57,1],[23,58,1],[24,25,2],[24,26,1],[25,27,1],[25,59,1],[26,28,2],[26,60,1],[27,29,2],[27,61,1],[28,29,1],[28,62,1],[29,63,1]]},{"id":"nandrolone-decanoate","cid":9677,"name":"난드롤론 데카노에이트","kind":"에스터","parent":"nandrolone","formula":"C28H44O3","mass":"428.6","iupac":"[(8R,9S,10R,13S,14S,17S)-13-methyl-3-oxo-2,6,7,8,9,10,11,12,14,15,16,17-dodecahydro-1H-cyclopenta[a]phenanthren-17-yl] decanoate","atoms":[["O",1.972,3.35,-0.002],["O",-6.699,-3.063,1.188],["O",2.109,2.977,2.274],["C",-1.481,2.291,-0.501],["C",-0.018,1.907,-0.206],["C",-2.338,1.082,-0.879],["C",-2.334,0.075,0.309],["C",-0.007,0.966,1.004],["C",0.559,3.311,0.062],["C",-1.354,3.451,-1.485],["C",-0.894,-0.27,0.771],["C",-3.173,-1.196,-0.029],["C",-0.086,4.194,-1.024],["C",-3.779,1.483,-1.218],["C",0.727,1.235,-1.388],["C",-4.602,0.258,-1.603],["C",-4.555,-0.819,-0.548],["C",-3.256,-2.129,1.196],["C",-4.311,-3.209,1.038],["C",-5.691,-1.414,-0.151],["C",-5.653,-2.584,0.756],["C",2.635,3.167,1.185],["C",4.125,3.255,0.977],["C",4.605,2.15,0.045],["C",4.328,0.766,0.633],["C",4.84,-0.343,-0.288],["C",4.533,-1.728,0.285],["C",5.017,-2.835,-0.654],["C",4.707,-4.246,-0.144],["C",5.169,-5.351,-1.094],["C",4.904,-6.73,-0.509],["H",-1.922,2.718,0.416],["H",-1.915,0.594,-1.765],["H",-2.821,0.575,1.16],["H",-0.376,1.493,1.893],["H",1.01,0.635,1.24],["H",0.206,3.691,1.031],["H",-2.23,4.108,-1.46],["H",-1.235,3.095,-2.514],["H",-0.929,-0.831,1.712],["H",-0.422,-0.933,0.037],["H",-2.666,-1.74,-0.839],["H",0.591,4.368,-1.867],["H",-0.337,5.177,-0.611],["H",-3.79,2.19,-2.055],["H",-4.243,1.991,-0.363],["H",0.252,0.306,-1.713],["H",1.754,0.981,-1.107],["H",0.787,1.885,-2.267],["H",-4.213,-0.159,-2.54],["H",-5.632,0.575,-1.806],["H",-2.287,-2.612,1.369],["H",-3.484,-1.54,2.095],["H",-4.064,-3.893,0.22],["H",-4.381,-3.789,1.965],["H",-6.663,-1.114,-0.527],["H",4.619,3.179,1.952],["H",4.362,4.244,0.569],["H",5.683,2.27,-0.118],["H",4.124,2.239,-0.937],["H",3.256,0.624,0.794],["H",4.815,0.679,1.612],["H",5.922,-0.234,-0.43],["H",4.372,-0.243,-1.275],["H",5.014,-1.84,1.264],["H",3.452,-1.831,0.441],["H",4.551,-2.704,-1.639],["H",6.1,-2.737,-0.801],["H",5.188,-4.382,0.833],["H",3.626,-4.34,0.02],["H",4.65,-5.256,-2.054],["H",6.242,-5.246,-1.292],["H",3.835,-6.878,-0.324],["H",5.239,-7.507,-1.204],["H",5.439,-6.866,0.436]],"bonds":[[0,8,1],[0,21,1],[1,20,2],[2,21,2],[3,4,1],[3,5,1],[3,9,1],[3,31,1],[4,7,1],[4,8,1],[4,14,1],[5,6,1],[5,13,1],[5,32,1],[6,10,1],[6,11,1],[6,33,1],[7,10,1],[7,34,1],[7,35,1],[8,12,1],[8,36,1],[9,12,1],[9,37,1],[9,38,1],[10,39,1],[10,40,1],[11,16,1],[11,17,1],[11,41,1],[12,42,1],[12,43,1],[13,15,1],[13,44,1],[13,45,1],[14,46,1],[14,47,1],[14,48,1],[15,16,1],[15,49,1],[15,50,1],[16,19,2],[17,18,1],[17,51,1],[17,52,1],[18,20,1],[18,53,1],[18,54,1],[19,20,1],[19,55,1],[21,22,1],[22,23,1],[22,56,1],[22,57,1],[23,24,1],[23,58,1],[23,59,1],[24,25,1],[24,60,1],[24,61,1],[25,26,1],[25,62,1],[25,63,1],[26,27,1],[26,64,1],[26,65,1],[27,28,1],[27,66,1],[27,67,1],[28,29,1],[28,68,1],[28,69,1],[29,30,1],[29,70,1],[29,71,1],[30,72,1],[30,73,1],[30,74,1]]},{"id":"boldenone","cid":13308,"name":"볼데논","kind":"기본 분자","parent":"boldenone","formula":"C19H26O2","mass":"286.4","iupac":"(8R,9S,10R,13S,14S,17S)-17-hydroxy-10,13-dimethyl-6,7,8,9,11,12,14,15,16,17-decahydrocyclopenta[a]phenanthren-3-one","atoms":[["O",5.113,-1.076,0.516],["O",-5.406,0.054,1.259],["C",1.931,0.722,0.374],["C",2.736,-0.548,0.036],["C",0.589,0.783,-0.362],["C",-0.271,-0.46,0.054],["C",1.924,-1.762,0.501],["C",4.006,-0.266,0.861],["C",0.522,-1.786,-0.135],["C",2.942,1.848,0.175],["C",-1.694,-0.45,-0.62],["C",-0.157,2.092,-0.062],["C",4.279,1.232,0.627],["C",3.085,-0.708,-1.466],["C",-1.527,2.126,-0.731],["C",-2.335,0.914,-0.34],["C",-1.626,-0.673,-2.148],["C",-2.549,-1.583,-0.068],["C",-3.522,1.068,0.267],["C",-3.73,-1.435,0.538],["C",-4.31,-0.093,0.728],["H",1.699,0.711,1.452],["H",0.772,0.755,-1.442],["H",-0.438,-0.372,1.14],["H",1.81,-1.743,1.593],["H",2.451,-2.695,0.263],["H",3.809,-0.421,1.93],["H",0.614,-2.023,-1.2],["H",-0.026,-2.619,0.319],["H",2.692,2.734,0.767],["H",2.999,2.156,-0.875],["H",0.429,2.949,-0.416],["H",-0.275,2.215,1.023],["H",5.057,1.394,-0.128],["H",4.632,1.7,1.553],["H",2.2,-0.758,-2.107],["H",3.702,0.115,-1.841],["H",3.65,-1.633,-1.632],["H",-1.415,2.161,-1.821],["H",-2.035,3.055,-0.447],["H",-2.616,-0.556,-2.609],["H",-0.956,0.033,-2.648],["H",-1.277,-1.681,-2.399],["H",-2.189,-2.6,-0.205],["H",4.848,-2.002,0.643],["H",-3.942,2.05,0.46],["H",-4.295,-2.29,0.89]],"bonds":[[0,7,1],[0,44,1],[1,20,2],[2,3,1],[2,4,1],[2,9,1],[2,21,1],[3,6,1],[3,7,1],[3,13,1],[4,5,1],[4,11,1],[4,22,1],[5,8,1],[5,10,1],[5,23,1],[6,8,1],[6,24,1],[6,25,1],[7,12,1],[7,26,1],[8,27,1],[8,28,1],[9,12,1],[9,29,1],[9,30,1],[10,15,1],[10,16,1],[10,17,1],[11,14,1],[11,31,1],[11,32,1],[12,33,1],[12,34,1],[13,35,1],[13,36,1],[13,37,1],[14,15,1],[14,38,1],[14,39,1],[15,18,2],[16,40,1],[16,41,1],[16,42,1],[17,19,2],[17,43,1],[18,20,1],[18,45,1],[19,20,1],[19,46,1]]},{"id":"boldenone-undecylenate","cid":11954310,"name":"볼데논 운데실레네이트 · EQ","kind":"에스터","parent":"boldenone","formula":"C30H44O3","mass":"452.7","iupac":"[(8R,9S,10R,13S,14S,17S)-10,13-dimethyl-3-oxo-6,7,8,9,11,12,14,15,16,17-decahydrocyclopenta[a]phenanthren-17-yl] undec-10-enoate","atoms":[["O",1.077,2.678,0.088],["O",-8.757,-1.265,-0.388],["O",1.941,3.648,-1.818],["C",-1.549,0.38,-1.01],["C",-0.883,1.155,0.143],["C",-2.533,-0.684,-0.514],["C",-3.664,0.021,0.311],["C",-1.982,1.898,0.913],["C",0.057,2.061,-0.674],["C",-0.369,-0.044,-1.881],["C",-3.069,0.934,1.422],["C",-4.753,-0.997,0.818],["C",0.622,1.128,-1.763],["C",-3.124,-1.488,-1.681],["C",-0.072,0.274,1.128],["C",-4.162,-2.498,-1.201],["C",-5.232,-1.81,-0.39],["C",-4.203,-1.964,1.891],["C",-5.908,-0.254,1.474],["C",-6.516,-1.887,-0.773],["C",-7.188,-0.326,1.096],["C",-7.583,-1.169,-0.047],["C",1.968,3.456,-0.611],["C",2.967,4.066,0.347],["C",3.792,3.022,1.101],["C",4.61,2.131,0.161],["C",5.397,1.077,0.942],["C",6.189,0.165,0.003],["C",6.95,-0.908,0.786],["C",7.738,-1.871,-0.109],["C",8.477,-2.958,0.674],["C",9.221,-3.879,-0.25],["C",10.54,-4.092,-0.191],["H",-2.133,1.091,-1.617],["H",-1.999,-1.392,0.129],["H",-4.175,0.706,-0.386],["H",-2.457,2.645,0.264],["H",-1.555,2.452,1.758],["H",-0.536,2.853,-1.154],["H",0.089,-0.97,-1.514],["H",-0.666,-0.211,-2.921],["H",-2.657,0.324,2.233],["H",-3.86,1.545,1.869],["H",0.692,1.651,-2.724],["H",1.624,0.759,-1.52],["H",-3.584,-0.807,-2.409],["H",-2.329,-2.026,-2.21],["H",-0.682,-0.488,1.62],["H",0.754,-0.248,0.636],["H",0.367,0.892,1.921],["H",-3.681,-3.276,-0.596],["H",-4.587,-3.009,-2.073],["H",-4.946,-2.729,2.151],["H",-3.303,-2.491,1.564],["H",-3.95,-1.441,2.821],["H",-5.684,0.362,2.343],["H",-6.82,-2.463,-1.641],["H",-7.963,0.218,1.622],["H",2.421,4.706,1.049],["H",3.632,4.719,-0.23],["H",3.129,2.396,1.711],["H",4.467,3.539,1.794],["H",3.947,1.625,-0.55],["H",5.3,2.751,-0.424],["H",4.704,0.473,1.541],["H",6.082,1.572,1.641],["H",5.506,-0.317,-0.706],["H",6.897,0.762,-0.584],["H",6.239,-1.486,1.39],["H",7.641,-0.424,1.487],["H",8.458,-1.294,-0.704],["H",7.046,-2.339,-0.821],["H",7.758,-3.55,1.251],["H",9.16,-2.493,1.395],["H",8.64,-4.413,-0.998],["H",11.017,-4.778,-0.883],["H",11.164,-3.592,0.542]],"bonds":[[0,8,1],[0,22,1],[1,21,2],[2,22,2],[3,4,1],[3,5,1],[3,9,1],[3,33,1],[4,7,1],[4,8,1],[4,14,1],[5,6,1],[5,13,1],[5,34,1],[6,10,1],[6,11,1],[6,35,1],[7,10,1],[7,36,1],[7,37,1],[8,12,1],[8,38,1],[9,12,1],[9,39,1],[9,40,1],[10,41,1],[10,42,1],[11,16,1],[11,17,1],[11,18,1],[12,43,1],[12,44,1],[13,15,1],[13,45,1],[13,46,1],[14,47,1],[14,48,1],[14,49,1],[15,16,1],[15,50,1],[15,51,1],[16,19,2],[17,52,1],[17,53,1],[17,54,1],[18,20,2],[18,55,1],[19,21,1],[19,56,1],[20,21,1],[20,57,1],[22,23,1],[23,24,1],[23,58,1],[23,59,1],[24,25,1],[24,60,1],[24,61,1],[25,26,1],[25,62,1],[25,63,1],[26,27,1],[26,64,1],[26,65,1],[27,28,1],[27,66,1],[27,67,1],[28,29,1],[28,68,1],[28,69,1],[29,30,1],[29,70,1],[29,71,1],[30,31,1],[30,72,1],[30,73,1],[31,32,2],[31,74,1],[32,75,1],[32,76,1]]}];
+
+(()=>{
+'use strict';
+const entries=globalThis.LuaMoleculeData;
+const byId=new Map(entries.map(row=>[row.id,row]));
+const shells={H:[1],C:[2,4],O:[2,6]};
+const atomic={H:1,C:6,O:8};
+const lessons={
+ testosterone:'네 개의 연결된 고리를 가진 기본 분자야. 오른쪽 끝의 OH와 반대쪽의 산소를 찾아봐.',
+ 'testosterone-enanthate':'테스토스테론의 OH 자리에 에난테이트 사슬이 에스터 결합으로 붙어 있어. 사슬이 추가된 위치를 기본 분자와 비교해 봐.',
+ nandrolone:'테스토스테론과 네 고리 구조가 닮았지만 탄소 하나가 적은 19-노르 기본 분자야.',
+ 'nandrolone-phenylpropionate':'난드롤론에 페닐프로피오네이트가 붙은 에스터야. 고리 다섯 개 중 하나는 옆 사슬의 벤젠 고리야.',
+ 'nandrolone-decanoate':'난드롤론에 데카노에이트 탄소 사슬이 붙은 에스터야. 페닐프로피오네이트와 사슬의 모양을 비교해 봐.',
+ boldenone:'테스토스테론과 원자 종류는 같지만 수소 둘이 적고 탄소 사이 이중결합이 하나 더 있어.',
+ 'boldenone-undecylenate':'볼데논에 운데실레네이트 사슬이 붙은 에스터야. 옆 사슬에도 탄소 사이 이중결합이 있어.'
+};
+function get(id){
+ const row=byId.get(id);
+ if(!row)throw new TypeError('분자 항목을 찾지 못했어.');
+ return row;
+}
+function summary(row){
+ const counts={C:0,H:0,O:0};
+ for(const atom of row.atoms)counts[atom[0]]++;
+ const formula=Object.entries(counts).map(([name,value])=>name+value).join('');
+ if(formula!==row.formula)throw new Error('PubChem 원자 목록과 분자식이 일치하지 않아.');
+ const doubleCC=row.bonds.filter(([a,b,order])=>order===2&&row.atoms[a][0]==='C'&&row.atoms[b][0]==='C').length;
+ const heavy=row.atoms.filter(a=>a[0]!=='H').length;
+ const heavyBonds=row.bonds.filter(([a,b])=>row.atoms[a][0]!=='H'&&row.atoms[b][0]!=='H').length;
+ return {counts,formula,doubleCC,rings:heavyBonds-heavy+1,atoms:row.atoms.length,bonds:row.bonds.length};
+}
+function compare(first,second){
+ const a=get(first),b=get(second),sa=summary(a),sb=summary(b);
+ const delta=Object.fromEntries(['C','H','O'].map(key=>[key,sb.counts[key]-sa.counts[key]]));
+ let explanation='두 분자 모두 스테로이드의 네 고리 뼈대를 공유해. 화학식과 이중결합 수를 비교해 봐.';
+ if(a.parent===b.parent&&a.kind!==b.kind)explanation='같은 기본 분자 계열이야. 에스터에는 산소가 포함된 연결 부위와 탄소 사슬이 더 붙어 있어. 분자 모양만으로 체내 방출 속도를 계산할 수는 없어.';
+ else if(a.kind==='기본 분자'&&b.kind==='기본 분자'){
+  if([a.id,b.id].includes('nandrolone')&&[a.id,b.id].includes('testosterone'))explanation='난드롤론은 테스토스테론보다 탄소가 하나 적은 19-노르 구조야. 특정 메틸기 하나가 없는 차이를 살펴봐.';
+  else if([a.id,b.id].includes('boldenone')&&[a.id,b.id].includes('testosterone'))explanation='볼데논은 테스토스테론과 탄소·산소 수가 같고 수소가 두 개 적어. 탄소 사이 이중결합이 하나 더 있어.';
+ }
+ return {a,b,sa,sb,delta,doubleDelta:sb.doubleCC-sa.doubleCC,explanation};
+}
+function remaining(halfLifeDays,elapsedDays){
+ if(!Number.isFinite(halfLifeDays)||halfLifeDays<=0||halfLifeDays>365||!Number.isFinite(elapsedDays)||elapsedDays<0||elapsedDays>3650)
+  throw new RangeError('반감기와 경과일을 확인해 줘.');
+ return Math.pow(0.5,elapsedDays/halfLifeDays);
+}
+for(const entry of entries)summary(entry);
+globalThis.LuaMoleculeCore=Object.freeze({entries,get,summary,compare,remaining,shells,atomic,lessons});
+})();
+
 (()=>{
 'use strict';
 const $=s=>document.getElementById(s), io=LabIO, C=LuaCore, storeKey='lualab.v1.rows';
@@ -2499,6 +2598,7 @@ function showData(isDemo,sel=''){
 }
 function render(){
  $('stack').hidden=true;pressed($('tabStack'),false);
+ $('molecules').hidden=true;pressed($('tabMolecules'),false);
  $('history').hidden=true;pressed($('tabHistory'),false);
  $('recovery').hidden=true;pressed($('tabRecovery'),false);
  $('data').hidden=lab;$('lab').hidden=!lab;pressed($('tabData'),!lab);pressed($('tabLab'),lab);
@@ -2751,8 +2851,8 @@ const compound=(id,name)=>({
 const pressed=(id,value)=>$(id).setAttribute('aria-pressed',String(value));
 function show(){
   history.replaceState(null,'','#stack');
-  $('data').hidden=true;$('lab').hidden=true;$('stack').hidden=false;$('recovery').hidden=true;$('history').hidden=true;
-  pressed('tabData',false);pressed('tabLab',false);pressed('tabStack',true);pressed('tabRecovery',false);pressed('tabHistory',false);
+  $('data').hidden=true;$('lab').hidden=true;$('stack').hidden=false;$('recovery').hidden=true;$('history').hidden=true;$('molecules').hidden=true;
+  pressed('tabData',false);pressed('tabLab',false);pressed('tabStack',true);pressed('tabRecovery',false);pressed('tabHistory',false);pressed('tabMolecules',false);
   $('status').textContent='입력값은 이 화면에서만 계산 · 별도 저장 없음';
   renderEvidence();
 }
@@ -3563,8 +3663,8 @@ function render(){
 
 function show(){
  history.replaceState(null,'','#recovery');
- $('data').hidden=true;$('lab').hidden=true;$('stack').hidden=true;$('history').hidden=true;$('recovery').hidden=false;
- for(const id of ['tabData','tabLab','tabStack','tabHistory','tabRecovery'])$(id).setAttribute('aria-pressed',String(id==='tabRecovery'));
+ $('data').hidden=true;$('lab').hidden=true;$('stack').hidden=true;$('history').hidden=true;$('recovery').hidden=false;$('molecules').hidden=true;
+ for(const id of ['tabData','tabLab','tabStack','tabHistory','tabRecovery','tabMolecules'])$(id).setAttribute('aria-pressed',String(id==='tabRecovery'));
  $('status').textContent='내 검사 기록만 사용 · 회복 예정일을 계산하지 않음';
  $('lastUseDate').max=localDay();$('recoveryBaselineDate').max=localDay();render();
 }
@@ -3680,9 +3780,9 @@ function render(){
 }
 function show(){
  history.replaceState(null,'','#history');
- for(const id of ['data','lab','stack','recovery'])$(id).hidden=true;
+ for(const id of ['data','lab','stack','recovery','molecules'])$(id).hidden=true;
  $('history').hidden=false;
- for(const id of ['tabData','tabLab','tabStack','tabRecovery','tabHistory'])$(id).setAttribute('aria-pressed',String(id==='tabHistory'));
+ for(const id of ['tabData','tabLab','tabStack','tabRecovery','tabHistory','tabMolecules'])$(id).setAttribute('aria-pressed',String(id==='tabHistory'));
  $('status').textContent='실제 입력 이력은 로컬에 저장 · 곡선은 가정 기반 상대 지수';
  const date=$('historyEventForm').elements.namedItem('date');date.max=localDay();if(!date.value)date.value=localDay();
  if(locked)fail(new Error('기존 사용 이력 저장소를 읽지 못했어. 데이터를 덮어쓰지 않도록 저장을 막았어.'));
@@ -3732,6 +3832,173 @@ $('historyImport').addEventListener('change',async event=>{
 window.addEventListener('lualab:records-changed',()=>{if(location.hash==='#history')show()});
 window.addEventListener('storage',event=>{if(event.key===key&&location.hash==='#history')fail(new Error('다른 창에서 사용 이력이 바뀌었어. 새로고침해서 최신 기록을 확인해 줘.'))});
 if(location.hash==='#history')show();
+})();
+
+(()=>{
+'use strict';
+const $=id=>document.getElementById(id);
+const M=globalThis.LuaMoleculeCore,canvas=$('molCanvas'),ctx=canvas.getContext('2d');
+let chosen='testosterone',familyFilter='all',atomIndex=0,showH=false,yaw=-.5,pitch=.25,zoom=1,hotspots=[],drag=null;
+const colors={C:'#99bcc4',O:'#ff736f',H:'#f7f3e9'};
+const esc=value=>String(value).replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+const selected=()=>M.get(chosen);
+function view(){
+ history.replaceState(null,'','#molecules');
+ for(const id of ['data','lab','stack','history','recovery'])$(id).hidden=true;
+ $('molecules').hidden=false;
+ for(const id of ['tabData','tabLab','tabStack','tabHistory','tabRecovery','tabMolecules'])$(id).setAttribute('aria-pressed',String(id==='tabMolecules'));
+ $('status').textContent='PubChem 3D 분자 사전 · 오프라인 열람 · 개인별 약물 용량 산출 없음';
+ render();
+}
+function list(){
+ const query=$('molSearch').value.trim().toLowerCase();
+ const list=$('molList');list.replaceChildren();
+ for(const row of M.entries){
+  if(familyFilter!=='all'&&row.parent!==familyFilter)continue;
+  if(query&&!`${row.name} ${row.formula} ${row.id} ${row.kind}`.toLowerCase().includes(query))continue;
+  const button=document.createElement('button');button.type='button';button.className='molItem';button.setAttribute('aria-pressed',String(row.id===chosen));
+  const title=document.createElement('b');title.textContent=row.name;
+  const sub=document.createElement('small');sub.textContent=row.formula+' · '+row.kind;
+  button.append(title,sub);button.addEventListener('click',()=>choose(row.id));list.append(button);
+ }
+ if(!list.children.length)list.textContent='일치하는 분자가 없어.';
+}
+function choose(id){
+ chosen=id;atomIndex=0;zoom=1;yaw=-.5;pitch=.25;
+ const row=selected(),partner=M.entries.find(item=>item.parent===row.parent&&item.id!==id&&item.kind==='기본 분자')||M.entries.find(item=>item.parent===row.parent&&item.id!==id);
+ $('molCompareWith').value=partner?.id||M.entries.find(item=>item.id!==id).id;
+ render();
+}
+function render(){
+ const row=selected(),info=M.summary(row);
+ if($('molCompareWith').value===chosen)$('molCompareWith').value=M.entries.find(item=>item.parent===row.parent&&item.id!==chosen)?.id||M.entries.find(item=>item.id!==chosen).id;
+ $('molFamily').textContent=(row.kind==='에스터'?'에스터 형태':'기본 분자')+' · '+(row.parent==='nandrolone'?'난드롤론 계열':row.parent==='boldenone'?'볼데논 계열':'테스토스테론 계열');
+ $('molName').textContent=row.name;
+ $('molFormula').textContent=row.formula+' · '+row.mass+' g/mol · PubChem CID '+row.cid;
+ $('molLesson').textContent=M.lessons[row.id];
+ $('molSource').href='https://pubchem.ncbi.nlm.nih.gov/compound/'+row.cid;
+ $('molCanvas').setAttribute('aria-label',row.name+'의 3D 분자 모형. 드래그해서 회전하거나 원자 목록에서 선택할 수 있어.');
+ $('molSummary').textContent=`${info.atoms}개 원자 · 탄소 ${info.counts.C}, 수소 ${info.counts.H}, 산소 ${info.counts.O} · 고리 전체 ${info.rings}개 · 탄소 사이 이중결합 ${info.doubleCC}개`;
+ const selector=$('molAtomList');selector.replaceChildren();
+ row.atoms.forEach(([element],index)=>selector.add(new Option((index+1)+'번 '+({C:'탄소',H:'수소',O:'산소'}[element]),String(index))));
+ selector.value=String(atomIndex);
+ list();atom();comparison();draw();
+}
+function atom(){
+ const row=selected(),element=row.atoms[atomIndex][0],shells=M.shells[element];
+ const svg=['<svg viewBox="0 0 140 140" role="img" aria-label="중성 '+element+' 원자의 전자껍질 모형">'];
+ shells.forEach((count,shell)=>{
+  const radius=shell===0&&shells.length===2?28:52;
+  svg.push('<circle cx="70" cy="70" r="'+radius+'" fill="none" stroke="#96b5a8" stroke-width="1.4"/>');
+  for(let i=0;i<count;i++){
+   const angle=-Math.PI/2+i*2*Math.PI/count;
+   svg.push('<circle cx="'+(70+radius*Math.cos(angle)).toFixed(2)+'" cy="'+(70+radius*Math.sin(angle)).toFixed(2)+'" r="4.2" fill="#006b57"/>');
+  }
+ });
+ svg.push('<circle cx="70" cy="70" r="13" fill="#103f37"/><text x="70" y="75" text-anchor="middle" fill="white" font-size="13">'+element+'</text></svg>');
+ const attached=row.bonds.filter(([a,b])=>a===atomIndex||b===atomIndex);
+ const title={C:'탄소',O:'산소',H:'수소'}[element];
+ $('molAtomInfo').innerHTML=svg.join('')+'<div><b>'+title+' '+element+'</b><small>중성 원자 전자 '+M.atomic[element]+'개 · 껍질 '+shells.join(' + ')+'</small><small>이 분자 그림에서 다른 원자와 연결 '+attached.length+'곳</small><small>전자는 분자 전체에 공유되거나 퍼질 수 있어. 이 원자 그림은 전자구름의 실제 위치가 아닌 입문용 모형이야.</small></div>';
+ draw();
+}
+function comparison(){
+ const info=M.compare(chosen,$('molCompareWith').value);
+ const line=(name,a,b)=>'<div><small>'+name+'</small><strong>'+esc(a)+' → '+esc(b)+'</strong></div>';
+ $('molComparison').innerHTML='<div class="molFacts">'+line('분자식',info.a.formula,info.b.formula)+line('탄소·수소·산소 차이',
+  'C '+(info.delta.C>=0?'+':'')+info.delta.C+' · H '+(info.delta.H>=0?'+':'')+info.delta.H+' · O '+(info.delta.O>=0?'+':'')+info.delta.O,
+  '비교 분자 − 현재 분자')+line('탄소 간 이중결합',info.sa.doubleCC+'개',info.sb.doubleCC+'개')+line('고리',info.sa.rings+'개',info.sb.rings+'개')+'</div><p class="molCompareText">'+esc(info.explanation)+'</p>';
+}
+function project(){
+ const row=selected(),width=canvas.clientWidth,height=canvas.clientHeight;
+ const center=[0,1,2].map(k=>row.atoms.reduce((sum,a)=>sum+a[k+1],0)/row.atoms.length);
+ const rotated=row.atoms.map(([symbol,x,y,z])=>{
+  x-=center[0];y-=center[1];z-=center[2];
+  const xx=x*Math.cos(yaw)+z*Math.sin(yaw),zz=-x*Math.sin(yaw)+z*Math.cos(yaw);
+  return {symbol,x:xx,y:y*Math.cos(pitch)-zz*Math.sin(pitch),z:y*Math.sin(pitch)+zz*Math.cos(pitch)};
+ });
+ const span=Math.max(...rotated.map(p=>Math.hypot(p.x,p.y)))*2||1;
+ const scale=Math.min(width*.85,height*.85)/span*zoom*1.25;
+ return rotated.map(p=>({...p,x:width/2+p.x*scale,y:height/2-p.y*scale}));
+}
+function draw(){
+ if($('molecules').hidden)return;
+ const width=canvas.clientWidth,height=canvas.clientHeight;
+ if(width<1||height<1)return;
+ const dpr=Math.min(window.devicePixelRatio||1,2);
+ canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);
+ const row=selected(),points=project();hotspots=[];
+ const objects=[];
+ for(const [a,b,order] of row.bonds){
+  if(!showH&&(row.atoms[a][0]==='H'||row.atoms[b][0]==='H'))continue;
+  objects.push({z:(points[a].z+points[b].z)/2,kind:'bond',a,b,order});
+ }
+ for(let index=0;index<points.length;index++){
+  if(!showH&&row.atoms[index][0]==='H')continue;
+  objects.push({z:points[index].z,kind:'atom',index});
+ }
+ objects.sort((a,b)=>a.z-b.z);
+ for(const object of objects){
+  if(object.kind==='bond'){
+   const a=points[object.a],b=points[object.b],dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy)||1;
+   ctx.strokeStyle='#a8c7c8';ctx.lineWidth=object.order===1?2.8:1.8;ctx.lineCap='round';
+   const steps=object.order===1?[0]:[-3.2,3.2];
+   for(const offset of steps){ctx.beginPath();ctx.moveTo(a.x-dy/len*offset,a.y+dx/len*offset);ctx.lineTo(b.x-dy/len*offset,b.y+dx/len*offset);ctx.stroke()}
+  }else{
+   const p=points[object.index],radius=p.symbol==='H'?4.7:p.symbol==='O'?8.5:7.4;
+   const gradient=ctx.createRadialGradient(p.x-2.2,p.y-3,1,p.x,p.y,radius);
+   gradient.addColorStop(0,'#ffffff');gradient.addColorStop(.28,colors[p.symbol]);gradient.addColorStop(1,p.symbol==='O'?'#a13842':'#395a69');
+   ctx.fillStyle=gradient;ctx.beginPath();ctx.arc(p.x,p.y,radius,0,2*Math.PI);ctx.fill();
+   if(object.index===atomIndex){ctx.strokeStyle='#e5ff8c';ctx.lineWidth=2.3;ctx.beginPath();ctx.arc(p.x,p.y,radius+4,0,2*Math.PI);ctx.stroke()}
+   hotspots.push({index:object.index,x:p.x,y:p.y,r:Math.max(radius+5,12),z:p.z});
+  }
+ }
+}
+function decay(){
+ const h=Number($('molHalfLife').value),t=Number($('molElapsed').value),remain=M.remaining(h,t);
+ $('molHalfLifeText').textContent=h+'일';$('molElapsedText').textContent=t+'일';
+ $('molRemaining').innerHTML=(remain*100).toFixed(2)+'%<small>처음 신호 대비 · 가정 모델</small>';
+ const W=640,H=170,left=34,right=625,top=12,bottom=139;
+ const x=v=>left+(right-left)*v/90,y=v=>bottom-(bottom-top)*v;
+ const path=Array.from({length:181},(_,i)=>[i/2,M.remaining(h,i/2)]).map(([day,v],i)=>(i?'L':'M')+x(day).toFixed(2)+' '+y(v).toFixed(2)).join(' ');
+ const px=x(t),py=y(remain);
+ $('molDecayGraph').innerHTML='<svg viewBox="0 0 '+W+' '+H+'" aria-hidden="true"><line x1="'+left+'" x2="'+right+'" y1="'+bottom+'" y2="'+bottom+'" stroke="#9ab8ae"/><line x1="'+left+'" x2="'+left+'" y1="'+top+'" y2="'+bottom+'" stroke="#9ab8ae"/><path d="'+path+'" fill="none" stroke="#007963" stroke-width="3"/><line x1="'+px+'" x2="'+px+'" y1="'+py+'" y2="'+bottom+'" stroke="#7562bd" stroke-dasharray="4 4"/><circle cx="'+px+'" cy="'+py+'" r="5" fill="#7562bd"/><text x="'+left+'" y="163" font-size="12">0일</text><text x="'+(right-32)+'" y="163" font-size="12">90일</text><text x="40" y="25" font-size="12">100%</text></svg>';
+ $('molDecayGraph').setAttribute('aria-label','가정한 반감기 '+h+'일, 경과 '+t+'일의 신호가 처음의 '+(remain*100).toFixed(2)+'%인 지수 감소 곡선');
+}
+for(const row of M.entries){const option=new Option(row.name,row.id);$('molCompareWith').add(option)}
+$('molCompareWith').value='nandrolone';
+$('tabMolecules').addEventListener('click',view);
+$('molSearch').addEventListener('input',list);
+document.querySelectorAll('[data-mol-family]').forEach(button=>button.addEventListener('click',()=>{
+ familyFilter=button.dataset.molFamily;$('molSearch').value='';
+ document.querySelectorAll('[data-mol-family]').forEach(item=>item.setAttribute('aria-pressed',String(item===button)));
+ if(familyFilter!=='all'&&selected().parent!==familyFilter)choose(M.entries.find(row=>row.parent===familyFilter).id);
+ else render();
+}));
+$('molCompareWith').addEventListener('change',comparison);
+$('molAtomList').addEventListener('change',event=>{atomIndex=Number(event.target.value);atom()});
+$('molHydrogens').addEventListener('click',()=>{showH=!showH;$('molHydrogens').setAttribute('aria-pressed',String(showH));$('molHydrogens').textContent=showH?'수소 숨기기':'수소 보이기';draw()});
+$('molReset').addEventListener('click',()=>{yaw=-.5;pitch=.25;zoom=1;draw()});
+$('molZoomIn').addEventListener('click',()=>{zoom=Math.min(2.3,zoom*1.2);draw()});
+$('molZoomOut').addEventListener('click',()=>{zoom=Math.max(.55,zoom/1.2);draw()});
+canvas.addEventListener('pointerdown',event=>{canvas.setPointerCapture(event.pointerId);drag={x:event.clientX,y:event.clientY,moved:0}});
+canvas.addEventListener('pointermove',event=>{
+ if(!drag)return;
+ const dx=event.clientX-drag.x,dy=event.clientY-drag.y;drag.moved+=Math.abs(dx)+Math.abs(dy);
+ yaw+=dx*.008;pitch=Math.max(-1.3,Math.min(1.3,pitch+dy*.008));drag.x=event.clientX;drag.y=event.clientY;draw();
+});
+canvas.addEventListener('pointerup',event=>{
+ if(!drag)return;
+ const click=drag.moved<7;drag=null;if(!click)return;
+ const rect=canvas.getBoundingClientRect(),x=event.clientX-rect.left,y=event.clientY-rect.top;
+ const hit=hotspots.filter(p=>Math.hypot(x-p.x,y-p.y)<p.r).sort((a,b)=>b.z-a.z)[0];
+ if(hit){atomIndex=hit.index;$('molAtomList').value=String(hit.index);atom()}
+});
+canvas.addEventListener('pointercancel',()=>{drag=null});
+for(const id of ['molHalfLife','molElapsed'])$(id).addEventListener('input',decay);
+$('molGoStack').addEventListener('click',()=>$('tabStack').click());
+window.addEventListener('resize',()=>{if(!$('molecules').hidden)draw()});
+decay();
+if(location.hash==='#molecules')view();
 })();
 </script>
 </body></html>

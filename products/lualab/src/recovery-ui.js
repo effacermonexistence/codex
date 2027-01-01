@@ -84,8 +84,8 @@ function render(){
 
 function show(){
  history.replaceState(null,'','#recovery');
- $('data').hidden=true;$('lab').hidden=true;$('stack').hidden=true;$('history').hidden=true;$('recovery').hidden=false;
- for(const id of ['tabData','tabLab','tabStack','tabHistory','tabRecovery'])$(id).setAttribute('aria-pressed',String(id==='tabRecovery'));
+ $('data').hidden=true;$('lab').hidden=true;$('stack').hidden=true;$('history').hidden=true;$('recovery').hidden=false;$('molecules').hidden=true;
+ for(const id of ['tabData','tabLab','tabStack','tabHistory','tabRecovery','tabMolecules'])$(id).setAttribute('aria-pressed',String(id==='tabRecovery'));
  $('status').textContent='내 검사 기록만 사용 · 회복 예정일을 계산하지 않음';
  $('lastUseDate').max=localDay();$('recoveryBaselineDate').max=localDay();render();
 }

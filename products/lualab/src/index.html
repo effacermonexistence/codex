@@ -11,7 +11,7 @@
 <body>
 <header><div class="wrap top">
 <div class="logo"><svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true"><rect width="40" height="40" rx="13" fill="currentColor"/><path d="M9 27q11-1 14-18M15 30q11-1 14-16M9 20q5-1 7-10" fill="none" stroke="#baffc9" stroke-width="3.7" stroke-linecap="round"/></svg>LuaLab</div>
-<nav aria-label="화면"><button id="tabData" aria-pressed="true">검사 추이</button><button id="tabStack" aria-pressed="false">스택 시뮬레이터</button><button id="tabHistory" aria-pressed="false">사용 이력</button><button id="tabRecovery" aria-pressed="false">회복 추적</button><button id="tabLab" aria-pressed="false">곡선 실험실</button></nav>
+<nav aria-label="화면"><button id="tabData" aria-pressed="true">검사 추이</button><button id="tabStack" aria-pressed="false">스택 시뮬레이터</button><button id="tabMolecules" aria-pressed="false">분자 사전</button><button id="tabHistory" aria-pressed="false">사용 이력</button><button id="tabRecovery" aria-pressed="false">회복 추적</button><button id="tabLab" aria-pressed="false">곡선 실험실</button></nav>
 <div class="actions"><button id="io" class="outline"><i data-ico="folder"></i>파일 관리</button><button class="solid" id="add"><i data-ico="plus"></i>기록 추가</button></div>
 </div></header>
 <main class="wrap">
@@ -57,9 +57,10 @@
 </section>
 </section>
 <section id="stack" hidden>__STACK_CONTENT__</section>
+<section id="molecules" hidden>__MOLECULE_CONTENT__</section>
 <section id="history" hidden>__HISTORY_CONTENT__</section>
 <section id="recovery" hidden>__RECOVERY_CONTENT__</section>
-<footer><span id="status"></span><span>LuaLab &nbsp; / &nbsp; 11</span></footer>
+<footer><span id="status"></span><span>LuaLab &nbsp; / &nbsp; 12</span></footer>
 </main>
 <dialog id="panel"><div id="box"></div></dialog>
 <div id="toast" role="status" hidden></div>
