@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = [
-    "Bench-LICENSE.txt", "EVIDENCE-SOURCES.md", "MODEL-FEASIBILITY.md",
+    "Bench-LICENSE.txt", "DATA-ACCESS-PLAN.md", "EVIDENCE-SOURCES.md", "MODEL-FEASIBILITY.md",
     "MOLECULE-SOURCES.md", "OBJECTIVE-CONTRACT.md", "TRAINING-NUTRITION-SOURCES.md", "REA-검토.md",
     "README.md", "SOURCE-LEDGER.md", "review.md",
 ]
@@ -39,7 +39,7 @@ for product in PRODUCTS:
     shutil.copyfile(ROOT / "dist" / product, ROOT / product)
 
 paths = DOCS + ["build.mjs"]
-for dirname in ("src", "tests", "tools", "data", "dist"):
+for dirname in ("src", "tests", "tools", "data", "research", "dist"):
     for path in (ROOT / dirname).rglob("*"):
         if path.is_file() and not path.is_symlink() and "__pycache__" not in path.parts and path.suffix != ".pyc":
             paths.append(str(path.relative_to(ROOT)))
