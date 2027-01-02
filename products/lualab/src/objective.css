@@ -14,6 +14,10 @@
 .objectiveTableWrap table{width:100%;min-width:620px;border-collapse:collapse;font-size:12px}
 .objectiveTableWrap th,.objectiveTableWrap td{text-align:left;padding:9px;border-bottom:1px solid var(--edge);vertical-align:top}
 .objectiveFootnote{color:var(--muted)}
+.objectiveAuto{border:1px solid var(--edge);border-radius:10px;padding:14px;margin:18px 0}
+.objectiveAuto h3{font-size:16px;margin:0 0 7px}
+.objectiveAuto p{font-size:13px;margin:8px 0}
+.objectiveAuto button{margin-top:7px}
 @media(max-width:850px){.objectiveHeading{display:block}.objectiveHeading p{max-width:none;margin-top:10px}}
 @media(max-width:550px){.objectivePlanner{padding:18px 15px}.objectiveActions button{font-size:12px;padding:0 8px}}
 @media print{.objectiveActions,#objectiveError{display:none!important}.objectivePlanner{border:none;box-shadow:none;padding:0}}

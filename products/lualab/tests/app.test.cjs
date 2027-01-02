@@ -45,7 +45,7 @@ test('standalone build uses only the hashed local script and denies connections'
  const hash=crypto.createHash('sha256').update(block).digest('base64');
  a.ok(html.includes("script-src 'sha256-"+hash+"'"));a.ok(html.includes("connect-src 'none'"));
  a.ok(!html.includes('__HASH__'));a.ok(!html.includes('<script src='));
- a.equal(block,['io.js','core.js','stack.js','plan-review.js','plan-compare.js','plan-evidence.js','plan-timeline.js','training-nutrition.js','objective-metrics.js','outcome-evidence.js','outcome-record.js','goal-report.js','recovery.js','lab-context.js','history.js','molecule-data.js','molecule-core.js','app.js','stack-ui.js','phase-ui.js','training-ui.js','objective-ui.js','outcome-ui.js','recovery-ui.js','history-ui.js','molecule-ui.js'].map(p=>fs.readFileSync(__dirname+'/../src/'+p,'utf8')).join('\n'));
+ a.equal(block,['io.js','core.js','stack.js','plan-review.js','plan-compare.js','plan-evidence.js','plan-timeline.js','training-nutrition.js','objective-metrics.js','objective-search.js','outcome-evidence.js','outcome-record.js','goal-report.js','recovery.js','lab-context.js','history.js','molecule-data.js','molecule-core.js','app.js','stack-ui.js','phase-ui.js','training-ui.js','objective-ui.js','outcome-ui.js','recovery-ui.js','history-ui.js','molecule-ui.js'].map(p=>fs.readFileSync(__dirname+'/../src/'+p,'utf8')).join('\n'));
 });
 test('repeat view embeds the self-contained illustration and keeps the original fit panel separate',()=>{
  const html=fs.readFileSync(__dirname+'/../dist/LuaLab.html','utf8');

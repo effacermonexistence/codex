@@ -1,18 +1,21 @@
 (()=>{
 'use strict';
 const $=id=>document.getElementById(id);
-const metrics=globalThis.LuaObjectiveMetrics,plans=globalThis.LuaPlanTimeline;
+const metrics=globalThis.LuaObjectiveMetrics,plans=globalThis.LuaPlanTimeline,search=globalThis.LuaObjectiveSearch;
 let current=null,pinned=null,buildNumber=0,pinnedBuildNumber=0;
 const status=$('objectiveStatus'),result=$('objectiveResult'),eligibility=$('objectiveEligibility');
 const pin=$('objectivePinA'),compare=$('objectiveCompare'),clear=$('objectiveClear');
+const auto=$('objectiveAutoRun'),autoStatus=$('objectiveAutoStatus'),autoResult=$('objectiveAutoResult');
 
 function controls(message){
  pin.disabled=!current;
  compare.disabled=!(pinned&&current&&buildNumber>pinnedBuildNumber);
  clear.disabled=!pinned;
+ auto.disabled=!current;
  status.textContent=message;
 }
 function hideResult(){result.hidden=true;$('objectiveMetrics').hidden=true;$('objectiveReasons').replaceChildren();$('objectiveReasons').hidden=true;$('objectiveError').hidden=true}
+function hideAuto(){autoResult.hidden=true;$('objectiveAutoRows').replaceChildren()}
 function showError(error){$('objectiveError').textContent=error?.message||String(error);$('objectiveError').hidden=false}
 function nameOf(report,id){
  return report.A.compounds.find(item=>item.id===id)?.name||report.B.compounds.find(item=>item.id===id)?.name||id;
@@ -32,6 +35,27 @@ function reasonLabel(code,report){
 const percent=value=>Number.isFinite(value)?(100*value).toLocaleString('ko-KR',{maximumFractionDigits:2})+'%':'계산 안 됨';
 const dominance={A:'A의 두 기술 지표가 같거나 낮음',B:'B의 두 기술 지표가 같거나 낮음',tie:'두 지표가 같음',tradeoff:'변동과 사건 수가 엇갈림',not_applicable:'변동 지표 계산 안 됨'};
 function cell(row,value){const node=document.createElement('td');node.textContent=String(value);row.append(node)}
+function renderAuto(report){
+ hideAuto();
+ if(report.status!=='computed'){
+  autoStatus.textContent=report.reason==='phase_limit'?'단계가 4개를 넘어서 탐색을 계산하지 않았어.':report.reason==='event_limit'?'기존 가상 사건이 600건을 넘어 계산하지 않았어.':'먼저 단계를 추가하고 그려줘.';
+  return;
+ }
+ const phases=new Map(current.phases.map(phase=>[phase.id,phase]));
+ const names=new Map(current.compounds.map(compound=>[compound.id,compound.name]));
+ for(const candidate of report.candidates){
+  const row=document.createElement('tr'),change=candidate.change;
+  const phase=change?phases.get(change.phaseId):null;
+  cell(row,change?`${names.get(change.compoundId)} ${phase.startWeek}–${phase.endWeek}주: 주 ${change.fromEventsPerWeek}→${change.toEventsPerWeek}회`:'현재 입력');
+  cell(row,candidate.scores.eventCount);
+  cell(row,Object.entries(candidate.scores.swingByCompound).map(([id,value])=>`${names.get(id)||id} ${percent(value)}`).join(' · '));
+  cell(row,candidate.onTechnicalFrontier?'경계에 있음':'다른 후보가 두 기술 지표에서 우위');
+  $('objectiveAutoRows').append(row);
+ }
+ $('objectiveAutoNotice').textContent=`${report.examined}개 후보 계산${report.skippedCandidates?` · 계산 상한으로 ${report.skippedCandidates}개 생략`:''}. 한 번에 단계 하나의 횟수만 바꿨고 성분·주당 입력량·기간은 고정했어. 임상 결과 모델과 PCT 추천은 제공되지 않아.`;
+ autoResult.hidden=false;
+ autoStatus.textContent='수학적 후보 탐색 결과를 표시했어.';
+}
 function renderComparison(report){
  hideResult();result.hidden=false;
  if(!report.comparable){
@@ -58,17 +82,28 @@ function renderComparison(report){
 document.addEventListener('lualab:phase-built',event=>{
  try{
   current=plans.clean(event.detail?.plan);buildNumber++;
-  hideResult();
+  hideResult();hideAuto();autoStatus.textContent='현재 입력으로 후보 탐색을 실행할 수 있어.';
   controls(pinned?'새로 그린 계획을 B로 사용할 수 있어. 비교 버튼을 눌러줘.':'현재 그린 계획을 A로 고정할 수 있어.');
- }catch(error){current=null;hideResult();showError(error);controls('계획 결과를 읽지 못해 비교를 보류했어.')}
+ }catch(error){current=null;hideResult();hideAuto();autoStatus.textContent='계획을 읽지 못했어.';showError(error);controls('계획 결과를 읽지 못해 비교를 보류했어.')}
 });
 document.addEventListener('lualab:phase-invalidated',()=>{
- current=null;hideResult();
+ current=null;hideResult();hideAuto();autoStatus.textContent='변경한 계획을 다시 그려줘.';
  controls(pinned?'A는 고정돼 있어. 변경한 계획을 다시 그리면 B로 비교할 수 있어.':'변경한 계획을 다시 그려야 A로 고정할 수 있어.');
 });
 for(const id of ['phaseCompoundForm','phaseWindowForm'])$(id).addEventListener('input',()=>{
  if(!current)return;
- current=null;hideResult();controls(pinned?'입력 중인 행을 추가한 뒤 다시 그려야 B로 비교할 수 있어.':'입력 중인 행을 추가한 뒤 다시 그려야 A로 고정할 수 있어.');
+ current=null;hideResult();hideAuto();autoStatus.textContent='입력 중인 행을 추가한 뒤 다시 그려줘.';controls(pinned?'입력 중인 행을 추가한 뒤 다시 그려야 B로 비교할 수 있어.':'입력 중인 행을 추가한 뒤 다시 그려야 A로 고정할 수 있어.');
+});
+auto.addEventListener('click',()=>{
+ if(!current)return;
+ const requested=current;
+ auto.disabled=true;autoStatus.textContent='후보를 계산 중이야.';
+ // Yield once so the status renders before the bounded synchronous search.
+ setTimeout(()=>{
+  if(current!==requested)return;
+  try{renderAuto(search.search(requested))}catch(error){hideAuto();autoStatus.textContent=`계산 중단: ${error?.message||String(error)}`}
+  auto.disabled=!current;
+ },0);
 });
 pin.addEventListener('click',()=>{
  if(!current)return;
