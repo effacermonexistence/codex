@@ -33,4 +33,6 @@
 
 `src/objective-search.js`는 작동하는 **기술적 후보 탐색기**다. 흐름은 `현재 사용자 입력 → plan-timeline 검증 → 동일 입력량의 단일 단계 횟수 후보 생성 → objective-metrics 비교 자격 검사 → 성분별 상대 변동·전체 가상 사건 수 → Pareto 경계 표시`다. 성분, 단계 기간, 각 주의 입력량과 모델 가정은 고정한다. 탐색 격자는 주당 가상 사건 1·2·3·4·7회이며, 한 후보에서 한 단계만 변경한다. 4단계·기존 사건 600건을 넘으면 일부 결과를 완전 탐색처럼 보여 주지 않고 계산을 보류한다. 이 경계는 입력한 수학적 대리 지표 두 개에만 해당하며, 환자별 임상적 권고나 약물 용법을 뜻하지 않는다.
 
+`src/model-tail.js`는 Bench의 MIT 공개 계산에서 쓴 **3% 단일 최고점 잔류 관례**를 독립 구현한다. 마지막 가상 사건의 D값과 사용자가 입력한 반감기·최고점 가정으로 성분별 산술 표식만 표시한다. 실제 제제의 제거를 측정하지 않고 여러 성분의 임상적 안전 경계도 합치지 않는다. Bench가 부르는 `earliestStart`를 LuaLab의 PCT 시작일로 옮기지 않는다. 출력 `pctStartDate`와 `recoveryPrediction`은 `null`이다.
+
 임상 자동 최적화의 별도 경로는 `상태·목표와 후보 → 대상 집단/투여 이력/검사값/관측 시점 계약 → 성과·위해·중단 후 회복 예측 및 불확실성 → 외부 검증·교정·비교군 게이트 → 후보 선택 또는 abstain`이다. 현재 `outcome-evidence.js`의 실제 임상 모델 등록은 0개이며, 이 탐색기의 `clinicalOptimization`도 `unavailable`, `recommendedPlan`과 `pctPlan`은 `null`로 반환한다. 특히 PCT의 회복 효과를 기존 상대 곡선에서 추정하지 않는다. [HAARLEM 전향 관찰 연구](https://pubmed.ncbi.nlm.nih.gov/33550376/)는 회복 경과의 집단 관찰이고, [Society for Endocrinology 입장문](https://pubmed.ncbi.nlm.nih.gov/42696286/)은 약물 중단 후 개입의 장기 회복 근거가 제한적이라고 평가한다. 두 자료만으로 이 입력 계획의 개인별 최적 스택·PCT를 정할 수 없다.

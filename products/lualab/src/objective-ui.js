@@ -1,21 +1,24 @@
 (()=>{
 'use strict';
 const $=id=>document.getElementById(id);
-const metrics=globalThis.LuaObjectiveMetrics,plans=globalThis.LuaPlanTimeline,search=globalThis.LuaObjectiveSearch;
+const metrics=globalThis.LuaObjectiveMetrics,plans=globalThis.LuaPlanTimeline,search=globalThis.LuaObjectiveSearch,tail=globalThis.LuaModelTail;
 let current=null,pinned=null,buildNumber=0,pinnedBuildNumber=0;
 const status=$('objectiveStatus'),result=$('objectiveResult'),eligibility=$('objectiveEligibility');
 const pin=$('objectivePinA'),compare=$('objectiveCompare'),clear=$('objectiveClear');
 const auto=$('objectiveAutoRun'),autoStatus=$('objectiveAutoStatus'),autoResult=$('objectiveAutoResult');
+const tailButton=$('objectiveTailRun'),tailStatus=$('objectiveTailStatus'),tailResult=$('objectiveTailResult');
 
 function controls(message){
  pin.disabled=!current;
  compare.disabled=!(pinned&&current&&buildNumber>pinnedBuildNumber);
  clear.disabled=!pinned;
  auto.disabled=!current;
+ tailButton.disabled=!current;
  status.textContent=message;
 }
 function hideResult(){result.hidden=true;$('objectiveMetrics').hidden=true;$('objectiveReasons').replaceChildren();$('objectiveReasons').hidden=true;$('objectiveError').hidden=true}
 function hideAuto(){autoResult.hidden=true;$('objectiveAutoRows').replaceChildren()}
+function hideTail(){tailResult.hidden=true;$('objectiveTailRows').replaceChildren()}
 function showError(error){$('objectiveError').textContent=error?.message||String(error);$('objectiveError').hidden=false}
 function nameOf(report,id){
  return report.A.compounds.find(item=>item.id===id)?.name||report.B.compounds.find(item=>item.id===id)?.name||id;
@@ -56,6 +59,18 @@ function renderAuto(report){
  autoResult.hidden=false;
  autoStatus.textContent='수학적 후보 탐색 결과를 표시했어.';
 }
+function renderTail(report){
+ hideTail();
+ if(report.status!=='computed'){tailStatus.textContent='계산할 사건이 없어.';return}
+ for(const marker of report.markers){
+  const row=document.createElement('tr');
+  cell(row,marker.name);cell(row,`D${marker.lastEventDay}`);
+  cell(row,`${marker.enteredHalfLifeDays}일`);cell(row,`D${marker.modelMarkerDay}`);
+  $('objectiveTailRows').append(row);
+ }
+ tailResult.hidden=false;
+ tailStatus.textContent='입력 가정으로 만든 잔류 표식이야. PCT 시작일이나 실제 회복일은 계산되지 않았어.';
+}
 function renderComparison(report){
  hideResult();result.hidden=false;
  if(!report.comparable){
@@ -82,17 +97,17 @@ function renderComparison(report){
 document.addEventListener('lualab:phase-built',event=>{
  try{
   current=plans.clean(event.detail?.plan);buildNumber++;
-  hideResult();hideAuto();autoStatus.textContent='현재 입력으로 후보 탐색을 실행할 수 있어.';
+  hideResult();hideAuto();hideTail();autoStatus.textContent='현재 입력으로 후보 탐색을 실행할 수 있어.';tailStatus.textContent='현재 입력으로 모델 잔류 표식을 계산할 수 있어.';
   controls(pinned?'새로 그린 계획을 B로 사용할 수 있어. 비교 버튼을 눌러줘.':'현재 그린 계획을 A로 고정할 수 있어.');
- }catch(error){current=null;hideResult();hideAuto();autoStatus.textContent='계획을 읽지 못했어.';showError(error);controls('계획 결과를 읽지 못해 비교를 보류했어.')}
+ }catch(error){current=null;hideResult();hideAuto();hideTail();autoStatus.textContent='계획을 읽지 못했어.';tailStatus.textContent='계획을 읽지 못했어.';showError(error);controls('계획 결과를 읽지 못해 비교를 보류했어.')}
 });
 document.addEventListener('lualab:phase-invalidated',()=>{
- current=null;hideResult();hideAuto();autoStatus.textContent='변경한 계획을 다시 그려줘.';
+ current=null;hideResult();hideAuto();hideTail();autoStatus.textContent='변경한 계획을 다시 그려줘.';tailStatus.textContent='변경한 계획을 다시 그려줘.';
  controls(pinned?'A는 고정돼 있어. 변경한 계획을 다시 그리면 B로 비교할 수 있어.':'변경한 계획을 다시 그려야 A로 고정할 수 있어.');
 });
 for(const id of ['phaseCompoundForm','phaseWindowForm'])$(id).addEventListener('input',()=>{
  if(!current)return;
- current=null;hideResult();hideAuto();autoStatus.textContent='입력 중인 행을 추가한 뒤 다시 그려줘.';controls(pinned?'입력 중인 행을 추가한 뒤 다시 그려야 B로 비교할 수 있어.':'입력 중인 행을 추가한 뒤 다시 그려야 A로 고정할 수 있어.');
+ current=null;hideResult();hideAuto();hideTail();autoStatus.textContent='입력 중인 행을 추가한 뒤 다시 그려줘.';tailStatus.textContent='입력 중인 행을 추가한 뒤 다시 그려줘.';controls(pinned?'입력 중인 행을 추가한 뒤 다시 그려야 B로 비교할 수 있어.':'입력 중인 행을 추가한 뒤 다시 그려야 A로 고정할 수 있어.');
 });
 auto.addEventListener('click',()=>{
  if(!current)return;
@@ -104,6 +119,10 @@ auto.addEventListener('click',()=>{
   try{renderAuto(search.search(requested))}catch(error){hideAuto();autoStatus.textContent=`계산 중단: ${error?.message||String(error)}`}
   auto.disabled=!current;
  },0);
+});
+tailButton.addEventListener('click',()=>{
+ if(!current)return;
+ try{renderTail(tail.estimate(current))}catch(error){hideTail();tailStatus.textContent=`계산 중단: ${error?.message||String(error)}`}
 });
 pin.addEventListener('click',()=>{
  if(!current)return;

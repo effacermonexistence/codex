@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-mzt4pA9EcZf1hZsCkSHV48c1gokYC3cGilE4LWi6EOc='; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-5QPrEsp18vzgCLGVq6h1gA5c0btm1vYmjprGMIewoxY='; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <title>LuaLab · 검사 기록</title>
 <style>*{box-sizing:border-box} :root{--bg:#f3f5f4;--ink:#162d2c;--dim:#586f6e;--quiet:#708481;--edge:#e2e8e6;--teal:#007963;--deep:#103f37;--green:#c2f59c;--pale:#eaf7f0;--orange:#a44a16;--violet:#7562bd;font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;color:var(--ink);background:var(--bg);font-size:15px;letter-spacing:-.015em;font-variant-numeric:tabular-nums}
 body,h1,h2,h3,p{margin:0}body{min-height:100vh}[hidden]{display:none!important}button,input,textarea,select{font:inherit;color:inherit;min-width:0}button{border:0;cursor:pointer;background:none;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;font-weight:600;font-size:14px;transition:background .14s,color .14s}button:disabled{opacity:.45;cursor:default}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:3px solid #56cfae;outline-offset:2px}i{display:inline-flex}svg{display:block}p{color:var(--dim);line-height:1.65;word-break:keep-all;overflow-wrap:anywhere}h1{font-size:clamp(27px,3vw,35px);line-height:1.17;letter-spacing:-.055em}h2{font-size:18px;letter-spacing:-.035em}h3{font-size:16px}small{font-size:13px;color:var(--dim);font-weight:500}
@@ -178,6 +178,7 @@ body,h1,h2,h3,p{margin:0}body{min-height:100vh}[hidden]{display:none!important}b
 .objectiveAuto h3{font-size:16px;margin:0 0 7px}
 .objectiveAuto p{font-size:13px;margin:8px 0}
 .objectiveAuto button{margin-top:7px}
+.objectiveTail{border-top:1px solid var(--edge);margin-top:18px;padding-top:16px}
 @media(max-width:850px){.objectiveHeading{display:block}.objectiveHeading p{max-width:none;margin-top:10px}}
 @media(max-width:550px){.objectivePlanner{padding:18px 15px}.objectiveActions button{font-size:12px;padding:0 8px}}
 @media print{.objectiveActions,#objectiveError{display:none!important}.objectivePlanner{border:none;box-shadow:none;padding:0}}
@@ -668,7 +669,7 @@ body,h1,h2,h3,p{margin:0}body{min-height:100vh}[hidden]{display:none!important}b
 <section class="pane objectivePlanner" id="objectivePlanner" aria-labelledby="objectiveTitle">
  <div class="objectiveHeading"><div><div class="eyebrow">기술적 목적함수 · 별도 비교</div><h2 id="objectiveTitle">같은 입력량의 일정 A/B 비교</h2></div><p>위에서 단계 계획을 그린 뒤 A로 고정해. 횟수나 단계 구성을 바꾸고 다시 그린 결과를 B로 비교할 수 있어.</p></div>
  <p class="objectiveBoundary">성분, 주별 입력량, 기간, 모델 반감기와 최고점 가정이 같을 때만 비교해. 계산할 수 있는 것은 같은 성분의 상대 곡선 변동과 가상 사건 수야. 이 비교는 근육 증가 속도, 안전성, 최적 스택, PCT를 판정하지 않아.</p>
- <div class="objectiveAuto"><h3>자동 후보 탐색</h3><p>현재 입력을 고정하고 한 단계의 주당 가상 사건 횟수만 바꾼 후보를 자동 계산해. 성분별 곡선 변동과 전체 사건 수가 모두 다른 후보에 밀리지 않는 기술적 후보를 표시해.</p><button id="objectiveAutoRun" class="outline" type="button" disabled>같은 입력량으로 후보 탐색</button><p id="objectiveAutoStatus" role="status">위 계획을 먼저 그려줘.</p><div id="objectiveAutoResult" hidden><p id="objectiveAutoNotice"></p><div class="objectiveTableWrap"><table><thead><tr><th scope="col">후보</th><th scope="col">전체 사건 수</th><th scope="col">성분별 마지막 주 상대 변동</th><th scope="col">기술적 경계</th></tr></thead><tbody id="objectiveAutoRows"></tbody></table></div><p>기술적 경계는 임상적 최적값이 아니야. 약물 효과·위해·회복과 PCT 일정은 이 계산으로 결정할 수 없어.</p></div></div>
+ <div class="objectiveAuto"><h3>자동 후보 탐색</h3><p>현재 입력을 고정하고 한 단계의 주당 가상 사건 횟수만 바꾼 후보를 자동 계산해. 성분별 곡선 변동과 전체 사건 수가 모두 다른 후보에 밀리지 않는 기술적 후보를 표시해.</p><button id="objectiveAutoRun" class="outline" type="button" disabled>같은 입력량으로 후보 탐색</button><p id="objectiveAutoStatus" role="status">위 계획을 먼저 그려줘.</p><div id="objectiveAutoResult" hidden><p id="objectiveAutoNotice"></p><div class="objectiveTableWrap"><table><thead><tr><th scope="col">후보</th><th scope="col">전체 사건 수</th><th scope="col">성분별 마지막 주 상대 변동</th><th scope="col">기술적 경계</th></tr></thead><tbody id="objectiveAutoRows"></tbody></table></div><p>기술적 경계는 임상적 최적값이 아니야. 약물 효과·위해·회복과 PCT 일정은 이 계산으로 결정할 수 없어.</p></div><div class="objectiveTail"><h3>반감기 기반 잔류 표식</h3><p><a href="https://github.com/ArunNGun/Bench/blob/main/src/lib/calc/pct.ts" target="_blank" rel="noopener noreferrer">Bench 공개 계산</a>의 3% 잔류 관례를 별도로 구현했어. 입력한 반감기·최고점과 마지막 가상 사건으로 산술 D값만 표시해. 실제 제품 제거, 자체 호르몬 회복 또는 PCT 시작일이 아니야.</p><button id="objectiveTailRun" class="outline" type="button" disabled>모델 잔류 표식 계산</button><p id="objectiveTailStatus" role="status">위 계획을 먼저 그려줘.</p><div id="objectiveTailResult" class="objectiveTableWrap" hidden><table><thead><tr><th scope="col">성분</th><th scope="col">마지막 가상 사건</th><th scope="col">입력 반감기</th><th scope="col">3% 단일 최고점 가정 D값</th></tr></thead><tbody id="objectiveTailRows"></tbody></table></div></div></div>
  <div class="objectiveActions"><button id="objectivePinA" class="outline" type="button" disabled>현재 결과를 A로 고정</button><button id="objectiveCompare" class="solid" type="button" disabled>새 결과 B와 비교</button><button id="objectiveClear" class="quiet" type="button" disabled>A 고정 해제</button></div>
  <p id="objectiveStatus" class="objectiveStatus" role="status">위에서 성분과 단계를 입력해 그래프를 먼저 그려줘.</p>
  <p id="objectiveError" class="notice" role="alert" hidden></p>
@@ -1788,6 +1789,34 @@ function search(source){
    reason:'no_validated_personal_benefit_harm_or_recovery_model'}};
 }
 globalThis.LuaObjectiveSearch=Object.freeze({search,version:VERSION});
+})();
+
+(()=>{
+'use strict';
+
+// Independent implementation of a mathematical convention seen in Bench's
+// MIT-licensed pct.ts: five-ish half-lives leave about 3% of a single peak.
+// Here it is only a marker based on user-entered assumptions, never a PCT date.
+const P=globalThis.LuaPlanTimeline;
+const FRACTION=0.03,VERSION='lualab-model-tail-v1';
+const round=value=>Number(value.toFixed(2));
+function estimate(source){
+ if(!P?.build)throw new Error('LuaPlanTimeline must load first.');
+ const model=P.build(source);
+ const byId=new Map(model.input.compounds.map(item=>[item.id,item]));
+ const markers=model.series.map(series=>{
+  const definition=byId.get(series.id),last=series.events.at(-1);
+  const lastEventDay=last.day;
+  const modelMarkerDay=round(lastEventDay+definition.tmaxDays+definition.halfLifeDays*Math.log2(1/FRACTION));
+  return {id:series.id,name:series.name,lastEventDay,enteredHalfLifeDays:definition.halfLifeDays,
+   enteredTmaxDays:definition.tmaxDays,modelMarkerDay,
+   interpretation:'single_peak_exponential_tail_convention_only'};
+ });
+ return {version:VERSION,status:markers.length?'computed':'not_computed',fraction:FRACTION,
+  assumptionSource:'user_entered_unverified',markers,
+  combinedClinicalClearance:null,pctStartDate:null,recoveryPrediction:null};
+}
+globalThis.LuaModelTail=Object.freeze({estimate,version:VERSION});
 })();
 
 (()=>{
@@ -3505,21 +3534,24 @@ document.addEventListener('lualab:phase-invalidated',()=>{
 (()=>{
 'use strict';
 const $=id=>document.getElementById(id);
-const metrics=globalThis.LuaObjectiveMetrics,plans=globalThis.LuaPlanTimeline,search=globalThis.LuaObjectiveSearch;
+const metrics=globalThis.LuaObjectiveMetrics,plans=globalThis.LuaPlanTimeline,search=globalThis.LuaObjectiveSearch,tail=globalThis.LuaModelTail;
 let current=null,pinned=null,buildNumber=0,pinnedBuildNumber=0;
 const status=$('objectiveStatus'),result=$('objectiveResult'),eligibility=$('objectiveEligibility');
 const pin=$('objectivePinA'),compare=$('objectiveCompare'),clear=$('objectiveClear');
 const auto=$('objectiveAutoRun'),autoStatus=$('objectiveAutoStatus'),autoResult=$('objectiveAutoResult');
+const tailButton=$('objectiveTailRun'),tailStatus=$('objectiveTailStatus'),tailResult=$('objectiveTailResult');
 
 function controls(message){
  pin.disabled=!current;
  compare.disabled=!(pinned&&current&&buildNumber>pinnedBuildNumber);
  clear.disabled=!pinned;
  auto.disabled=!current;
+ tailButton.disabled=!current;
  status.textContent=message;
 }
 function hideResult(){result.hidden=true;$('objectiveMetrics').hidden=true;$('objectiveReasons').replaceChildren();$('objectiveReasons').hidden=true;$('objectiveError').hidden=true}
 function hideAuto(){autoResult.hidden=true;$('objectiveAutoRows').replaceChildren()}
+function hideTail(){tailResult.hidden=true;$('objectiveTailRows').replaceChildren()}
 function showError(error){$('objectiveError').textContent=error?.message||String(error);$('objectiveError').hidden=false}
 function nameOf(report,id){
  return report.A.compounds.find(item=>item.id===id)?.name||report.B.compounds.find(item=>item.id===id)?.name||id;
@@ -3560,6 +3592,18 @@ function renderAuto(report){
  autoResult.hidden=false;
  autoStatus.textContent='수학적 후보 탐색 결과를 표시했어.';
 }
+function renderTail(report){
+ hideTail();
+ if(report.status!=='computed'){tailStatus.textContent='계산할 사건이 없어.';return}
+ for(const marker of report.markers){
+  const row=document.createElement('tr');
+  cell(row,marker.name);cell(row,`D${marker.lastEventDay}`);
+  cell(row,`${marker.enteredHalfLifeDays}일`);cell(row,`D${marker.modelMarkerDay}`);
+  $('objectiveTailRows').append(row);
+ }
+ tailResult.hidden=false;
+ tailStatus.textContent='입력 가정으로 만든 잔류 표식이야. PCT 시작일이나 실제 회복일은 계산되지 않았어.';
+}
 function renderComparison(report){
  hideResult();result.hidden=false;
  if(!report.comparable){
@@ -3586,17 +3630,17 @@ function renderComparison(report){
 document.addEventListener('lualab:phase-built',event=>{
  try{
   current=plans.clean(event.detail?.plan);buildNumber++;
-  hideResult();hideAuto();autoStatus.textContent='현재 입력으로 후보 탐색을 실행할 수 있어.';
+  hideResult();hideAuto();hideTail();autoStatus.textContent='현재 입력으로 후보 탐색을 실행할 수 있어.';tailStatus.textContent='현재 입력으로 모델 잔류 표식을 계산할 수 있어.';
   controls(pinned?'새로 그린 계획을 B로 사용할 수 있어. 비교 버튼을 눌러줘.':'현재 그린 계획을 A로 고정할 수 있어.');
- }catch(error){current=null;hideResult();hideAuto();autoStatus.textContent='계획을 읽지 못했어.';showError(error);controls('계획 결과를 읽지 못해 비교를 보류했어.')}
+ }catch(error){current=null;hideResult();hideAuto();hideTail();autoStatus.textContent='계획을 읽지 못했어.';tailStatus.textContent='계획을 읽지 못했어.';showError(error);controls('계획 결과를 읽지 못해 비교를 보류했어.')}
 });
 document.addEventListener('lualab:phase-invalidated',()=>{
- current=null;hideResult();hideAuto();autoStatus.textContent='변경한 계획을 다시 그려줘.';
+ current=null;hideResult();hideAuto();hideTail();autoStatus.textContent='변경한 계획을 다시 그려줘.';tailStatus.textContent='변경한 계획을 다시 그려줘.';
  controls(pinned?'A는 고정돼 있어. 변경한 계획을 다시 그리면 B로 비교할 수 있어.':'변경한 계획을 다시 그려야 A로 고정할 수 있어.');
 });
 for(const id of ['phaseCompoundForm','phaseWindowForm'])$(id).addEventListener('input',()=>{
  if(!current)return;
- current=null;hideResult();hideAuto();autoStatus.textContent='입력 중인 행을 추가한 뒤 다시 그려줘.';controls(pinned?'입력 중인 행을 추가한 뒤 다시 그려야 B로 비교할 수 있어.':'입력 중인 행을 추가한 뒤 다시 그려야 A로 고정할 수 있어.');
+ current=null;hideResult();hideAuto();hideTail();autoStatus.textContent='입력 중인 행을 추가한 뒤 다시 그려줘.';tailStatus.textContent='입력 중인 행을 추가한 뒤 다시 그려줘.';controls(pinned?'입력 중인 행을 추가한 뒤 다시 그려야 B로 비교할 수 있어.':'입력 중인 행을 추가한 뒤 다시 그려야 A로 고정할 수 있어.');
 });
 auto.addEventListener('click',()=>{
  if(!current)return;
@@ -3608,6 +3652,10 @@ auto.addEventListener('click',()=>{
   try{renderAuto(search.search(requested))}catch(error){hideAuto();autoStatus.textContent=`계산 중단: ${error?.message||String(error)}`}
   auto.disabled=!current;
  },0);
+});
+tailButton.addEventListener('click',()=>{
+ if(!current)return;
+ try{renderTail(tail.estimate(current))}catch(error){hideTail();tailStatus.textContent=`계산 중단: ${error?.message||String(error)}`}
 });
 pin.addEventListener('click',()=>{
  if(!current)return;

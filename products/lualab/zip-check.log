@@ -1,14 +1,14 @@
-zip_members=92
-zip_sha256=4b356270a791643c90a9f0735094ee814a1e3e8775fdcd9ac689481779b4897e
+zip_members=94
+zip_sha256=0d855186604c306c358aced6769662352d4691f5d2ef319406b0d2530b72cb5e
 zip_crc=pass
 rebuild_byte_equal=true (app and example)
-LuaLab.html 408862 mzt4pA9EcZf1hZsCkSHV48c1gokYC3cGilE4LWi6EOc=
-LuaLab.html 408862 mzt4pA9EcZf1hZsCkSHV48c1gokYC3cGilE4LWi6EOc=
-ℹ tests 108
+LuaLab.html 412585 5QPrEsp18vzgCLGVq6h1gA5c0btm1vYmjprGMIewoxY=
+LuaLab.html 412585 5QPrEsp18vzgCLGVq6h1gA5c0btm1vYmjprGMIewoxY=
+ℹ tests 111
 ℹ suites 0
-ℹ pass 108
+ℹ pass 111
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 189.313958
+ℹ duration_ms 186.665375

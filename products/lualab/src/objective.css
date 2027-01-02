@@ -18,6 +18,7 @@
 .objectiveAuto h3{font-size:16px;margin:0 0 7px}
 .objectiveAuto p{font-size:13px;margin:8px 0}
 .objectiveAuto button{margin-top:7px}
+.objectiveTail{border-top:1px solid var(--edge);margin-top:18px;padding-top:16px}
 @media(max-width:850px){.objectiveHeading{display:block}.objectiveHeading p{max-width:none;margin-top:10px}}
 @media(max-width:550px){.objectivePlanner{padding:18px 15px}.objectiveActions button{font-size:12px;padding:0 8px}}
 @media print{.objectiveActions,#objectiveError{display:none!important}.objectivePlanner{border:none;box-shadow:none;padding:0}}

@@ -2,7 +2,7 @@ import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {Script} from 'node:vm';
 const read=f=>readFileSync('src/'+f,'utf8');
-const js=['io.js','core.js','stack.js','plan-review.js','plan-compare.js','plan-evidence.js','plan-timeline.js','training-nutrition.js','objective-metrics.js','objective-search.js','outcome-evidence.js','outcome-record.js','goal-report.js','recovery.js','lab-context.js','history.js','molecule-data.js','molecule-core.js','app.js','stack-ui.js','phase-ui.js','training-ui.js','objective-ui.js','outcome-ui.js','recovery-ui.js','history-ui.js','molecule-ui.js'].map(read).join('\n');
+const js=['io.js','core.js','stack.js','plan-review.js','plan-compare.js','plan-evidence.js','plan-timeline.js','training-nutrition.js','objective-metrics.js','objective-search.js','model-tail.js','outcome-evidence.js','outcome-record.js','goal-report.js','recovery.js','lab-context.js','history.js','molecule-data.js','molecule-core.js','app.js','stack-ui.js','phase-ui.js','training-ui.js','objective-ui.js','outcome-ui.js','recovery-ui.js','history-ui.js','molecule-ui.js'].map(read).join('\n');
 new Script(js);
 if(/<\/script/i.test(js))throw Error('Embedded script terminator');
 const hash=createHash('sha256').update(js).digest('base64');
